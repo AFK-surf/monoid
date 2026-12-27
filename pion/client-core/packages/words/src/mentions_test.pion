@@ -1,6 +1,5 @@
 // Round-trip, lexical-hierarchy, link-identity, and property tests for `words` (`mentions.pion`).
 
-import "i18n"
 import "prop"
 
 fn mn_must(cond : Bool, msg : String) -> Unit {
@@ -22,11 +21,13 @@ fn mn_spans_eq(a : Array[MentionSpan], b : Array[MentionSpan]) -> Bool {
 }
 
 test "ref_title folds brackets, backticks, backslashes, and whitespace" {
-  mn_must(ref_title("zh", "  ") == i18n::tr("zh", "core-logic.refs.untitled"), "zh untitled")
-  mn_must(ref_title("en", "a[b]c`d`e\\f\ng\u{3000}h") == "a b c d e f g h", "folds special chars to single space")
-  mn_must(ref_title("en", "```code```") == "code", "strips paired backticks from title")
-  mn_must(ref_title("en", "1234567890123456789012345") == "123456789012345678901234…", "24 code point cap")
-  mn_must(ref_title("en", "一二三四五六七八九十一二三四五六七八九十一二三四五") == "一二三四五六七八九十一二三四五六七八九十一二三四…", "CJK 24 cap")
+  let untitled = fn() { "fallback" }
+  mn_must(ref_title("  ", untitled) == "fallback", "blank title")
+  mn_must(ref_title("[`]\u{3000}", untitled) == "fallback", "empty after folding")
+  mn_must(ref_title("a[b]c`d`e\\f\ng\u{3000}h", untitled) == "a b c d e f g h", "folds special chars to single space")
+  mn_must(ref_title("```code```", untitled) == "code", "strips paired backticks from title")
+  mn_must(ref_title("1234567890123456789012345", untitled) == "123456789012345678901234…", "24 code point cap")
+  mn_must(ref_title("一二三四五六七八九十一二三四五六七八九十一二三四五", untitled) == "一二三四五六七八九十一二三四五六七八九十一二三四…", "CJK 24 cap")
 }
 
 test "chat_link_id handles /w and /o addresses, suffixes, and excludes ?service=" {
@@ -131,7 +132,7 @@ test "property: normalized ShownDraft round-trips through serialize_mentions and
       let pre = plain_parts[rng.below(plain_parts.length())]
       sb.write_string(pre)
       pos += words_utf16_len(pre)
-      let t = ref_title("en", raw_titles[rng.below(raw_titles.length())])
+      let t = ref_title(raw_titles[rng.below(raw_titles.length())], fn() { "Chat" })
       let link = links[rng.below(links.length())]
       let label = "@" + t
       let len = words_utf16_len(label)

@@ -502,6 +502,10 @@ fn handle_undeclared_end(
   now_mono_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
 ) -> Bool {
+  if is_no_mcp_runtime_turn(owner, key, run.turn) {
+    owner.failover.tools.reset_restarts(key)
+    return false
+  }
   match handle_tools_unheard_turn_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     ToolsHandled => true
     ToolsGiveUp => false

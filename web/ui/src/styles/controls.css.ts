@@ -13,7 +13,7 @@ const BUTTON_ICON_IN = 13;
 export const btn = style({
   display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", height: "36px",
   padding: "0 16px", borderRadius: "999px", border: `1px solid ${vars.lineStrong}`, background: vars.canvas,
-  color: vars.text, fontSize: vars.textUi, fontWeight: "500", whiteSpace: "nowrap", cursor: "pointer", textDecoration: "none",
+  color: vars.text, fontSize: vars.textUi, fontWeight: "500", whiteSpace: "nowrap", cursor: "default", textDecoration: "none",
   transition: `background ${vars.dur} ${vars.easeOut}, border-color ${vars.dur} ${vars.easeOut}`,
   selectors: {
     // Its canvas kept under the ink (lit.ts): on a card's grey it is the button it was, a step on.
@@ -80,7 +80,7 @@ export const menuList = style({ minWidth: "180px" });
 export const menuItem = style({
   display: "flex", alignItems: "center", gap: "8px", width: "100%", minHeight: "34px", padding: `7px ${TEXT_IN}px`, lineHeight: "20px",
   border: "0", borderRadius: inner, background: "none", textAlign: "left", fontSize: vars.textUi,
-  cursor: "pointer", outline: "none", userSelect: "none", cornerShape: vars.cornerShape,
+  cursor: "default", outline: "none", userSelect: "none", cornerShape: vars.cornerShape,
   selectors: {
     "&[data-highlighted]": { background: vars.hover },
     "&[data-disabled]": { color: vars.subtle, cursor: "default" },

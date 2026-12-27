@@ -242,6 +242,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let p = AcpProcess::{
     io: empty_io,

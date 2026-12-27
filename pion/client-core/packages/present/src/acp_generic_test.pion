@@ -506,3 +506,94 @@ test "runtime plugin flow: http_sse, stdio, dual-transport, config validation, a
   acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"bad\":[1]}}")).is_none(), "pp_acp rejects array config")
   acp_must(pp_acp(unknown_json("{\"plugin\":\"BAD\",\"command\":\"\",\"args\":[]}")).is_none(), "pp_acp rejects invalid plugin id")
 }
+
+test "monoid-runtime-v1 direct protocol: pp_acp, fm_profile_view, and fm_profile_begin enforce https and args rules" {
+  // pp_acp accepts https:// HTTP direct and stdio direct; rejects http:// and empty-host https://.
+  let p_https = base_codec::json_obj([
+    ("command", base_codec::json_str("")),
+    ("args", base_codec::json_arr([])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("config", base_codec::json_obj([("endpoint", base_codec::json_str("https://direct.example.com/v1/stream"))])),
+  ])
+  match pp_acp(p_https) {
+    Some(s) => acp_must(s.protocol == Some("monoid-runtime-v1") && s.plugin.is_none() && s.config.is_some(), "pp_acp https direct v1")
+    None => panic("pp_acp rejected valid https:// direct v1")
+  }
+  let p_http = base_codec::json_obj([
+    ("command", base_codec::json_str("")),
+    ("args", base_codec::json_arr([])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("config", base_codec::json_obj([("endpoint", base_codec::json_str("http://insecure.example.com/v1/stream"))])),
+  ])
+  acp_must(pp_acp(p_http).is_none(), "pp_acp rejects http:// direct v1")
+  let p_empty_host = base_codec::json_obj([
+    ("command", base_codec::json_str("")),
+    ("args", base_codec::json_arr([])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("config", base_codec::json_obj([("endpoint", base_codec::json_str("https:///path"))])),
+  ])
+  acp_must(pp_acp(p_empty_host).is_none(), "pp_acp rejects empty-host https://")
+  let p_stdio = base_codec::json_obj([
+    ("command", base_codec::json_str("/usr/local/bin/my-v1")),
+    ("args", ch_str_arr(["--stdio"])),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+  ])
+  match pp_acp(p_stdio) {
+    Some(s) => acp_must(s.protocol == Some("monoid-runtime-v1") && s.command == "/usr/local/bin/my-v1", "pp_acp stdio direct v1")
+    None => panic("pp_acp rejected stdio direct v1")
+  }
+
+  // fm_profile_view & fm_profile_begin with acp-custom + protocol=monoid-runtime-v1.
+  let ov = base_codec::json_obj([
+    ("canManageAcp", base_codec::json_bool(true)),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+  ])
+  let d = fm_profile_new()
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+    ("provider", base_codec::json_str("acp-custom")),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("acpName", base_codec::json_str("Direct V1")),
+    ("acpCommand", base_codec::json_str("")),
+    ("acpConfig", base_codec::json_str("endpoint=http://insecure.example.com/v1")),
+  ]), "en")
+  acp_must(!fm_profile_view(d, ov, true, "en").can_submit, "fm_profile_view rejects http:// without command")
+  acp_must(fm_profile_begin(d, ov, "en").is_err(), "fm_profile_begin rejects http:// without command")
+
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([
+    ("acpConfig", base_codec::json_str("endpoint=https://direct.example.com/v1/stream")),
+    ("acpArgs", base_codec::json_str("--bad-arg")),
+  ]), "en")
+  let v_args = fm_profile_view(d, ov, true, "en")
+  acp_must(!v_args.can_submit && v_args.error is Some(_), "empty command with args reports error")
+
+  let _ = fm_profile_edit(d, ov, base_codec::json_obj([("acpArgs", base_codec::json_str(""))]), "en")
+  let v_https = fm_profile_view(d, ov, true, "en")
+  acp_must(v_https.can_submit && v_https.acp_show_config && !v_https.acp_need_command, "https:// direct v1 can submit without command")
+  match fm_profile_begin(d, ov, "en") {
+    Ok(payload) => {
+      let acp = cj_at(payload, "acp")
+      acp_must(cj_string(acp, "protocol") == Some("monoid-runtime-v1"), "begin emits protocol")
+      acp_must(cj_string(cj_at(acp, "config"), "endpoint") == Some("https://direct.example.com/v1/stream"), "begin emits https endpoint")
+    }
+    Err(_) => panic("fm_profile_begin failed for https:// direct v1")
+  }
+
+  let d_stdio = fm_profile_new()
+  let _ = fm_profile_edit(d_stdio, ov, base_codec::json_obj([
+    ("provider", base_codec::json_str("acp-custom")),
+    ("protocol", base_codec::json_str("monoid-runtime-v1")),
+    ("acpName", base_codec::json_str("Direct V1 Stdio")),
+    ("acpCommand", base_codec::json_str("/usr/local/bin/my-v1")),
+    ("acpArgs", base_codec::json_str("--stdio")),
+    ("acpConfig", base_codec::json_str("")),
+  ]), "en")
+  let v_stdio = fm_profile_view(d_stdio, ov, true, "en")
+  acp_must(v_stdio.can_submit, "stdio direct v1 with command+args can submit")
+  match fm_profile_begin(d_stdio, ov, "en") {
+    Ok(payload) => {
+      let acp = cj_at(payload, "acp")
+      acp_must(cj_string(acp, "protocol") == Some("monoid-runtime-v1") && cj_string(acp, "command") == Some("/usr/local/bin/my-v1"), "stdio begin payload")
+    }
+    Err(_) => panic("fm_profile_begin failed for stdio direct v1")
+  }
+}

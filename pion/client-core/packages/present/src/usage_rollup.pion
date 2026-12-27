@@ -30,8 +30,8 @@ fn ur_is_num(v : base_codec::Json) -> Bool {
 
 fn ur_is_sum7(v : base_codec::Json) -> Bool {
   match v {
-    base_codec::Json::Arr(xs) if xs.length() == 7 => {
-      for i in 0..<7 {
+    base_codec::Json::Arr(xs) if xs.length() == 7 || xs.length() == 8 => {
+      for i in 0..<xs.length() {
         if !ur_is_num(xs[i]) { return false }
       }
       true
@@ -151,6 +151,7 @@ pub fn is_usage_rollup(v : base_codec::Json) -> Bool {
         for i in 8..<15 {
           if !ur_is_num(xs[i]) { return false }
         }
+        if xs.length() >= 16 && !ur_is_num(xs[15]) { return false }
       }
       _ => return false
     }
@@ -232,12 +233,15 @@ fn uv_add_rollup_sum(dst : UsageSum, v : base_codec::Json) -> Unit {
       dst.cache_read = dst.cache_read + uv_rollup_sum_at(v, 4)
       dst.cache_write = dst.cache_write + uv_rollup_sum_at(v, 5)
       dst.output = dst.output + uv_rollup_sum_at(v, 6)
+      if a.length() >= 8 {
+        dst.unattributed = dst.unattributed + uv_rollup_sum_at(v, 7)
+      }
     }
     _ => ()
   }
 }
 
-/// Add the 7 numeric fields at indices 8..14 of a compact 15-element `RollupRow` tuple into `dst`.
+/// Add the 7 (or 8 with unattributed tokens) numeric fields at indices 8.. of a compact `RollupRow` tuple into `dst`.
 fn uv_add_rollup_row_sum(dst : UsageSum, rr : Array[base_codec::Json]) -> Unit {
   if rr.length() >= 15 {
     let n = fn(i : Int) -> Double {
@@ -250,6 +254,9 @@ fn uv_add_rollup_row_sum(dst : UsageSum, rr : Array[base_codec::Json]) -> Unit {
     dst.cache_read = dst.cache_read + n(12)
     dst.cache_write = dst.cache_write + n(13)
     dst.output = dst.output + n(14)
+    if rr.length() >= 16 {
+      dst.unattributed = dst.unattributed + n(15)
+    }
   }
 }
 

@@ -50,6 +50,9 @@ fn SteerQueue::message_given(self : SteerQueue) -> Unit {
   for c in self.calls { c.asked = true }
 }
 
+// What a call the station did not outlive is said to have answered.
+let CALL_CUT_OFF : String = "The station restarted before it answered. What it did is not known: look before you do it again."
+
 // A call in the background: `n`, the number its agent was told, and the turn that made it.
 struct MovedCall {
   n : Int
@@ -57,6 +60,8 @@ struct MovedCall {
   turn : String
   name : String
   done : host_http::Pending
+  // (what stands in for its answer: notices_kept.pion)
+  kept : Option[KeptNotice]
 }
 
 // How long a call may keep a new message waiting: one that ends at once gives its own answer.
@@ -111,7 +116,8 @@ fn move_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
       let said = "Moved to the background as #" + n.to_string() + ", as a new message came. It goes on there, and its answer comes to you by itself in a message from the station: do not call it again or wait for it."
       if c.done.move_on(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(said, false) }.to_json())) {
         owner.notices.moves = n
-        owner.notices.moved.push(MovedCall::{ n, key, turn: r.turn, name: c.name, done: c.done })
+        let call = MovedCall::{ n, key, turn: r.turn, name: c.name, done: c.done, kept: None }
+        owner.notices.moved.push(MovedCall::{ ..call, kept: owner.notices.call_kept(key, moved_call_said(call, CALL_CUT_OFF, true), clock_now_ms(w)) })
       }
     }
     q.calls = left
@@ -122,7 +128,8 @@ fn move_held_calls(w : World, owner : TurnOwner, now : Int64) -> Int64 {
 // Session `key`'s calls in the background ended and never told: a person stopped it, or it is archived or gone.
 fn InboxNotices::forget_calls(self : InboxNotices, key : String) -> Unit {
   let left : Array[MovedCall] = []
-  for c in self.moved { if c.key == key { c.done.let_go() } else { left.push(c) } }
+  for c in self.moved { if c.key == key { c.done.let_go(); if c.kept is Some(k) { self.drop_kept(k) } } else { left.push(c) } }
+  self.save_kept()
   self.moved = left
 }
 
@@ -153,12 +160,17 @@ fn tell_moved_calls(w : World, db : sql_db::Db, owner : TurnOwner) -> Bool {
     let settled = match notices_live(db, c.key) {
       Ok(true) => {
         let (text, error) = moved_answer(body, session_workspace_dir(db, c.key), moved_file(c, now))
-        match owner.notices.push(db, c.key, moved_call_said(c, text, error), now) {
+        let said = moved_call_said(c, text, error)
+        owner.notices.call_answered(c.key, said, c.kept)
+        match owner.notices.push(db, c.key, said, now) {
           Ok(pushed) => { told = told || pushed; Ok(true) }
           Err(e) => Err(e)
         }
       }
-      Ok(false) => tell_moved_away(db, owner, c, body)
+      Ok(false) => match tell_moved_away(db, owner, c, body) {
+        Ok(true) => { if c.kept is Some(k) { owner.notices.drop_kept(k); owner.notices.save_kept() }; Ok(true) }
+        other => other
+      }
       Err(e) => Err(e)
     }
     match settled {

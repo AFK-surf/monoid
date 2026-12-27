@@ -687,11 +687,22 @@ test "对话目录: the rail over the list takes no wheel nor press beside its o
   let y2 = y_of()
   if !(y2 < y1 - 30.0) { panic("assertion failed at chat_find_wbtest.mbt:705: \{dmath::format_double_shortest(y1)} \{dmath::format_double_shortest(y2)}") }
   // the narrowest window the rail shows in: its press clear of the scroll bar, and S6 at least from the rows' words
-  // (the pointer over the rail's press: the hand; over its column above it, at its left: the list's)
-  let (rx, ry, rw, rh) = outline_buttons(t)[0]
-  if !(t.probe_at(rx + rw / 2.0, ry + rh / 2.0).contains("cursor=Hand")) { panic("assertion failed at chat_find_wbtest.mbt:709: expected true") }
-  if t.probe_at(rx + rw / 2.0, ry - 40.0).contains("cursor=Hand") { panic("assertion failed at chat_find_wbtest.mbt:710: expected false") }
-  if t.probe_at(rx - 2.0, ry + rh / 2.0).contains("cursor=Hand") { panic("assertion failed at chat_find_wbtest.mbt:711: expected false") }
+  // (the pointer over the rail's press: hits the rail with Arrow; over its column above it, at its left: misses the rail)
+  let rails = collections::arr_filter(outline_buttons(t), fn(b) { is_outline_rail(t, b) })
+  if rails.length() != 1 { panic("expected 1 outline rail, got \{rails.length()}") }
+  let (rx, ry, rw, rh) = rails[0]
+  let on_rail = t.probe_at(rx + rw / 2.0, ry + rh / 2.0)
+  if !on_rail.contains("target=Button \"对话目录\"") || !on_rail.contains("cursor=Arrow") || on_rail.contains("cursor=Hand") {
+    panic("expected rail center to hit Button \"对话目录\" with cursor=Arrow, got: \{on_rail}")
+  }
+  let above_rail = t.probe_at(rx + rw / 2.0, ry - 40.0)
+  if above_rail.contains("target=Button \"对话目录\"") || above_rail.contains("cursor=Hand") {
+    panic("expected above rail to miss Button \"对话目录\", got: \{above_rail}")
+  }
+  let left_of_rail = t.probe_at(rx - 2.0, ry + rh / 2.0)
+  if left_of_rail.contains("target=Button \"对话目录\"") || left_of_rail.contains("cursor=Hand") {
+    panic("expected left of rail to miss Button \"对话目录\", got: \{left_of_rail}")
+  }
   let w = outline_rail_from(900, 1280)
   let t = outline_tester(calls, w=w.to_double())
   let (rx, ry, rw, rh) = outline_buttons(t)[0]

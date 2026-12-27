@@ -1,0 +1,21 @@
+// The worker suspends the core until it has checked the requested catalog.
+import "i18n"
+
+extern "C" fn pion_core_words(lang : Ptr, len : Int64, out_len : Ptr) -> Ptr
+
+fn install_core_words() -> Unit {
+  i18n::set_catalog_loader(fn(lang : String) -> String {
+    let bytes = lang.to_bytes()
+    let length = unsafe { ptr_alloc(8L) }
+    let ptr = unsafe { pion_core_words(bytes_data_ptr(bytes), bytes.length().to_int64(), length) }
+    let n = unsafe { ptr_read_i64(length, 0L) }
+    unsafe { ptr_free(length) }
+    let table = unsafe { ptr_to_string(ptr, n) }
+    unsafe { ptr_free(ptr) }
+    table
+  })
+}
+
+fn use_core_words(lang : String) -> Unit {
+  i18n::use_catalog(lang)
+}

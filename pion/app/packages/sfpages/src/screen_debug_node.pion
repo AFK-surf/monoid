@@ -272,7 +272,7 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     // (apart from the row under it: their lit grounds never touching)
     g.box(fn(f) {
       f.padding(.Is((0.0, 0.0, 0.0, debug_field_under)), loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
-      sf::input_node(f, said, placeholder=sf::t("web-pages.screen.debug.pushHint"), small=true) |> ignore
+      sf::input_node(f, said, placeholder=sf::t("web-pages.screen.debug.pushHint"), small=true, most=3) |> ignore
     }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> ignore
     sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.pushGo") }, fn(from) {

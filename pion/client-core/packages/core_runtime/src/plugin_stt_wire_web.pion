@@ -1,0 +1,7 @@
+import "shell"
+import "sync"
+
+// The browser reports device: false. With no host, sync rejects device sessions as unsupported.
+fn wire_stt_device(_core : sync::ClientCore, _sh : shell::Shell) -> Unit {
+  ()
+}

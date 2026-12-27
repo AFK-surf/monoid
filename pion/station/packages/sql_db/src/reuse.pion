@@ -11,8 +11,10 @@ let BRIEF_KEPT_US : Int64 = 45000000L
 
 struct BriefConn {
   raw : sqlite_ffi::Db
-  /// `file_stamp_key_for_path` as it was opened: the file, and its path.
+  /// Pure `file_id` captured when opened (`file_stamp_key_for_path`).
   key : String
+  /// Normalized path recorded by the closer when parked (for `drop_brief` after unlink/replace and `take_brief` matching).
+  norm_path : String
   since_us : Int64
 }
 
@@ -44,11 +46,12 @@ fn Db::brief_now(self : Db) -> Bool {
 // With the key of the file it is on: whoever opens with it asks once more whether that is the one at `path`.
 fn take_brief(path : String, wait_ms : Int) -> Option[(sqlite_ffi::Db, String)] {
   let key = match file_stamp_key_for_path(path) { Some(k) => k; None => return None }
+  let norm = normalize_db_path(path)
   let now = clock_monotonic_us()
   let (found, old) = BRIEF.with_lock(fn(kept : Array[BriefConn]) -> (Option[sqlite_ffi::Db], ImmArray[(sqlite_ffi::Db, String)]) {
     let mut found : Option[sqlite_ffi::Db] = None
     for i in 0..<kept.length() {
-      if kept[i].key == key {
+      if kept[i].key == key && kept[i].norm_path == norm {
         found = Some(kept.remove(i).raw)
         break
       }
@@ -73,25 +76,24 @@ fn close_let_go(raw : sqlite_ffi::Db, key : String) -> Unit {
 }
 
 // `raw`, idle and its statements let go, kept, or closed where there are enough: false where its closer is to close it.
-fn keep_brief(raw : sqlite_ffi::Db, key : Option[String]) -> Bool {
+fn keep_brief(raw : sqlite_ffi::Db, key : Option[String], path : String, norm_path : String) -> Bool {
   let k = match key { Some(k) => k; None => return false }
-  let cut = k.index_of("\u{0}")
-  if cut < 0 { return false }
-  let path = k.slice(cut + 1, k.length())
   // (its file replaced since it was opened: no later job asks for it)
   if BRIEF_OFF.load() != 0 || file_stamp_key_for_path(path) != key { return false }
   let _ = raw.release_memory()
   let next = match raw.let_go() { Some(d) => d; None => return false }
+  let owned_key = schema_own_str(k)
+  let owned_norm = schema_own_str(norm_path)
   let now = clock_monotonic_us()
   let (kept_now, old) = BRIEF.with_lock(fn(kept : Array[BriefConn]) -> (Bool, ImmArray[(sqlite_ffi::Db, String)]) {
     let old = brief_out(kept, fn(c : BriefConn) -> Bool { now - c.since_us >= BRIEF_KEPT_US })
     if BRIEF_OFF.load() != 0 || kept.length() >= BRIEF_MOST { return (false, old) }
-    kept.push(BriefConn::{ raw: next, key: k, since_us: now })
+    kept.push(BriefConn::{ raw: next, key: owned_key, norm_path: owned_norm, since_us: now })
     BRIEF_N.store(kept.length())
     (true, old)
   })
   for item in old { close_let_go(item.0, item.1) }
-  if !kept_now { close_let_go(next, k) }
+  if !kept_now { close_let_go(next, owned_key) }
   true
 }
 
@@ -116,11 +118,11 @@ fn brief_out(kept : Array[BriefConn], gone : (BriefConn) -> Bool) -> ImmArray[(s
 pub fn drop_brief(path~ : String = "") -> Unit {
   // (all of them, as the station stops: looked for under the lock, one being put in now too)
   if path != "" && BRIEF_N.load() == 0 { return }
-  let tail = "\u{0}" + path
+  let norm = normalize_db_path(path)
   let id = if path == "" { None } else { file_id_of(path) }
   let out = BRIEF.with_lock(fn(kept : Array[BriefConn]) -> ImmArray[(sqlite_ffi::Db, String)] {
     brief_out(kept, fn(c : BriefConn) -> Bool {
-      path == "" || c.key.ends_with(tail) || (match id { Some(f) => c.key.starts_with(f + "\u{0}"); None => false })
+      path == "" || (norm != "" && c.norm_path == norm) || (match id { Some(f) => c.key == f; None => false })
     })
   })
   for item in out { close_let_go(item.0, item.1) }

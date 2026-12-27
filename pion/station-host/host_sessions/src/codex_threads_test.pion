@@ -61,6 +61,7 @@ fn cxt_serve(account : AccountRunner, sessions : host_runtime::Mailbox[Request],
     },
     consumed: fn(_) { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   // (every other one as one taken up from the process before, ready from the start)
   let run = if round % 2 == 0 { CodexRun::none() } else { CodexRun::{ ..CodexRun::none(), taken: true } }

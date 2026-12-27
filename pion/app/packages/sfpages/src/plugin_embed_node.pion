@@ -145,6 +145,7 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
   let loaded : signals::Signal[Option[Result[String, String]]] = signals::signal(Option::None)
   let last_station : signals::Ref[String] = signals::ref_new("")
   let low = utf16::to_lower(path)
+  let html = low.ends_with(".html") || low.ends_with(".htm")
   let stable_job = "file:plugin:" + ws + ":" + root + ":" + path
   let target = fn() {
     let (st_loaded, st_opt) = plugin_resolve_station(src, ws, station_target)
@@ -165,7 +166,10 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
     col.box(fn(bar) {
       sf::style_node(bar, fn() { ui::style(row=true, gap=.S2, align=.ACenter, pb=.S2) }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
       sf::words_node(bar, fn() { station_target + " · " + path }, fn() { ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
-      sf::button_node(bar, fn() { sf::t("common.retry") }, fn() { seq.set(seq.untracked() + 1) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("common.retry") }, fn() {
+        if html { sfbase::preview_viz_retry(manual=true) }
+        seq.set(seq.untracked() + 1)
+      }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/plugin_embed_node.pion@stillfail")
     |> ignore
     col.reacts(fn() {
@@ -205,6 +209,7 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
             if total > plugin_embed_file_max_bytes.to_double() || bytes.length() > plugin_embed_file_max_bytes {
               loaded.set(Some(Err(sf::t("web-pages.plugins.view.embedFileTooLarge"))))
             } else {
+              if html { sfbase::preview_viz_retry() }
               loaded.set(Some(Ok(utf16::decode_utf8_lossy(bytes))))
             }
           }
@@ -214,7 +219,16 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
     })
     col.pick(at_once=true, fn() {
       let (_, st_addr, _) = target()
-      (st_addr, seq.get(), loaded.get())
+      let res = loaded.get()
+      // drive.read bypasses viz_load_node. Wait for the same scripts before mounting the iframe.
+      let ready = if html && res is Some(Ok(_)) {
+        match sfbase::preview_viz_ready() {
+          None => None
+          Some(false) => Some(Err(sfbase::viz_tr("android-chat.preview.unreadable", args=[("name", path)])))
+          Some(true) => res
+        }
+      } else { res }
+      (st_addr, seq.get(), ready)
     }, fn(body, state) {
       body.grow(.Is(1.0), loc="src/sfpages/plugin_embed_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
       let (st_addr, cur, res) = state
@@ -222,7 +236,7 @@ fn plugin_embed_file_node(parent : view::View, src : sfbase::Source, ws : String
         Option::None => sf::read_words_node(body, fn() { sfbase::svc("common.reading") }, fn() { sf::caption }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
         Some(Err(e)) => sf::read_words_node(body, fn() { e }, fn() { sf::body.then(sf::bad) }, loc="src/sfpages/plugin_embed_node.pion@stillfail") |> ignore
         Some(Ok(text)) =>
-        if low.ends_with(".html") || low.ends_with(".htm") {
+        if html {
           if last_station.v != "" {
             sfbase::service_left(src, last_station.v, stable_job)
           }

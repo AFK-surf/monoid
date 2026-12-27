@@ -12,6 +12,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["args", vec("String")],
     ["builtin", opt("String"), { doc: "Station-defined harness ID. Its command, arguments and environment are read-only." }],
     ["plugin", opt("String"), { doc: "Installed workspace `provider.runtime` plugin ID used as the runtime adapter." }],
+    ["protocol", opt("String"), { doc: "External runtime protocol: `acp` (default) or `monoid-runtime-v1` (direct standard protocol without a Wasm adapter)." }],
     ["config", opt(map("Value")), { doc: "Flat plugin-defined runtime configuration (strings, booleans, integers, or null)." }],
   ], { doc: "ACP harness command and arguments.", keepNone: true }),
   Access: struct([

@@ -4,7 +4,6 @@
 // `pion/app`.
 
 import "base_codec"
-import "i18n"
 
 /// A reference's title is at most this many code points (`refs.ts` `TITLE`).
 let MENTION_TITLE_MAX : Int = 24
@@ -67,7 +66,8 @@ fn mn_bytes_of(s : String, from : Int, to : Int) -> String {
 /// A chat's title, as a reference shows it: `[`, `]`, `` ` ``, `\`, line breaks and JS whitespace folded to a single
 /// space, truncated to 24 code points (`refs.ts` `title`). Folding backticks and backslashes guarantees generated
 /// `[title](link)` tokens are never split by inline code or backslash escapes in old or new parsers.
-pub fn ref_title(lang : String, full : String) -> String {
+/// Only an empty title needs words from the caller's catalog.
+pub fn ref_title(full : String, untitled : () -> String) -> String {
   let cps = mn_code_points(full)
   let words : Array[Array[(Int, Int, Int)]] = []
   let mut cur : Array[(Int, Int, Int)] = []
@@ -86,7 +86,7 @@ pub fn ref_title(lang : String, full : String) -> String {
     words.push(cur)
   }
   if words.length() == 0 {
-    return i18n::tr(lang, "core-logic.refs.untitled")
+    return untitled()
   }
   let sb = StringBuilder::new()
   let mut count = 0

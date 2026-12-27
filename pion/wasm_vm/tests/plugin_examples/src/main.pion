@@ -407,10 +407,18 @@ fn Run::runtime_acp(self : Run) -> Unit {
   match proto::parse_result(g.invoke(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-1\"}}")) {
     Ok(proto::InvokeResult::Pending(es, "")) =>
     match es[0] {
+      proto::Effect::RuntimeIoWrite(_, data) => self.ck(data.contains("\"method\":\"session/set_model\"") && data.contains("\"id\":\"set_model\""), name + ": set_model without catalog")
+      _ => self.ck(false, name + ": set_model effect")
+    }
+    _ => self.ck(false, name + ": open reply result")
+  }
+  match proto::parse_result(g.invoke(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}")) {
+    Ok(proto::InvokeResult::Pending(es, "")) =>
+    match es[0] {
       proto::Effect::RuntimeEmit(_, ev) => self.ck(proto::jstr_or(ev, "type", "") == "session.ready" && proto::jstr_or(ev, "runtimeSessionId", "") == "acp-1", name + ": session.ready")
       _ => self.ck(false, name + ": session.ready effect")
     }
-    _ => self.ck(false, name + ": open reply result")
+    _ => self.ck(false, name + ": set_model reply result")
   }
   let turn_r = proto::parse_result(g.invoke(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s1\",\"turnId\":\"t1\",\"input\":\"hi\",\"nowMs\":2,\"config\":{}}"))
   self.ck(turn_r is Ok(proto::InvokeResult::Pending(_, "")), name + ": turn_start")

@@ -14,10 +14,11 @@ import { PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
+import { warmAfterView } from "./warm-core.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootApp, bootChannelDone, bootCore, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
 import { hasWebgl2 } from "./gpu.ts";
 import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
@@ -55,6 +56,19 @@ function flushCorePosts(): void {
 
 /// The core's worker, one at a time, each handed the accounts signed in on the sign-in page since (core-worker.ts).
 const cores = new CoreWorker<PageWorker>();
+const splitCore = bootCore() === "core.hot.wasm";
+declare const __APP_SPLIT__: boolean;
+const splitApp = bootApp() === "stillfail_web.hot.wasm";
+let warmApp: (() => void) | undefined;
+const warm = splitCore || splitApp ? warmAfterView(() => {
+  if (!bootIsTerminal()) warmApp?.();
+  if (!splitCore) return;
+  const request = () => {
+    if (!bootIsTerminal() && cores.isReady) cores.current?.warmCore();
+  };
+  request();
+  cores.onReady(request); // A fresh worker after page restore needs its own table.
+}) : undefined;
 
 /// The ids of this page's own `client.error` calls (reportClientError): past the app's and HANDOVER's, their answers
 /// not the app's.
@@ -163,6 +177,10 @@ function toApp(data: unknown, from: PageWorker): void {
   }
   // An error the core survived: the worker's console is out of reach, so said here.
   if (message.fault) {
+    if (message.fault.name === "WasmSplit") {
+      errors.split(errorPost(), message.fault.message);
+      return;
+    }
     console.error("still.fail core:", message.fault.message, message.fault.stack ?? "");
     reportClientError("core_fault", `${message.fault.name}: ${message.fault.message}`);
     return;
@@ -172,6 +190,7 @@ function toApp(data: unknown, from: PageWorker): void {
     const { bytes, ...rest } = message;
     postCore(JSON.stringify(rest), bytes as Uint8Array);
   } else postCore(JSON.stringify(message));
+  warm?.received(id);
 }
 
 /// What a screen's view takes of this browser's devices while the app drives it (its microphone, controllers, the
@@ -214,6 +233,7 @@ function send(json: string, bytes: Uint8Array | null): void {
   } catch {
     return;
   }
+  warm?.sent(message);
   peripherals.fromApp(message);
   // (an account signed out: the sign-in page asks which account next, even after a reload with none left)
   if ((message as { call?: unknown } | null)?.call === "auth.signOut") markSelectAccount();
@@ -295,7 +315,21 @@ function load(src: string): Promise<void> {
 /// (handover.ts), once the accounts are handed (below).
 const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 hearErrors();
+let splitFailed = false;
+cores.onReady(() => {
+  if (!splitFailed) errors.flushSplit(errorPost());
+});
 startWorker();
+const preparing = __APP_SPLIT__ && splitApp ? retryBoot(() => import("./split-app.ts")).then(({ prepareSplitApp }) =>
+  prepareSplitApp(() => {
+    stop();
+    bootFailed();
+  }, code => {
+    if (code.includes(".demand.")) splitFailed = true;
+    errors.split(errorPost(), "app." + code);
+  })) : undefined;
+// The host and the fonts load in parallel. The boot below awaits the original promise.
+preparing?.catch(() => undefined);
 (globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = appWasmHash("stillfail_web.wasm") ?? undefined;
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
@@ -389,7 +423,7 @@ bootGoesWithFirstFrame(host() as never, () => {
     handleStillfailNavigate(next);
   }
   scheduleDeferredCarried();
-}, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb) });
+}, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb), onVisible: () => warm?.visible() });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -434,15 +468,22 @@ let appBoot: Promise<unknown> | null = null;
 const bootGlobal = globalThis as {
   __mbappBoot?: (p: Promise<unknown>) => void;
   __mbBeforeRun?: () => Promise<void>;
+  __mbSplitApp?: ReturnType<typeof import("./split-app.ts").prepareSplitApp>["load"];
 };
 bootGlobal.__mbappBoot = (p) => { appBoot = p; };
 bootGlobal.__mbBeforeRun = beforeRun;
 try {
+  if (preparing) {
+    const app = await preparing;
+    bootGlobal.__mbSplitApp = app.load;
+    warmApp = app.warm;
+  }
   await load(appFile("app.js"));
   // A failed boot must reach start.ts before this page answers the service worker.
   if (appBoot !== null) await appBoot;
   else await beforeRun();
 } catch (failed) {
+  if (preparing && splitFailed) throw failed; // The tab already kept the category for the next worker.
   // (reported as the app's end, once: one its instance's `invar:fatal` said already is the same summary, the gate's)
   const text = thrownText(failed);
   if (text !== "" && !isNoise(text)) reportClientError(WEB_FATAL, text);
@@ -450,13 +491,14 @@ try {
 } finally {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;
+  delete bootGlobal.__mbSplitApp;
 }
 void navigator.serviceWorker?.register("/sw.js").then(async (reg) => {
   const version = appVersion();
   if (!version) return;
   const payload = {
     stillfailBuild: version,
-    warmUrls: [appFile("stillfail_web.wasm"), appFile("core.wasm")],
+    warmUrls: [appFile(bootApp()), appFile(bootCore())],
   };
   let target = navigator.serviceWorker.controller ?? reg?.active ?? null;
   if (!target && navigator.serviceWorker.ready) {

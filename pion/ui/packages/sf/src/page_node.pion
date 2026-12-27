@@ -86,6 +86,8 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
   let color = match color { Some(v) => v, None => fn() { ui::tree_theme().color(.Hover) } }
 
   let src = by.unwrap_or(target)
+  // Callers needing a custom cursor (IBeam/Grab/NotAllowed) must bind `.cursor(...)` after calling this primitive.
+  src.cursor(.By(fn() { Some(src.tree.pressed_shape()) }), loc="src/controls/page_node.pion@ui") |> ignore
   let lit_fn = lit.unwrap_or(fn() { lit_node(src) })
   let labels = if comma_look_set.untracked() { target.lent(popover_labels_lent) } else { None }
   let morphs = fn() {
@@ -2493,7 +2495,7 @@ pub fn tap_text_node(parent : view::View, label : () -> String, press : () -> Un
     let words = b.box(fn(w) {
       w
       .words(.By(label), loc="src/controls/page_node.pion@ui")
-      .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/page_node.pion@ui")
+      .words_look(.Is(view::WordsLook::{ size: size, weight: 400, line: size * 1.4, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }), loc="src/controls/page_node.pion@ui")
       .ink(.By(fn() { link_ink() }), loc="src/controls/page_node.pion@ui")
       |> ignore
     }, loc="src/controls/page_node.pion@ui")

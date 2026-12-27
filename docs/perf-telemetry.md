@@ -142,8 +142,8 @@ Hourly at `:17 UTC` (when `GCP_TELEMETRY` is configured and the cloud is not for
 - Cloud Logging (`service.name = "stillfail-cloud"`, `log.target = "classic"`, body `"classic adoption"`, severity `INFO`):
   - `log.origin` (`PUBLIC_ORIGIN` host; separates `app.still.fail` and `app.monoid.build` while both run independently — once `CLOUD_MOVED == 'on'` sets `FORWARD_TO` on `app.still.fail`, its cron exits early and `app.monoid.build` reports combined totals under `app.monoid.build`)
   - `log.users_total`, `log.users_enabled`, `log.users_active_7d`, `log.users_enabled_active_7d`
-  - `log.switch_autoScroll`, `log.switch_composerOpen`, `log.switch_escStop`, `log.switch_instantReply`, `log.switch_stopOnEmpty`, `log.switch_workingStop`
+  - `log.switch_agentClickModel`, `log.switch_autoScroll`, `log.switch_composerOpen`, `log.switch_escStop`, `log.switch_instantReply`, `log.switch_modelInstant`, `log.switch_stopOnEmpty`, `log.switch_workingStop`
 - Cloud Trace root span (`root:cloud.classic.adoption`):
   - `stillfail.origin`
   - `stillfail.classic.users_total`, `stillfail.classic.users_enabled`, `stillfail.classic.users_active_7d`, `stillfail.classic.users_enabled_active_7d`
-  - `stillfail.classic.switch.{autoScroll,composerOpen,escStop,instantReply,stopOnEmpty,workingStop}`
+  - `stillfail.classic.switch.{agentClickModel,autoScroll,composerOpen,escStop,instantReply,modelInstant,stopOnEmpty,workingStop}`

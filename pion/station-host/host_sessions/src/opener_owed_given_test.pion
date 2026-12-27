@@ -276,7 +276,7 @@ fn OoStation::turn_over(self : OoStation, turn~ : String = "p1", w~ : Option[Wor
 // This station has turn `turn` of `p`, its agent as it was: what its runner's thread is told to wait for.
 fn OoStation::takes_up(self : OoStation, turn : String) -> (Running, String) {
   let run = Running::{ ..r2_make_run("cc", turn, ["cc"]), steerable: true, opening: false, queue: steer_queue("claude") }
-  debug_assert(written_steers_taken_up(self.db, "p", run, run.input).is_ok())
+  debug_assert(written_steers_taken_up(self.db, self.owner.notices, "p", run, run.input).is_ok())
   self.owner.active.set("p", run)
   (run, wm_taken(run))
 }
@@ -297,7 +297,7 @@ test "opener_owed: one its busy reader read after an update is struck off, and n
     debug_assert(b.heard("p").length() == 0 && b.owes() == "/c:t1:all_done", "its turn has it: " + b.heard("p").join("|") + b.owes())
     let (run, told) = b.takes_up("p1")
     debug_assert(told == wm_waits(1, name~), "waited for by its name: " + told)
-    debug_assert(written_steers_taken_up(b.db, "p", run, run.input).is_ok() && wm_taken(run) == "", "once, however often its writes are looked through")
+    debug_assert(written_steers_taken_up(b.db, b.owner.notices, "p", run, run.input).is_ok() && wm_taken(run) == "", "once, however often its writes are looked through")
     debug_assert(batch_receipt(b.db, b.owner, "p", "p1", run.queue.seq, BatchReceipt::Echo, WID_AT).is_ok())
     b.turn_over()
     debug_assert(b.heard("p").length() == 0 && b.owes() == "", "read there: " + b.heard("p").join("|") + b.owes())

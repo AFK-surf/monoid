@@ -38,3 +38,32 @@ test "clear_opened_secrets clears only locked V1 instance while keeping V2 plain
   vault_instance_dispose(id1)
   vault_instance_dispose(id2)
 }
+
+///|
+test "vault_put_params: what was not changed is given back as it was, to the last character; what was typed goes without the breaks round it; vault_problem reads the same" {
+  let given = fn(was : Option[codec::Json], k : String, f : String, typed : String) -> (Option[String], String) {
+    let words : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    words.set("name", "example")
+    words.set(f, typed)
+    let params = vault_put_params("v1", Option::None, was, k, words, false, "proxy", "default")
+    let plain = collections::arr_filter(params, fn(p) { p.0 == "plain" })[0].1
+    let kept = match field(field(Some(plain), "fields"), f) {
+      Some(codec::Json::String(v)) => Some(v)
+      _ => Option::None
+    }
+    (kept, vault_problem(was, k, words, false, "proxy"))
+  }
+  let holding = fn(f : String, v : String) -> Option[codec::Json] { Some(obj([("fields", obj([(f, str(v))]))])) }
+  for v in ["abc", "abc\r", "\rabc", " a\r\nb \n", "\r"] {
+    for kind in [("token", "value"), ("login", "password"), ("ssh_key", "private_key")] {
+      let (k, f) = kind
+      if given(holding(f, v), k, f, v) != (Some(v), "") { panic(k + ": not changed, given as another") }
+    }
+  }
+  for was in [Option::None, holding("value", "old\r")] {
+    if given(was, "token", "value", "a\r\nb\r\n") != (Some("a\r\nb"), "") { panic("a token typed: the break after it, or none inside it") }
+    if given(was, "token", "value", " \r\n") != (Option::None, "fields") { panic("a token of breaks alone can be saved") }
+  }
+  if given(Option::None, "ssh_key", "private_key", "a\r\nb\r\n") != (Some("a\r\nb\r\n"), "") { panic("a private key not as pasted") }
+  if given(Option::None, "ssh_key", "private_key", "\r\n") != (Option::None, "fields") { panic("a private key of breaks alone can be saved") }
+}

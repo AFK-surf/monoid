@@ -48,7 +48,7 @@ fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> A
     }
     if !came[place] { continue }
     seen.wake.set(key, starts[key])
-    if starts[key] == "" && has_pending_delivery(db, key) { woken.push(key) }
+    if starts[key] == "" && has_pending_delivery(db, key, notices=Some(owner.notices)) { woken.push(key) }
   }
   woken
 }
@@ -57,13 +57,17 @@ fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> A
 fn wakes_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let seen = owner.failover.turn_ends.profiles
   let turn = match seen.wake.get(key) { Some(t) => t; None => return false }
+  // (not read now: asked again with the next look)
+  let (left, last) = match (left_since(db, key), db.first("SELECT id,outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)])) {
+    (Ok(at), Ok(row)) => (at.is_some(), row)
+    _ => return false
+  }
   let _ = seen.wake.remove(key)
   // (nor what is held with a turn given up on, perhaps at work still, or as 取消 left it: a person's word alone lets it go)
-  if held_unanswered(owner, key) || !(left_since(db, key) is Ok(None)) { return false }
-  if model_held(db, owner, key) { return false }
-  if turn == "" { return true }
-  match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "id") == turn
-    _ => false
+  if held_unanswered(owner, key) || left { return false }
+  // (nor what is held until its model's wait is over: `model_held`)
+  match last {
+    Some(r) => (turn == "" || turn == text_column(r, "id")) && !(owner.waiting.contains(key) && owner.failed_input.contains(key) && holds_input(r))
+    None => turn == ""
   }
 }

@@ -24,6 +24,7 @@ pub struct UsageSum {
   pub mut cache_read : Double
   pub mut cache_write : Double
   pub mut output : Double
+  pub mut unattributed : Double
   pub mut unpriced : Double
 }
 
@@ -118,8 +119,8 @@ pub fn usage_station_index_of(doc : base_codec::Json) -> StationUsageIndex {
       }
     }
     list.push(row)
-    let (cost, _, calls, input, cache_read, cache_write, output) = uv_row_values(row)
-    uv_sum_add_values(sum, cost, calls, input, cache_read, cache_write, output)
+    let (cost, _, calls, input, cache_read, cache_write, output, unattributed, unattributed_calls) = uv_row_values(row)
+    uv_sum_add_values(sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
   }
   let mut max_day_ms : Option[Int64] = None
   for d in day_order {
@@ -144,10 +145,10 @@ pub fn usage_station_index_of(doc : base_codec::Json) -> StationUsageIndex {
 }
 
 fn uv_new_sum() -> UsageSum {
-  UsageSum::{ cost_nanos: 0.0, calls: 0.0, input: 0.0, cache_read: 0.0, cache_write: 0.0, output: 0.0, unpriced: 0.0 }
+  UsageSum::{ cost_nanos: 0.0, calls: 0.0, input: 0.0, cache_read: 0.0, cache_write: 0.0, output: 0.0, unattributed: 0.0, unpriced: 0.0 }
 }
 
-fn uv_row_values(row : base_codec::Json) -> (Option[Double], Bool, Double, Double, Double, Double, Double) {
+fn uv_row_values(row : base_codec::Json) -> (Option[Double], Bool, Double, Double, Double, Double, Double, Double, Double) {
   let mut cost : Option[Double] = None
   let mut priced = false
   let mut calls = 0.0
@@ -155,6 +156,8 @@ fn uv_row_values(row : base_codec::Json) -> (Option[Double], Bool, Double, Doubl
   let mut cache_read = 0.0
   let mut cache_write = 0.0
   let mut output = 0.0
+  let mut unattributed = 0.0
+  let mut unattributed_calls = 0.0
   match row {
     base_codec::Json::Obj(fields) => {
       // The JSON accessor returns the first matching field, including for duplicate keys.
@@ -176,18 +179,25 @@ fn uv_row_values(row : base_codec::Json) -> (Option[Double], Bool, Double, Doubl
           "cacheRead" => cache_read = number.unwrap_or(0.0)
           "cacheWrite" => cache_write = number.unwrap_or(0.0)
           "output" => output = number.unwrap_or(0.0)
+          "unattributed" => unattributed = number.unwrap_or(0.0)
+          "unattributedCalls" => unattributed_calls = number.unwrap_or(0.0)
           _ => ()
         }
       }
     }
     _ => ()
   }
-  (cost, priced, calls, input, cache_read, cache_write, output)
+  (cost, priced, calls, input, cache_read, cache_write, output, unattributed, unattributed_calls)
 }
 
-fn uv_sum_add_values(s : UsageSum, cost : Option[Double], calls : Double, input : Double, cache_read : Double, cache_write : Double, output : Double) -> Unit {
+fn uv_sum_add_values(s : UsageSum, cost : Option[Double], calls : Double, input : Double, cache_read : Double, cache_write : Double, output : Double, unattributed~ : Double = 0.0, unattributed_calls~ : Double = 0.0) -> Unit {
   match cost {
-    Some(c) => s.cost_nanos += usage_nano(c)
+    Some(c) => {
+      s.cost_nanos += usage_nano(c)
+      if unattributed_calls > 0.0 {
+        s.unpriced += unattributed_calls
+      }
+    }
     None => s.unpriced += calls
   }
   s.calls += calls
@@ -195,6 +205,7 @@ fn uv_sum_add_values(s : UsageSum, cost : Option[Double], calls : Double, input 
   s.cache_read += cache_read
   s.cache_write += cache_write
   s.output += output
+  s.unattributed += unattributed
 }
 
 fn uv_sum_add_sum(dst : UsageSum, src : UsageSum) -> Unit {
@@ -204,11 +215,12 @@ fn uv_sum_add_sum(dst : UsageSum, src : UsageSum) -> Unit {
   dst.cache_read += src.cache_read
   dst.cache_write += src.cache_write
   dst.output += src.output
+  dst.unattributed += src.unattributed
   dst.unpriced += src.unpriced
 }
 
 fn uv_sum_tokens(s : UsageSum) -> Double {
-  s.input + s.cache_read + s.cache_write + s.output
+  s.input + s.cache_read + s.cache_write + s.output + s.unattributed
 }
 
 fn uv_sum_cost_text(s : UsageSum, lang : String) -> String {

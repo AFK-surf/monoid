@@ -70,6 +70,7 @@ function makeSwEnv(opts: {
   fetchImpl: (input: Request | string, init?: RequestInit) => Promise<Response>;
   initialCache?: Map<string, Response>;
   broadcasts?: unknown[];
+  cold?: unknown[];
   timers?: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
 }) {
   const handlers = new Map<string, (e: unknown) => void>();
@@ -112,8 +113,12 @@ function makeSwEnv(opts: {
 
   const FakeBroadcastChannel = opts.broadcasts
     ? class {
-        constructor(_name: string) {}
-        postMessage(msg: unknown) { opts.broadcasts!.push(msg); }
+        name: string;
+        constructor(name: string) { this.name = name; }
+        postMessage(msg: unknown) {
+          if (this.name === "stillfail-boot-progress") opts.broadcasts!.push(msg);
+          if (this.name === "stillfail-cold-progress") opts.cold?.push(msg);
+        }
         close() {}
       }
     : undefined;
@@ -441,6 +446,80 @@ test("sw.js broadcasts delta progress, aborts on 15s body stall to fail open, an
   await pendingCancel;
   assert.equal(deltaAborted, true, "aborting page request must abort in-flight delta fetch");
 });
+
+for (const part of ["core.hot", "core.cold", "stillfail_web.hot", "stillfail_web.cold"]) {
+  test(`sw.js reconstructs only ${part}.wasm, reuses a verified older hash and announces only hot progress`, async () => {
+    const before = makePseudoWasm(1, 16384), next = makePseudoWasm(2, 16384);
+    const delta = makeDeltaBytes(part + ".wasm", before, next);
+    const base = `https://app.example/mbui/${part}.wasm`;
+    const old = base + "?b=v1&h=" + sha256(before), key = base + "?b=v2&h=" + sha256(next);
+    const cache = new Map([
+      [old, makeBasicResponse(before)],
+      [key.replace("app.example", "other.example"), makeBasicResponse(next)],
+      [key.replace(part, "core"), makeBasicResponse(next)],
+    ]);
+    const requests: string[] = [];
+    const broadcasts: { url: string; channel: string; deltaReady?: boolean; loaded: number }[] = [];
+    const cold: unknown[] = [];
+    const sw = makeSwEnv({
+      initialCache: cache, broadcasts, cold,
+      fetchImpl: async input => {
+        requests.push(typeof input === "string" ? input : input.url);
+        return makeBasicResponse(delta);
+      },
+    });
+    const read = async (url: string) => new Uint8Array(await (await sw.dispatchFetch(new Request(url))).response!.arrayBuffer());
+    assert.deepEqual(await read(key), next);
+    assert.deepEqual(await read(key), next);
+    assert.deepEqual(await read(old.replace("v1", "v3")), before, "also consider the older of two cached hashes");
+    assert.equal(cache.has(old), false);
+    assert.ok(cache.has(key));
+    assert.deepEqual(requests, [`https://app.example/releases/web-deltas/${part}-${sha256(before).slice(0, 16)}-to-${sha256(next).slice(0, 16)}.delta`]);
+    if (part.endsWith(".cold")) {
+      assert.deepEqual(broadcasts, [], "an old page listening on the boot channel sees no cold progress or deltaReady");
+      assert.deepEqual(structuredClone(cold), [{ url: key, loaded: delta.length }]);
+    } else {
+      assert.deepEqual(cold, []);
+      assert.ok(broadcasts.every(m => m.url === key && m.channel === (part === "core.hot" ? "core" : "app")));
+      assert.deepEqual(broadcasts.map(m => [m.loaded, !!m.deltaReady]), [[delta.length, false], [next.length, true]]);
+    }
+  });
+
+  test(`sw.js verifies the full ${part} fallback and bypasses both hits and deltas on retry`, async () => {
+    const before = Uint8Array.of(1), next = Uint8Array.of(2);
+    const url = `https://app.example/mbui/${part}.wasm`;
+    const key = url + "?b=v2&h=" + sha256(next);
+    const patch = `https://app.example/releases/web-deltas/${part}-${sha256(before).slice(0, 16)}-to-${sha256(next).slice(0, 16)}.delta`;
+    const response = (bytes: Uint8Array) => makeBasicResponse(bytes, { headers: { "content-type": "application/wasm" } });
+    const requests: string[] = [];
+    const cache = new Map([[url + "?b=v1&h=" + sha256(before), response(before)]]);
+    const sw = makeSwEnv({
+      initialCache: cache,
+      fetchImpl: async input => {
+        const target = typeof input === "string" ? input : input.url;
+        requests.push(target);
+        if (target === patch) return makeBasicResponse("invalid patch");
+        return response(requests.length === 2 ? before : next);
+      },
+    });
+    await sw.dispatchFetch(new Request(key));
+    assert.equal(cache.has(key), false);
+    await sw.dispatchFetch(new Request(key));
+    assert.ok(cache.has(key));
+    await sw.dispatchFetch(new Request(key));
+    assert.deepEqual(requests, [patch, key, patch, key]);
+    await sw.dispatchFetch(new Request(key, { cache: "reload" }));
+    await sw.dispatchFetch(new Request(key + "&r=1"));
+    assert.ok(!cache.has(key + "&r=1"));
+    assert.deepEqual(requests.slice(4), [key, key + "&r=1"]);
+    cache.delete(key);
+    await sw.dispatchFetch(new Request(key + "&r=2"));
+    cache.delete(key);
+    await sw.dispatchFetch(new Request(key, { cache: "reload" }));
+    assert.deepEqual(requests.slice(6), [key + "&r=2", key]);
+    assert.ok(cache.has(key));
+  });
+}
 
 test("sw.js refuses to cache full WASM with mismatched SHA-256 and retains 2 WASM versions across slow-tab stillfailBuild", async () => {
   const goodBytes = makePseudoWasm(50, 16 * 1024);

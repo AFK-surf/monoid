@@ -366,7 +366,7 @@ test "vibe_steer: rejected steer (-32601 and accepted=false) emits SteerRejected
   owner.active.set("s-vibe-rej", run)
   debug_assert(run.has_unread_in(1L) && run.steerable, "precondition: unread and steerable")
 
-  handle_turn_steer_rejected(owner, "s-vibe-rej", "t-rej")
+  handle_turn_steer_rejected(db, owner, "s-vibe-rej", "t-rej")
   debug_assert(run.pending.is_none(), "pending must be cleared")
   debug_assert(!run.unread && !run.has_unread_in(1L), "unread must be cleared so chat_post is not held")
   debug_assert(!run.steerable, "steerable must be disabled for rest of turn")

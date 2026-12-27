@@ -48,6 +48,7 @@ fn peer_connect_missing_runtime_refusal(
   auto_runtime : String = "",
   auto_model : String = "",
   bind_model : String = "",
+  runtime_installed~ : Option[(String, Option[station_drivers::AcpSpec], Option[String]) -> Bool] = None,
 ) -> String {
   if ev.kind == "slack-edit" { return "" }
   let rt = if auto_runtime != "" {
@@ -68,7 +69,7 @@ fn peer_connect_missing_runtime_refusal(
   }
   let model = if named != "" { Some(named) } else { None }
   let at = if ws != "" { ws } else { home.unwrap_or("") }
-  for a in usable_accounts(db, owner, cfg, home, at, active_by_account(owner), now_ms, allow_failed_check=true) {
+  for a in usable_accounts(db, owner, cfg, home, at, active_by_account(owner), now_ms, allow_failed_check=true, runtime_installed~) {
     if account_runs_chat(a, rt, model) { return "" }
   }
   "no profile to run on"

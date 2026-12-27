@@ -571,6 +571,7 @@ test "B5 F-24: Codex quota prefers warm app-server account/rateLimits/read and f
           }
         },
         consumed: fn(_ : Int64) -> Unit { () },
+        has_pending: fn() -> Bool { false },
       }
       let _ = codex_actor_loop_on(io, account, state, None, CodexRun::none())
     })
@@ -657,6 +658,7 @@ test "B5 F-24: Codex quota prefers warm app-server account/rateLimits/read and f
           }
         },
         consumed: fn(_ : Int64) -> Unit { () },
+        has_pending: fn() -> Bool { false },
       }
       let _ = codex_actor_loop_on(tio, taccount, tstate, None, CodexRun::none(), now_us=fn() -> Int64 {
         let mut cur = 0L

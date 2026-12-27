@@ -298,9 +298,9 @@ fn SearchReadConn::can_reuse(
   match d.external_write_token() {
     Some((fk, _)) =>
     match self.file_key {
-      Some(saved_fk) => fk == saved_fk && fk.starts_with(fid + "\u{0}")
+      Some(saved_fk) => fk == saved_fk && fk == fid
       None => {
-        if !fk.starts_with(fid + "\u{0}") {
+        if fk != fid {
           return false
         }
         self.file_key = Some(fk)
@@ -365,7 +365,7 @@ fn SearchReadConn::acquire_with_fid(
     }
     let file_key = if verified {
       match (post_fid, d.external_write_token()) {
-        (Some(fid), Some((fk, _))) if fk.starts_with(fid + "\u{0}") => Some(fk)
+        (Some(fid), Some((fk, _))) if fk == fid => Some(fk)
         _ => None
       }
     } else {

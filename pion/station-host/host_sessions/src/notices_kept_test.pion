@@ -1,0 +1,415 @@
+import "base_codec"
+import "job_runs"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A station's notices opened on its store, as each start does.
+fn nk_open(db : sql_db::Db) -> InboxNotices {
+  let n = InboxNotices::new()
+  if let Err(e) = n.keep_in(db) { panic(e.message) }
+  n
+}
+
+fn nk_waiting(n : InboxNotices) -> String {
+  let out : Array[String] = []
+  for note in n.pending.get("live").unwrap_or([]) { out.push(note.said()) }
+  out.join("|")
+}
+
+fn nk_rows(db : sql_db::Db) -> Int { match db.first("SELECT COUNT(*) AS c FROM station_notices", []) { Ok(Some(r)) => int_column(r, "c").to_int(); _ => -1 } }
+
+fn nk_push(db : sql_db::Db, n : InboxNotices, text : String, at~ : Int64 = 1000L) -> Unit { debug_assert(n.push(db, "live", text, at) is Ok(true), text) }
+
+fn nk_turn_over(db : sql_db::Db, turn : String, detail : String, at : Int64) -> Unit {
+  debug_assert(db.run("UPDATE turns SET ended_at=?2,detail=?3 WHERE id=?1", [base_codec::json_str(turn), sql_db::int64_to_json(at), base_codec::json_str(detail)]) is Ok(1), "turn over")
+}
+
+fn nk_owner(n : InboxNotices) -> TurnOwner { TurnOwner::{ ..wt_test_owner("/nowhere"), notices: n } }
+
+fn nk_found(name : String, had : Bool) -> Map[String, Bool] {
+  let m : Map[String, Bool] = Map::new()
+  m.set(name, had)
+  m
+}
+
+let NK_AGAIN : String = "You may have read this already: the station restarted before it knew. If you did, do nothing twice for it.\n"
+
+test "notices_kept: one told just before its station was cut off is told by the next, and once its turn is over never again" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_push(db, n, "the job ended")
+  debug_assert(nk_waiting(n) == "the job ended" && nk_rows(db) == 1, "kept as it is told: " + nk_waiting(n))
+  let next = nk_open(db)
+  debug_assert(nk_waiting(next) == NK_AGAIN + "the job ended", "told by the next: " + nk_waiting(next))
+  insert_turn(db, "t1", 1100L)
+  take_notices(db, next, "t1", 1200L)
+  debug_assert(nk_waiting(next) == "" && nk_rows(db) == 1, "handed to a turn, kept till that is over")
+  let _ = next.kept_look(db)
+  debug_assert(nk_waiting(next) == "" && nk_rows(db) == 1, "which goes on")
+  next.kept_turn_over(db, "live", "t0")
+  debug_assert(nk_rows(db) == 1, "another turn's end is none of its")
+  next.kept_turn_over(db, "live", "t1")
+  debug_assert(nk_rows(db) == 0 && next.given.length() == 0, "read")
+  debug_assert(nk_waiting(nk_open(db)) == "", "nothing after it")
+  db.close()
+}
+
+test "notices_kept: one handed to a turn that was cut off with its station is told again unless the agent went on" {
+  for said in [false, true] {
+    let db = notices_store()
+    let n = nk_open(db)
+    nk_push(db, n, "the job ended")
+    insert_turn(db, "t1", 1100L)
+    take_notices(db, n, "t1", 1200L)
+    let next = nk_open(db)
+    let _ = next.kept_look(db)
+    debug_assert(nk_waiting(next) == "" && nk_rows(db) == 1, "its turn may go on")
+    if said { agent_posts(db, 1, 1, "I saw it", 1300L) }
+    nk_turn_over(db, "t1", "other: cut off by restart", 1400L)
+    let told = next.kept_look(db)
+    debug_assert(nk_waiting(next) == (if said { "" } else { NK_AGAIN + "the job ended" }) && told == !said, nk_waiting(next))
+    debug_assert(nk_rows(db) == (if said { 0 } else { 1 }), "its row")
+    db.close()
+  }
+}
+
+test "notices_kept: an agent that went is told again what its file never had, three times at most" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_push(db, n, "the job ended")
+  for i in 0..<3 {
+    let turn = "t" + i.to_string()
+    insert_turn(db, turn, 1100L + i.to_int64())
+    debug_assert(nk_waiting(n) == "the job ended", i.to_string() + ": as it was, nothing doubted: " + nk_waiting(n))
+    take_notices(db, n, turn, 1200L)
+    if n.given["live"][0].kept is Some(k) { k.name = "u1" }
+    n.kept_turn_over(db, "live", turn, gone=true, found=nk_found("u1", false))
+    let _ = n.kept_look(db)
+  }
+  debug_assert(nk_waiting(n) == "" && nk_rows(db) == 0, "then no more")
+  nk_push(db, n, "another")
+  insert_turn(db, "t9", 1300L)
+  take_notices(db, n, "t9", 1300L)
+  if n.given["live"][0].kept is Some(k) { k.name = "u2" }
+  n.kept_turn_over(db, "live", "t9", gone=true, found=nk_found("u2", true))
+  debug_assert(nk_waiting(n) == "" && nk_rows(db) == 0, "had: read")
+  db.close()
+}
+
+test "notices_kept: what a hand-over names as unread is told as new, whichever station carried it" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_push(db, n, "the job ended")
+  n.waking = "r1"
+  nk_push(db, n, "the watch says")
+  n.waking = ""
+  nk_push(db, n, "given to a process that was yet to read it")
+  let left = pending_notices(n)
+  // (as a station from before says it on: the words, and the name it was given beside them)
+  let snap = left_snapshot("live", "claude", 0L, base_codec::json_null(), None, notices=[left["live"][0], left["live"][1], "a new one"])
+  let next = nk_open(db)
+  let owner = nk_owner(next)
+  take_up_notices(db, owner, handed_notices([snap]), 2000L)
+  debug_assert(nk_waiting(next) == "the job ended|the watch says|" + NK_AGAIN + "given to a process that was yet to read it|a new one", nk_waiting(next))
+  debug_assert(nk_rows(db) == 4 && owner.inbox_changed, "each once")
+  // (one named whose row is gone is any other)
+  let odd : Map[String, Array[String]] = Map::new()
+  odd.set("live", [job_runs::notice_with_run("of no row", "kept:999")])
+  take_up_notices(db, owner, odd, 2000L)
+  let last = next.pending["live"][4]
+  debug_assert(last.text == "of no row" && last.run == "" && nk_rows(db) == 5, last.run)
+  db.close()
+}
+
+test "notices_kept: a job's end and its words are one write: both or neither" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let end = fn(also : (sql_db::Db) -> Result[Unit, sql_db::SqlError]) -> Bool {
+    station_store::update_job_state(db, "j1", "exited", None, Some(0L), Some(2000L), also=Some(also)) is Ok(true)
+  }
+  debug_assert(station_store::insert_job(db, station_store::JobRecord::{
+    id: "j1", session_key: "live", name: "ci", command: "true", cwd: "/", port: None, token: "tok-1", state: "running", pgid: None,
+    exit_code: None, started_at: 1L, ended_at: None, restarts: 0L, log: "/j1.log", watch: false, queued: None, screen: None, size: None, small: None, ran_at: None,
+  }).is_ok(), "job")
+  debug_assert(!end(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { n.ahead_in_tx(t, "live", "ended", "", 2000L)?; Err(reject("disk full")) }), "refused")
+  debug_assert(nk_rows(db) == 0 && job_store_state(db, "j1") == "running", "neither")
+  debug_assert(end(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { n.ahead_in_tx(t, "live", "ended", "", 2000L) }), "kept")
+  debug_assert(nk_waiting(nk_open(db)) == NK_AGAIN + "ended", "cut off before it was told: told by the next")
+  nk_push(db, n, "ended")
+  debug_assert(nk_rows(db) == 1 && nk_waiting(n) == "ended", "told, it is that one")
+  db.close()
+}
+
+test "notices_kept: a call in the background is said not to have answered only where the station was cut off before it did" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let call = n.call_kept("live", "#1 not answered", 1000L)
+  debug_assert(nk_waiting(n) == "" && nk_rows(db) == 1, "nothing told while it goes on")
+  debug_assert(nk_waiting(nk_open(db)) == "#1 not answered", "never told before, so no doubt of it")
+  n.call_answered("live", "#1 ended", call)
+  nk_push(db, n, "#1 ended")
+  debug_assert(nk_waiting(n) == "#1 ended" && nk_rows(db) == 1, "the answer in its place")
+  debug_assert(nk_waiting(nk_open(db)) == NK_AGAIN + "#1 ended", nk_waiting(nk_open(db)))
+  // (answered as the station stopped)
+  let second = match n.call_kept("live", "#2 not answered", 1000L) { Some(k) => k; None => panic("kept") }
+  let next = nk_open(db)
+  debug_assert(next.kept_unread("live", second.named(), "#2 ended"), "named")
+  debug_assert(next.pending["live"][1].said() == "#2 ended" && nk_waiting(nk_open(db)).ends_with("#2 ended"), "its answer kept")
+  db.close()
+}
+
+test "notices_kept: a chat archived, deleted or gone to another station leaves none, and what stands by itself is never kept" {
+  let gone = ["UPDATE sessions SET archived_at=9 WHERE key='live'", "INSERT INTO handed_over(session,station,at) VALUES('live','other',2)", "DELETE FROM sessions WHERE key='live'"]
+  for sql in gone {
+    let db = notices_store()
+    nk_push(db, nk_open(db), "the job ended")
+    debug_assert(db.run(sql, []).is_ok(), sql)
+    debug_assert(nk_waiting(nk_open(db)) == "" && nk_rows(db) == 0, sql)
+    db.close()
+  }
+  let db = notices_store()
+  let n = nk_open(db)
+  debug_assert(n.push(db, "live", "over its limit", 1L, kept=false) is Ok(true) && nk_rows(db) == 0, "told, not kept")
+  nk_push(db, n, "the job ended")
+  n.clear_told("live")
+  debug_assert(nk_waiting(n) == "" && nk_rows(db) == 0, "let go of with the rest")
+  nk_push(db, n, "the job ended")
+  insert_turn(db, "t1", 1100L)
+  take_notices(db, n, "t1", 1200L)
+  n.forget_kept("live")
+  debug_assert(n.given.length() == 0 && nk_rows(db) == 0, "one handed to a turn too")
+  db.close()
+}
+
+test "notices_kept: a turn that failed with nothing done gives them back, and is not counted" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let owner = nk_owner(n)
+  nk_push(db, n, "the job ended")
+  insert_turn(db, "t1", 1100L)
+  let notes = n.snapshot_through("live", 99L)
+  take_notices(db, n, "t1", 1200L)
+  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 1L, newest: "" }
+  let batch = CommittedInputBatch::{ pending, at: 1200L, notices: notes, bound_runs: [], cmft_frames: [], had_read_back: false, initial: true }
+  debug_assert(requeue_committed_batches(db, owner, "live", "t1", [batch]) is Ok((0, 0, 1, 0)), "given back")
+  debug_assert(nk_waiting(n) == "the job ended" && n.given.length() == 0, nk_waiting(n))
+  debug_assert(db.first("SELECT 1 FROM station_notices WHERE turn IS NULL AND tries=0", []) is Ok(Some(_)), "its row too")
+  db.close()
+}
+
+test "notices_kept: words a password manager gave are never on the disk" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_push(db, n, "Password manager request r1 was approved.\nField pin: 1234\nUsername in $U: someone")
+  debug_assert(nk_waiting(n).contains("1234") && !nk_waiting(nk_open(db)).contains("1234") && !nk_waiting(nk_open(db)).contains("someone"), "kept without them")
+  db.close()
+}
+
+// `turn` of the chat over, as a turn's end or a look in what its agent kept says it, and what waits looked at again.
+fn nk_over(db : sql_db::Db, n : InboxNotices, turn : String, how : UnreadTurn) -> Unit {
+  debug_assert(n.unread_over(db, "live", turn, how).is_ok(), "over")
+  n.kept_turn_over(db, "live", turn, gone=how is UnreadGone(_), found=match how { UnreadGone(found) => found; _ => Map::new() })
+  let _ = n.kept_look(db)
+}
+
+// One written into turn t1, which goes on, under the name u1.
+fn nk_written(db : sql_db::Db, n : InboxNotices) -> Unit {
+  nk_push(db, n, "the job ended")
+  insert_turn(db, "t1", 1100L)
+  debug_assert(n.written_into(db, "live", 99L, 0L, "t1", "u1", 1200L).is_ok(), "written")
+}
+
+fn nk_row(db : sql_db::Db, where : String) -> Bool { db.first("SELECT 1 FROM station_notices WHERE " + where, []) is Ok(Some(_)) }
+
+test "notices_kept: one written into a turn under way that ends without having read it waits, and may have been read unless its agent was waited for or never had it" {
+  let ends = [(UnreadEnded, "the job ended"), (UnreadStopped, NK_AGAIN + "the job ended"), (UnreadFailed, NK_AGAIN + "the job ended"), (UnreadGone(Map::new()), NK_AGAIN + "the job ended"), (UnreadGone(nk_found("u1", false)), "the job ended"), (UnreadGone(nk_found("u1", true)), "")]
+  for i, end in ends {
+    let db = notices_store()
+    let n = nk_open(db)
+    nk_written(db, n)
+    debug_assert(nk_waiting(n) == "the job ended" && n.given.length() == 0, "waits for its agent to say it read it")
+    nk_over(db, n, "t0", end.0)
+    debug_assert(nk_row(db, "turn='t1' AND written=1 AND tries=0"), "another turn's end is none of its")
+    // (what it left unread not told, as where the store refused that)
+    n.kept_turn_over(db, "live", "t1")
+    debug_assert(nk_row(db, "turn='t1' AND written=1 AND tries=0"), "that turn's end alone reads nothing written into it")
+    nk_over(db, n, "t1", end.0)
+    debug_assert(nk_waiting(n) == end.1, i.to_string() + ": " + nk_waiting(n))
+    debug_assert(if end.1 == "" { nk_rows(db) == 0 } else { nk_row(db, "turn IS NULL AND written=0 AND tries=0") }, "that turn not counted")
+    db.close()
+  }
+}
+
+test "notices_kept: one written into a turn that goes on past its station is that turn's, and is told again as its end says" {
+  let ends = [(UnreadEnded, NK_AGAIN + "the job ended"), (UnreadStopped, NK_AGAIN + "the job ended"), (UnreadFailed, NK_AGAIN + "the job ended"), (UnreadGone(nk_found("u1", false)), "the job ended"), (UnreadGone(nk_found("u1", true)), ""), (UnreadNotTaken(["u1"]), "the job ended")]
+  for i, end in ends {
+    let db = notices_store()
+    nk_written(db, nk_open(db))
+    let next = nk_open(db)
+    let _ = next.kept_look(db)
+    debug_assert(nk_waiting(next) == "" && nk_row(db, "turn='t1' AND written=1"), "not told beside it: " + nk_waiting(next))
+    debug_assert(next.kept_unread("live", "kept:1", "the job ended") && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
+    debug_assert(owed_unread_names(db, next, "live", "t1") is Ok(names) && names == ["u1"], "waited for by its name")
+    nk_over(db, next, "t1", end.0)
+    debug_assert(nk_waiting(next) == end.1, i.to_string() + ": " + nk_waiting(next))
+    debug_assert(next.failed.contains("live") == (i == 2 || i == 3), i.to_string() + ": held with what its turn failed")
+    db.close()
+  }
+}
+
+test "notices_kept: one read by the turn it was written into was handed to it once, on whichever station" {
+  for moved in [false, true] {
+    let db = notices_store()
+    let first = nk_open(db)
+    nk_written(db, first)
+    let n = if moved { nk_open(db) } else { first }
+    if moved { debug_assert(owed_read_named(db, n, "live", "t1", "u1", 1300L).is_ok(), "read") } else { take_notices(db, n, "t1", 1300L) }
+    debug_assert(nk_row(db, "turn='t1' AND written=0 AND tries=1") && (n.given["live"][0].kept is Some(k) && k.tries == 1), "once")
+    nk_over(db, n, "t1", UnreadFailed)
+    debug_assert(nk_rows(db) == 0 && nk_waiting(n) == "", "read")
+    db.close()
+  }
+}
+
+test "notices_kept: a turn left to the next station takes what it was written with it" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_written(db, n)
+  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 99L, newest: "" }
+  debug_assert(commit_pending_input(db, n, "live", pending, 1300L, turn="t1", read=false).is_ok(), "left")
+  debug_assert(nk_waiting(n) == "" && n.given["live"].length() == 1 && nk_row(db, "turn='t1' AND written=1 AND tries=0"), "unread still")
+  db.close()
+}
+
+test "notices_kept: of two written into one turn that goes on past its station, each is read by its own name alone" {
+  let db = notices_store()
+  let first = nk_open(db)
+  nk_written(db, first)
+  nk_push(db, first, "another job ended", at=1210L)
+  debug_assert(first.written_into(db, "live", 99L, first.serial - 1L, "t1", "u2", 1220L).is_ok(), "written")
+  let n = nk_open(db)
+  debug_assert(owed_read_named(db, n, "live", "t1", "u2", 1300L).is_ok(), "read")
+  debug_assert(nk_row(db, "name='u2' AND written=0 AND tries=1") && nk_row(db, "name='u1' AND written=1 AND tries=0"), "the second alone")
+  nk_over(db, n, "t1", UnreadEnded)
+  debug_assert(nk_waiting(n) == NK_AGAIN + "the job ended" && nk_rows(db) == 1, nk_waiting(n))
+  db.close()
+}
+
+// `body` with the store locked by another writer: how many statements waited for it.
+fn nk_locked(db : sql_db::Db, body : () -> Unit) -> Int {
+  debug_assert(db.set_busy_timeout_ms(1000).is_ok(), "wait")
+  let waits = [0]
+  owe_locked(db, fn() -> Unit {
+    db.set_timing_hook(Some(fn(_ : String, _ : String, ms : Int64, _ : Int, failed : Option[String]) -> Unit { if failed.is_some() && ms >= 900L { waits[0] += 1 } }))
+    body()
+    db.set_timing_hook(None)
+  })
+  waits[0]
+}
+
+// What was refused is due after a while, and written then.
+fn nk_saved(db : sql_db::Db, n : InboxNotices) -> Unit {
+  debug_assert(n.save_delay(5000L) == 250L && n.save_delay(5100L) == 150L && n.save_delay(6000L) == 0L, "due once, however many were refused")
+  debug_assert(nk_locked(db, fn() -> Unit { n.save_kept(due=true) }) == 0 && n.save_delay(6000L) == 500L, "refused again: longer")
+  n.save_kept(due=true)
+  debug_assert(n.save_delay(6000L) == -1L, "nothing owed")
+}
+
+test "notices_kept: a locked store is not waited for, and has every one of them once it takes a write" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("notices-locked")
+  let db = hr_open_db(dir)
+  dreg_seed_base(db, "live", "t1")
+  let n = nk_open(db)
+  let waits = nk_locked(db, fn() -> Unit { for i in 0..<10 { nk_push(db, n, i.to_string()) } })
+  debug_assert(waits == 0 && nk_waiting(n) == "0|1|2|3|4|5|6|7|8|9" && nk_rows(db) == 0, "told at once: " + waits.to_string())
+  // (what a hand-over says of one the store lacks is its words alone)
+  debug_assert(job_runs::notice_run_of(pending_notices(n)["live"][0]) is ("0", ""), "named by nothing")
+  nk_saved(db, n)
+  let next = nk_open(db)
+  debug_assert(nk_rows(db) == 10 && next.pending["live"].length() == 10 && next.pending["live"][9].text == "9", "in their order")
+  // Handed to a turn, read, and let go of, each refused: the store has it as it stands once it can.
+  let more = nk_locked(db, fn() -> Unit {
+    debug_assert(n.written_into(db, "live", 1L, 0L, "t1", "u1", 1200L).is_ok(), "written")
+    take_notices(db, n, "t1", 1300L)
+    n.kept_turn_over(db, "live", "t0")
+  })
+  debug_assert(more == 0 && nk_waiting(n) == "" && nk_rows(db) == 10, "no wait: " + more.to_string())
+  nk_saved(db, n)
+  debug_assert(db.first("SELECT COUNT(*) AS c FROM station_notices WHERE turn='t1' AND written=0 AND tries=1", []) is Ok(Some(r)) && int_column(r, "c") == 10L, "handed to its turn once")
+  let last = nk_locked(db, fn() -> Unit { n.kept_turn_over(db, "live", "t1"); nk_push(db, n, "gone"); n.forget_kept("live") })
+  debug_assert(last == 0 && nk_rows(db) == 10 && n.given.length() == 0, "let go of: " + last.to_string())
+  nk_saved(db, n)
+  debug_assert(nk_rows(db) == 0, "none left")
+  ws_close(dir, db)
+}
+
+test "notices_kept: a call whose rows a locked store refused has its answer alone" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("notices-call")
+  let db = hr_open_db(dir)
+  dreg_seed_base(db, "live", "t1")
+  for answered in [false, true] {
+    let n = nk_open(db)
+    let mut call : Option[KeptNotice] = None
+    let waits = nk_locked(db, fn() -> Unit {
+      call = n.call_kept("live", "not answered", 1000L)
+      if answered { n.call_answered("live", "ended", call); nk_push(db, n, "ended") }
+    })
+    nk_saved(db, n)
+    if !answered { let _ = nk_locked(db, fn() -> Unit { n.call_answered("live", "ended", call); nk_push(db, n, "ended") }); nk_saved(db, n) }
+    debug_assert(waits == 0 && nk_rows(db) == 1 && nk_waiting(nk_open(db)) == NK_AGAIN + "ended", nk_waiting(nk_open(db)))
+    n.forget_kept("live")
+  }
+  ws_close(dir, db)
+}
+
+test "notices_kept: what a station from before told while it had the chat is not told again" {
+  for known in [false, true] {
+    let db = notices_store()
+    nk_push(db, nk_open(db), "told by the one between")
+    let next = nk_open(db)
+    nk_push(db, next, "a job ended while none ran")
+    let notices : Map[String, Array[String]] = Map::new()
+    notices.set("live", ["not taken there"])
+    restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: known, notices }, 2000L, 10L)
+    let had = if known { NK_AGAIN + "told by the one between|" } else { "" }
+    debug_assert(nk_waiting(next) == had + "a job ended while none ran|not taken there", nk_waiting(next))
+    debug_assert(nk_rows(db) == (if known { 3 } else { 2 }), "rows")
+    db.close()
+  }
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true })
+  debug_assert(station_sessions_host::decode_handover_json(text) is Ok(f) && f.notices_kept && station_sessions_host::decode_handover_json("{\"sessions\":[]}") is Ok(g) && !g.notices_kept, text)
+}
+
+test "notices_kept: one written ahead that is told otherwise, or not at all, leaves no row, and one a job's run told waits once" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let ahead = fn(text : String) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { n.ahead_in_tx(t, "live", text, "", 1000L) }).is_ok(), "ahead") }
+  ahead("one")
+  nk_push(db, n, "two")
+  debug_assert(nk_rows(db) == 1 && nk_waiting(nk_open(db)) == NK_AGAIN + "two", nk_waiting(nk_open(db)))
+  n.waking = "r1"
+  nk_push(db, n, "three")
+  ahead("three")
+  nk_push(db, n, "three")
+  n.waking = ""
+  debug_assert(nk_rows(db) == 2 && nk_waiting(n) == "two|three", nk_waiting(n))
+  db.close()
+}
+
+test "notices_kept: what a locked store refused is written as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = ws_written(w, "notices-stop")
+  let engine = r2_test_engine(dir, owner.events)
+  let n = owner.notices
+  debug_assert(n.keep_in(db).is_ok(), "kept here")
+  let _ = nk_locked(db, fn() -> Unit { debug_assert(n.push(db, WS_KEY, "the job ended", 1000L) is Ok(true), "told") })
+  debug_assert(nk_rows(db) == 0, "refused")
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+  debug_assert(nk_rows(db) == 1, "written")
+  debug_assert(job_runs::notice_run_of(pending_notices(n)[WS_KEY][0]) is ("the job ended", run) && run.starts_with(KEPT_RUN), "named by its row")
+  engine.close()
+  ws_close(dir, db)
+}

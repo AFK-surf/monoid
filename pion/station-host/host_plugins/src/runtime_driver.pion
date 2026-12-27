@@ -183,6 +183,8 @@ pub struct RuntimeSession {
   mut next_blob_seq : Int64
   mut next_stream_id : Int64
   mut active_stream : Option[RuntimeHttpStream]
+  mut in_open : Bool
+  mut open_network_ok : Bool
   mut in_eof_callback : Bool
   mut stream_reopens : Int
   mut reopen_limited : Bool
@@ -226,11 +228,13 @@ pub fn RuntimeDriver::open_session(
   hooks : RuntimeHooks,
   resume_id~ : String = "",
   mcp_servers~ : Option[proto::Json] = None,
+  mcp_stdio_servers~ : Option[proto::Json] = None,
   plugin_config~ : Option[proto::Json] = None,
   transport~ : Option[String] = None,
   hard_stop~ : Option[host_runtime::CancelToken] = None,
   via~ : Option[(String) -> String] = None,
   net_for_wake~ : Option[(Int) -> Result[Net, String]] = None,
+  probe~ : Bool = false,
 ) -> Result[RuntimeSession, (String, String)] {
   let rk = match reckon(self.tools.data, ws, (policy_now)(), tally=Some(self.tools.tally)) {
     Ok(r) => r
@@ -314,6 +318,8 @@ pub fn RuntimeDriver::open_session(
     next_blob_seq: 0L,
     next_stream_id: 1L,
     active_stream: None,
+    in_open: false,
+    open_network_ok: false,
     in_eof_callback: false,
     stream_reopens: 0,
     reopen_limited: false,
@@ -381,9 +387,19 @@ pub fn RuntimeDriver::open_session(
       Some(ms) => fs.push(("mcpServers", ms))
       None => ()
     }
+    match mcp_stdio_servers {
+      Some(ms) => fs.push(("mcpStdioServers", ms))
+      None => ()
+    }
+  }
+  if probe {
+    fs.push(("probe", proto::Json::Bool(true)))
   }
   s.begin_turn_cancel(s.env.stop)
-  match s.control_op(proto::OP_RUNTIME_OPEN, fs, RUNTIME_OP_MS, s.turn_stop_tok(), s.turn_net_now()) {
+  s.in_open = true
+  let open_res = s.control_op(proto::OP_RUNTIME_OPEN, fs, RUNTIME_OP_MS, s.turn_stop_tok(), s.turn_net_now())
+  s.in_open = false
+  match open_res {
     Ok(_) => {
       s.end_turn_cancel()
       Ok(s)
@@ -393,6 +409,11 @@ pub fn RuntimeDriver::open_session(
       Err(runtime_split_err(e))
     }
   }
+}
+
+/// Whether at least one outbound HTTP request received a 2xx response during `OP_RUNTIME_OPEN`.
+pub fn RuntimeSession::open_network_verified(self : RuntimeSession) -> Bool {
+  self.open_network_ok
 }
 
 fn RuntimeSession::now(self : RuntimeSession) -> Int64 {
@@ -571,7 +592,7 @@ pub fn RuntimeSession::turn_start(
   }
 }
 
-pub fn RuntimeSession::steer(self : RuntimeSession, turn_id : String, input : String) -> Result[proto::Json, String] {
+pub fn RuntimeSession::steer(self : RuntimeSession, turn_id : String, input : String, input_id~ : String = "") -> Result[proto::Json, String] {
   self.check_still_allowed()?
   if !self.has_cap("steer") {
     return Err("unsupported_capability: runtime does not declare `steer`")
@@ -581,9 +602,17 @@ pub fn RuntimeSession::steer(self : RuntimeSession, turn_id : String, input : St
     self.emit_error("input_too_large", why)
     return Err("input_too_large: " + why)
   }
+  let fs : Array[(String, proto::Json)] = [
+    ("sessionId", proto::js(self.session_id)),
+    ("turnId", proto::js(turn_id)),
+    ("input", proto::js(input)),
+  ]
+  if input_id.length() > 0 {
+    fs.push(("inputId", proto::js(input_id)))
+  }
   self.control_op(
     proto::OP_RUNTIME_STEER,
-    [("sessionId", proto::js(self.session_id)), ("turnId", proto::js(turn_id)), ("input", proto::js(input))],
+    fs,
     RUNTIME_OP_MS,
     self.turn_stop_tok(),
     self.turn_net_now(),

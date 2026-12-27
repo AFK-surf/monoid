@@ -183,7 +183,7 @@ test "real SQLite: overview patches skip profile_row and recheck station_fit onl
   // (another station's fit written: this station's kept)
   let other_at = sh.ran.length()
   let _ = store::upsert_station_doc(core.db, "ws/b", "overview", "{\"id\":\"b\"}")
-  owf_must(keep_overview_fit_checked(core.db, "ws/b", base_codec::json_obj([("id", base_codec::json_str("b"))]), None) is sql::SqlResult::Ok(_), "another station's fit written")
+  owf_must(keep_overview_fit_checked(core.db, "ws/b", base_codec::json_obj([("id", base_codec::json_str("b"))]), None, core.lang) is sql::SqlResult::Ok(_), "another station's fit written")
   owf_running(core, 50)
   owf_must(sqc_count(sh, other_at, owf_fit_read) == 0, "another station's overview and fit kept this station's")
   owf_must(sqc_count(sh, other_at, owf_profile_key_read) == 0, "another station's overview kept this station's profile key")

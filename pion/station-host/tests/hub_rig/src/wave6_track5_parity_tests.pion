@@ -86,6 +86,8 @@ fn seed_context_usage(rig : HubTestRig, key : String, tid : String, tokens : Dou
     context: Some(tokens),
     window: Some(1000000.0),
     gen_ms: 0.0,
+    unattributed_tokens: 0.0,
+    breakdown_known: true,
   }
   let ufor = builders_usage::For::{
     turn: base_codec::json_null(),

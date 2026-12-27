@@ -634,6 +634,7 @@ fn upkeep_files(
   clean_orphan_marks(w, t, data + "/transcript-marks")
   clean_gone_board_files(w, t, data, data + "/board-files", 86400000L, now)
   let _ = clean_retiring_dir(data, stop=t)
+  let _ = clean_expired_cutover_backups(w, t, data, now)
   if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
   let (free, total) = disk_space(data).unwrap_or((0L, 0L))
   Ok((free, total, wts.length()))

@@ -178,7 +178,7 @@ test "mention_lead_runs: one mark a maker, the first three then +N, agents drawn
   mm_must(four_shape == (3, "+1 "), "+1 after three: " + four_shape.1)
   mm_must(four[2].drawing == mention_maker_drawing("", "hermes", gap_em=0.14) && four[3].scale == 0.80 && four[3].weight == 500, "+N smaller, room before it")
   // (on a primary bubble's capsule: the +N smaller and lighter, every run on the capsule given)
-  let g = Some(text::Ground::{ room: 0.3, height: 1.4, corner: 0.4, after: 0.1 })
+  let g = Some(text::ground(room=0.3, height=1.4, corner=0.4, after=0.1))
   let on : Array[text::Run] = []
   mm_must(mention_lead_runs(on, link, 0xFFFFFFFFL, [("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt"), ("", "mar")], scale=0.9, bg=0x11223344L, ground=g, on_primary=true), "drawn")
   // (future-rt and mar both the still.fail mark: one, so +1)

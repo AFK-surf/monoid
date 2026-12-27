@@ -268,6 +268,41 @@ export function watchSandboxedFrames(doc = globalThis.document) {
   };
 }
 
+const PREVIEW_HASH = /* web-preview.mjs */ "";
+
+export function attachPreviewBridge(rt, { wasmUrl, fetchImpl } = {}) {
+  // Fetch in the app's origin, never in a service's iframe. The app still assembles
+  // the document with its original sandbox, CSP, language and per-page state.
+  rt.imports.pion_rt.mb_stillfail_web_preview_want = async () => {
+    const name = "preview-viz.txt";
+    const host = globalThis.__mbhost;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), STALL_MS);
+    let bytes = null;
+    let stale = false;
+    try {
+      const url = new URL(name, import.meta.url);
+      const build = new URL(wasmUrl ?? import.meta.url, import.meta.url).searchParams.get("b");
+      if (build) url.searchParams.set("b", build);
+      const response = await (fetchImpl ?? globalThis.fetch)(url.href, {
+        mode: "same-origin", redirect: "error", signal: controller.signal,
+      });
+      if (response.status === 200 && !response.redirected) {
+        // An old ?b= can return this release's bytes with no-store. Only use files this tab knows.
+        const body = await response.arrayBuffer();
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+        stale = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("") !== PREVIEW_HASH;
+        if (!stale) bytes = new Uint8Array(body);
+      }
+    } catch {
+      // An empty response releases pending requests and lets the next preview retry.
+    } finally {
+      clearTimeout(timer);
+    }
+    host?.post(`asset:${name}`, JSON.stringify(stale), bytes);
+  };
+}
+
 /// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`, the words of the
 /// language it opens in fetched at the same time (`words.mjs`; `wordsLang` and `wordsText` where the caller has them).
 export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, wordsText, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error, fetchImpl, retryDelays, stallMs } = {}) {
@@ -288,6 +323,7 @@ export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, w
   // (awaited below, after the wasm: a failure there first must not leave this one unheard)
   firstWords.catch(() => undefined);
   attachMbcoreBridge(rt, words);
+  attachPreviewBridge(rt, { wasmUrl, fetchImpl });
   // (ThreeP's device for the Christmas recap: its `pion_gpu_*` imports there as the module is instantiated, one offscreen
   // WebGL2 context of its own made only as a scene is first drawn, never the host canvas's)
   const gpuBridge = attachGpuBridge(rt);
@@ -298,23 +334,29 @@ export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, w
       wasmUrl: pdfWasmUrl ?? new URL("./pdf-worker.wasm" + search, import.meta.url),
     });
   }
-  let instance;
-  if (wasmBytes) {
+  const split = !wasmBytes && globalThis.__mbSplitApp;
+  let instance, page;
+  if (split) {
+    page = await split(rt, hostBridge, globalThis.__mbhost);
+    instance = page.instance;
+  } else if (wasmBytes) {
     instance = (await WebAssembly.instantiate(wasmBytes, rt.imports)).instance;
   } else {
     const url = wasmUrl ?? new URL("./stillfail_web.wasm", import.meta.url);
     instance = await fetchAndInstantiateWasm(url, rt.imports, { fetchImpl, retryDelays, stallMs });
   }
   await firstWords;
-  rt.bindExports(instance.exports);
+  rt.bindExports(page?.exports ?? instance.exports);
   globalThis.__mbBootChannelDone?.("app");
   const unwatchSandboxed = watchSandboxedFrames();
   if (typeof beforeRun === "function") await beforeRun();
   const run = instance.exports.main ?? instance.exports._start;
   // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance
   // once, stopping its frames and telling the page `invar:fatal`, and still fails this boot for the page to show)
-  hostBridge.enter(run, 0, 0n);
-  const failed = hostBridge.dead();
+  let failed;
+  if (page) failed = await page.start(run);
+  else hostBridge.enter(run, 0, 0n);
+  failed ??= hostBridge.dead();
   if (failed !== null) {
     unwatchSandboxed();
     gpuBridge.dispose?.();

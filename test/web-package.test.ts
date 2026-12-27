@@ -1,8 +1,64 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { brotliCompressSync } from "node:zlib";
+
+test("the static job must use the checked-in split mode", async () => {
+  const { betaSplit } = await import("../web/build-assets.ts");
+  const mode = readFileSync(new URL("../web/src/core/wasm-split-beta", import.meta.url), "utf8");
+  assert.match(mode, /^(on|off)\n$/);
+  assert.equal(betaSplit(mode.trim()), mode === "on\n");
+  for (const bad of ["", "true", mode, mode === "on\n" ? "off" : "on"]) assert.throws(() => betaSplit(bad), /wasm-split-beta/);
+});
+
+for (const beta of [false, true]) test(`the deployed app verifies ${beta ? "six" : "two"} Wasm files and their Brotli copies`, async t => {
+  const { appPackage, buildJson, checkWebWasm } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-release-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const app = join(dir, "mbui");
+  const revision = "b".repeat(40);
+  const check = () => checkWebWasm(dir, beta, revision);
+  const manifest = () => writeFileSync(join(dir, "build.json"), buildJson("0.1.42", revision, appPackage(app), beta));
+  mkdirSync(app);
+  for (const file of ["pdf-worker.wasm", "sqlite3.wasm", "core-words-en.txt"]) writeFileSync(join(app, file), file);
+  const names = ["core", "stillfail_web"].flatMap(stem => (beta ? ["", ".hot", ".cold"] : [""]).map(part => stem + part + ".wasm"));
+  for (const name of names) {
+    writeFileSync(join(app, name), name);
+    writeFileSync(join(app, name + ".br"), brotliCompressSync(name));
+  }
+  manifest();
+  check();
+  assert.throws(() => checkWebWasm(dir, !beta, revision), /split mode/);
+  assert.throws(() => checkWebWasm(dir, beta, "c".repeat(40)), /revision/);
+  for (const name of names) {
+    const br = join(app, name + ".br");
+    writeFileSync(br, brotliCompressSync("wrong"));
+    assert.throws(check, /Mismatched/);
+    rmSync(br);
+    assert.throws(check, /ENOENT/);
+    writeFileSync(br, brotliCompressSync(name));
+    const stale = appPackage(app)!;
+    stale.wasmHashes[name] = "0".repeat(64);
+    writeFileSync(join(dir, "build.json"), buildJson("0.1.42", revision, stale, beta));
+    assert.throws(check, /mismatched/);
+    manifest();
+    rmSync(join(app, name));
+    assert.throws(check, /both parts|differs/);
+    writeFileSync(join(app, name), name);
+  }
+  manifest();
+  check();
+  if (!beta) {
+    writeFileSync(join(app, "core.cold.wasm.br"), "stale");
+    assert.throws(check, /Unexpected core.cold/);
+    for (const part of ["hot", "cold"]) writeFileSync(join(app, `core.${part}.wasm`), part);
+    manifest();
+    assert.throws(check, /Unexpected Wasm hashes/);
+  }
+});
 
 test("the app version covers each file name and body, independent of directory order and Brotli copies", async (t) => {
   const { appPackage } = await import("../web/build-assets.ts");
@@ -64,7 +120,32 @@ test("the package records the exact uncompressed size of each boot Wasm", async 
     ["stillfail_web.wasm", 513], ["core.wasm", 1216], ["core.wasm.br", 127],
     ["app.js", 51], ["assets/core.wasm", 800], ["other.wasm", 42],
   ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
+  writeFileSync(join(dir, "core-words-zh-TW.txt"), "words");
+  writeFileSync(join(dir, "core-words-zh-TW.txt.br"), "packed");
+  assert.deepEqual(appPackage(dir)?.coreWordHashes, {
+    "core-words-zh-TW.txt": createHash("sha256").update("words").digest("hex"),
+  });
   assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
+});
+
+for (const stem of ["core", "stillfail_web"]) test(`a split ${stem} requires both parts and the fallback, each with its own digest and size`, async t => {
+  const { appPackage } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-split-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of [stem + ".cold.wasm", stem + ".hot.wasm"]) {
+    writeFileSync(join(dir, name), name);
+    assert.throws(() => appPackage(dir), /both parts and the original/);
+  }
+  writeFileSync(join(dir, stem + ".wasm"), stem + ".wasm");
+  const app = appPackage(dir)!;
+  for (const name of [stem + ".wasm", stem + ".hot.wasm", stem + ".cold.wasm"]) {
+    assert.equal(app.wasmHashes[name], createHash("sha256").update(name).digest("hex"));
+    assert.equal(app.wasmSizes[name], name.length);
+  }
+  writeFileSync(join(dir, stem + ".cold.wasm"), "next");
+  assert.notEqual(appPackage(dir)?.version, app.version);
+  writeFileSync(join(dir, stem + ".hot.wasm"), "");
+  assert.throws(() => appPackage(dir), /both parts and the original/);
 });
 
 test("buildJson emits appVersion alongside version, build, revision and wasmHashes when app is present", async () => {

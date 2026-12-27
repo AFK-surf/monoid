@@ -388,11 +388,12 @@ pub fn usage_recap_view(
           let cr = cj_num(tot, "cacheRead").unwrap_or(0.0)
           let cw = cj_num(tot, "cacheWrite").unwrap_or(0.0)
           let out = cj_num(tot, "output").unwrap_or(0.0)
+          let unattr = cj_num(tot, "unattributed").unwrap_or(0.0)
           tot_cost_nano += c_nano
           if p { tot_priced = true }
           if u { tot_unpriced = true }
           tot_calls += calls
-          tot_tokens += inp + cr + cw + out
+          tot_tokens += inp + cr + cw + out + unattr
         }
         for d in cj_arr(doc, "days") {
           match d {

@@ -9957,12 +9957,12 @@ let said_least : Double = 40.0
 
 // origin: service_marks.mbt:158:1:29:29
 fn mark_note() -> ui::Style {
-  css_kept("row h=S9 radius=Full pl=S3 pr=S1 gap=S1_5 align=ACenter")
+  css_kept("row min_h=S9 radius=Full pl=S3 pr=S1 gap=S1_5 align=ACenter")
 }
 
 // origin: service_marks.mbt:162:1:35:35
 fn mark_note_field() -> ui::Style {
-  css_kept("w=Full")
+  css_kept("w=Full py=S2")
 }
 
 // origin: service_marks.mbt:166:1:36:36
@@ -9973,6 +9973,9 @@ fn mark_note_remove() -> ui::Style {
 
 // origin: service_marks.mbt:169:1:26:26
 let note_most : Double = 280.0
+
+/// How tall a mark's note is with one line in it (mark_note's least).
+let mark_note_h : Double = 36.0
 
 // origin: service_marks.mbt:172:1:27:27
 let note_clear : Double = 8.0

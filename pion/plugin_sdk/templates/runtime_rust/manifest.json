@@ -5,31 +5,54 @@
   "name": "Rust runtime adapter template",
   "summary": "Zero-WASI #![no_std] Rust template implementing monoid-plugin-v1 for http_sse (sse and ndjson).",
   "abi": "monoid-plugin-v1",
-  "apiVersions": { "provider.runtime": "v1alpha1" },
-  "wasm": { "file": "runtime_rust_demo.wasm", "sha256": "5b69938c46fc389b4bba6b27a66013df44a03a1e0706f43ff0afdff89cfca2cf", "profile": "core1+bulk+signext" },
+  "apiVersions": {
+    "provider.runtime": "v1alpha1"
+  },
+  "wasm": {
+    "file": "runtime_rust_demo.wasm",
+    "sha256": "43094f7d0993df5cae86dd5b1a448f9261a49eef914e8b39ba521995e7ba978c",
+    "profile": "core1+bulk+signext"
+  },
   "contributes": {
     "provider": {
       "kind": "runtime",
       "label": "Rust Runtime Template",
-      "transports": ["http_sse"],
+      "transports": [
+        "http_sse"
+      ],
       "framing": "sse",
-      "capabilities": ["cancel", "usage", "tools"]
+      "capabilities": [
+        "cancel",
+        "usage",
+        "tools"
+      ]
     }
   },
   "capabilities": {
-    "http": { "outbound": ["https://runtime.example.com/*"] },
+    "http": {
+      "outbound": [
+        "https://runtime.example.com/*"
+      ]
+    },
     "secrets": [
       {
         "key": "api_key",
         "label": "API Key",
         "mode": "inject",
         "inject": {
-          "hosts": ["runtime.example.com"],
+          "hosts": [
+            "runtime.example.com"
+          ],
           "header": "Authorization",
           "prefix": "Bearer "
         }
       }
     ]
   },
-  "limits": { "maxMemoryPages": 256, "fuelPerCall": 20000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+  "limits": {
+    "maxMemoryPages": 256,
+    "fuelPerCall": 20000000,
+    "maxAsyncSteps": 4,
+    "maxConcurrentOps": 2
+  }
 }

@@ -934,17 +934,35 @@ pub fn usage_of(u : base_codec::Json, lang : String) -> (Option[core_bus::Rows[c
   }
   let input = n("inputTokens")
   let cached = n("cachedTokens")
+  let output = n("outputTokens")
+  let unattributed = n("unattributedTokens")
+  let has_unattr = unattributed > 0.0
+  let total_tok = if has("totalTokens") { n("totalTokens") } else { input + output + unattributed }
   let row = fn(label : String, value : String) -> core_bus::TypedUsageLine {
     core_bus::TypedUsageLine::{ label, value }
   }
-  let rate = if input > 0.0 { hw_int(fmt_round(cached / input * 100.0)) + "%" } else { say("core-logic.history.usage.unreported", []) }
-  let rows : Array[core_bus::TypedUsageLine] = [
-    row(say("core-logic.history.usage.calls", []), say("core-logic.history.usage.calls.value", [("n", hw_int(n("modelCalls")))])),
-    row(say("core-logic.history.usage.input", []), compact_number(input)),
-    row(say("core-logic.history.usage.cached", []), compact_number(cached)),
-    row(say("core-logic.history.usage.output", []), compact_number(n("outputTokens"))),
-    row(say("core-logic.history.usage.hit_rate", []), rate),
-  ]
+  let pure_total = has_unattr && input == 0.0 && output == 0.0
+  let rows : Array[core_bus::TypedUsageLine] = if pure_total {
+    [
+      row(say("core-logic.history.usage.calls", []), say("core-logic.history.usage.calls.value", [("n", hw_int(n("modelCalls")))])),
+      row(say("core-logic.history.usage.total", []), compact_number(total_tok)),
+      row(say("core-logic.history.usage.unattributed", []), compact_number(unattributed)),
+    ]
+  } else {
+    let rate = if input > 0.0 { hw_int(fmt_round(cached / input * 100.0)) + "%" } else { say("core-logic.history.usage.unreported", []) }
+    let base = [
+      row(say("core-logic.history.usage.calls", []), say("core-logic.history.usage.calls.value", [("n", hw_int(n("modelCalls")))])),
+      row(say("core-logic.history.usage.input", []), compact_number(input)),
+      row(say("core-logic.history.usage.cached", []), compact_number(cached)),
+      row(say("core-logic.history.usage.output", []), compact_number(output)),
+    ]
+    if has_unattr {
+      base.push(row(say("core-logic.history.usage.unattributed", []), compact_number(unattributed)))
+      base.push(row(say("core-logic.history.usage.total", []), compact_number(total_tok)))
+    }
+    base.push(row(say("core-logic.history.usage.hit_rate", []), rate))
+    base
+  }
   match context {
     Some(c) => rows.push(row(say("core-logic.history.usage.context", []), c))
     None => ()
@@ -953,13 +971,26 @@ pub fn usage_of(u : base_codec::Json, lang : String) -> (Option[core_bus::Rows[c
     Some(c) => rows.push(row(say("core-logic.history.usage.cost", []), c))
     None => ()
   }
-  let line_rate = if input > 0.0 { say("core-logic.history.usage.line.rate", [("rate", hw_int(fmt_round(cached / input * 100.0)))]) } else { "" }
-  let parts : Array[String] = [
-    say(
-      "core-logic.history.usage.line",
-      [("n", hw_int(n("modelCalls"))), ("input", compact_number(input)), ("rate", line_rate), ("output", compact_number(n("outputTokens")))],
-    ),
-  ]
+  let parts : Array[String] = if pure_total {
+    [
+      say(
+        "core-logic.history.usage.line.total",
+        [("n", hw_int(n("modelCalls"))), ("total", compact_number(total_tok))],
+      ),
+    ]
+  } else {
+    let line_rate = if input > 0.0 { say("core-logic.history.usage.line.rate", [("rate", hw_int(fmt_round(cached / input * 100.0)))]) } else { "" }
+    let base = [
+      say(
+        "core-logic.history.usage.line",
+        [("n", hw_int(n("modelCalls"))), ("input", compact_number(input)), ("rate", line_rate), ("output", compact_number(output))],
+      ),
+    ]
+    if has_unattr {
+      base.push(say("core-logic.history.usage.line.unattributed", [("n", compact_number(unattributed))]))
+    }
+    base
+  }
   if has("contextTokens") && n("modelCalls") > 0.0 {
     parts.push(say("core-logic.history.usage.line.context", [("n", compact_number(n("contextTokens")))]))
   }

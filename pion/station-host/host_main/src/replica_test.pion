@@ -328,3 +328,18 @@ test "W9A: exporter actor keeps child alive during Trim while pin_scopes active 
   let (a_free, k_free) = step_exporter_cmd(ExporterCmd::Trim(r_trim_free), Some(200), pid_of, is_alive, spawn_fn, close_fn, has_pins=pin_scopes.length() > 0)
   debug_assert(k_free && a_free.is_none() && r_trim_free.recv() == Some(1) && closes == 1, "Trim closes child when no pins remain")
 }
+
+test "a stop says when it began before the sessions actor hears of it, whatever way it came, and once" {
+  let began : Mutex[Int64] = Mutex::new(0L)
+  let read = fn() -> Int64 { let at = began.lock(); began.unlock(); at }
+  let (stop, word) = (host_runtime::CancelToken::new(), sql_db::stop_word())
+  let before = clock_monotonic_us()
+  // (no service loop ran: a door that failed to open, a stop before the store was ready)
+  tell_sessions_stop(began, stop, unsafe { sql_db::stop_word_id(word) })
+  let at = read()
+  debug_assert(at >= before && at <= clock_monotonic_us(), "counted from now: " + at.to_string())
+  debug_assert(host_runtime::cancelled(stop) && unsafe { sql_db::stop_word_said(word) }, "told")
+  mark_stop_began(began, at + 1000000L)
+  tell_sessions_stop(began, stop, unsafe { sql_db::stop_word_id(word) })
+  debug_assert(read() == at, "the first stands")
+}

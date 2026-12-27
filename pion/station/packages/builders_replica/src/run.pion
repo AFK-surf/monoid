@@ -337,7 +337,7 @@ pub fn dispatch_export_ask(exporter : Exporter, ask : js_json::JValue) -> Result
     let hot_arr : Array[js_json::JValue] = []
     let hot = exporter.hot_chunk_hashes(hashes)
     for i in 0..<hot.length() { hot_arr.push(jval_str(hot[i])) }
-    Ok(jval_obj([("pinned", jval_num(count.to_double())), ("hot", js_json::JValue::Arr(hot_arr)), ("hardEvicts", jval_num(exporter.chunk_cache_hard_evicts().to_double()))]))
+    Ok(jval_obj([("pinned", jval_num(count.to_double())), ("hot", js_json::JValue::Arr(hot_arr)), ("hardEvicts", jval_num(exporter.chunk_cache_hard_evicts().to_double())), ("snapshotHardEvicts", jval_num(exporter.snapshot_hard_evicts().to_double()))]))
   } else if kind == "unpinChunkHashes" {
     let pin_scope = text_or(jval_get(ask, "scope"), "")
     if pin_scope == "" {
@@ -480,7 +480,7 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
         let diag = if kind == "pass" {
           Some(js_json::stringify(exporter.last_diag().json()))
         } else if kind == "sources" {
-          let base = "{\"steps\":" + exporter.last_sources_steps().to_string() + ",\"hardEvicts\":" + exporter.chunk_cache_hard_evicts().to_string()
+          let base = "{\"steps\":" + exporter.last_sources_steps().to_string() + ",\"hardEvicts\":" + exporter.chunk_cache_hard_evicts().to_string() + ",\"snapshotHardEvicts\":" + exporter.snapshot_hard_evicts().to_string()
           match exporter.sources_misses_json() {
             Some(m) => Some(base + ",\"misses\":" + m + "}")
             None => Some(base + "}")

@@ -219,10 +219,10 @@ test "wave7a: uncontended multi-leaf seal_batch does 1 locked C1 PUT, 0 P1 PUTs,
   }
   debug_assert(receipts.length() == 12 && took == 12, "all 12 sessions sealed")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
-  debug_assert(locked_idx_puts.length() == 1,
-    "expected exactly 1 locked /idx/ PUT (C1 root only), got " + locked_idx_puts.length().to_string())
-  debug_assert(unlocked_idx_puts.length() >= 13,
-    "expected >=13 unlocked P1 leaf PUTs (A + B0..Bb), got " + unlocked_idx_puts.length().to_string())
+  debug_assert(locked_idx_puts.length() == 0,
+    "expected 0 locked /idx/ PUTs (prewritten leaves + C1 root), got " + locked_idx_puts.length().to_string())
+  debug_assert(unlocked_idx_puts.length() >= 14,
+    "expected >=14 unlocked /idx/ PUTs (A + B0..Bb + C1 root), got " + unlocked_idx_puts.length().to_string())
   debug_assert(phase1a_locked_idx_gets.length() == 0,
     "expected 0 locked /idx/ GETs in Phase 1A, got " + phase1a_locked_idx_gets.length().to_string())
   debug_assert(phase2_locked_idx_gets.length() == 0,
@@ -237,8 +237,8 @@ test "wave7a: uncontended multi-leaf seal_batch does 1 locked C1 PUT, 0 P1 PUTs,
     Some(s) => s.root.unwrap_or("")
     None => ""
   }
-  debug_assert(root_id != "" && locked_idx_puts[0] == reopened.path(root_id),
-    "the single locked /idx/ PUT must be the committed C1 root page")
+  debug_assert(root_id != "" && unlocked_idx_puts.contains(reopened.path(root_id)),
+    "the committed C1 root page must come from unlocked prewritten /idx/ PUTs")
   for p in unlocked_idx_puts {
     debug_assert(rig.bucket.objects.contains(p), "adopted prewritten leaf missing: " + p)
   }
@@ -362,10 +362,16 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(swept_once && rs_a.length() == 12, "sweep subcase sealed")
   debug_assert(ls_a[0] == 0, "sweep fallback must have 0 locked sleeps")
-  debug_assert(lip_a.length() >= uip_a.length() + 1,
-    "expected all dirty leaves + C1 written under lock after sweep, got locked=" + lip_a.length().to_string() + " unlocked=" + uip_a.length().to_string())
+  debug_assert(lip_a.length() == 0,
+    "expected unlocked retry (locked=0) after sweep, got locked=" + lip_a.length().to_string() + " unlocked=" + uip_a.length().to_string())
+  let live_a = live_ok(rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN))
+  let live_idx_a : Map[String, Bool] = Map::new()
+  match live_a.state { Some(s) => match s.root { Some(r) => live_idx_a.set(live_a.path(r), true); None => () }; None => () }
+  for p in live_a.pages.keys() { live_idx_a.set(live_a.path(live_a.pages[p]), true) }
   for p in uip_a {
-    debug_assert(!rig_a.bucket.objects.contains(p), "rejected prewritten leaf after sweep must be deleted: " + p)
+    if !live_idx_a.contains(p) {
+      debug_assert(!rig_a.bucket.objects.contains(p), "rejected prewritten leaf after sweep must be deleted: " + p)
+    }
   }
   rig_a.db.close()
   ca_cleanup(rig_a.root)
@@ -424,10 +430,11 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
     "real sweep subcase must retry and re-prewrite across rounds, got retried=" + retried_a2.to_string() +
     " r1=" + r1_uip_a2.to_string() + " r2=" + r2_uip_a2.to_string())
   debug_assert(ls_a2[0] == 0, "real sweep retry must have 0 locked sleeps")
-  debug_assert(lip_a2.length() == 1,
-    "expected bulk-stale sweep retry to commit with 1 locked C1 PUT, got locked=" + lip_a2.length().to_string())
+  debug_assert(lip_a2.length() == 0,
+    "expected bulk-stale sweep retry to commit with 0 locked /idx/ PUTs (pw_root=hit), got locked=" + lip_a2.length().to_string())
   let live_a2 = live_ok(rig_a2.cloud().catalog(rig_a2.db, t_a2, "ws", CA_ORIGIN))
   let live_idx_a2 : Map[String, Bool] = Map::new()
+  match live_a2.state { Some(s) => match s.root { Some(r) => live_idx_a2.set(live_a2.path(r), true); None => () }; None => () }
   for p in live_a2.pages.keys() { live_idx_a2.set(live_a2.path(live_a2.pages[p]), true) }
   for p in uip_a2 {
     if !live_idx_a2.contains(p) {
@@ -517,8 +524,8 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(aged_once && rs_c.length() == 12, "expiry subcase sealed")
   debug_assert(ls_c[0] == 0, "expiry fallback must have 0 locked sleeps")
-  debug_assert(lip_c.length() == 3,
-    "expected 2 expired fallback P1 leaves + 1 C1 under lock, got " + lip_c.length().to_string())
+  debug_assert(lip_c.length() == 0,
+    "expected unlocked retry (locked=0) after expiry, got " + lip_c.length().to_string())
   debug_assert(!rig_c.bucket.objects.contains(uip_c[0]) && !rig_c.bucket.objects.contains(uip_c[1]),
     "expired prewritten leaves must be deleted outside lock")
   rig_c.db.close()
@@ -596,7 +603,7 @@ test "wave7a: SealRetry and pre-commit failure delete prewritten idx objects whi
   let cloud_b = w7a_custom_cloud(rig_b, fn(method, url, headers, body) {
     let named = sbu_key_from_url("kept", url)
     if method == "PUT" && named.contains("/idx/") {
-      if catalog_write_locks_held() > 0 {
+      if catalog_write_locks_held() > 0 || pw_b.length() >= 13 {
         return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "c1 fail".to_bytes() })
       }
       pw_b.push(named)

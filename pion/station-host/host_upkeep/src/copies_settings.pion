@@ -284,6 +284,107 @@ pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String,
   Ok(base_codec::json_obj(out))
 }
 
+/// Applies a workspace peer's `replica.s3.sync` target onto this station's config without overwriting any existing target
+/// with the same id. Returns `Ok(true)` when newly added, `Ok(false)` when already present.
+pub fn copies_s3_sync_receive(w : World, data : String, ws : String, target_json : base_codec::Json) -> Result[Bool, String] {
+  let incoming = match station_replica::normalize_s3_target(target_json, 0) {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
+  let home = cloud_home_ws(w, data).unwrap_or("")
+  let mut added = false
+  let mut refused = ""
+  let _ = DELETE_SETTINGS.fetch_add(1)
+  let result = update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let config = base_codec::json_obj(fields)
+    let current = station_replica::read_backup_config(config, home=home)
+    for t in current.s3 {
+      if t.id == incoming.id {
+        if t.ws == ws {
+          return Ok(false)
+        }
+        refused = "backup target id already used by another workspace"
+        return Err(refused)
+      }
+    }
+    let next_s3 : Array[base_codec::Json] = []
+    for t in station_replica::own_targets(current.s3, ws) {
+      next_s3.push(station_replica::s3_target_raw(t))
+    }
+    next_s3.push(station_replica::s3_target_raw(incoming))
+    match change_backup(data, fields, base_codec::json_obj([("s3", base_codec::json_arr(next_s3))]), ws, home) {
+      Ok(_) => {
+        added = true
+        Ok(true)
+      }
+      Err(e) => {
+        refused = match e {
+          BackupRefusal::Invalid(m) => m
+          BackupRefusal::Conflict(m) => m
+          BackupRefusal::ArchiveHeld(m, _) => m
+          BackupRefusal::CleanupPending(m, _, _) => m
+          BackupRefusal::HeldOthers(m, _, _) => m
+        }
+        Err(refused)
+      }
+    }
+  })
+  refresh_delete_routes(w, data)
+  let _ = DELETE_SETTINGS.fetch_add(-1)
+  wake_manual_compaction()
+  match result {
+    Ok(_) => Ok(added)
+    Err(e) => Err(if refused != "" { refused } else { e })
+  }
+}
+
+/// Pushes an existing workspace-owned S3 backup target (including stored secrets) from this station to the specified
+/// peer stations over the authenticated mesh. Secrets never leave the station mesh and are never returned.
+pub fn CopiesHandle::sync_s3_to_peers(
+  self : CopiesHandle,
+  w : World,
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  ws : String,
+  id : String,
+  peers : Array[String],
+) -> Result[base_codec::Json, (Int, String)] {
+  if id == "" { return Err((400, "id is required")) }
+  let saved = station_replica::own_targets(backup_config(w, data).s3, ws)
+  let mut found : Option[station_replica::NormalizedS3Target] = None
+  for t in saved {
+    if found.is_none() && t.id == id { found = Some(t) }
+  }
+  let target = match found {
+    Some(t) => t
+    None => return Err((404, "backup target not found"))
+  }
+  let raw_target = station_replica::s3_target_raw(target)
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.s3.sync")),
+    ("workspace", base_codec::json_str(ws)),
+    ("target", raw_target),
+  ])
+  let seen : Map[String, Bool] = Map::new()
+  let ok : Array[base_codec::Json] = []
+  let failed : Array[base_codec::Json] = []
+  for peer in peers {
+    if !station_replica::is_station(peer) || seen.contains(peer) { continue }
+    seen.set(peer, true)
+    match ask_place(plane, self.stop, ws, peer, req, None) {
+      Ok(_) => ok.push(base_codec::json_str(peer))
+      Err(f) => failed.push(base_codec::json_obj([
+        ("station", base_codec::json_str(peer)),
+        ("error", base_codec::json_str(f.why)),
+      ]))
+    }
+  }
+  Ok(base_codec::json_obj([
+    ("ok", base_codec::json_arr(ok)),
+    ("failed", base_codec::json_arr(failed)),
+  ]))
+}
+
 // POST /copies/s3/test (copies.ts): the target asked of, what the body leaves out taken from the asker's workspace's own
 // saved one of its `id` (its key and secret only for the same endpoint), its encryption key a stand-in where none (a connection needs none). `{ok}`, `{ok: false, error}` where S3 refused or
 // was not reached. Failures after LIST also carry the reason "conditional-write".

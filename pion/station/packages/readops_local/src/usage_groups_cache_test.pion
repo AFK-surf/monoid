@@ -9,7 +9,7 @@ fn ugk_assert(cond : Bool, what : String) -> Unit {
 fn ugk_group(day : Int64, i : Int) -> KeptGroup {
   KeptGroup::{
     day: "d" + day.to_string(), session: "s" + i.to_string(), thread: 0L, person: "", profile: "", runtime: "claude",
-    model: "m", fast: false, calls: 1L, input: 1L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 1L,
+    model: "m", fast: false, calls: 1L, input: 1L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 1L, unattributed: 0L, unattributed_calls: 0L,
   }
 }
 
@@ -57,7 +57,7 @@ fn ugk_kept(rows : Int, today_rows : Int, seq : Int) -> UsageKept {
 fn ugk_slots() -> Mutex[Array[KeptGroupSlot]] {
   Mutex::new([KeptGroupSlot::{
     day: "d", session: "s", thread: 0L, person: "", profile: "", runtime: "r", model: "m", fast: false,
-    count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+    count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L, unattributed: 0L, unattributed_calls: 0L,
   }])
 }
 
@@ -146,17 +146,17 @@ test "usage_groups_cache: past the most entries the oldest goes, a key put again
 test "usage_groups_cache: quarter deltas preserve zero rows and drop deleted groups" {
   let slots = ugk_slots()
   let both = empty_quarter_rows()
-  add_quarter_row(both, slots, 0, 1L, 2L, 3L, 4L, 5L, 6L)
-  add_quarter_row(both, slots, 0, 6L, 5L, 4L, 3L, 2L, 1L)
+  add_quarter_row(both, slots, 0, 1L, 2L, 3L, 4L, 5L, 6L, 0L, 0L)
+  add_quarter_row(both, slots, 0, 6L, 5L, 4L, 3L, 2L, 1L, 0L, 0L)
   let zero = empty_quarter_rows()
-  add_quarter_row(zero, slots, 0, 0L, 0L, 0L, 0L, 0L, 0L)
+  add_quarter_row(zero, slots, 0, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
   ugk_assert(ugk_first(slots).0 == 3 && day_sig(slot_groups(slots)) == (7L, 35L), "two scopes")
   subtract_quarter(both.kept(), slots)
   let g = slot_groups(slots)
   ugk_assert(g.length() == 1 && g[0].calls == 0L && g[0].input == 0L && g[0].cache_read == 0L && g[0].cache_write == 0L && g[0].cache_write_long == 0L && g[0].output == 0L, "zero row")
   subtract_quarter(zero.kept(), slots)
   ugk_assert(slot_groups(slots).length() == 0, "last row removed")
-  add_quarter_row(empty_quarter_rows(), slots, 0, 1L, 2L, 3L, 4L, 5L, 6L)
+  add_quarter_row(empty_quarter_rows(), slots, 0, 1L, 2L, 3L, 4L, 5L, 6L, 0L, 0L)
   ugk_assert(slot_groups(slots)[0].output == 6L, "slot reused")
 }
 
@@ -167,7 +167,7 @@ test "usage_groups_cache: rollback excludes the new current quarter and coalesce
   let sigs : Map[Int64, (Int64, Int64)] = Map::new()
   for q in [1L, 2L, 3L, 4L] {
     let r = empty_quarter_rows()
-    add_quarter_row(r, slots, 0, 1L, 0L, 0L, 0L, 0L, q)
+    add_quarter_row(r, slots, 0, 1L, 0L, 0L, 0L, 0L, q, 0L, 0L)
     src.set(q, r.kept())
     old_draft.set(q, (1L, q))
     if q < 4L { sigs.set(q, (1L, q)) }

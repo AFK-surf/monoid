@@ -49,10 +49,12 @@ fn model_held(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
 fn model_input(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if !owner.failed_input.contains(key) { return false }
   match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(last)) => is_retrying_wait(last) && !is_borrow_retry_wait(last)
+    Ok(Some(last)) => holds_input(last)
     _ => false
   }
 }
+
+fn holds_input(last : Map[String, base_codec::Json]) -> Bool { is_retrying_wait(last) && !is_borrow_retry_wait(last) }
 
 // Such waits taken up again (a restart, a handover) hold the messages they held: all of them said before the turn
 // ended. A chat spoken in since goes on at once, as it would have.

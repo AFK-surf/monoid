@@ -2,12 +2,13 @@
 // - Capture: MIT-SHM (`shm::get_image`) with automatic fallback to `xproto::get_image`.
 //   SHM segments are immediately marked `IPC_RMID` after attach so even SIGKILL leaves zero SHM leaks.
 // - Change notification: XDamage (`NON_EMPTY`) + XFixes cursor events, awaited via `poll()` on the X11 fd.
-// - Input: persistent XTest connection with 16-slot LRU `SpareKeyPool` for Unicode typing synced by `GetInputFocus`.
+// - Input: persistent XTest connection using static X11 keymap for standard characters + LRU `SpareKeyPool`
+//   with eviction drain sync for non-keymap Unicode typing.
 
 use crate::cursor_image;
-use crate::input_queue::{InputOp, MouseKind, SpareKeyPool};
+use crate::input_queue::{AcquireResult, InputOp, MouseKind, SpareKeyPool};
 use crate::x11_key_leases::KeyLeases;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -21,9 +22,10 @@ use x11rb::protocol::damage::{self, ConnectionExt as DamageExt, ReportLevel};
 use x11rb::protocol::shm::{self, ConnectionExt as ShmExt};
 use x11rb::protocol::xfixes::{ConnectionExt as XfixesExt, CursorNotifyMask};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ConnectionExt as XprotoExt, CreateWindowAux, EventMask, ImageFormat, PropMode,
-    Screen, SelectionNotifyEvent, Window, WindowClass, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, SELECTION_NOTIFY_EVENT,
+    Atom, AtomEnum, ConnectionExt as XprotoExt, CreateWindowAux, EventMask, ImageFormat,
+    KeyButMask, PropMode, Screen, SelectionNotifyEvent, Window, WindowClass, BUTTON_PRESS_EVENT,
+    BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+    SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 use x11rb::protocol::Event;
@@ -1196,13 +1198,225 @@ impl Drop for X11ClipboardOwner {
     }
 }
 
-/// Persistent XTest input driver with 16-slot LRU Unicode keycode pool and ICCCM clipboard owner.
+const XK_SHIFT_L: u32 = 0xffe1;
+const XK_SHIFT_R: u32 = 0xffe2;
+const XK_SHIFT_LOCK: u32 = 0xffe6;
+
+/// Returns the active XKB group (0..=3) encoded in bits 13–14 of an X11 `KeyButMask`.
+fn active_xkb_group(mask: KeyButMask) -> u8 {
+    ((u16::from(mask) >> 13) & 0x3) as u8
+}
+
+/// Minimum time a previously-sent spare keycode must drain before being evicted and remapped,
+/// so target X11 clients finish translating buffered `KeyPress` events with the old keymap.
+const SPARE_EVICT_DRAIN_WAIT: Duration = Duration::from_millis(80);
+
+/// Entry in the static X11 keyboard mapping for a keysym reachable via column 0 (unshifted)
+/// or column 1 (Shift).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StaticKey {
+    keycode: u8,
+    needs_shift: bool,
+}
+
+/// Snapshot of keysyms directly typeable via the X11 server's static keymap without
+/// calling `ChangeKeyboardMapping`.
+#[derive(Debug, Default)]
+struct StaticKeymap {
+    map: HashMap<u32, StaticKey>,
+    shift_keycode: Option<u8>,
+    shift_keycodes: Vec<u8>,
+    has_shift_lock: bool,
+}
+
+impl StaticKeymap {
+    /// Parses a `GetKeyboardMapping` table and `GetModifierMapping` table into a static lookup
+    /// table for unshifted (column 0) and shifted (column 1) keysyms.
+    ///
+    /// - Skips all-zero (unused) keycodes, modifier keycodes, and any keycode in `excluded`.
+    /// - Ignores column 2+ (AltGr / Mode_switch / Level3).
+    /// - Prefers unshifted (`needs_shift: false`) over shifted (`needs_shift: true`).
+    fn parse(
+        min_keycode: u8,
+        keysyms_per_keycode: usize,
+        keysyms: &[u32],
+        keycodes_per_modifier: usize,
+        modifier_keycodes: &[u8],
+        excluded: &HashSet<u8>,
+    ) -> Self {
+        let step = keysyms_per_keycode.max(1);
+        let keycode_count = keysyms.len() / step;
+
+        let col0_of = |kc: u8| -> u32 {
+            if kc < min_keycode {
+                return 0;
+            }
+            let i = (kc - min_keycode) as usize;
+            if i >= keycode_count {
+                return 0;
+            }
+            keysyms[i * step]
+        };
+
+        // Modifier row 0 in X11 GetModifierMapping is Shift; row 1 is Lock.
+        let mut shift_keycodes: Vec<u8> = Vec::new();
+        let mut has_shift_lock = false;
+        if keycodes_per_modifier > 0 {
+            let end = keycodes_per_modifier.min(modifier_keycodes.len());
+            for &kc in &modifier_keycodes[..end] {
+                if kc != 0 && !shift_keycodes.contains(&kc) {
+                    shift_keycodes.push(kc);
+                }
+            }
+            let lock_start = keycodes_per_modifier.min(modifier_keycodes.len());
+            let lock_end = (keycodes_per_modifier * 2).min(modifier_keycodes.len());
+            has_shift_lock = modifier_keycodes[lock_start..lock_end]
+                .iter()
+                .any(|&kc| kc != 0 && col0_of(kc) == XK_SHIFT_LOCK);
+        }
+
+        let all_modifiers: HashSet<u8> = modifier_keycodes
+            .iter()
+            .copied()
+            .filter(|&kc| kc != 0)
+            .collect();
+
+        // Pick the best Shift keycode: prefer Shift_L, then Shift_R, then first Shift modifier.
+        let mut shift_keycode = shift_keycodes
+            .iter()
+            .copied()
+            .find(|&kc| col0_of(kc) == XK_SHIFT_L)
+            .or_else(|| {
+                shift_keycodes
+                    .iter()
+                    .copied()
+                    .find(|&kc| col0_of(kc) == XK_SHIFT_R)
+            })
+            .or_else(|| shift_keycodes.first().copied());
+
+        // Fallback if GetModifierMapping had no Shift entries: scan keymap for Shift_L / Shift_R.
+        if shift_keycode.is_none() {
+            for i in 0..keycode_count {
+                let kc = min_keycode.saturating_add(i as u8);
+                if excluded.contains(&kc) {
+                    continue;
+                }
+                let sym0 = keysyms[i * step];
+                if sym0 == XK_SHIFT_L {
+                    shift_keycode = Some(kc);
+                    break;
+                }
+                if sym0 == XK_SHIFT_R && shift_keycode.is_none() {
+                    shift_keycode = Some(kc);
+                }
+            }
+            if let Some(kc) = shift_keycode
+                && !shift_keycodes.contains(&kc)
+            {
+                shift_keycodes.push(kc);
+            }
+        }
+
+        let mut map: HashMap<u32, StaticKey> = HashMap::new();
+        for i in 0..keycode_count {
+            let kc = min_keycode.saturating_add(i as u8);
+            if excluded.contains(&kc) || all_modifiers.contains(&kc) {
+                continue;
+            }
+            let row = &keysyms[i * step..(i * step + step).min(keysyms.len())];
+            if row.iter().all(|&ks| ks == 0) {
+                continue;
+            }
+            let sym0 = row[0];
+            let sym1 = row.get(1).copied().unwrap_or(0);
+
+            if sym0 != 0 {
+                // Unshifted always wins over any previously recorded shifted entry.
+                map.entry(sym0)
+                    .and_modify(|e| {
+                        if e.needs_shift {
+                            *e = StaticKey {
+                                keycode: kc,
+                                needs_shift: false,
+                            };
+                        }
+                    })
+                    .or_insert(StaticKey {
+                        keycode: kc,
+                        needs_shift: false,
+                    });
+            }
+
+            if shift_keycode.is_some() {
+                let effective_sym1 = if sym1 != 0 {
+                    sym1
+                } else if (b'a' as u32..=b'z' as u32).contains(&sym0) {
+                    // X11 core protocol implicit case conversion when column 1 is NoSymbol.
+                    sym0 - 32
+                } else {
+                    0
+                };
+                if effective_sym1 != 0 && effective_sym1 != sym0 {
+                    map.entry(effective_sym1).or_insert(StaticKey {
+                        keycode: kc,
+                        needs_shift: true,
+                    });
+                }
+            }
+        }
+
+        Self {
+            map,
+            shift_keycode,
+            shift_keycodes,
+            has_shift_lock,
+        }
+    }
+
+    fn lookup(&self, keysym: u32) -> Option<StaticKey> {
+        self.map.get(&keysym).copied()
+    }
+
+    /// Resolves `ch`/`keysym` against the static keymap for `InputOp::Text`, returning `None`
+    /// (falling back to `SpareKeyPool`) when `query_pointer` failed, a non-zero XKB group is active,
+    /// or `Lock` is active with `Shift_Lock` bound.
+    fn resolve_for_text(
+        &self,
+        ch: char,
+        keysym: u32,
+        pointer_mask: Option<KeyButMask>,
+    ) -> Option<StaticKey> {
+        let mask = pointer_mask?;
+        if active_xkb_group(mask) != 0 {
+            return None;
+        }
+        let lock_active = mask.contains(KeyButMask::LOCK);
+        if lock_active && self.has_shift_lock {
+            return None;
+        }
+        let sk = self.lookup(keysym)?;
+        let needs_shift = if lock_active && ch.is_ascii_alphabetic() {
+            !sk.needs_shift
+        } else {
+            sk.needs_shift
+        };
+        Some(StaticKey {
+            keycode: sk.keycode,
+            needs_shift,
+        })
+    }
+}
+
+/// Persistent XTest input driver with static X11 keymap direct send, LRU Unicode keycode pool,
+/// and ICCCM clipboard owner.
 pub struct X11InputDriver {
     conn: RustConnection,
     root: Window,
     width: u32,
     height: u32,
+    static_keymap: StaticKeymap,
     pool: SpareKeyPool,
+    slot_last_sent: [Option<Instant>; 256],
     leases: KeyLeases,
     clipboard: Option<X11ClipboardOwner>,
 }
@@ -1217,16 +1431,41 @@ impl X11InputDriver {
         let max_kc = conn.setup().max_keycode;
         let count = max_kc.saturating_sub(min_kc).saturating_add(1);
 
+        // Read active leases, modifier mapping, and keyboard mapping atomically under one
+        // server grab so a concurrent view cannot lease a spare keycode between the reads.
+        let (leased, mod_mapping, kb_mapping) = leases.locked(&conn, || {
+            let leased = leases.leased_keycodes(&conn)?;
+            let mod_mapping = conn
+                .get_modifier_mapping()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| (r.keycodes_per_modifier() as usize, r.keycodes));
+            let kb_mapping = conn
+                .get_keyboard_mapping(min_kc, count)
+                .ok()
+                .and_then(|c| c.reply().ok());
+            Ok((leased, mod_mapping, kb_mapping))
+        })?;
+
+        let (kpm, mod_keycodes) = mod_mapping.unwrap_or((0, Vec::new()));
         let mut unused = Vec::new();
-        if let Ok(cookie) = conn.get_keyboard_mapping(min_kc, count) {
-            if let Ok(reply) = cookie.reply() {
-                let step = reply.keysyms_per_keycode.max(1) as usize;
-                for i in (0..count as usize).rev() {
-                    let start = i * step;
-                    let end = (start + step).min(reply.keysyms.len());
-                    if reply.keysyms[start..end].iter().all(|&ks| ks == 0) {
-                        unused.push(min_kc.saturating_add(i as u8));
-                    }
+        let mut static_keymap = StaticKeymap::default();
+        if let Some(reply) = kb_mapping {
+            let step = reply.keysyms_per_keycode.max(1) as usize;
+            static_keymap = StaticKeymap::parse(
+                min_kc,
+                step,
+                &reply.keysyms,
+                kpm,
+                &mod_keycodes,
+                &leased,
+            );
+            let keycode_count = (reply.keysyms.len() / step).min(count as usize);
+            for i in (0..keycode_count).rev() {
+                let start = i * step;
+                let end = start + step;
+                if reply.keysyms[start..end].iter().all(|&ks| ks == 0) {
+                    unused.push(min_kc.saturating_add(i as u8));
                 }
             }
         }
@@ -1236,7 +1475,9 @@ impl X11InputDriver {
             root,
             width: width.max(1),
             height: height.max(1),
+            static_keymap,
             pool: SpareKeyPool::new(&unused),
+            slot_last_sent: [None; 256],
             leases,
             clipboard: None,
         })
@@ -1323,6 +1564,147 @@ impl X11InputDriver {
             2 => 3, // right
             _ => 1,
         }
+    }
+
+    fn send_static_key(&self, kc: u8, needs_shift: bool, held_shifts: &[u8]) {
+        if needs_shift {
+            if held_shifts.is_empty() {
+                if let Some(shift_kc) = self.static_keymap.shift_keycode {
+                    let _ = self.conn.xtest_fake_input(
+                        KEY_PRESS_EVENT,
+                        shift_kc,
+                        CURRENT_TIME,
+                        self.root,
+                        0,
+                        0,
+                        0,
+                    );
+                    let _ = self.conn.xtest_fake_input(
+                        KEY_PRESS_EVENT,
+                        kc,
+                        CURRENT_TIME,
+                        self.root,
+                        0,
+                        0,
+                        0,
+                    );
+                    let _ = self.conn.xtest_fake_input(
+                        KEY_RELEASE_EVENT,
+                        kc,
+                        CURRENT_TIME,
+                        self.root,
+                        0,
+                        0,
+                        0,
+                    );
+                    let _ = self.conn.xtest_fake_input(
+                        KEY_RELEASE_EVENT,
+                        shift_kc,
+                        CURRENT_TIME,
+                        self.root,
+                        0,
+                        0,
+                        0,
+                    );
+                }
+            } else {
+                let _ = self.conn.xtest_fake_input(
+                    KEY_PRESS_EVENT,
+                    kc,
+                    CURRENT_TIME,
+                    self.root,
+                    0,
+                    0,
+                    0,
+                );
+                let _ = self.conn.xtest_fake_input(
+                    KEY_RELEASE_EVENT,
+                    kc,
+                    CURRENT_TIME,
+                    self.root,
+                    0,
+                    0,
+                    0,
+                );
+            }
+        } else if held_shifts.is_empty() {
+            let _ = self.conn.xtest_fake_input(
+                KEY_PRESS_EVENT,
+                kc,
+                CURRENT_TIME,
+                self.root,
+                0,
+                0,
+                0,
+            );
+            let _ = self.conn.xtest_fake_input(
+                KEY_RELEASE_EVENT,
+                kc,
+                CURRENT_TIME,
+                self.root,
+                0,
+                0,
+                0,
+            );
+        } else {
+            for &s in held_shifts {
+                let _ = self.conn.xtest_fake_input(
+                    KEY_RELEASE_EVENT,
+                    s,
+                    CURRENT_TIME,
+                    self.root,
+                    0,
+                    0,
+                    0,
+                );
+            }
+            let _ = self.conn.xtest_fake_input(
+                KEY_PRESS_EVENT,
+                kc,
+                CURRENT_TIME,
+                self.root,
+                0,
+                0,
+                0,
+            );
+            let _ = self.conn.xtest_fake_input(
+                KEY_RELEASE_EVENT,
+                kc,
+                CURRENT_TIME,
+                self.root,
+                0,
+                0,
+                0,
+            );
+            for &s in held_shifts {
+                let _ = self.conn.xtest_fake_input(
+                    KEY_PRESS_EVENT,
+                    s,
+                    CURRENT_TIME,
+                    self.root,
+                    0,
+                    0,
+                    0,
+                );
+            }
+        }
+        let _ = self.conn.flush();
+    }
+
+    fn wait_drain(
+        since: Instant,
+        min_wait: Duration,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> bool {
+        let deadline = since + min_wait;
+        while Instant::now() < deadline {
+            if is_cancelled() {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
+        !is_cancelled()
     }
 
     pub fn apply(&mut self, op: &InputOp, is_cancelled: &dyn Fn() -> bool) {
@@ -1433,16 +1815,77 @@ impl X11InputDriver {
                 }
             }
             InputOp::Text { text } => {
+                let pointer_mask = self
+                    .conn
+                    .query_pointer(self.root)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .map(|r| r.mask);
+                let held_shifts: Vec<u8> = if self.static_keymap.shift_keycodes.is_empty() {
+                    Vec::new()
+                } else {
+                    self.conn
+                        .query_keymap()
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .map(|r| {
+                            self.static_keymap
+                                .shift_keycodes
+                                .iter()
+                                .copied()
+                                .filter(|&kc| r.keys[(kc / 8) as usize] & (1 << (kc % 8)) != 0)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+
                 for ch in text.chars() {
                     if is_cancelled() {
                         break;
                     }
                     let keysym = unicode_to_keysym(ch);
-                    while let Some((kc, needs_remap)) = self.pool.acquire(keysym) {
+
+                    // Layer 1: direct send via static X11 keymap (zero keymap mutation).
+                    if let Some(sk) = self.static_keymap.resolve_for_text(ch, keysym, pointer_mask)
+                        && (!sk.needs_shift
+                            || self.static_keymap.shift_keycode.is_some()
+                            || !held_shifts.is_empty())
+                    {
+                        self.send_static_key(sk.keycode, sk.needs_shift, &held_shifts);
+                        continue;
+                    }
+
+                    // Layer 2: spare keycode pool for non-keymap Unicode characters with safe eviction sync.
+                    while let Some(acq) = self.pool.acquire(keysym) {
+                        let (kc, needs_remap, evicted) = match acq {
+                            AcquireResult::Reuse(kc) => (kc, false, false),
+                            AcquireResult::Assign(kc) => (kc, true, false),
+                            AcquireResult::Evict(kc) => (kc, true, true),
+                        };
+                        if evicted {
+                            let _ = self.conn.flush();
+                            let _ = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok());
+                            if let Some(sent_at) = self.slot_last_sent[kc as usize]
+                                && !Self::wait_drain(sent_at, SPARE_EVICT_DRAIN_WAIT, is_cancelled)
+                            {
+                                break;
+                            }
+                        }
                         if needs_remap {
                             match self.leases.map(&self.conn, kc, keysym) {
-                                Ok(true) => {}
-                                Ok(false) => { self.pool.retire(kc); continue; }
+                                Ok(true) => {
+                                    self.pool.commit(kc, keysym);
+                                    let _ = self.conn.flush();
+                                    let _ = self
+                                        .conn
+                                        .get_input_focus()
+                                        .ok()
+                                        .and_then(|c| c.reply().ok());
+                                }
+                                Ok(false) => {
+                                    self.pool.retire(kc);
+                                    continue;
+                                }
                                 Err(error) => {
                                     self.pool.retire(kc);
                                     eprintln!("X11 input: could not map a keycode: {error}");
@@ -1450,9 +1893,29 @@ impl X11InputDriver {
                                 }
                             }
                         }
-                        let _ = self.conn.xtest_fake_input(KEY_PRESS_EVENT, kc, CURRENT_TIME, self.root, 0, 0, 0);
-                        let _ = self.conn.xtest_fake_input(KEY_RELEASE_EVENT, kc, CURRENT_TIME, self.root, 0, 0, 0);
+                        if is_cancelled() {
+                            break;
+                        }
+                        let _ = self.conn.xtest_fake_input(
+                            KEY_PRESS_EVENT,
+                            kc,
+                            CURRENT_TIME,
+                            self.root,
+                            0,
+                            0,
+                            0,
+                        );
+                        let _ = self.conn.xtest_fake_input(
+                            KEY_RELEASE_EVENT,
+                            kc,
+                            CURRENT_TIME,
+                            self.root,
+                            0,
+                            0,
+                            0,
+                        );
                         let _ = self.conn.flush();
+                        self.slot_last_sent[kc as usize] = Some(Instant::now());
                         break;
                     }
                 }
@@ -1881,5 +2344,402 @@ mod tests {
         assert_eq!(out_bgra.len(), (w as usize) * (h as usize) * 4);
         assert_eq!(&out_bgra[..3], &[0, 0, 0]);
         let _ = draw_conn.free_gc(gc);
+    }
+
+    fn lookup_keysym_from_server(conn: &RustConnection, keycode: u8, shifted: bool) -> u32 {
+        let reply = conn
+            .get_keyboard_mapping(keycode, 1)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let sym0 = reply.keysyms.first().copied().unwrap_or(0);
+        let sym1 = reply.keysyms.get(1).copied().unwrap_or(0);
+        if shifted {
+            if sym1 != 0 {
+                sym1
+            } else if (b'a' as u32..=b'z' as u32).contains(&sym0) {
+                sym0 - 32
+            } else {
+                sym0
+            }
+        } else {
+            sym0
+        }
+    }
+
+    fn is_modifier_keysym(keysym: u32) -> bool {
+        (0xffe1..=0xffee).contains(&keysym)
+    }
+
+    #[test]
+    fn text_long_ascii_uses_static_keymap_without_remap_or_corruption() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        use x11rb::protocol::xproto::KeyButMask;
+
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%\t\n";
+        let expected: Vec<u32> = text.chars().map(unicode_to_keysym).collect();
+
+        let text_owned = text.to_string();
+        let driver_thread = thread::spawn(move || {
+            let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+            let missing: Vec<char> = text_owned
+                .chars()
+                .filter(|&c| driver.static_keymap.lookup(unicode_to_keysym(c)).is_none())
+                .collect();
+            let never = || false;
+            driver.apply(&InputOp::Text { text: text_owned }, &never);
+            let leased = driver.leases.leased_keycodes(&driver.conn).expect("read leases");
+            driver.release(&[], &[]);
+            (missing, leased)
+        });
+
+        let mut received: Vec<u32> = Vec::new();
+        let mut mapping_notifies = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.len() < expected.len() && Instant::now() < deadline {
+            if let Ok(Some(ev)) = conn.poll_for_event() {
+                match ev {
+                    Event::MappingNotify(mn) => {
+                        mapping_notifies.push((mn.request, mn.first_keycode, mn.count));
+                    }
+                    Event::KeyPress(kp) => {
+                        // Simulate a slightly slow client event loop (e.g. Chrome/Electron/GTK).
+                        thread::sleep(Duration::from_millis(2));
+                        let shifted = kp.state.contains(KeyButMask::SHIFT);
+                        let ks = lookup_keysym_from_server(&conn, kp.detail, shifted);
+                        if !is_modifier_keysym(ks) {
+                            received.push(ks);
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        let (missing, leased) = driver_thread.join().expect("join driver thread");
+        assert!(
+            missing.is_empty(),
+            "all standard ASCII chars must be found in static keymap, missing: {missing:?}"
+        );
+        assert!(
+            leased.is_empty(),
+            "ASCII text must not lease any spare keycodes, leased: {leased:?}"
+        );
+        // Filter out Xorg's one-time full-keymap XTest device-switch notify (count == 248);
+        // any single-keycode ChangeKeyboardMapping from SpareKeyPool has count == 1.
+        let single_key_remaps: Vec<_> = mapping_notifies
+            .iter()
+            .copied()
+            .filter(|&(req, _, count)| req == x11rb::protocol::xproto::Mapping::KEYBOARD && count == 1)
+            .collect();
+        assert!(
+            single_key_remaps.is_empty(),
+            "ASCII text must use static X11 keymap without triggering ChangeKeyboardMapping, got: {single_key_remaps:?}"
+        );
+        assert_eq!(received, expected, "long ASCII text must arrive intact");
+    }
+
+    #[test]
+    fn text_static_keymap_preserves_client_held_shift() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        use x11rb::protocol::xproto::KeyButMask;
+
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        let text = "aA1!bB";
+        let expected: Vec<u32> = text.chars().map(unicode_to_keysym).collect();
+        let text_owned = text.to_string();
+
+        let driver_thread = thread::spawn(move || {
+            let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+            let never = || false;
+            // Hold Shift_L (evdev 42 -> keycode 50) before sending mixed-case text.
+            driver.apply(&InputOp::Key { evdev: 42, down: true }, &never);
+            driver.apply(&InputOp::Text { text: text_owned }, &never);
+            let shift_kc = 42u8 + 8;
+            let shift_still_held = driver
+                .conn
+                .query_keymap()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|r| r.keys[(shift_kc / 8) as usize] & (1 << (shift_kc % 8)) != 0);
+            driver.apply(&InputOp::Key { evdev: 42, down: false }, &never);
+            driver.release(&[], &[]);
+            shift_still_held
+        });
+
+        let mut received: Vec<u32> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.len() < expected.len() && Instant::now() < deadline {
+            if let Ok(Some(Event::KeyPress(kp))) = conn.poll_for_event() {
+                let shifted = kp.state.contains(KeyButMask::SHIFT);
+                let ks = lookup_keysym_from_server(&conn, kp.detail, shifted);
+                if !is_modifier_keysym(ks) {
+                    received.push(ks);
+                }
+            } else {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        let shift_still_held = driver_thread.join().expect("join driver thread");
+        assert_eq!(received, expected, "mixed-case text must arrive intact even while Shift is held");
+        assert!(shift_still_held, "Shift_L must remain held after InputOp::Text finishes");
+    }
+
+    #[test]
+    fn static_keymap_parses_unshifted_shifted_and_ignores_altgr_and_excluded() {
+        // min_keycode = 10, keysyms_per_keycode = 4
+        // kc 10: ['a', 'A', '€' (0x20ac), '¥' (0x00a5)]  -> col 2/3 must be ignored
+        // kc 11: [0, 0, 0, 0]                            -> unused, skipped
+        // kc 12: ['1', '!', '¹', 0]                      -> '1' unshifted, '!' shifted
+        // kc 13: ['b', 0, 0, 0]                          -> implicit uppercase 'B' shifted
+        // kc 14: [0xffe1 (Shift_L), 0, 0, 0]             -> modifier, extracted as shift_keycode
+        // kc 15: [0xffe2 (Shift_R), 0, 0, 0]             -> modifier, also in shift_keycodes
+        // kc 16: ['x', 'a', 0, 0]                        -> 'a' in col 1 must NOT override kc 10 unshifted 'a'
+        // kc 17: ['z', 'y', 0, 0]                        -> 'y' in col 1, later overridden by kc 18 unshifted 'y'
+        // kc 18: ['y', 'Y', 0, 0]                        -> unshifted 'y' must win over kc 17 shifted 'y'
+        // kc 19: ['q', 'Q', 0, 0]                        -> excluded (leased by another view)
+        let keysyms: Vec<u32> = vec![
+            b'a' as u32, b'A' as u32, 0x20ac, 0x00a5,
+            0, 0, 0, 0,
+            b'1' as u32, b'!' as u32, 0x00b9, 0,
+            b'b' as u32, 0, 0, 0,
+            XK_SHIFT_L, 0, 0, 0,
+            XK_SHIFT_R, 0, 0, 0,
+            b'x' as u32, b'a' as u32, 0, 0,
+            b'z' as u32, b'y' as u32, 0, 0,
+            b'y' as u32, b'Y' as u32, 0, 0,
+            b'q' as u32, b'Q' as u32, 0, 0,
+        ];
+        // Modifier row 0 (Shift) has [15 (Shift_R), 14 (Shift_L)]; Shift_L must be preferred.
+        let mod_keycodes = vec![15, 14, 0, 0];
+        let mut excluded = HashSet::new();
+        excluded.insert(19);
+
+        let km = StaticKeymap::parse(10, 4, &keysyms, 2, &mod_keycodes, &excluded);
+        assert_eq!(km.shift_keycode, Some(14));
+        assert_eq!(km.shift_keycodes, vec![15, 14]);
+
+        assert_eq!(km.lookup(b'a' as u32), Some(StaticKey { keycode: 10, needs_shift: false }));
+        assert_eq!(km.lookup(b'A' as u32), Some(StaticKey { keycode: 10, needs_shift: true }));
+        assert_eq!(km.lookup(b'1' as u32), Some(StaticKey { keycode: 12, needs_shift: false }));
+        assert_eq!(km.lookup(b'!' as u32), Some(StaticKey { keycode: 12, needs_shift: true }));
+        assert_eq!(km.lookup(b'b' as u32), Some(StaticKey { keycode: 13, needs_shift: false }));
+        assert_eq!(km.lookup(b'B' as u32), Some(StaticKey { keycode: 13, needs_shift: true }));
+        assert_eq!(km.lookup(b'y' as u32), Some(StaticKey { keycode: 18, needs_shift: false }));
+        assert_eq!(km.lookup(b'Y' as u32), Some(StaticKey { keycode: 18, needs_shift: true }));
+
+        // Column 2/3 (AltGr) must NOT be mapped.
+        assert_eq!(km.lookup(0x20ac), None);
+        assert_eq!(km.lookup(0x00a5), None);
+        assert_eq!(km.lookup(0x00b9), None);
+        // Modifier keycodes and excluded (leased) keycodes must NOT be mapped.
+        assert_eq!(km.lookup(XK_SHIFT_L), None);
+        assert_eq!(km.lookup(XK_SHIFT_R), None);
+        assert_eq!(km.lookup(b'q' as u32), None);
+        assert_eq!(km.lookup(b'Q' as u32), None);
+    }
+
+    #[test]
+    fn static_keymap_without_shift_only_maps_unshifted_keys() {
+        let keysyms: Vec<u32> = vec![b'a' as u32, b'A' as u32, b'1' as u32, b'!' as u32];
+        let km = StaticKeymap::parse(10, 2, &keysyms, 0, &[], &HashSet::new());
+        assert_eq!(km.shift_keycode, None);
+        assert_eq!(km.lookup(b'a' as u32), Some(StaticKey { keycode: 10, needs_shift: false }));
+        assert_eq!(km.lookup(b'1' as u32), Some(StaticKey { keycode: 11, needs_shift: false }));
+        assert_eq!(km.lookup(b'A' as u32), None);
+        assert_eq!(km.lookup(b'!' as u32), None);
+    }
+
+    #[test]
+    fn static_keymap_guards_xkb_group_and_shift_lock() {
+        // kc 10: 'a'/'A', kc 11: '1'/'!', kc 12: Shift_L, kc 13: Shift_Lock (0xffe6)
+        let keysyms: Vec<u32> = vec![
+            b'a' as u32, b'A' as u32,
+            b'1' as u32, b'!' as u32,
+            XK_SHIFT_L, 0,
+            XK_SHIFT_LOCK, 0,
+        ];
+        // Modifier row 0 (Shift) = [12], row 1 (Lock) = [13 (Shift_Lock)].
+        let km_shift_lock = StaticKeymap::parse(10, 2, &keysyms, 1, &[12, 13], &HashSet::new());
+        assert!(km_shift_lock.has_shift_lock);
+
+        // Group 0 without Lock: resolves normally.
+        assert_eq!(
+            km_shift_lock.resolve_for_text('a', b'a' as u32, Some(KeyButMask::default())),
+            Some(StaticKey { keycode: 10, needs_shift: false })
+        );
+        // Query failure (None): falls back to SpareKeyPool.
+        assert_eq!(km_shift_lock.resolve_for_text('a', b'a' as u32, None), None);
+        // Non-zero XKB groups (bits 13–14): falls back to SpareKeyPool.
+        for group in 1u16..=3 {
+            let mask = KeyButMask::from(group << 13);
+            assert_eq!(active_xkb_group(mask), group as u8);
+            assert_eq!(km_shift_lock.resolve_for_text('a', b'a' as u32, Some(mask)), None);
+        }
+        // Lock active with Shift_Lock bound: falls back to SpareKeyPool.
+        assert_eq!(
+            km_shift_lock.resolve_for_text('a', b'a' as u32, Some(KeyButMask::LOCK)),
+            None
+        );
+        assert_eq!(
+            km_shift_lock.resolve_for_text('1', b'1' as u32, Some(KeyButMask::LOCK)),
+            None
+        );
+
+        // Normal CapsLock (row 1 has Caps_Lock 0xffe5, not Shift_Lock): inverts letters only.
+        let mut keysyms_caps = keysyms.clone();
+        keysyms_caps[6] = 0xffe5; // XK_Caps_Lock
+        let km_caps = StaticKeymap::parse(10, 2, &keysyms_caps, 1, &[12, 13], &HashSet::new());
+        assert!(!km_caps.has_shift_lock);
+        assert_eq!(
+            km_caps.resolve_for_text('a', b'a' as u32, Some(KeyButMask::LOCK)),
+            Some(StaticKey { keycode: 10, needs_shift: true })
+        );
+        assert_eq!(
+            km_caps.resolve_for_text('A', b'A' as u32, Some(KeyButMask::LOCK)),
+            Some(StaticKey { keycode: 10, needs_shift: false })
+        );
+        assert_eq!(
+            km_caps.resolve_for_text('1', b'1' as u32, Some(KeyButMask::LOCK)),
+            Some(StaticKey { keycode: 11, needs_shift: false })
+        );
+    }
+
+    #[test]
+    fn text_unicode_exceeding_spare_pool_preserves_order_for_slow_consumer() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        use std::sync::mpsc;
+        use x11rb::protocol::xproto::KeyButMask;
+
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        // 72 distinct CJK characters (> SPARE_POOL_SIZE = 64) to force spare-pool eviction.
+        let text: String = (0..72u32)
+            .map(|i| char::from_u32(0x4e00 + i).unwrap())
+            .collect();
+        let expected: Vec<u32> = text.chars().map(unicode_to_keysym).collect();
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let text_owned = text.clone();
+        let driver_thread = thread::spawn(move || {
+            let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+            let never = || false;
+            driver.apply(&InputOp::Text { text: text_owned }, &never);
+            // Keep view session open until the focused window finishes reading buffered events.
+            let _ = done_rx.recv_timeout(Duration::from_secs(10));
+            driver.release(&[], &[]);
+        });
+
+        let mut received: Vec<u32> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while received.len() < expected.len() && Instant::now() < deadline {
+            if let Ok(Some(ev)) = conn.poll_for_event() {
+                if let Event::KeyPress(kp) = ev {
+                    // Simulate a slightly slow client event loop.
+                    thread::sleep(Duration::from_millis(1));
+                    let shifted = kp.state.contains(KeyButMask::SHIFT);
+                    let ks = lookup_keysym_from_server(&conn, kp.detail, shifted);
+                    if !is_modifier_keysym(ks) {
+                        received.push(ks);
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        let _ = done_tx.send(());
+        driver_thread.join().expect("join driver thread");
+        assert_eq!(
+            received, expected,
+            "Unicode text exceeding spare pool must arrive without eviction corruption"
+        );
     }
 }

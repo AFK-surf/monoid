@@ -391,7 +391,7 @@ test "written steers broken: a Claude Code that goes with its turn is closed bef
     let (exits, whole) = (k % 2 == 0, k >= 2)
     let stop = host_runtime::CancelToken::new()
     let said : Array[String] = []
-    let io = AgentIo::{ write: fn(_) { Ok(()) }, read: fn() { Err("agent stopped") }, consumed: fn(_) {}, pid: 0 }
+    let io = AgentIo::{ write: fn(_) { Ok(()) }, read: fn() { Err("agent stopped") }, consumed: fn(_) {}, pid: 0, has_pending: fn() -> Bool { false } }
     let turn = bgw_turn(owner, WS_KEY, "t", "words")
     let agent = WarmAgent::{ ..claude_agent(w, io, None, true, "", profile_id=""), turn: fn(_, _) { if whole { host_runtime::cancel(stop); Ok(()) } else { Err("agent stopped") } }, close: fn(_) { "" } }
     let (_, left, exited) = warm_session_run(stop, host_runtime::CancelToken::new(), turn, agent, Channel::new(1), fn() { false }, fn() { None }, fn() {}, fn(_) {}, fn() { said.push("left") }, fn() { said.push(if owner.box.receive() is None { "closed" } else { "closed after its end" }); exits }, stamp="s")

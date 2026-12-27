@@ -3120,6 +3120,7 @@ test "file_stamp LRU keeps a hot entry whose seq bumped at full capacity" {
           verify_pre_on_next_wave: false,
           wal_dms_lost: false,
           closing_conns: 0,
+          paths_packed: "",
         },
       )
     }
@@ -3178,6 +3179,7 @@ test "file_stamp_finish_wave allows fresh WAL salt only once after pure truncate
     verify_pre_on_next_wave: false,
     wal_dms_lost: false,
     closing_conns: 0,
+    paths_packed: "",
   }
   expect(file_stamp_finish_wave(st_fresh, 1, false, EXT_REASON_NONE, false, false, Some(after), same).0, "solo first write after pure truncate keeps ext_gen")
   expect(!file_stamp_finish_wave(FileStampState::{ ..st_fresh, post_truncate_salt_fresh: false }, 1, false, EXT_REASON_NONE, false, false, Some(after), same).0, "without fresh truncate flag random salt rejected")
@@ -3218,6 +3220,7 @@ test "file_stamp_decide covers Unchanged, InFlight non-mutation, missing stamp, 
     verify_pre_on_next_wave: false,
     wal_dms_lost: false,
     closing_conns: 0,
+    paths_packed: "",
   }
   // Unchanged below LRU cap -> no write; at full cap with gap >= 4 -> bumps seq.
   let (r_u1, n_u1) = file_stamp_decide(idle, g0, Some(s0), false, 1, 100)
@@ -3349,6 +3352,7 @@ test "file_stamp_finish_wave refuses B2 rescue on SQLITE_IOERR and counts failed
     verify_pre_on_next_wave: false,
     wal_dms_lost: false,
     closing_conns: 0,
+    paths_packed: "",
   }
   let ioerr = 10
   expect(!is_deterministic_non_io_sqlite_err(ioerr), "SQLITE_IOERR is hard fail")
@@ -3398,6 +3402,7 @@ test "file_stamp_finish_wave always rereads on overlap so stale observed cannot 
     verify_pre_on_next_wave: false,
     wal_dms_lost: false,
     closing_conns: 0,
+    paths_packed: "",
   }
   let (keep, final_stamp, _) = file_stamp_finish_wave(
     st, 1, false, EXT_REASON_NONE, false, false, Some(s1), fn() -> Option[FileStamp] { Some(s2) },
@@ -3433,6 +3438,7 @@ test "file_stamp_finish_wave B2 rescues only zero-step tracked deterministic fai
     verify_pre_on_next_wave: false,
     wal_dms_lost: false,
     closing_conns: 0,
+    paths_packed: "",
   }
   let same = fn() -> Option[FileStamp] { Some(pre) }
   // 1. untracked == true must fail closed even when 256-bit stamp equals pre.
@@ -3481,16 +3487,17 @@ test "file_stamp_forget_path is idempotent when no stamp or in-flight wave remai
         verify_pre_on_next_wave: false,
         wal_dms_lost: false,
         closing_conns: 0,
+        paths_packed: "",
       },
     )
     FILE_STAMPS_ACTIVE.store(1)
   })
   let f0 = ext_gen_bump_counts().forget
-  file_stamp_forget_path(path)
+  file_stamp_forget_path_with_ids(path, None, None)
   let mut g1 = 0
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit { g1 = m[key].ext_gen })
   expect(g1 > g0 && ext_gen_bump_counts().forget == f0 + 1, "first forget bumps ext_gen and bucket")
-  file_stamp_forget_path(path)
+  file_stamp_forget_path_with_ids(path, None, None)
   let mut g2 = 0
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit { g2 = m[key].ext_gen })
   expect(g2 == g1 && ext_gen_bump_counts().forget == f0 + 1, "second forget is a no-op")
@@ -3529,6 +3536,7 @@ test "file_open_conns_begin_close and end_close bracket closing_conns and dirty 
         verify_pre_on_next_wave: false,
         wal_dms_lost: false,
         closing_conns: 0,
+        paths_packed: "",
       },
     )
     FILE_STAMPS_ACTIVE.store(1)
@@ -3782,4 +3790,100 @@ test "classify_stamp_delta covers all 5 classes and is_non_main_db handles POSIX
   expect(d_non_main == 2, "non_main incremented only for token/pre: " + d_non_main.to_string())
   expect(d_tok == 3 && d_pre == 2, "token and wave_pre counts")
   expect(d_commit + d_trunc + d_reset + d_none + d_other == d_tok + d_pre, "delta sum strictly equals mToken + mWavePre")
+}
+
+test "normalize_db_path normalizes separators, drive case, UNC prefix, dot segments, and trailing slashes" {
+  expect(normalize_db_path("") == "", "empty")
+  expect(normalize_db_path(":memory:") == ":memory:", "memory")
+  expect(normalize_db_path("file:test?mode=memory&cache=shared") == "file:test?mode=memory&cache=shared", "uri unchanged")
+  expect(normalize_db_path("C:\\A\\stillfail.db") == "c:/A/stillfail.db", "windows drive + backslash")
+  expect(normalize_db_path("c:/A/stillfail.db") == "c:/A/stillfail.db", "already normalized windows")
+  expect(normalize_db_path("C:\\A\\stillfail.db") == normalize_db_path("c:/A//./stillfail.db"), "windows mixed match")
+  expect(normalize_db_path("C:\\") == "c:/", "windows drive root backslash")
+  expect(normalize_db_path("C:/") == "c:/", "windows drive root slash")
+  expect(normalize_db_path("C:///.") == "c:/", "windows drive root collapsed")
+  expect(normalize_db_path("C:") == "c:", "bare drive lowercased")
+  expect(normalize_db_path("C:rel\\a.db") == "C:rel/a.db", "drive-relative preserves case")
+  expect(normalize_db_path("\\\\server\\share\\a.db") == "//server/share/a.db", "unc backslash")
+  expect(normalize_db_path("//server//share/./a.db/") == "//server/share/a.db", "unc collapsed")
+  expect(normalize_db_path("//.") == "//", "unc dot keeps prefix")
+  expect(normalize_db_path("///a//b/./c/.") == "/a/b/c", "leading triple slash collapses to single root")
+  expect(normalize_db_path("/") == "/", "root preserved")
+  expect(normalize_db_path("//") == "/", "double slash without host collapses to root")
+  expect(normalize_db_path("/./") == "/", "root dot collapses to root")
+  expect(normalize_db_path(".") == ".", "dot preserved")
+  expect(normalize_db_path("./") == ".", "dot slash preserved")
+  expect(normalize_db_path("/a/b/../c.db") == "/a/b/../c.db", "dotdot not lexically folded")
+  expect(normalize_db_path("a\\./b/c/") == "a/b/c", "relative trailing slash trimmed")
+}
+
+test "file_stamp_record_path and file_stamp_entry_matches handle dedup, caps, and unlink aliases" {
+  let p1 = "/tmp/a/stillfail.db"
+  let p2 = "c:/a/stillfail.db"
+  let p3 = "//server/share/stillfail.db"
+  let p4 = "/tmp/d/stillfail.db"
+  let p5 = "/tmp/e/stillfail.db"
+  let n1 = file_stamp_path_needle(p1)
+  let n2 = file_stamp_path_needle(p2)
+  let n3 = file_stamp_path_needle(p3)
+  let n4 = file_stamp_path_needle(p4)
+  let n5 = file_stamp_path_needle(p5)
+  expect(file_stamp_path_needle("") == "" && file_stamp_path_needle("a\u{0}b") == "", "empty or NUL needle rejected")
+  let packed1 = file_stamp_record_path("", p1, n1)
+  expect(packed1 == "\u{0}" + p1 + "\u{0}", "first packed path")
+  expect(file_stamp_record_path(packed1, p1, n1) == packed1, "duplicate path is a no-op")
+  let packed2 = file_stamp_record_path(packed1, p2, n2)
+  let packed3 = file_stamp_record_path(packed2, p3, n3)
+  let packed4 = file_stamp_record_path(packed3, p4, n4)
+  expect(file_stamp_record_path(packed4, p5, n5) == packed4, "capped at 4 distinct paths")
+  // Byte cap (2048 bytes total) refuses oversized path additions.
+  let sb = StringBuilder::new()
+  for _ in 0..<2050 {
+    sb.write_byte(97.to_byte())
+  }
+  let huge = sb.to_string()
+  expect(file_stamp_record_path("", huge, file_stamp_path_needle(huge)) == "", "byte cap enforced")
+  // Matching covers pre_id, cur_id, packed needle, raw_tail, and norm_tail.
+  expect(file_stamp_entry_matches("file:1:2", "", Some("file:1:2"), None, "", "", ""), "pre_id matches")
+  expect(file_stamp_entry_matches("file:1:2", "", None, Some("file:1:2"), "", "", ""), "cur_id matches")
+  expect(file_stamp_entry_matches("file:1:2", packed4, None, None, n2, "", ""), "packed needle matches")
+  expect(file_stamp_entry_matches("file:9:1\u{0}/tmp/raw.db", "", None, None, "", "\u{0}/tmp/raw.db", ""), "raw_tail matches")
+  expect(file_stamp_entry_matches("file:9:1\u{0}c:/x.db", "", None, None, "", "\u{0}C:\\x.db", "\u{0}c:/x.db"), "norm_tail matches")
+  expect(!file_stamp_entry_matches("file:1:2", packed4, Some("file:3:4"), Some("file:5:6"), n5, "\u{0}" + p5, "\u{0}" + p5), "unrelated entry does not match")
+}
+
+test "shared_schema path tag invalidates all three maps via normalized alias without pre_id or file_id" {
+  clear_shared_schema_cache()
+  let key = "file:1:1"
+  let cookie = 7L
+  let names : Map[String, Int64] = Map::new()
+  names.set("table:t", 1L)
+  shared_schema_put(key, cookie, names, path="/x/a.db")
+  shared_schema_col_put(key, cookie, [("t\u{0}v", true)], path="/x/a.db")
+  shared_schema_sql_put(key, cookie, "table:t", Some("CREATE TABLE t(v TEXT)"), path="/x/a.db")
+
+  let got_before : Map[String, Int64] = Map::new()
+  expect(shared_schema_get(key, cookie, got_before), "shared_schema_get hits before forget")
+  expect(got_before.length() == 1 && got_before.get("table:t") == Some(1L), "path tag hidden from shared_schema_get")
+  let cols_before = shared_schema_cols_get_many(key, cookie, ["t\u{0}v"])
+  expect(cols_before.get("t\u{0}v") == Some(true), "shared_schema_cols_get_many hits before forget")
+  expect(shared_schema_sql_get(key, cookie, "table:t") == Some(Some("CREATE TABLE t(v TEXT)")), "shared_schema_sql_get hits before forget")
+
+  // Forget via normalized alias with no pre_id and no cur_key: relies strictly on the `\u{0}p:` tag.
+  shared_schema_forget_path_with_ids("/x/./a.db", None, None)
+
+  let got_after : Map[String, Int64] = Map::new()
+  expect(!shared_schema_get(key, cookie, got_after), "shared_schema_get misses after tag forget")
+  expect(shared_schema_cols_get_many(key, cookie, ["t\u{0}v"]).length() == 0, "shared_schema_cols_get_many misses after tag forget")
+  expect(shared_schema_sql_get(key, cookie, "table:t").is_none(), "shared_schema_sql_get misses after tag forget")
+  SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
+    expect(!shared.contains(key), "SHARED_SCHEMA removed synthetic key")
+  })
+  SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
+    expect(!cols.contains(key), "SHARED_SCHEMA_COLS removed synthetic key")
+  })
+  SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
+    expect(!sqls.contains(key), "SHARED_SCHEMA_SQL removed synthetic key")
+  })
+  clear_shared_schema_cache()
 }

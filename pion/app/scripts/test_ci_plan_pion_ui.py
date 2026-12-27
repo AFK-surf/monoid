@@ -425,7 +425,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_git_pruner_and_motion_weights_scoping(self) -> None:
         self.assertEqual(
             plan_paths(["pion/app/scripts/prune_pion_git_cache.py"]),
-            {k: (k in ("ui_check", "host_win", "client_core_test", "fullstack")) for k in ALL_KEYS},
+            {k: (k in ("ui_check", "ui_suites", "host_win", "client_core_test", "fullstack")) for k in ALL_KEYS},
         )
         for p in (
             "pion/app/scripts/test_prune_pion_git_cache.py",
@@ -748,6 +748,7 @@ class PlanPionUiTest(unittest.TestCase):
 
         # 4. pion/app/scripts/* exact consumer mapping and ignored non-shell scripts.
         script_cases = (
+            ("pion/app/scripts/web-preview.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/test-stillfail-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/cold-start-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/memory-idb.mjs", {"web_build"}, {"web_build"}),
@@ -761,7 +762,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/link-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/scripts/build-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host", "web_build"}),
             ("pion/app/scripts/core-init-sym.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
+            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "ui_suites", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/helper-signature.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
@@ -2212,9 +2213,14 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("min_left=15", pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
-        fused = "ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2"
-        self.assertEqual(self.text.count(fused), 1)
-        self.assertLess(replay.index(fused), replay.index("id: save-budget"))
+        run = "ci_run_replay_motion.sh "
+        self.assertEqual(self.text.count(run), 3)
+        scheduled = run + "--fused 1,2,3,4/4 1/2 $BUILD_ONLY"
+        regular = run + "--fused 1,2,3,4/4 1/4 $BUILD_ONLY"
+        self.assertIn('export STILLFAIL_APP_MOD="$PWD/pion/app"', replay)
+        self.assertLess(replay.index('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then'), replay.index(scheduled))
+        self.assertIn("else", replay[replay.index(scheduled):replay.index(regular)])
+        self.assertLess(replay.index(regular), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
         self.assertNotIn("sfreplay_flows", pages_test)
         self.assertNotIn('--shard "4/4"', self.text)
@@ -2223,9 +2229,13 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertNotIn("min_left=45", pages_test)
         self.assertNotIn("min_left=25", pages_test)
         realsize = self.blocks["pion-app-realsize"]
-        second = "ci_run_replay_motion.sh 2/2"
-        self.assertEqual(self.text.count(second), 1)
-        self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
+        self.assertLess(realsize.rindex("uses: actions/cache/save@"), realsize.index(run))
+        step, = [step for step in _steps_text(realsize) if run in step]
+        self.assertIn("if: github.event_name != 'schedule'", step)
+        self.assertIn('[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/' + run + '"$MOTION_SHARD"', step)
+        self.assertIn("MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '2,3,4/4' }}", step)
+        for block in (replay, realsize):
+            self.assertIn("/pion/app/packages/sfreplay_flows/**/*_test.pion", block)
         motion = self.blocks["pion-app-ui-motion"]
         self.assertNotIn("sfreplay_flows", motion)
         self.assertIn('if [ "$left" -ge 10 ]; then', motion)
@@ -3160,6 +3170,17 @@ class WorkflowConditionsTest(unittest.TestCase):
         tc_res = plan_paths(["pion/app/TOOLCHAIN"], event="merge_group")
         self.assertTrue(tc_res["ui_check"])
         self.assertTrue(tc_res["ui_suites"])
+
+    def test_smoke_only_keeps_its_own_cas_and_can_save_a_prewarmed_one(self) -> None:
+        smoke = plan_paths(["pion/app/packages/stillfail/src/boot_test.pion"], event="pull_request")
+        self.assertTrue(smoke["ui_smoke"])
+        self.assertFalse(smoke["ui_suites"])
+        block = self.blocks["pion-app-sfapp-smoke"]
+        self.assertIn("id: cas-cache\n        if: needs.pion-ui-cold-cas.result != 'success'", block)
+        self.assertLess(block.index("run: *unpack-cold-cas-run"), block.index(': > "$RUNNER_TEMP/pion-ui-cas-start"'))
+        budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("(steps.cas-cache.outcome == 'success' || needs.pion-ui-cold-cas.result == 'success') && steps.cas-cache.outputs.cache-hit != 'true'", budget)
+        self.assertIn("ci-pack-cas.sh --check-fresh --allow-prewarmed --github-output", budget)
 
     def test_rules_sched_legacy_compat_in_workflow(self) -> None:
         plan_block = self.blocks["plan"]
@@ -6465,6 +6486,38 @@ class PlanLaneGatesTest(unittest.TestCase):
                                                         r"--jobs [0-9]+ pion/client-core$")
                     # (pionc never writes over one, and main's own run below writes there too when the queue passed the tests)
                     self.assertFalse(os.path.exists(os.path.join(home, "no-run-reach.json")), said)
+
+    def test_core_calls_uses_the_host_pionc_fetched(self) -> None:
+        check = _job_blocks(self.workflow)["pion-ui-check"]
+        self.assertIn('pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" '
+                      '|| { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }', check)
+        lookup = check[check.index('HOST_DIR="$(jq'):check.index("sans() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            def resolve(packages):
+                with open(os.path.join(tmp, "app-fetch.json"), "w", encoding="utf-8") as f:
+                    # A timed-out attempt can print a complete result before the retry.
+                    print(json.dumps({"ok": True, "packages": [{"name": "host", "dir": "/stale"}]}), file=f)
+                    print(json.dumps({"ok": False, "error": "fetch failed"}), file=f)
+                    print(json.dumps({"ok": True, "packages": packages}), file=f)
+                return subprocess.run(
+                    ["bash", "-euc", lookup + 'echo "$LISTEN"'], env={**os.environ, "RUNNER_TEMP": tmp},
+                    text=True, capture_output=True,
+                )
+
+            for bucket in ("sparse", "checkouts"):
+                host = os.path.join(tmp, "custom cache", bucket, "rev", "packages", "host")
+                os.makedirs(os.path.join(host, "native"))
+                src = os.path.join(host, "native", "linux_listen.c")
+                packages = [{"name": "view", "dir": tmp}, {"name": "host", "dir": host}]
+                missing = resolve(packages)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertIn(src, missing.stdout)
+                with open(src, "w"):
+                    pass
+                found = resolve(packages)
+                self.assertEqual(found.returncode, 0, found.stderr)
+                self.assertEqual(found.stdout.strip(), src)
+            self.assertNotEqual(resolve([]).returncode, 0)
 
     def test_core_turn_watch_is_tested_on_each_machine(self) -> None:
         """core_turn_watch.h reads a stopped thread's registers in each machine's own way. Its C test runs on arm64 with

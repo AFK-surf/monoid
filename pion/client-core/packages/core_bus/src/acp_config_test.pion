@@ -66,3 +66,10 @@ test "acp_config rejects malformed quoted keys, NUL bytes, duplicates, bad numbe
     ac_must(acp_config_parse(bad).is_err(), "expected error for: " + bad.slice(0, if bad.length() < 30 { bad.length() } else { 30 }))
   }
 }
+
+test "acp_command_one_line: no character a text field starts a line at, and no NUL" {
+  ac_must(acp_command_one_line("sample --flag 小助手\tx"), "one line refused")
+  for c in ["\u{0}", "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+    for cmd in ["one" + c + "two", c + "one", "one" + c] { ac_must(!acp_command_one_line(cmd), "taken for one line") }
+  }
+}

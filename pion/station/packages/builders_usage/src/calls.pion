@@ -22,6 +22,8 @@ pub struct Call {
   pub context : Option[Double]
   pub window : Option[Double]
   pub mut gen_ms : Double
+  pub unattributed_tokens : Double
+  pub breakdown_known : Bool
 }
 
 pub struct CallState {
@@ -255,6 +257,8 @@ fn handle_grok(
       context: told(jget(rec, "context")),
       window: told(jget(rec, "window")),
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     },
   )
 }
@@ -277,6 +281,31 @@ fn handle_run_usage(
   if !is_non_null_some(usage) {
     return
   }
+  let in_opt = jget(usage, "inputTokens")
+  let cr_opt = jget(usage, "cacheReadTokens")
+  let cw_opt = jget(usage, "cacheWriteTokens")
+  let out_opt = jget(usage, "outputTokens")
+  let in_v = jint_n(in_opt)
+  let cr_v = jint_n(cr_opt)
+  let cw_v = jint_n(cw_opt)
+  let out_v = jint_n(out_opt)
+  let known_parts = in_v + cr_v + cw_v + out_v
+  let has_any_part = is_non_null_some(in_opt) || is_non_null_some(cr_opt) || is_non_null_some(cw_opt) || is_non_null_some(out_opt)
+  let explicit_unknown = match jget(usage, "breakdownKnown") {
+    Some(base_codec::Json::Bool(false)) => true
+    _ => false
+  }
+  let total_opt = jget(usage, "totalTokens")
+  let total_tok = max_d(0.0, jint_n(total_opt))
+  let remainder = if is_non_null_some(total_opt) && total_tok > known_parts { total_tok - known_parts } else { 0.0 }
+  let unattributed = explicit_unknown || remainder > 0.0 || (!has_any_part && total_tok > 0.0)
+  let unattr_tok = if remainder > 0.0 {
+    remainder
+  } else if explicit_unknown && !has_any_part {
+    total_tok
+  } else {
+    0.0
+  }
   out.push(
     Call::{
       id: runtime + ":" + id,
@@ -287,15 +316,17 @@ fn handle_run_usage(
       model: jstr(jget(rec, "model")),
       subagent: subagent,
       fast: false,
-      input: jint_n(jget(usage, "inputTokens")),
-      cache_read: jint_n(jget(usage, "cacheReadTokens")),
-      cache_write: jint_n(jget(usage, "cacheWriteTokens")),
+      input: in_v,
+      cache_read: cr_v,
+      cache_write: cw_v,
       cache_write_long: 0.0,
-      output: jint_n(jget(usage, "outputTokens")),
+      output: out_v,
       calls: max_d(1.0, jint_n(jget(rec, "calls"))),
       context: told(jget(rec, "context")),
       window: told(jget(rec, "window")),
       gen_ms: 0.0,
+      unattributed_tokens: unattr_tok,
+      breakdown_known: !unattributed,
     },
   )
 }
@@ -356,6 +387,8 @@ fn handle_agy_end(
                               context: None,
                               window: None,
                               gen_ms: net,
+                              unattributed_tokens: 0.0,
+                              breakdown_known: true,
                             },
                           )
                         }
@@ -459,6 +492,8 @@ fn handle_agy(
         context: told(jget(rec, "context")),
         window: told(jget(rec, "window")),
         gen_ms: 0.0,
+        unattributed_tokens: 0.0,
+        breakdown_known: true,
       },
     )
     match state.speed.agy {
@@ -537,6 +572,8 @@ fn handle_pi(
       context: if subagent { None } else { Some(input + cache_read + cache_write) },
       window: state.window,
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     },
   )
 }
@@ -586,6 +623,8 @@ fn handle_dsh(
       context: if subagent { None } else { Some(input + cache_read + cache_write) },
       window: state.window,
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     },
   )
 }
@@ -664,6 +703,8 @@ fn handle_claude(
     context: if side { None } else { Some(input + cache_read + written) },
     window: None,
     gen_ms: if side { 0.0 } else { gen_of(state.speed.open_start, Some(at)) },
+    unattributed_tokens: 0.0,
+    breakdown_known: true,
   }
   match at_index.get(id) {
     Some(idx) => {
@@ -743,6 +784,8 @@ fn handle_codex(
         context: if subagent { None } else { Some(sent) },
         window: told(jget(info, "model_context_window")),
         gen_ms: gen_ms,
+        unattributed_tokens: 0.0,
+        breakdown_known: true,
       },
     )
   }

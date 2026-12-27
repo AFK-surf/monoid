@@ -295,7 +295,10 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
 
   // Bounce-back test: mark A as `handed:ws-1`, stage B -> A, then abort -> A must restore `handed:ws-1` with all 650 rows intact!
   let _ = handoff_chat_commit_source_db(db_a, dir_a, outcome.handoff_id, key, "station-b", tid_a, outcome.thread_b, 650L, 30001L)
-  let _ = handoff_chat_finalize_source_db(db_a, key, "ws-1", 30002L)
+  // (gone on to another station than the one that tells it: that one's word changes nothing)
+  let ws_of_a = fn() -> String { match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" } }
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 30001L, to="station-c") is Ok(false) && ws_of_a() == "ws-1", "not by another station's: " + ws_of_a())
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 30002L, to="station-b") is Ok(true) && ws_of_a() == "handed:ws-1", "gone: " + ws_of_a())
   let owner_a = csh_chat_owner(dir_a)
   let cloud_a = base_codec::json_obj([("station", base_codec::json_str("station-a")), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
   let back_prep = base_codec::json_obj([
@@ -310,12 +313,24 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(handoff_handle_chat_prepare(Some(w), db_a, owner_a, dir_a, cloud_a, "station-a", "A", "station-b", "ws-1", back_prep, 35000L).is_ok(), "bounce-back prepare ok")
   let ws_during = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   debug_assert(ws_during == "coming:ws-1", "bounce-back staged as coming:ws-1")
+  // (the hand-over that took it away told only now that it is shown there)
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 35001L, to="station-b") is Ok(false), "told late")
+  let ws_told = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
+  debug_assert(ws_told == "coming:ws-1", "on its way back still: " + ws_told)
+  // (nor does a start that finds that hand-over let go of what it waits by)
+  owner_a.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
+  debug_assert(!handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) && owner_a.waiting.contains(key), "on its way back: it waits on")
+  let _ = owner_a.waiting.remove(key)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
   debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req).is_ok(), "bounce-back abort ok")
   let ws_restored = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   let a_count_after = match db_a.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_a)]) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
   debug_assert(ws_restored == "handed:ws-1", "bounce-back abort restored handed:ws-1, got " + ws_restored)
   debug_assert(a_count_after == 650L, "bounce-back abort preserved all 650 historical entries")
+  // (here again: told once more, it stays shown)
+  jno_must_run(db_a, "DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(key)])
+  jno_must_run(db_a, "UPDATE sessions SET ws='ws-1' WHERE key=?1", [base_codec::json_str(key)])
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 35002L, to="station-b") is Ok(false) && ws_of_a() == "ws-1", "here again: " + ws_of_a())
   db_a.close()
   db_b.close()
 }

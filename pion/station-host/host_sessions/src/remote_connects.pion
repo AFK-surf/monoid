@@ -1892,7 +1892,8 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     auto_ws = ws
     let check_peer_runtime = fn(auto_rt : String, auto_model : String, res : (Option[InboundRun], String)) -> (Option[InboundRun], String) {
       if peer_forwarded && res.1 == "" {
-        let why = peer_connect_missing_runtime_refusal(self.db, owner, cfg, home, ws.unwrap_or(""), ev, owner.wall_ms(w), auto_runtime=auto_rt, auto_model=auto_model, bind_model=field(bind, "model"))
+        let installed = Some(runtime_installed_checker(w, owner.data, cfg))
+        let why = peer_connect_missing_runtime_refusal(self.db, owner, cfg, home, ws.unwrap_or(""), ev, owner.wall_ms(w), auto_runtime=auto_rt, auto_model=auto_model, bind_model=field(bind, "model"), runtime_installed=installed)
         if why != "" { return (None, why) }
       }
       res

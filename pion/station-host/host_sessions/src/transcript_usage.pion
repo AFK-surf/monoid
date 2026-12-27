@@ -437,6 +437,7 @@ fn save_count_with_price(
   let mut output = 0.0
   let mut cost = 0.0
   let mut unpriced = 0.0
+  let mut unattr_tokens = 0.0
   let prices : Map[String,Option[readops_local::Price]] = Map::new()
   let lookup_price = fn(model : String) -> Option[readops_local::Price] {
     match prices.get(model) {
@@ -455,17 +456,21 @@ fn save_count_with_price(
     let rcw = count_number(r,"cache_write")
     let rcwl = count_number(r,"cache_write_long")
     let ro = count_number(r,"output")
+    let ru_tok = count_number(r,"unattributed_tokens")
+    let ru_calls = count_number(r,"unattributed_calls")
     let is_fast = count_number(r,"fast") != 0.0
     calls += rc
     input += ri + rcr + rcw + rcwl
     cached += rcr
     output += ro
+    unattr_tokens += ru_tok
     let model_opt = match sql_db::row_val(r,"model") { Str(m) if m != "" => Some(m); _ => None }
     match model_opt {
       Some(m) => match lookup_price(m) {
         Some(p) => {
           let base = (ri * p.input + rcw * readops_local::cache_write_price(p) + rcwl * p.input * 2.0 + rcr * p.cache_read + ro * p.output) / 1000000.0
           cost += if is_fast { base * 2.0 } else { base }
+          if ru_calls > 0.0 { unpriced += ru_calls }
         }
         None => unpriced += rc
       }
@@ -474,7 +479,7 @@ fn save_count_with_price(
   }
   let compact_active = station_store::has_compact_usage(t)?
   let ctx = usage_context(t,key,lookup_price)?
-  if compact_active || ctx.observed {
+  if compact_active || ctx.observed || unattr_tokens > 0.0 {
     let fields : Array[(String, base_codec::Json)] = [
       ("model", ctx.model),
       ("contextWindow", ctx.window),
@@ -485,6 +490,11 @@ fn save_count_with_price(
       ("cost", base_codec::json_num(cost)),
       ("unpricedCalls", base_codec::json_num(unpriced)),
     ]
+    if unattr_tokens > 0.0 {
+      fields.push(("unattributedTokens", base_codec::json_num(unattr_tokens)))
+      fields.push(("totalTokens", base_codec::json_num(input + output + unattr_tokens)))
+      fields.push(("breakdownKnown", base_codec::json_bool(false)))
+    }
     match ctx.tokens { Some(v) => fields.push(("contextTokens", base_codec::json_num(v))); None => () }
     match ctx.at { Some(v) => fields.push(("lastCallAt", base_codec::json_num(v))); None => () }
     match ctx.cache_ms { Some(v) => fields.push(("cacheMs", base_codec::json_num(v))); None => () }

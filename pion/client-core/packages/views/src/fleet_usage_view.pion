@@ -377,10 +377,12 @@ pub fn project_usage(
     let cr = match j_opt_int64(r, "cacheRead") { Some(v) => v; None => 0.to_int64() }
     let cw = match j_opt_int64(r, "cacheWrite") { Some(v) => v; None => 0.to_int64() }
     let out_t = match j_opt_int64(r, "output") { Some(v) => v; None => 0.to_int64() }
-    let tokens = inp + cr + cw + out_t
+    let unattr = match j_opt_int64(r, "unattributed") { Some(v) => v; None => 0.to_int64() }
+    let unattr_calls = match j_opt_int64(r, "unattributedCalls") { Some(v) => v; None => 0.to_int64() }
+    let tokens = inp + cr + cw + out_t + unattr
 
     total_cost += cost
-    let unpriced = if j_opt_num_fuv(r, "cost").is_none() { calls } else { 0.to_int64() }
+    let unpriced = if j_opt_num_fuv(r, "cost").is_none() { calls } else { unattr_calls }
     total_unpriced += unpriced
     total_calls += calls
     total_input += inp + cr + cw

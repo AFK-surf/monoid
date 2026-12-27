@@ -146,21 +146,21 @@ test "db_path fast path: handover pending flag, swapped gated builder, dot and s
   debug_assert(active_legacy_edits_coordinator(link2_db).is_some(), "legacy second symlink matches")
 
   clear_active_legacy_edits_coordinator(other_db)
-  debug_assert(has_active_legacy_edits_coordinator(), "legacy unrelated clear keeps coord")
+  debug_assert(active_legacy_edits_coordinator(link_db).is_some(), "legacy unrelated clear keeps coord")
   clear_active_legacy_edits_coordinator(link_db)
-  debug_assert(!has_active_legacy_edits_coordinator(), "legacy raw path clears coord")
+  debug_assert(active_legacy_edits_coordinator(link_db).is_none(), "legacy raw path clears coord")
 
   set_active_legacy_edits_coordinator(Some(c1))
   clear_active_legacy_edits_coordinator(canon_db)
-  debug_assert(!has_active_legacy_edits_coordinator(), "legacy canonical path clears coord")
+  debug_assert(active_legacy_edits_coordinator(link_db).is_none(), "legacy canonical path clears coord")
 
   set_active_legacy_edits_coordinator(Some(c1))
   clear_active_legacy_edits_coordinator(dot_db)
-  debug_assert(!has_active_legacy_edits_coordinator(), "legacy dot path clears coord")
+  debug_assert(active_legacy_edits_coordinator(link_db).is_none(), "legacy dot path clears coord")
 
   set_active_legacy_edits_coordinator(Some(c1))
   clear_active_legacy_edits_coordinator(link2_db)
-  debug_assert(!has_active_legacy_edits_coordinator(), "legacy second symlink clears coord")
+  debug_assert(active_legacy_edits_coordinator(link_db).is_none(), "legacy second symlink clears coord")
 
   set_active_read_index_builder(None)
   set_active_legacy_edits_coordinator(None)

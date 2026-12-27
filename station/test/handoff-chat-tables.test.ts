@@ -43,6 +43,8 @@ const CHAT_LEFT = [
   "folder_organize_proposals", "job_asks", "pending_handed", "plugin_asks", "signin_asks",
   // (a plugin bound to a chat runs where the chat is: the binding ends as the chat leaves, host_sessions plugin_chats.pion)
   "plugin_chats",
+  // (what this station has yet to tell its agent goes as the chat leaves, host_sessions notices_kept.pion `forget_kept`)
+  "station_notices",
 ];
 
 /// The station's own (accounts, jobs, mesh, cloud, connects, people's settings) and what its builders make again of
@@ -83,7 +85,7 @@ const STATION_LOCAL = [
   "usage_chat_progress", "usage_chat_scopes", "usage_chat_stats", "usage_chat_totals", "usage_compaction_backfill",
   "usage_compaction_events", "usage_compactions", "usage_counter", "usage_files_by_session",
   "usage_files_session_by_path", "usage_files_session_meta", "usage_main_calls", "usage_quarter_totals",
-  "usage_scope_totals", "usage_span", "usage_totals", "widget_source_changed", "widget_source_invalid",
+  "usage_scope_totals", "usage_span", "usage_totals", "usage_unattributed_meta", "widget_source_changed", "widget_source_invalid",
   "widget_source_meta", "widget_source_rows", "widget_source_scopes", "workspace_activity",
   "workspace_activity_meta", "workspace_activity_replaced", "workspace_settings", "workspace_up_meta",
   "workspace_up_session_replaced", "workspace_up_sessions",

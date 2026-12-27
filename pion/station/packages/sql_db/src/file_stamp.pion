@@ -213,6 +213,7 @@ struct FileStampState {
   verify_pre_on_next_wave : Bool
   wal_dms_lost : Bool
   closing_conns : Int
+  paths_packed : String
 }
 
 let FILE_STAMPS : Mutex[Map[String, FileStampState]] = Mutex::new(Map::new())
@@ -390,8 +391,195 @@ fn file_stamp_read(path : String) -> Option[FileStamp] {
   }
 }
 
+/// Fallback for WAL file symlinks: SQLite resolves the symlink before creating `-shm`, so
+/// `stq_file_stamp(link_path)` misses `link_path-shm`. Retry tracked alias paths only after
+/// verifying each candidate still resolves to the exact same `file_id`.
+fn file_stamp_read_via_packed(key : String, skip_norm : String, packed : String) -> Option[FileStamp] {
+  let n = packed.length()
+  if n < 3 {
+    return None
+  }
+  let mut i = 0
+  while i < n {
+    while i < n && packed.code_unit_at(i) == 0 {
+      i += 1
+    }
+    let start = i
+    while i < n && packed.code_unit_at(i) != 0 {
+      i += 1
+    }
+    if i > start {
+      let cand = packed.slice(start, i)
+      if cand != skip_norm && file_stamp_key_for_path(cand) == Some(key) {
+        match file_stamp_read(cand) {
+          Some(s) => return Some(s)
+          None => ()
+        }
+      }
+    }
+  }
+  None
+}
+
+fn file_stamp_read_with_alias(
+  key : String,
+  path : String,
+  norm : String,
+  st : FileStampState,
+) -> Option[FileStamp] {
+  match file_stamp_read(path) {
+    Some(s) => Some(s)
+    None => if st.has_stamp && file_stamp_is_wal(file_stamp_from_state(st)) {
+      file_stamp_read_via_packed(key, norm, st.paths_packed)
+    } else {
+      None
+    }
+  }
+}
+
 fn file_stamp_eligible_path(path : String) -> Bool {
   path != "" && path != ":memory:" && !path.starts_with("file:")
+}
+
+let FILE_STAMP_PATHS_MAX : Int = 4
+let FILE_STAMP_PATHS_BYTES_MAX : Int = 2048
+
+fn is_path_sep(c : Int) -> Bool {
+  c == 47 || c == 92
+}
+
+fn is_ascii_alpha(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+/// Normalizes a database path for unlink-safe matching, `BriefConn` tracking, and `Fixed`
+/// schema test isolation keys. Does not lexically fold `..` (physical equivalence uses `file_id`).
+fn normalize_db_path(path : String) -> String {
+  let n = path.length()
+  if n == 0 || path == ":memory:" || path.starts_with("file:") {
+    return path
+  }
+  let is_unc = n >= 3 && is_path_sep(path.code_unit_at(0)) && is_path_sep(path.code_unit_at(1)) && !is_path_sep(path.code_unit_at(2))
+  let has_drive = !is_unc &&
+  n >= 2 &&
+  is_ascii_alpha(path.code_unit_at(0)) &&
+  path.code_unit_at(1) == 58 &&
+  (n == 2 || is_path_sep(path.code_unit_at(2)))
+  let sb = StringBuilder::new()
+  let mut prefix = ""
+  let mut start = 0
+  let mut is_abs = false
+  if is_unc {
+    prefix = "//"
+    start = 2
+    is_abs = true
+  } else if has_drive {
+    let d0 = path.code_unit_at(0)
+    let lower = if d0 >= 65 && d0 <= 90 { d0 + 32 } else { d0 }
+    let psb = StringBuilder::new()
+    psb.write_byte(lower.to_byte())
+    psb.write_byte(58.to_byte())
+    if n == 2 {
+      return psb.to_string()
+    }
+    psb.write_byte(47.to_byte())
+    prefix = psb.to_string()
+    start = 3
+    is_abs = true
+  } else if is_path_sep(path.code_unit_at(0)) {
+    prefix = "/"
+    start = 1
+    is_abs = true
+  }
+  sb.write_string(prefix)
+  let mut i = start
+  let mut wrote_seg = false
+  while i < n {
+    while i < n && is_path_sep(path.code_unit_at(i)) {
+      i += 1
+    }
+    if i >= n {
+      break
+    }
+    let seg_start = i
+    while i < n && !is_path_sep(path.code_unit_at(i)) {
+      i += 1
+    }
+    if i - seg_start == 1 && path.code_unit_at(seg_start) == 46 {
+      continue
+    }
+    if wrote_seg {
+      sb.write_byte(47.to_byte())
+    }
+    sb.write_string(path.slice(seg_start, i))
+    wrote_seg = true
+  }
+  if !wrote_seg {
+    if is_abs {
+      return prefix
+    }
+    return "."
+  }
+  sb.to_string()
+}
+
+fn file_stamp_path_needle(norm : String) -> String {
+  if norm == "" || norm.contains("\u{0}") {
+    ""
+  } else {
+    "\u{0}" + norm + "\u{0}"
+  }
+}
+
+fn file_stamp_record_path(packed : String, norm : String, needle : String) -> String {
+  if norm == "" || needle == "" || packed.contains(needle) {
+    return packed
+  }
+  let mut nuls = 0
+  for i in 0..<packed.length() {
+    if packed.code_unit_at(i) == 0 {
+      nuls += 1
+    }
+  }
+  let existing = if nuls > 0 { nuls - 1 } else { 0 }
+  if existing >= FILE_STAMP_PATHS_MAX {
+    return packed
+  }
+  let added = norm.length() + 1 + (if packed == "" { 1 } else { 0 })
+  if packed.length() + added > FILE_STAMP_PATHS_BYTES_MAX {
+    return packed
+  }
+  let sb = StringBuilder::new()
+  if packed == "" {
+    sb.write_byte(0.to_byte())
+  } else {
+    sb.write_string(packed)
+  }
+  sb.write_string(norm)
+  sb.write_byte(0.to_byte())
+  sb.to_string()
+}
+
+fn file_stamp_entry_matches(
+  k : String,
+  paths_packed : String,
+  pre_id : Option[String],
+  cur_id : Option[String],
+  needle : String,
+  raw_tail : String,
+  norm_tail : String,
+) -> Bool {
+  match pre_id {
+    Some(pid) if pid != "" && pid == k => return true
+    _ => ()
+  }
+  match cur_id {
+    Some(cid) if cid != "" && cid == k => return true
+    _ => ()
+  }
+  (needle != "" && paths_packed.contains(needle)) ||
+  (raw_tail != "" && k.ends_with(raw_tail)) ||
+  (norm_tail != "" && k.ends_with(norm_tail))
 }
 
 fn file_stamp_key_for_path(path : String) -> Option[String] {
@@ -399,7 +587,7 @@ fn file_stamp_key_for_path(path : String) -> Option[String] {
     return None
   }
   match sqlite_ffi::file_id(path) {
-    Some(id) if id != "" => Some(id + "\u{0}" + path)
+    Some(id) if id != "" => Some(id)
     _ => None
   }
 }
@@ -413,18 +601,39 @@ pub fn clear_file_stamp_cache() -> Unit {
 }
 
 /// Invalidates any tracked file stamp entries for `path` (`Db::create`, `Db::backup_from_raw`,
-/// or journal mode switches). Keeps the entry with bumped `ext_gen` and `has_stamp = false`
+/// `unlink_file`, or journal mode switches). Keeps the entry with bumped `ext_gen` and `has_stamp = false`
 /// so prior tokens can never spuriously match after inode reuse.
 fn file_stamp_forget_path(path : String) -> Unit {
-  if path == "" || FILE_STAMPS_ACTIVE.load() == 0 {
+  file_stamp_forget_path_with_id(path, None)
+}
+
+fn file_stamp_forget_path_with_id(path : String, pre_id : Option[String] = None) -> Unit {
+  if (path == "" && pre_id is None) || FILE_STAMPS_ACTIVE.load() == 0 {
     return
   }
-  let tail = "\u{0}" + path
+  let cur_id = file_stamp_key_for_path(path)
+  file_stamp_forget_path_with_ids(path, pre_id, cur_id)
+}
+
+fn file_stamp_forget_path_with_ids(
+  path : String,
+  pre_id : Option[String],
+  cur_id : Option[String],
+) -> Unit {
+  if (path == "" && pre_id is None && cur_id is None) || FILE_STAMPS_ACTIVE.load() == 0 {
+    return
+  }
+  let norm = normalize_db_path(path)
+  let needle = file_stamp_path_needle(norm)
+  let raw_tail = if path != "" { "\u{0}" + path } else { "" }
+  let norm_tail = if norm != "" { "\u{0}" + norm } else { "" }
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let matched : Array[String] = []
     for k in m.keys() {
-      if k.ends_with(tail) {
+      match m.get(k) {
+        Some(st) if file_stamp_entry_matches(k, st.paths_packed, pre_id, cur_id, needle, raw_tail, norm_tail) =>
         matched.push(k)
+        _ => ()
       }
     }
     for k in matched {
@@ -541,12 +750,18 @@ fn file_stamp_keep_wal_noop_or_forget(path : String, pre : Option[FileStamp], po
   if path == "" || FILE_STAMPS_ACTIVE.load() == 0 {
     return
   }
-  let tail = "\u{0}" + path
+  let cur_id = file_stamp_key_for_path(path)
+  let norm = normalize_db_path(path)
+  let needle = file_stamp_path_needle(norm)
+  let raw_tail = "\u{0}" + path
+  let norm_tail = if norm != "" { "\u{0}" + norm } else { "" }
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let matched : Array[String] = []
     for k in m.keys() {
-      if k.ends_with(tail) {
+      match m.get(k) {
+        Some(st) if file_stamp_entry_matches(k, st.paths_packed, None, cur_id, needle, raw_tail, norm_tail) =>
         matched.push(k)
+        _ => ()
       }
     }
     for k in matched {
@@ -610,6 +825,8 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
     Some(s) => s
     None => return None
   }
+  let norm = self.norm_path
+  let needle = self.path_needle
   let mut out : Option[(String, Int)] = None
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     if FILE_STAMPS_COMMIT_SEQ.load() != ver0 {
@@ -629,6 +846,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
         } else {
           st.ext_gen
         }
+        let next_paths = file_stamp_record_path(st.paths_packed, norm, needle)
         m.set(
           schema_own_str(file_key),
           FileStampState::{
@@ -656,6 +874,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
             verify_pre_on_next_wave: if same_cur { st.verify_pre_on_next_wave } else { true },
             wal_dms_lost: st.wal_dms_lost,
             closing_conns: st.closing_conns,
+            paths_packed: next_paths,
           },
         )
         out = Some((file_key, next_gen))
@@ -689,6 +908,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
           }
         }
         let fresh = next_file_stamp_ext_gen()
+        let next_paths = file_stamp_record_path("", norm, needle)
         m.set(
           schema_own_str(file_key),
           FileStampState::{
@@ -716,6 +936,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
             verify_pre_on_next_wave: true,
             wal_dms_lost: false,
             closing_conns: 0,
+            paths_packed: next_paths,
           },
         )
         FILE_STAMPS_ACTIVE.store(m.length())
@@ -781,6 +1002,7 @@ pub fn Db::check_external_stamp(
   if !self.can_check_external_stamp() || self.opened_file_key != Some(expected_file_key) {
     return ExternalStampCheck::Changed
   }
+  let norm = self.norm_path
   for _ in 0..<2 {
     let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
     match file_stamp_key_for_path(self.path) {
@@ -796,7 +1018,15 @@ pub fn Db::check_external_stamp(
         _ => return
       }
       retry = FILE_STAMPS_COMMIT_SEQ.load() != ver0
-      let (out, next) = file_stamp_decide(st, expected_ext_gen, cur_opt, retry, m.length(), FILE_STAMPS_SEQ.load())
+      let effective_cur = match cur_opt {
+        Some(v) => Some(v)
+        None => if !retry && st.has_stamp && file_stamp_is_wal(file_stamp_from_state(st)) {
+          file_stamp_read_via_packed(expected_file_key, norm, st.paths_packed)
+        } else {
+          None
+        }
+      }
+      let (out, next) = file_stamp_decide(st, expected_ext_gen, effective_cur, retry, m.length(), FILE_STAMPS_SEQ.load())
       res = out
       if out is ExternalStampCheck::Unchanged {
         retry = false
@@ -838,6 +1068,7 @@ fn stamp_finished(
     verify_pre_on_next_wave,
     wal_dms_lost,
     closing_conns: st.closing_conns,
+    paths_packed: st.paths_packed,
   }
 }
 
@@ -892,12 +1123,15 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
     return
   }
   let key = match self.opened_file_key { Some(k) => k; None => return }
+  let norm = self.norm_path
+  let needle = self.path_needle
   let mut hit = false
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     match m.get(key) {
       Some(st) => {
         let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
         hit = true
+        let next_paths = file_stamp_record_path(st.paths_packed, norm, needle)
         let next = if st.in_flight == 0 {
           let mut pre_stale = false
           let mut pre_cause = MWAVE_CAUSE_NONE
@@ -912,7 +1146,7 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
             next_verify = false
           } else if st.has_stamp && (st.post_truncate_salt_fresh || st.verify_pre_on_next_wave) {
             let prev_stamp = file_stamp_from_state(st)
-            let live_pre_opt = file_stamp_read(self.path)
+            let live_pre_opt = file_stamp_read_with_alias(key, self.path, norm, st)
             pre_stale = match live_pre_opt {
               Some(live_pre) => !stamp_eq(live_pre, prev_stamp)
               None => true
@@ -931,9 +1165,9 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
             wave_pre_non_main: pre_non_main,
             wave_expected_steps: 0, wave_dirty: pre_stale, wave_dirty_reason: EXT_REASON_NONE,
             wave_had_overlap: false, wave_had_truncate: false, wave_hard_fail: false, wave_untracked: false,
-            post_truncate_salt_fresh: next_fresh, verify_pre_on_next_wave: next_verify }
+            post_truncate_salt_fresh: next_fresh, verify_pre_on_next_wave: next_verify, paths_packed: next_paths }
         } else {
-          FileStampState::{ ..st, in_flight: st.in_flight + 1, wave_had_overlap: true }
+          FileStampState::{ ..st, in_flight: st.in_flight + 1, wave_had_overlap: true, paths_packed: next_paths }
         }
         m.set(schema_own_str(key), next)
       }
@@ -1024,6 +1258,7 @@ fn Db::end_file_commit(self : Db, succeeded : Bool, err_code~ : Int = 0) -> Unit
     }
   }
   let path = self.path
+  let norm = self.norm_path
   let observed = file_stamp_read(path)
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let st = match m.get(key) {
@@ -1049,8 +1284,23 @@ fn Db::end_file_commit(self : Db, succeeded : Bool, err_code~ : Int = 0) -> Unit
         wave_expected_steps: steps, wave_dirty: dirty, wave_dirty_reason: reason, wave_hard_fail: hard_fail, wave_untracked: untracked })
       return
     }
+    let obs_opt = match observed {
+      Some(v) => Some(v)
+      None => if !st.wave_had_overlap && st.has_stamp && file_stamp_is_wal(file_stamp_from_state(st)) {
+        file_stamp_read_via_packed(key, norm, st.paths_packed)
+      } else {
+        None
+      }
+    }
     let (keep, final_stamp, bump_reason) = file_stamp_finish_wave(
-      st, steps, dirty, reason, hard_fail, untracked, observed, fn() -> Option[FileStamp] { file_stamp_read(path) },
+      st,
+      steps,
+      dirty,
+      reason,
+      hard_fail,
+      untracked,
+      obs_opt,
+      fn() -> Option[FileStamp] { file_stamp_read_with_alias(key, path, norm, st) },
     )
     if !keep && (st.has_stamp || st.wave_has_pre) {
       record_ext_gen_bump(
@@ -1085,6 +1335,7 @@ pub fn Db::verify_tracked_write_base(self : Db) -> Unit {
       return
     }
   }
+  let norm = self.norm_path
   let live = file_stamp_read(self.path)
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     match m.get(key) {
@@ -1093,7 +1344,15 @@ pub fn Db::verify_tracked_write_base(self : Db) -> Unit {
           self.tx_untracked_write = true
           return
         }
-        let matches = match live {
+        let live_opt = match live {
+          Some(v) => Some(v)
+          None => if file_stamp_is_wal(file_stamp_from_state(st)) {
+            file_stamp_read_via_packed(key, norm, st.paths_packed)
+          } else {
+            None
+          }
+        }
+        let matches = match live_opt {
           Some(cur) => stamp_eq(cur, file_stamp_from_state(st))
           None => false
         }
@@ -1101,7 +1360,7 @@ pub fn Db::verify_tracked_write_base(self : Db) -> Unit {
           self.tx_untracked_write = true
           let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
           record_ext_gen_mismatch(EXT_MISMATCH_VERIFY)
-          m.set(schema_own_str(key), stamp_finished(st, live, false, verify_pre_on_next_wave=true, wal_dms_lost=st.wal_dms_lost))
+          m.set(schema_own_str(key), stamp_finished(st, live_opt, false, verify_pre_on_next_wave=true, wal_dms_lost=st.wal_dms_lost))
         }
       }
       None => ()
@@ -1120,12 +1379,15 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
     Some(k) => k
     None => return body()
   }
+  let norm = normalize_db_path(path)
+  let needle = file_stamp_path_needle(norm)
   let mut entered = false
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     match m.get(key) {
       Some(st) => {
         let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
         entered = true
+        let next_paths = file_stamp_record_path(st.paths_packed, norm, needle)
         let next = if st.in_flight == 0 {
           let pre = file_stamp_from_state(st)
           let mut pre_stale = false
@@ -1136,7 +1398,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
             pre_stale = true
             pre_cause = MWAVE_CAUSE_DMS
           } else if st.has_stamp {
-            let live_pre_opt = file_stamp_read(path)
+            let live_pre_opt = file_stamp_read_with_alias(key, path, norm, st)
             pre_stale = match live_pre_opt {
               Some(cur) => !stamp_eq(cur, pre)
               None => true
@@ -1162,6 +1424,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
             wave_had_truncate: true,
             wave_hard_fail: false,
             wave_untracked: false,
+            paths_packed: next_paths,
           }
         } else {
           FileStampState::{
@@ -1170,6 +1433,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
             wave_dirty: true,
             wave_had_overlap: true,
             wave_had_truncate: true,
+            paths_packed: next_paths,
           }
         }
         m.set(schema_own_str(key), next)
@@ -1202,14 +1466,22 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
     st.wave_has_pre &&
     st.has_stamp &&
     stamp_eq(file_stamp_from_state(st), pre)
-    let keep = pure_solo && match observed {
+    let obs_opt = match observed {
+      Some(v) => Some(v)
+      None => if st.has_stamp && file_stamp_is_wal(pre) {
+        file_stamp_read_via_packed(key, norm, st.paths_packed)
+      } else {
+        None
+      }
+    }
+    let keep = pure_solo && match obs_opt {
       Some(obs) => stamp_is_pure_wal_truncate(pre, obs)
       None => false
     }
     if !keep && (st.has_stamp || st.wave_has_pre) {
       record_ext_gen_bump(if st.wave_hard_fail { EXT_REASON_FAILED } else { st.wave_dirty_reason }, mismatch_src=EXT_MISMATCH_TRUNC)
     }
-    let obs_mx_zero = match observed {
+    let obs_mx_zero = match obs_opt {
       Some(obs) => file_stamp_is_wal(obs) && (((obs.w1 >> 32L) & ((1L << 32L) - 1L)) == 0L)
       None => false
     }
@@ -1217,7 +1489,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
       schema_own_str(key),
       stamp_finished(
         st,
-        observed,
+        obs_opt,
         keep,
         post_truncate_salt_fresh=keep && obs_mx_zero && st.closing_conns == 0,
         verify_pre_on_next_wave=st.closing_conns > 0,

@@ -1,0 +1,201 @@
+// Tests for cross-restart `S3Keeping.retained_logs` persistence, unlocked remote existence
+// verification (fail-closed on GC-deleted objects), corrupt/wrong-scope rejection, and
+// `uploaded_logs=` diagnostic output in `s3_log_stepped`.
+
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+test "s3_log_stepped reports uploaded_logs alongside chunk counters" {
+  let ss = S3StepStats::new()
+  ss.uploaded_logs = 3
+  ss.uploaded_chunks = 1
+  ss.uploaded_bytes = 4096L
+  ss.remaining_chunks = 5
+  ss.remaining_bytes = 10240L
+  let lines : Array[String] = []
+  s3_log_stepped(fn(l) { lines.push(l) }, "target-a", 1, 250L, stats=Some(ss))
+  debug_assert(lines.length() == 1, "one stepped log line")
+  debug_assert(lines[0].contains("uploaded_logs=3"), "uploaded_logs=3 in: " + lines[0])
+  debug_assert(lines[0].contains("uploaded_chunks=1"), "uploaded_chunks=1 in: " + lines[0])
+}
+
+test "retained_logs persists across restart with 0 re-PUTs and fails closed when a remote batch is GC-deleted" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-retained-logs")
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let target = rig.target
+  let slot = "w1\n" + target.id
+  let stamp = rig.stamp()
+  let batches : Array[String] = []
+  for i in 0..<5 {
+    batches.push(rig.write_batch((i + 1).to_int64(), (i + 1).to_int64(), "rl-b" + i.to_string(), 256))
+  }
+  let head = test_head(5L, batches, Map::new())
+  let raw_send = rig.bucket.send(target.bucket)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let rl_path = s3_retained_logs_path(rig.root, "w1", target.id, ORIGIN)
+  let key_bytes = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+  let log_prefix = s3_retained_logs_expected_prefix(target, key_bytes, "w1", ORIGIN)
+
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, Map::new(), Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+
+    // Phase A: upload first 2 batches, then cancel (simulating beta handover restart mid-upload).
+    let state1 = s3_keeping_new(s3.retry_gate, "w1", target, "id-rl-1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    let stop1 = host_runtime::CancelToken::new()
+    let mut first_phase_puts = 0
+    let send1 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      let res = raw_send(m, u, hs, b)
+      if m == "PUT" && clean.contains("/objects/log/") {
+        first_phase_puts += 1
+        if first_phase_puts >= 2 {
+          host_runtime::cancel(stop1)
+        }
+      }
+      res
+    }
+    s3.sync(Some(w), rig.root, exports, stop1, head, target, state1, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send1))
+    debug_assert(first_phase_puts == 2, "cancelled after 2 log PUTs, got " + first_phase_puts.to_string())
+    let mode_info = station_sys::entry_info(rl_path)
+    debug_assert(mode_info.kind == 1, "retained_logs file persisted on handover cancel")
+    debug_assert(state1.retained_logs.length() == 2, "2 retained logs in state1")
+
+    // Phase B: restart (brand-new S3Keeping hydrated from disk), remote objects intact -> 0 re-PUTs for first 2 batches!
+    let state2 = s3_keeping_new(s3.retry_gate, "w1", target, "id-rl-2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_retained_logs_hydrate(rig.root, "w1", target, ORIGIN, state2)
+    debug_assert(state2.retained_logs.length() == 2 && state2.retained_logs_needs_verify, "hydrated 2 entries requiring verify")
+    let mut phase2_puts = 0
+    let send2 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") { phase2_puts += 1 }
+      raw_send(m, u, hs, b)
+    }
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head, target, state2, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send2))
+    debug_assert(state2.done == head_said(head), "Phase B converged to complete head")
+    debug_assert(phase2_puts == 3, "Phase B uploaded only remaining 3 batches (0 re-PUTs), got " + phase2_puts.to_string())
+    debug_assert(station_sys::entry_info(rl_path).kind == 0, "persisted file deleted on commit")
+
+    // Phase C: fresh rig; upload 2 of 3 batches, persist, delete batch 1 from S3 (simulating GC), restart,
+    // verify transient 503 preserves disk file, then verify live_list prunes ONLY missing batch 1 and re-uploads it!
+    let rig_c = W8hRig::new("s3-retained-logs-gc")
+    let cfg_c = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+    debug_assert(station_sys::write_file_atomic(rig_c.root + "/config.json", base_codec::json_stringify(cfg_c).to_bytes()), "write config_c")
+    let handle_c = rw3_make_handle(rig_c.root)
+    let s3_c = handle_c.s3
+    let target_c = rig_c.target
+    let slot_c = "w1\n" + target_c.id
+    let stamp_c = rig_c.stamp()
+    let rl_path_c = s3_retained_logs_path(rig_c.root, "w1", target_c.id, ORIGIN)
+    let raw_send_c = rig_c.bucket.send(target_c.bucket)
+    let b0_c = rig_c.write_batch(1L, 1L, "rlc-0", 256)
+    let b1_c = rig_c.write_batch(2L, 2L, "rlc-1", 256)
+    let b2_c = rig_c.write_batch(3L, 3L, "rlc-2", 256)
+    let head_c = test_head(3L, [b0_c, b1_c, b2_c], Map::new())
+    let state_c1 = s3_keeping_new(s3_c.retry_gate, "w1", target_c, "id-rl-c1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    let stop_c1 = host_runtime::CancelToken::new()
+    let mut c1_puts = 0
+    let mut second_put_url = ""
+    let send_c1 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      let res = raw_send_c(m, u, hs, b)
+      if m == "PUT" && clean.contains("/objects/log/") {
+        c1_puts += 1
+        if c1_puts == 2 {
+          second_put_url = u
+          host_runtime::cancel(stop_c1)
+        }
+      }
+      res
+    }
+    s3_c.sync(Some(w), rig_c.root, exports, stop_c1, head_c, target_c, state_c1, slot_c, 0.0, UploadPace::new(), stamp=stamp_c, send=Some(send_c1))
+    debug_assert(c1_puts == 2 && second_put_url != "", "Phase C seeded 2 real log PUTs")
+    debug_assert(station_sys::entry_info(rl_path_c).kind == 1, "Phase C persisted retained_logs")
+    // Delete the 2nd uploaded log object from S3 (simulating GC removal).
+    debug_assert(match raw_send_c("DELETE", second_put_url, Map::new(), Bytes::new(0)) { Ok(r) => r.status >= 200 && r.status < 300; Err(_) => false }, "delete 2nd log object")
+
+    // Transient 503 during live_list verification must fail closed and preserve disk file.
+    let state_c503 = s3_keeping_new(s3_c.retry_gate, "w1", target_c, "id-rl-c503", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_retained_logs_hydrate(rig_c.root, "w1", target_c, ORIGIN, state_c503)
+    let send_503 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if m == "GET" && u.contains("list-type=2") {
+        return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+      }
+      raw_send_c(m, u, hs, b)
+    }
+    s3_c.sync(Some(w), rig_c.root, exports, host_runtime::CancelToken::new(), head_c, target_c, state_c503, slot_c, 0.0, UploadPace::new(), stamp=stamp_c, send=Some(send_503))
+    debug_assert(state_c503.retained_logs_needs_verify, "503 keeps retained_logs_needs_verify=true")
+    debug_assert(station_sys::entry_info(rl_path_c).kind == 1, "503 preserves persisted file")
+
+    // Once listing succeeds, missing batch 1 is pruned fail-closed and re-uploaded (batch 0 kept!).
+    let logs : Array[String] = []
+    let mut phase4_puts = 0
+    let send4 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") { phase4_puts += 1 }
+      raw_send_c(m, u, hs, b)
+    }
+    let state_c2 = s3_keeping_new(s3_c.retry_gate, "w1", target_c, "id-rl-c2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_retained_logs_hydrate(rig_c.root, "w1", target_c, ORIGIN, state_c2)
+    s3_c.sync(Some(w), rig_c.root, exports, host_runtime::CancelToken::new(), head_c, target_c, state_c2, slot_c, 0.0, UploadPace::new(), stamp=stamp_c, send=Some(send4), on_log=Some(fn(l) { logs.push(l) }))
+    debug_assert(state_c2.done == head_said(head_c), "Phase C committed valid head_c; done=" + state_c2.done + " reason=" + state_c2.reason + " logs=" + logs.join(" | "))
+    debug_assert(phase4_puts == 2, "Phase C kept b0_c and re-uploaded only missing b1_c + new b2_c, got " + phase4_puts.to_string())
+    let mut saw_pruned = false
+    for l in logs { if l.contains("retained_logs pruned missing=1") { saw_pruned = true } }
+    debug_assert(saw_pruned, "pruned missing=1 logged")
+    debug_assert(station_sys::entry_info(rl_path_c).kind == 0, "persisted file deleted after Phase C commit")
+    let _ = log_prefix
+    let _ = key_bytes
+    rig_c.close()
+    exports.close()
+  })
+  rig.close()
+}
+
+test "retained_logs rejects corrupt, wrong-scope, and traversal-path entries fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-retained-logs-bad")
+  let target = rig.target
+  let key_bytes = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+  let rl_path = s3_retained_logs_path(rig.root, "w1", target.id, ORIGIN)
+  let out : Map[String, LiveStagedLog] = Map::new()
+  debug_assert(station_sys::mkdir_p(rig.root + "/replica"), "mkdir replica")
+
+  debug_assert(station_sys::write_file_atomic(rl_path, "{broken".to_bytes()), "write corrupt")
+  debug_assert(!s3_retained_logs_load(rig.root, "w1", target, key_bytes, ORIGIN, out) && out.length() == 0, "corrupt rejected")
+  debug_assert(station_sys::entry_info(rl_path).kind == 0, "corrupt file deleted")
+
+  let wrong_scope = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("gen", base_codec::json_str(GEN)),
+    ("targetScope", base_codec::json_str("other:scope")),
+    ("origin", base_codec::json_str(ORIGIN)),
+    ("entries", base_codec::json_obj([])),
+  ]))
+  debug_assert(station_sys::write_file_atomic(rl_path, wrong_scope.to_bytes()), "write wrong scope")
+  debug_assert(!s3_retained_logs_load(rig.root, "w1", target, key_bytes, ORIGIN, out), "wrong scope rejected")
+  debug_assert(station_sys::entry_info(rl_path).kind == 0, "wrong scope file deleted")
+
+  let bad_path = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("gen", base_codec::json_str(GEN)),
+    ("targetScope", base_codec::json_str(station_replica::cloud_target_scope(target))),
+    ("origin", base_codec::json_str(ORIGIN)),
+    ("entries", base_codec::json_obj([
+      ("0000000001-0000000001-00000000.ndjson.zst", base_codec::json_obj([
+        ("path", base_codec::json_str("evil/../escape.enc")),
+        ("uploadedAtMs", base_codec::json_int64(1L)),
+      ])),
+    ])),
+  ]))
+  debug_assert(station_sys::write_file_atomic(rl_path, bad_path.to_bytes()), "write bad path")
+  debug_assert(!s3_retained_logs_load(rig.root, "w1", target, key_bytes, ORIGIN, out) && out.length() == 0, "bad path rejected")
+  debug_assert(station_sys::entry_info(rl_path).kind == 0, "bad path file deleted")
+  rig.close()
+}

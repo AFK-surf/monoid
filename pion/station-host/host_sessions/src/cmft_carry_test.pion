@@ -62,28 +62,34 @@ fn cc_token(rig : CcRig, owner : TurnOwner, conn : CmftMcpConn, src : String) ->
   match cmft_call_headers(owner, CC_KEY, conn, "im_api.internal.task.create", args, true, db=Some(rig.db)) { Ok(h) => tt_auth_of(h); Err(_) => "refused" }
 }
 
-test "cmft carry: a turn handed over twice keeps every message's token, and a message not taken yet is taken with its own" (w : World) {
+test "cmft carry: a turn handed over twice keeps every message's token, and a message not taken yet, or put aside since, is taken with its own" (w : World) {
   station_sys::set_world(w)
-  let rig = cc_rig("chain")
-  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
-  let (m1, m2, m3) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2), cc_frame(rig, rig.old, 3))
-  cc_take(rig, rig.old, "turn-1", [m1], CC_NOW + 100L)
-  cc_take(rig, rig.old, "turn-1", [m2], CC_NOW + 200L)
-  let mid = cc_owner(rig.dir)
-  cc_give(rig, mid, rig.old)
-  let _ = cc_adopt(rig, mid, "turn-1")
-  let next = cc_owner(rig.dir)
-  cc_give(rig, next, mid)
-  let conn = cc_adopt(rig, next, "turn-1")
-  debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "first message named with its own token")
-  debug_assert(cc_token(rig, next, conn, "src-2") == "Bearer tok-2", "second message named with its own token")
-  debug_assert(cc_token(rig, next, conn, "") == "Bearer tok-2", "none named: the last taken")
-  debug_assert(cc_token(rig, next, conn, "src-3") == "refused", "one no turn took yet is refused")
-  cc_take(rig, next, "turn-1", [m3], CC_NOW + 6000L)
-  debug_assert(!next.cmft.turns[CC_KEY].unnamed_blocked, "it came staged")
-  debug_assert(cc_token(rig, next, conn, "src-3") == "Bearer tok-3" && cc_token(rig, next, conn, "") == "Bearer tok-3", "taken with its own token")
-  debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "the first still named")
-  rig.db.close()
+  // ("aside": put aside while it is handed over, and to wait again after: 取消, then a person's next words)
+  for aside in [false, true] {
+    let rig = cc_rig("chain")
+    tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+    let (m1, m2, m3) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2), cc_frame(rig, rig.old, 3))
+    cc_take(rig, rig.old, "turn-1", [m1], CC_NOW + 100L)
+    cc_take(rig, rig.old, "turn-1", [m2], CC_NOW + 200L)
+    let put = fn(at : base_codec::Json) -> Unit { if aside { debug_assert(rig.db.run("UPDATE deliveries SET delivered_at=?1 WHERE n=3", [at]).is_ok(), "put aside, or back") } }
+    put(base_codec::json_int(-1))
+    let mid = cc_owner(rig.dir)
+    cc_give(rig, mid, rig.old)
+    let _ = cc_adopt(rig, mid, "turn-1")
+    let next = cc_owner(rig.dir)
+    cc_give(rig, next, mid)
+    let conn = cc_adopt(rig, next, "turn-1")
+    debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "first message named with its own token")
+    debug_assert(cc_token(rig, next, conn, "src-2") == "Bearer tok-2", "second message named with its own token")
+    debug_assert(cc_token(rig, next, conn, "") == "Bearer tok-2", "none named: the last taken")
+    debug_assert(cc_token(rig, next, conn, "src-3") == "refused", "one no turn took yet is refused")
+    put(base_codec::json_null())
+    cc_take(rig, next, "turn-1", [m3], CC_NOW + 6000L)
+    debug_assert(!next.cmft.turns[CC_KEY].unnamed_blocked, (if aside { "aside: " } else { "" }) + "it came staged")
+    debug_assert(cc_token(rig, next, conn, "src-3") == "Bearer tok-3" && cc_token(rig, next, conn, "") == "Bearer tok-3", "taken with its own token")
+    debug_assert(cc_token(rig, next, conn, "src-1") == "Bearer tok-1", "the first still named")
+    rig.db.close()
+  }
 }
 
 test "cmft carry: tokens given after the turn was adopted are taken up at the next call and do not displace its last message" (w : World) {

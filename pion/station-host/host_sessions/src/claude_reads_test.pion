@@ -361,7 +361,7 @@ test "claude reads: a turn taken up waits for each write by itself, in the order
   let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
   let next = wt_test_owner(dir)
   next.active.set(WS_KEY, run)
-  debug_assert(written_steers_taken_up(db, WS_KEY, run, run.input).is_ok())
+  debug_assert(written_steers_taken_up(db, InboxNotices::new(), WS_KEY, run, run.input).is_ok())
   let taken = taken_of(wm_taken(run)).unwrap_or([])
   debug_assert(taken.length() == 2 && taken[0].seq == 1 && taken[1].seq == 2 && taken[0].id != taken[1].id && wm_taken(run) == "", "in one line")
   debug_assert(run.queue.written.length() == 2 && run.queue.written[0].pending.deliveries.length() == 1 && run.queue.written[1].pending.deliveries.length() == 2)

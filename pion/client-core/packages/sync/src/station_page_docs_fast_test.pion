@@ -346,6 +346,13 @@ test "station_page_docs: soon-batch backfill stays open with 0 commits, rollback
   spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws-soon/st-1' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")[0], 0) == 1, "keep_missing_overview_fits wrote OVERVIEW_FIT_KEY")
   spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws-soon/st-1' AND shapes='" + store::PAGE_CLEAN_KEY + "'")[0], 0) == 1, "keep_missing_overview_fits wrote PAGE_CLEAN_KEY")
 
+  // 4) `keep_software_updates` synchronously writes `PAGE_CLEAN_KEY` alongside `OVERVIEW_FIT_KEY`.
+  sto_ok(db.exec("DELETE FROM station_fit"))
+  let upd = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("version", base_codec::json_str("3.0"))])])
+  core.keep_software_updates("ws-soon/st-1", upd)
+  spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws-soon/st-1' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")[0], 0) == 1, "keep_software_updates wrote OVERVIEW_FIT_KEY")
+  spd_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws-soon/st-1' AND shapes='" + store::PAGE_CLEAN_KEY + "' AND readable=3")[0], 0) == 1, "keep_software_updates wrote PAGE_CLEAN_KEY=3")
+
   cold.close()
   db.close()
   sh.dispose()
@@ -457,7 +464,8 @@ fn spd_seed_upgrade_station(db : sql::Sql, addr : String, idx : String, copies_j
 fn spd_assert_dual_fit_eqp(db : sql::Sql, stmt : String, params : Array[base_codec::Json], label : String) -> String {
   let plan = spd_plan_text(db, stmt, params)
   let pk_hits = spd_count_substr(plan, "SEARCH f USING PRIMARY KEY (address=? AND shapes=?)")
-  spd_must(plan.contains("COVERING INDEX station_kind_addr_confirmed") && !plan.contains("SCAN") && pk_hits == 2,
+  // 2 NOT EXISTS probes in WHERE + 1 EXISTS probe in SELECT (only evaluated for returned missing rows to split need_fit vs need_clean_only).
+  spd_must(plan.contains("COVERING INDEX station_kind_addr_confirmed") && !plan.contains("SCAN") && pk_hits == 3,
     label + " bad EQP: pk_hits=" + pk_hits.to_string() + " plan=" + plan)
   plan
 }
@@ -624,6 +632,84 @@ test "station_page_docs: upgraded DB lacking page/clean/1 is backfilled by keep_
     "|old_us_med=" + spd_median_i64(rn_old_us).to_string() + "|new_us_med=" + spd_median_i64(rn_new_us).to_string() +
     "|old_steps_med=" + spd_median_i64(rn_old_steps).to_string() + "|new_steps_med=" + spd_median_i64(rn_new_steps).to_string() +
     "|old_pass2=" + rn_old_pass2.to_string() + "|new_pass2=" + rn_new_pass2.to_string())
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+fn spd_nested_arrays(depth : Int) -> String {
+  let sb = StringBuilder::with_capacity(depth * 2)
+  for _ in 0..<depth { sb.write_char('[') }
+  for _ in 0..<depth { sb.write_char(']') }
+  sb.to_string()
+}
+
+test "station_page_docs: SQLite clean-only backfill mask matrix, depth boundaries, and zero s.json reads" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/spd-mask-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-mask", path)
+  let cases : Array[(String, String, Option[Int64])] = [
+    ("ws-m/clean", "{\"id\":\"s1\"}", Some(3L)),
+    ("ws-m/clean-esc-val", "{\"id\":\"s1\",\"note\":\"a\\u0020b\"}", Some(3L)),
+    ("ws-m/sw-null", "{\"software\":null}", Some(2L)),
+    ("ws-m/du-top", "{\"dismissedUpdate\":\"1\"}", Some(2L)),
+    ("ws-m/ov-sw", "{\"overview\":{\"software\":{}}}", Some(2L)),
+    ("ws-m/ov-du-null", "{\"overview\":{\"dismissedUpdate\":null}}", Some(2L)),
+    ("ws-m/ov-fm-null", "{\"overview\":{\"copies\":{\"formerly\":null}}}", Some(1L)),
+    ("ws-m/ov-fm-arr", "{\"overview\":{\"copies\":{\"formerly\":[\"a\"]}}}", Some(1L)),
+    ("ws-m/esc-both", "{\"\\u0073oftware\":{},\"overview\":{\"copies\":{\"formerly\":[\"a\"]}}}", Some(0L)),
+    ("ws-m/esc-ov-fm", "{\"\\u006fverview\":{\"copies\":{\"formerly\":[\"a\"]}}}", Some(1L)),
+    ("ws-m/ov-non-obj", "{\"overview\":123,\"copies\":{\"formerly\":[\"top\"]}}", Some(3L)),
+    ("ws-m/ov-null", "{\"overview\":null}", Some(3L)),
+    ("ws-m/arr", "[1,2]", Some(0L)),
+    ("ws-m/num", "123", Some(0L)),
+    ("ws-m/bad", "{", None),
+    ("ws-m/d513", "{\"a\":" + spd_nested_arrays(512) + "}", Some(3L)),
+    ("ws-m/d1001", "{\"a\":" + spd_nested_arrays(1000) + "}", None),
+  ]
+  for c in cases {
+    let _ = sto_ok(db.run_typed("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)",
+      params=[sql::SqlParam::Text(c.0), sql::SqlParam::Text(c.1)]))
+    let _ = sto_ok(db.run_typed("INSERT INTO station_fit(address,shapes,readable) VALUES (?,?,1)",
+      params=[sql::SqlParam::Text(c.0), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY)]))
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, FileStation::new().transport(), fn() -> Unit {})
+
+  // First run a pure clean-only backfill and assert zero companion JOINs and zero s.json reads.
+  let from_clean = sh.ran.length()
+  spd_must(core.keep_missing_overview_fits("ws-m"), "clean-only backfill succeeded")
+  for i in from_clean..<sh.ran.length() {
+    let q = sh.ran[i]
+    spd_must(!q.contains("station_overview_field") && !q.contains("station_profile"), "clean-only must not join companion tables: " + q)
+    spd_must(!q.contains("SELECT s.address,s.json,"), "clean-only must not fetch s.json: " + q)
+  }
+  for c in cases {
+    let rows = mt_rows(db, "SELECT readable FROM station_fit WHERE address='" + c.0 + "' AND shapes='" + store::PAGE_CLEAN_KEY + "'")
+    match c.2 {
+      Some(want) => {
+        spd_must(rows.length() == 1 && sql::col_int64(rows[0], 0) == want, c.0 + " expected mask " + want.to_string() + " got rows=" + rows.length().to_string() + (if rows.length() > 0 { " val=" + sql::col_int64(rows[0], 0).to_string() } else { "" }))
+        if c.0 != "ws-m/d513" {
+          if let base_codec::JsonParseResult::Ok(parsed) = base_codec::json_parse(c.1) {
+            spd_must(store::station_page_clean_mask(parsed) == want, c.0 + " parity with station_page_clean_mask")
+          }
+        }
+      }
+      None => spd_must(rows.length() == 0, c.0 + " invalid JSON must be skipped")
+    }
+  }
+  // Now test mixed run with need-fit + one clean-only station.
+  let _ = sto_ok(db.run_typed("DELETE FROM station_fit WHERE address='ws-m/clean' AND shapes=?", params=[sql::SqlParam::Text(store::PAGE_CLEAN_KEY)]))
+  let _ = sto_ok(db.run_typed("INSERT INTO station(address,kind,json) VALUES ('ws-m/need-fit','overview','{\"id\":\"nf\",\"dismissedUpdate\":true}')", params=[]))
+  spd_must(core.keep_missing_overview_fits("ws-m"), "mixed backfill succeeded")
+  let nf_clean = mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws-m/need-fit' AND shapes='" + store::PAGE_CLEAN_KEY + "'")
+  spd_must(nf_clean.length() == 1 && sql::col_int64(nf_clean[0], 0) == 2L, "need-fit wrote PAGE_CLEAN_KEY=2")
+  let nf_fit = mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws-m/need-fit' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")
+  spd_must(nf_fit.length() == 1, "need-fit wrote OVERVIEW_FIT_KEY")
+  let re_clean = mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws-m/clean' AND shapes='" + store::PAGE_CLEAN_KEY + "'")
+  spd_must(re_clean.length() == 1 && sql::col_int64(re_clean[0], 0) == 3L, "mixed clean-only wrote PAGE_CLEAN_KEY=3")
 
   cold.close()
   db.close()

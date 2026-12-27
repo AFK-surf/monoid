@@ -89,6 +89,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let result = codex_actor_loop_on(io, rig.account, rig.state, None, run, on_log=fn(m : String) -> Unit { rig.logs.push(m) }, now_ms=fn() -> Int64 { rig.ms }, now_us=fn() -> Int64 { rig.ms * 1000L })
   hear()

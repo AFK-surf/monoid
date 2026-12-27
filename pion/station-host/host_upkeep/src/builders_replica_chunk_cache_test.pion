@@ -145,6 +145,7 @@ test "chunk cache: evicts past the budget with rows kept, trims the store, remak
       Ok(e) => e
       Err(e) => panic(e)
     }
+    big.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     rw7_ask_places(big, rw3_places([(RW3_HOME, "Home")]))
     let _ = rw7_drain_bounded(big, told)
     big.close()
@@ -161,6 +162,7 @@ test "chunk cache: evicts past the budget with rows kept, trims the store, remak
       Ok(e) => e
       Err(e) => panic(e)
     }
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
     let _ = rw7_drain_bounded(exp, told)
     debug_assert(rcc_dir_bytes(rep + "/chunks") <= budget.to_int(), "first whole GC trims the store to the budget")
@@ -462,6 +464,7 @@ test "chunk cache: a chunk nine transcripts share is made again from the ninth o
   db.close()
   let rep = sub + "/rep"
   let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_drain_bounded(exp, told)
   let h = rw7_chunks_of_row(rep, files[0])[0]
   for f in files { debug_assert(rw7_chunks_of_row(rep, f)[0] == h, "nine rows share the chunk") }
@@ -675,6 +678,7 @@ test "chunk cache: chunk_remade reports non-PII reason codes and extension class
   let (sub, db_path, dir, files) = rcc_make(root, "reason")
   let rep = sub + "/rep"
   let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_drain_bounded(exp, told)
   let c0 = rw7_chunks_of_row(rep, files[0])[0]
   let c1 = rw7_chunks_of_row(rep, files[1])[0]

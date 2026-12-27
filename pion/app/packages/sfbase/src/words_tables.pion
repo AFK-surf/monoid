@@ -649,6 +649,7 @@ let words_keys : String =
 "core-logic.jobs.notices\u{1e}" +
 "core-logic.jobs.word.lastFailed\u{1e}" +
 "core-logic.jobs.word.paused\u{1e}" +
+"core-logic.refs.untitled\u{1e}" +
 "core-misc.auth.stale\u{1e}" +
 "core-misc.connect.feishu.denied\u{1e}" +
 "core-misc.connect.feishu.expired\u{1e}" +
@@ -771,6 +772,7 @@ let words_keys : String =
 "station.drive.exists\u{1e}" +
 "station.refused.copies.cleanupPending\u{1e}" +
 "station.refused.memory.skillGone\u{1e}" +
+"web-boot.boot.failed\u{1e}" +
 "web-main.act.failed\u{1e}" +
 "web-main.activity.busy\u{1e}" +
 "web-main.activity.lastAt\u{1e}" +
@@ -2765,6 +2767,11 @@ let words_keys : String =
 "web-pages.backup.originalsNote\u{1e}" +
 "web-pages.backup.s3.about\u{1e}" +
 "web-pages.backup.s3.allCovered\u{1e}" +
+"web-pages.backup.s3.applyMissing\u{1e}" +
+"web-pages.backup.s3.applyMissingNote\u{1e}" +
+"web-pages.backup.s3.applyMissingNoteNoFp\u{1e}" +
+"web-pages.backup.s3.applyMissingSubmit\u{1e}" +
+"web-pages.backup.s3.applyMissingTitle\u{1e}" +
 "web-pages.backup.s3.partialCount\u{1e}" +
 "web-pages.backup.s3.partialNames\u{1e}" +
 "web-pages.backup.station.adminOnly\u{1e}" +
@@ -6410,6 +6417,7 @@ let zh_packed : String =
 "{n} 条通知\u{1e}" +
 "上次失败\u{1e}" +
 "已暂停\u{1e}" +
+"对话\u{1e}" +
 "授权或锁定状态已变化，请重试\u{1e}" +
 "已在飞书中拒绝授权\u{1e}" +
 "二维码已过期\u{1e}" +
@@ -6532,6 +6540,7 @@ let zh_packed : String =
 "已存在同名项\u{1e}" +
 "这个 S3/R2 目标仍有未完成的云端清理（{deletes} 条待删、{legacy} 项旧档、{compaction} 个待压实包）；请先点击「立即清理」，若桶已不可达可强制移除（桶内可能残留旧对象）\u{1e}" +
 "这台 station 上已没有这个 Skill；请返回 Skill 列表\u{1e}" +
+"{product} 没有加载完成，检查网络后重新加载。\u{1e}" +
 "无法{what}：{error}\u{1e}" +
 "处理中\u{1e}" +
 "最后进展 {time}\u{1e}" +
@@ -8526,6 +8535,11 @@ let zh_packed : String =
 "聊天记录、缩略图和不超过 256 KB 的小附件不受此开关影响，跨网也能备份。原图和大附件只在同一局域网内备份。\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
+"应用到其余 {n} 台\u{1e}" +
+"将由已配置的 Station 通过加密连接直接同步此备份目标（含已有凭据与原加密密钥 {fp}）到尚未配置的 {n} 台在线 Station。已配置的 Station 保持不变。\u{1e}" +
+"将由已配置的 Station 通过加密连接直接同步此备份目标（含已有凭据与原加密密钥）到尚未配置的 {n} 台在线 Station。已配置的 Station 保持不变。\u{1e}" +
+"应用\u{1e}" +
+"将 {name} 应用到其余 Station\u{1e}" +
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
 "仅 {names} 已配置（{count}/{n} 台在线）\u{1e}" +
 "仅工作区管理员可修改这台 Station 的备份设置。\u{1e}" +
@@ -12171,6 +12185,7 @@ let zh_tw_packed : String =
 "{n} 則通知\u{1e}" +
 "上次失敗\u{1e}" +
 "已暫停\u{1e}" +
+"對話\u{1e}" +
 "授權或鎖定狀態已變更，請重試\u{1e}" +
 "已在飛書中拒絕授權\u{1e}" +
 "QR Code 已過期\u{1e}" +
@@ -12293,6 +12308,7 @@ let zh_tw_packed : String =
 "已存在同名項目\u{1e}" +
 "這個 S3/R2 目標仍有未完成的雲端清理（{deletes} 條待刪、{legacy} 項舊檔、{compaction} 個待壓實包）；請先點擊「立即清理」，若桶已無法存取可強制移除（桶內可能殘留舊物件）\u{1e}" +
 "這台 station 上已沒有這個 Skill；請返回 Skill 清單\u{1e}" +
+"{product} 沒有載入完成，請檢查網路後重新載入。\u{1e}" +
 "無法{what}：{error}\u{1e}" +
 "處理中\u{1e}" +
 "最後進展 {time}\u{1e}" +
@@ -14287,6 +14303,11 @@ let zh_tw_packed : String =
 "聊天記錄、縮圖和不超過 256 KB 的小型附件不受此開關影響，跨網也能備份。原圖和大型附件只在同一區域網路內備份。\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
+"套用到其餘 {n} 台\u{1e}" +
+"將由已設定的 Station 透過加密連線直接同步此備份目標（含現有憑證與原加密金鑰 {fp}）到尚未設定的 {n} 台線上 Station。已設定的 Station 保持不變。\u{1e}" +
+"將由已設定的 Station 透過加密連線直接同步此備份目標（含現有憑證與原加密金鑰）到尚未設定的 {n} 台線上 Station。已設定的 Station 保持不變。\u{1e}" +
+"套用\u{1e}" +
+"將 {name} 套用到其餘 Station\u{1e}" +
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
 "僅 {names} 已設定（{count}/{n} 台線上）\u{1e}" +
 "僅工作區管理員可修改這台 Station 的備份設定。\u{1e}" +
@@ -17932,6 +17953,7 @@ let en_packed : String =
 "{n} notices\u{1f}1 notice\u{1e}" +
 "Last run failed\u{1e}" +
 "Paused\u{1e}" +
+"Chat\u{1e}" +
 "Authorization or lock state changed; please retry\u{1e}" +
 "Authorization was declined in Feishu\u{1e}" +
 "QR code expired\u{1e}" +
@@ -18054,6 +18076,7 @@ let en_packed : String =
 "There's already one with that name\u{1e}" +
 "This S3/R2 target still has pending cleanup ({deletes} deletes, {legacy} legacy items, {compaction} bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)\u{1e}" +
 "This skill is no longer on this station; go back to the skill list\u{1e}" +
+"{product} did not finish loading. Check the connection and load it again.\u{1e}" +
 "Couldn't {what}: {error}\u{1e}" +
 "Working\u{1e}" +
 "last progress {time}\u{1e}" +
@@ -20048,6 +20071,11 @@ let en_packed : String =
 "This switch does not affect chats, thumbnails, and files up to 256 KB, which can back up across networks. Originals and large files back up only on the same LAN.\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
+"Apply to {n} more\u{1e}" +
+"Sync this backup target (including stored credentials and encryption key {fp}) directly over the encrypted mesh to the {n} online stations that do not have it yet. Stations already configured stay unchanged.\u{1e}" +
+"Sync this backup target (including stored credentials and encryption key) directly over the encrypted mesh to the {n} online stations that do not have it yet. Stations already configured stay unchanged.\u{1e}" +
+"Apply\u{1e}" +
+"Apply {name} to remaining stations\u{1e}" +
 "Configured on {count} of {n} online stations\u{1e}" +
 "Configured on {names} only ({count} of {n} online)\u{1e}" +
 "Only workspace owners and admins can change this station's backup settings.\u{1e}" +
@@ -23693,6 +23721,7 @@ let ja_packed : String =
 "{n} 件の通知\u{1e}" +
 "前回失敗\u{1e}" +
 "一時停止中\u{1e}" +
+"チャット\u{1e}" +
 "認可またはロックの状態が変わりました。もう一度お試しください\u{1e}" +
 "Feishu で認可が拒否されました\u{1e}" +
 "QR コードの有効期限が切れました\u{1e}" +
@@ -23815,6 +23844,7 @@ let ja_packed : String =
 "同じ名前の項目がすでに存在します\u{1e}" +
 "この S3/R2 ターゲットには未完了のクラウドクリーンアップがあります（削除待ち {deletes} 件、旧形式 {legacy} 件、圧縮待ちパック {compaction} 件）。先に「今すぐ整理」を実行するか、バケットに到達できない場合は強制削除してください（古いオブジェクトが残る場合があります）\u{1e}" +
 "この station にはこの Skill がもうありません。Skill の一覧に戻ってください\u{1e}" +
+"{product} の読み込みが完了しませんでした。接続を確認して再読み込みしてください。\u{1e}" +
 "{what}に失敗しました：{error}\u{1e}" +
 "処理中\u{1e}" +
 "最後の進捗 {time}\u{1e}" +
@@ -25809,6 +25839,11 @@ let ja_packed : String =
 "チャット、サムネイル、256 KB 以下の添付ファイルはこのスイッチに関係なく、ネットワークをまたいでバックアップできます。元の画像と大きな添付ファイルは同じ LAN 内でのみバックアップします。\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
+"残り {n} 台に適用\u{1e}" +
+"設定済みの Station から暗号化接続経由で、このバックアップ先（保存済みの認証情報と元の暗号鍵 {fp} を含む）を未設定のオンライン Station {n} 台へ直接同期します。設定済みの Station は変更されません。\u{1e}" +
+"設定済みの Station から暗号化接続経由で、このバックアップ先（保存済みの認証情報と元の暗号鍵を含む）を未設定のオンライン Station {n} 台へ直接同期します。設定済みの Station は変更されません。\u{1e}" +
+"適用\u{1e}" +
+"{name} を残りの Station に適用\u{1e}" +
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
 "{names} のみ設定済み（オンライン {count}/{n} 台）\u{1e}" +
 "この Station のバックアップ設定を変更できるのはワークスペースのオーナーと管理者のみです。\u{1e}" +
@@ -29454,6 +29489,7 @@ let ko_packed : String =
 "알림 {n}개\u{1e}" +
 "지난 실행 실패\u{1e}" +
 "일시 중지됨\u{1e}" +
+"대화\u{1e}" +
 "권한 또는 잠금 상태가 변경되었습니다. 다시 시도하세요\u{1e}" +
 "Feishu에서 권한 부여가 거부되었습니다\u{1e}" +
 "QR 코드가 만료되었습니다\u{1e}" +
@@ -29576,6 +29612,7 @@ let ko_packed : String =
 "같은 이름의 항목이 이미 있습니다\u{1e}" +
 "이 S3/R2 대상에 아직 완료되지 않은 클라우드 정리가 남아 있습니다(삭제 대기 {deletes}건, 구형 항목 {legacy}건, 압축 대기 묶음 {compaction}개). 먼저 '지금 정리'를 실행하거나 버킷에 연결할 수 없는 경우 강제 제거하세요(이전 객체가 버킷에 남을 수 있습니다)\u{1e}" +
 "이 station에 이 Skill이 더 이상 없습니다. Skill 목록으로 돌아가세요\u{1e}" +
+"{product}을(를) 끝까지 불러오지 못했습니다. 연결을 확인한 뒤 다시 불러오세요.\u{1e}" +
 "{what} 실패: {error}\u{1e}" +
 "작업 중\u{1e}" +
 "마지막 진행 {time}\u{1e}" +
@@ -31570,6 +31607,11 @@ let ko_packed : String =
 "채팅, 썸네일, 256 KB 이하의 첨부 파일은 이 스위치와 관계없이 네트워크가 달라도 백업할 수 있습니다. 원본 이미지와 큰 파일은 같은 LAN에서만 백업됩니다.\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
+"나머지 {n}대에 적용\u{1e}" +
+"이미 설정된 Station에서 암호화된 연결을 통해 이 백업 대상(저장된 자격 증명 및 기존 암호화 키 {fp} 포함)을 아직 설정되지 않은 온라인 Station {n}대로 직접 동기화합니다. 이미 설정된 Station은 유지됩니다.\u{1e}" +
+"이미 설정된 Station에서 암호화된 연결을 통해 이 백업 대상(저장된 자격 증명 및 기존 암호화 키 포함)을 아직 설정되지 않은 온라인 Station {n}대로 직접 동기화합니다. 이미 설정된 Station은 유지됩니다.\u{1e}" +
+"적용\u{1e}" +
+"{name}을(를) 나머지 Station에 적용\u{1e}" +
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +
 "{names}에만 설정됨(온라인 {count}/{n}대)\u{1e}" +
 "워크스페이스 소유자와 관리자만 이 Station의 백업 설정을 변경할 수 있습니다.\u{1e}" +

@@ -1263,7 +1263,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       _ => ()
     }
   })
-  // (the experimental switches of 实验性功能 (看板, 点击 Agent 直接切换模型), told before any page of nodes
+  // (the experimental switches of 实验性功能 and per-account 经典模式 snapshot, told before any page of nodes
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
@@ -1274,7 +1274,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
       settings::feature_from(p, "monoidLink"),
-      (settings::feature_from(p, "agentClickModel"), cm, p is Some(_) && !settings::flag(p, "newcomer")),
+      (cm, p is Some(_) && !settings::flag(p, "newcomer")),
     )
   }, fn(_) {
     root_prefs_features_runs.v = root_prefs_features_runs.v + 1
@@ -2350,7 +2350,11 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> (Dou
 /// error. Said at once where there is one (splash's `now`).
 fn splash_label(src : sfbase::Source, state : AppIs) -> Option[String] {
   match state {
-    AppIs::Failed => (src.fatal)()
+    AppIs::Failed =>
+    match (src.fatal)() {
+      Some("core-download") => Some(sf::t("web-boot.boot.failed", args=[("product", sf::product())]))
+      other => other
+    }
     _ =>
     match src.topic("accounts", collections::ordered_map_new()).get().error {
       Some(e) => Some(settings::text(Some(e), "message"))
@@ -3069,7 +3073,7 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
         body.box(fn(w) {
           w
           .words(.By(fn() { label().unwrap_or("") }), loc="src/sfapp/app.pion@stillfail")
-          .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfapp/app.pion@stillfail")
+          .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfapp/app.pion@stillfail")
           .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/app.pion@stillfail")
           .words_centered(.Is(true), loc="src/sfapp/app.pion@stillfail")
           |> ignore

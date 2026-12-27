@@ -87,6 +87,7 @@ fn FakeCodex::run(self : FakeCodex, turns : Array[CodexTurn], answers : (String,
     },
     consumed: fn(_) { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let res = codex_actor_loop(io, self.account, self.state, turns[0], run~)
   while true { match self.state.sessions.receive() { Some(r) => self.said.push(r); None => break } }

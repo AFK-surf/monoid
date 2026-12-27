@@ -67,11 +67,11 @@ test "prefs.set: classic validates ids and bools, merges true, drops false/null,
 
 test "classic_sync: patch validation, overlay, JSON and SQLite round-trip" {
   match validate_classic_patch(cl_parse("null")) {
-    Ok(xs) => cl_must(xs.length() == 7 && xs[0] == ("autoScroll", false) && xs[4] == ("modelInstant", false) && xs[6] == ("workingStop", false), "null clears all 7")
+    Ok(xs) => cl_must(xs.length() == 8 && xs[0] == ("agentClickModel", false) && xs[1] == ("autoScroll", false) && xs[5] == ("modelInstant", false) && xs[7] == ("workingStop", false), "null clears all 8")
     Err(e) => panic("null failed: " + e)
   }
-  match validate_classic_patch(cl_parse("{\"stopOnEmpty\":true,\"escStop\":null,\"workingStop\":false}")) {
-    Ok(xs) => cl_must(xs.length() == 3 && xs[0] == ("stopOnEmpty", true) && xs[1] == ("escStop", false) && xs[2] == ("workingStop", false), "valid obj")
+  match validate_classic_patch(cl_parse("{\"stopOnEmpty\":true,\"escStop\":null,\"workingStop\":false,\"agentClickModel\":true}")) {
+    Ok(xs) => cl_must(xs.length() == 4 && xs[0] == ("stopOnEmpty", true) && xs[1] == ("escStop", false) && xs[2] == ("workingStop", false) && xs[3] == ("agentClickModel", true), "valid obj")
     Err(e) => panic("obj failed: " + e)
   }
   cl_must(validate_classic_patch(cl_parse("[]")) is Err("invalid:classic"), "array refused")

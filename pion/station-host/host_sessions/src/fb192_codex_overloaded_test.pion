@@ -199,6 +199,7 @@ fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
     },
     consumed: fn(_n : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let _ = codex_actor_loop(io, account, state, turn.request, now_ms=fn() -> Int64 { now })
   (writes, fb192_drain_requests(sessions))

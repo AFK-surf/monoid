@@ -2185,6 +2185,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "session_turns_guard" | "session_up_job_meta" | "session_up_job_replaced" | "session_up_job_rows" => true
     "session_up_job_scopes" | "session_usage" | "session_work" | "session_work_from" => true
     "signin_asks" | "signin_save_lookup" | "signin_save_pending" | "signin_save_progress" => true
+    "station_notices" => true
     "turn_sync_seq" | "turn_sync_seq_meta" => true
     "turn_workload_by_id" | "turn_workload_ended" | "turn_workload_meta" => true
     "usage" | "usage_15m" | "usage_15m_meta" | "usage_15m_replace" | "usage_cache_15m" | "usage_cache_dirty" => true
@@ -2201,7 +2202,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "usage_totals_source_dirty" | "usage_totals_source_dirty_scope" | "usage_totals_source_ignored" => true
     "usage_totals_source_lookup" | "usage_totals_source_ready" | "usage_totals_source_replace" => true
     "usage_totals_source_scope" | "usage_totals_source_seen" | "usage_totals_source_sessions" => true
-    "usage_totals_source_update" => true
+    "usage_totals_source_update" | "usage_unattributed_meta" => true
     "vault_ask_signers" | "vault_audit" | "vault_box_signers" | "vault_card_repair" => true
     "vault_cross_listings" => true
     "vault_cross_use_lookup" | "vault_grants" | "vault_items" | "vault_joins" | "vault_member_audit_v2" => true

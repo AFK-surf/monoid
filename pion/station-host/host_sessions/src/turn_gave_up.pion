@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "js_json"
 import "sql_db"
 import "station_ops"
@@ -27,10 +28,318 @@ struct TurnEnds {
   // (run_changed.pion, held_kept.pion)
   changed_runs : Map[String, RunChanged]
   held_posts : Map[String, HeldKept]
+  // Non-MCP runtime turns (`session_key -> turn_id`) settled without `tools_unreachable` or `nudge`.
+  no_mcp_turns : Map[String, String]
+  // Full untruncated final assistant text (`session_key -> (turn_id, text)`) for non-MCP runtime turns.
+  no_mcp_answers : Map[String, (String, String)]
+  // Non-MCP external connect turns awaiting `Job::ConnectPost` settlement (`session_key -> PendingConnectSettle`).
+  pending_connect_settle : Map[String, PendingConnectSettle]
+}
+
+enum NoMcpSettle {
+  Done
+  PendingConnect(host_runtime::CancelToken)
+  Failed(String)
+}
+
+struct PendingConnectSettle {
+  run : Running
+  cancel : host_runtime::CancelToken
+  now_ms : Int64
+  now_mono_ms : Int64
+  fail_kind : TurnFailKind
+  afresh_said : Bool
+  afresh_end : String
+  mid_left : Option[Int64]
+  gives_again : Bool
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new() }
+}
+
+fn note_runtime_mode(owner : TurnOwner, key : String, turn : String, has_mcp : Bool) -> Unit {
+  if has_mcp {
+    let _ = owner.failover.turn_ends.no_mcp_turns.remove(key)
+    let _ = owner.failover.turn_ends.no_mcp_answers.remove(key)
+  } else if turn != "" {
+    owner.failover.turn_ends.no_mcp_turns.set(key, turn)
+    owner.failover.tools.clear_process_heard(key)
+  }
+}
+
+fn note_runtime_answer(owner : TurnOwner, key : String, turn : String, text : String) -> Unit {
+  if turn != "" && text != "" {
+    owner.failover.turn_ends.no_mcp_answers.set(key, (turn, text))
+  }
+}
+
+fn take_no_mcp_runtime_answer(owner : TurnOwner, key : String, turn : String) -> String {
+  match owner.failover.turn_ends.no_mcp_answers.get(key) {
+    Some((t, text)) if t == turn => {
+      let _ = owner.failover.turn_ends.no_mcp_answers.remove(key)
+      text
+    }
+    _ => ""
+  }
+}
+
+fn is_no_mcp_runtime_turn(owner : TurnOwner, key : String, turn : String) -> Bool {
+  turn != "" && owner.failover.turn_ends.no_mcp_turns.get(key) == Some(turn)
+}
+
+fn clear_no_mcp_runtime_turn(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if owner.failover.turn_ends.no_mcp_turns.get(key) == Some(turn) {
+    let _ = owner.failover.turn_ends.no_mcp_turns.remove(key)
+  }
+  match owner.failover.turn_ends.no_mcp_answers.get(key) {
+    Some((t, _)) if t == turn => { let _ = owner.failover.turn_ends.no_mcp_answers.remove(key) }
+    _ => ()
+  }
+}
+
+// Idempotently posts the final untruncated assistant text of a non-MCP runtime turn as a normal
+// `author_kind='agent', kind='message'` entry declaring `all_done`. Reads exclusively from
+// `no_mcp_answers` (populated via `Request::RuntimeAnswer`, never falling back to the 16 KiB
+// `unposted_said_text` buffer).
+// - For `surface == "chat"`, writes directly via `post_state_core` with `pre_staged`.
+// - For external connects (`surface != "chat"`), never pre-writes `entries` or `declared`: submits
+//   a standard `Job::ConnectPost` with `runtime_settle: Some((key, run.turn))` and returns
+//   `PendingConnect` (or `Failed` immediately when the pool is unavailable/full).
+fn settle_no_mcp_runtime_turn(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+) -> NoMcpSettle {
+  let final_text = take_no_mcp_runtime_answer(owner, key, run.turn)
+  if final_text == "" { return NoMcpSettle::Done }
+  let row = match db.first(
+    "SELECT kind, declared, started_at, thread FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+    [base_codec::json_str(run.turn), base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return NoMcpSettle::Done
+    Err(e) => return NoMcpSettle::Failed(e.message)
+  }
+  let turn_kind = text_column(row, "kind")
+  if turn_kind == "title" || turn_kind == "compact" { return NoMcpSettle::Done }
+  if text_column(row, "declared") != "" { return NoMcpSettle::Done }
+  if turn_posted(owner, key, run.turn) { return NoMcpSettle::Done }
+  let thread_val = sql_db::row_val(row, "thread")
+  if matches_null(thread_val) { return NoMcpSettle::Done }
+  if replied_since(db, key, thread_val, sql_db::row_val(row, "started_at")) { return NoMcpSettle::Done }
+  let th = match db.first(
+    "SELECT id, surface, channel, thread_ts FROM threads WHERE id=?1",
+    [thread_val],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return NoMcpSettle::Done
+    Err(e) => return NoMcpSettle::Failed(e.message)
+  }
+  let surface = text_column(th, "surface")
+  let channel = text_column(th, "channel")
+  let thread_ts = text_column(th, "thread_ts")
+  let done_note = head_chars(final_text, 200)
+  if surface == "chat" {
+    if channel == "" || thread_ts == "" { return NoMcpSettle::Done }
+    let args = base_codec::json_obj([
+      ("to", base_codec::json_str(channel + "/" + thread_ts)),
+      ("text", base_codec::json_str(final_text)),
+      ("kind", base_codec::json_str("all_done")),
+      ("done", base_codec::json_str(done_note)),
+    ])
+    // Pass pre_staged so remote/non-MCP replies never invoke `prepare_local_links`
+    // (neither reading workspace files nor dropping the reply on broken markdown links).
+    let pre = PreStagedPost::{
+      text: final_text,
+      attachments_json: "",
+      expected_turn: TurnExpectation::ActiveTurn(run.turn),
+      send_id: "",
+    }
+    match post_state_core(db, Some(owner), owner.data, key, args, true, now_ms, now_mono_ms=now_mono_ms, expected_turn=run.turn, pre_staged=Some(pre)) {
+      Ok(v) =>
+      match base_codec::json_get(v, "isError") {
+        Some(Bool(true)) => return NoMcpSettle::Failed(tool_error_text(v))
+        _ => return NoMcpSettle::Done
+      }
+      Err(e) => return NoMcpSettle::Failed(e)
+    }
+  }
+  let tid_num = match thread_val {
+    Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+    _ => return NoMcpSettle::Done
+  }
+  let sayer = match owner.sayer {
+    Some(s) => s
+    None => return NoMcpSettle::Failed("connect pool unavailable")
+  }
+  let pool = match sayer.pool {
+    Some(p) => p
+    None => return NoMcpSettle::Failed("connect pool unavailable")
+  }
+  let sr = match db.first("SELECT model, effort, runtime FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return NoMcpSettle::Done
+    Err(e) => return NoMcpSettle::Failed(e.message)
+  }
+  let identity = posts_as(owner, key).unwrap_or(run_identity(sql_db::row_val(sr, "model"), sql_db::row_val(sr, "effort"), sql_db::row_val(sr, "runtime")))
+  let p = match thread_post_place(db, tid_num, key) {
+    Some(pl) => pl
+    None => return NoMcpSettle::Failed("missing thread destination")
+  }
+  let home_ws = failover_home_ws(w_opt, owner.data).unwrap_or("")
+  let base_job = match station_post_job(ConnectPoster::{ data: owner.data, box: owner.box, comma_bridge: owner.comma_bridge.clone(), group_bridge: owner.group_bridge.clone() }, sayer, home_ws, p.surface, p.connect_id, p.channel, p.thread_ts, p.workspace, p.session, tid_num, final_text, mark=false) {
+    Some(j) => j
+    None => return NoMcpSettle::Failed("unsupported connect surface")
+  }
+  let args_str = base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str(done_note)),
+  ]))
+  let post_cancel = host_runtime::CancelToken::new()
+  let job = ConnectPostJob::{
+    ..base_job,
+    stop: host_runtime::CancelToken::any(sayer.stop, post_cancel),
+    turn_id: run.turn,
+    kind: "all_done",
+    state: "all_done",
+    why: done_note,
+    identity,
+    args_str,
+    runtime_settle: Some((key, run.turn)),
+  }
+  if pool.submit(Job::ConnectPost(job)) {
+    NoMcpSettle::PendingConnect(post_cancel)
+  } else {
+    NoMcpSettle::Failed("connect pool is full")
+  }
+}
+
+fn complete_turn_after_settle(
+  w_opt : Option[World],
+  s_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  error : Option[String],
+  fail_kind : TurnFailKind,
+  afresh_said : Bool,
+  afresh_end : String,
+  mid_left : Option[Int64],
+  data : String,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+  lengths~ : Option[TranscriptLengthsGatherer] = None,
+  on_finished~ : (Option[Scope]) -> Unit = fn(_ : Option[Scope]) -> Unit {},
+  on_finished_held~ : () -> Unit = fn() -> Unit {},
+  slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
+) -> Bool {
+  let turn = run.turn
+  let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
+  let opener_said = gave_up_kept(owner, key, turn)
+  let opener = opener_of_end(owner, key, turn, kept.is_some())
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true, opener_said~) {
+    Err(e) => {
+      match engine.owed.by.get(key) {
+        Some(o) if o.turn == turn => { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
+        _ => match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, and its row not read: " + e); None => () }
+      }
+    }
+    _ => ()
+  }
+  match error {
+    Some(e) => match agent_gone_kept(db, owner, key, turn, e, fail_kind, now_mono_ms) { Ok(_) => (); Err(err) => match w_opt { Some(w) => io_eprintln(w, "how the agent of turn " + turn + " went not kept: " + err.message); None => () } }
+    None => ()
+  }
+  surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)
+  arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)
+  match kept { Some(seconds) => arm_kept_wait(owner, key, seconds, now_mono_ms); None => () }
+  let rotated = if afresh_said {
+    match (owner.waiting.get(key), mid_left) {
+      (Some(t), Some(left)) if afresh_end == "waiting" => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left, seconds: t.seconds })
+      _ => ()
+    }
+    afresh_after_end(w_opt, db, owner, key, afresh_end, now_ms)
+  } else {
+    true
+  }
+  if rotated { on_finished(s_opt) } else { on_finished_held() }
+  clear_said_turn(owner, key)
+  if error.is_none() && rotated {
+    match (w_opt, s_opt) { (Some(w), Some(s)) => { let _ = name_untitled_after(w, s, engine, db, owner, key, turn, run.thread_id, run.trigger_ts) }; _ => () }
+  }
+  false
+}
+
+fn stop_pending_connect_settle(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Bool {
+  let pending = match owner.failover.turn_ends.pending_connect_settle.get(key) {
+    Some(p) => p
+    None => return false
+  }
+  let _ = owner.failover.turn_ends.pending_connect_settle.remove(key)
+  host_runtime::cancel(pending.cancel)
+  settle_waiting_turn(db, owner, key, pending.run.turn, "stopped", "other: stopped", now_ms)
+  true
+}
+
+fn settle_pending_connect_turn(
+  w_opt : Option[World],
+  s_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  res : Result[(Int64, Int64), String],
+  data : String,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+  lengths~ : Option[TranscriptLengthsGatherer] = None,
+  on_finished~ : (Option[Scope]) -> Unit = fn(_ : Option[Scope]) -> Unit {},
+  on_finished_held~ : () -> Unit = fn() -> Unit {},
+  on_wake~ : (Scope, Array[String]) -> Unit = fn(_ : Scope, _ : Array[String]) -> Unit {},
+  slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
+) -> Bool {
+  let pending = match owner.failover.turn_ends.pending_connect_settle.get(key) {
+    Some(p) if p.run.turn == turn => p
+    _ => return false
+  }
+  let _ = owner.failover.turn_ends.pending_connect_settle.remove(key)
+  let err : Option[String] = match res {
+    Ok((tid, n)) => {
+      note_turn_posted(owner, key, turn)
+      if tid > 0L && n > 0L {
+        match s_opt {
+          Some(s) => on_wake(s, station_store::sessions_waiting_for(db, tid, n))
+          None => ()
+        }
+      }
+      None
+    }
+    Err(e) => Some("failed to post runtime reply: " + e)
+  }
+  complete_turn_after_settle(
+    w_opt, s_opt, engine, db, owner, key, pending.run, err, pending.fail_kind,
+    pending.afresh_said, pending.afresh_end, pending.mid_left, data, now_ms, now_mono_ms,
+    lengths~, on_finished~, on_finished_held~, slack_live~,
+  )
+}
+
+fn tool_error_text(v : base_codec::Json) -> String {
+  match base_codec::json_get(v, "content") {
+    Some(Arr(xs)) if xs.length() > 0 =>
+    match base_codec::json_get(xs[0], "text") {
+      Some(Str(s)) if s != "" => s
+      _ => "failed to post message"
+    }
+    _ => "failed to post message"
+  }
 }
 
 // Session `key` where it still goes on here: not archived, nor handed over or on its way.

@@ -221,7 +221,7 @@ test "agy eager MCP fallback forces folded reopen at most once across session/ne
   debug_assert(!legacy_force_flag[0], "legacy force_fold remains false throughout")
 
   // Handover snapshot/take preserves foldTools, and missing field in legacy snapshots fails safe to true.
-  let io = AgentIo::{ pid: 0, write: fn(_) { Ok(()) }, read: fn() { Ok(Idle) }, consumed: fn(_) {} }
+  let io = AgentIo::{ pid: 0, write: fn(_) { Ok(()) }, read: fn() { Ok(Idle) }, consumed: fn(_) {}, has_pending: fn() -> Bool { false } }
   let proc_spec = launch_of(station_drivers::RuntimeKind::Agy, [])
   let proc_in = warm_turn_for_test(dir, "s-ho", "t-ho", false).input
   let p = AcpProcess::new(io, proc_spec, proc_in, AgyState::unwatched())

@@ -41,6 +41,8 @@ let BLOCK_FILTER_HDR_HAS_PARSE_ERROR : Int64 = 2L
 
 let BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8 : Int64 = 4L
 
+let BLOCK_FILTER_HDR_ZST_V2 : Int64 = 8L
+
 let CHUNK_FLAG_U_ASCII : Int = 1
 
 let CHUNK_FLAG_U_NON_ASCII : Int = 2
@@ -475,9 +477,8 @@ fn BlockFilterBuilder::new(
     has_pending: false,
     in_oversized_line: false,
     has_unterminated_tail: false,
-    // Seekable .zst does not support Level 2 plain-offset direct collect in this format, so skip entry counting.
     // Keep `parse_line` injected so pure-Pion unit tests never pull in `timeline_of -> sqlite_ffi`.
-    track_entries: !is_zst && runtime != "" && parse_line.is_some(),
+    track_entries: runtime != "" && parse_line.is_some(),
     has_parse_error: false,
     entry_idx: 0L,
     read_state: ReadState::new(),
@@ -986,8 +987,8 @@ fn BlockFilterBuilder::finalize(
   let w = self.mask_width
   let folded = block_filter_fold_v2(self.bits, w, chunks)
   let block_len = if folded.length() < BLOCK_FILTER_BLOCK { folded.length() } else { BLOCK_FILTER_BLOCK }
-  let has_entries = !is_zst && self.track_entries && !self.has_parse_error
-  let proven_valid_utf8 = !is_zst && exact_valid_utf8
+  let has_entries = self.track_entries && !self.has_parse_error
+  let proven_valid_utf8 = exact_valid_utf8
   if proven_valid_utf8 {
     let keep_mask = 0xFF ^ CHUNK_FLAG_INVALID_UTF8
     for c in 0..<chunks {
@@ -997,10 +998,13 @@ fn BlockFilterBuilder::finalize(
       }
     }
   }
-  let plain_exact_utf8 = !is_zst && (proven_valid_utf8 || !self.saw_fffd) && !self.has_unterminated_tail && self.fed == disk_size
+  // For plain files verify `self.fed == disk_size`; for `.zst`, `disk_size` is compressed so query-time
+  // direct collect verifies the chunk table's end offset against the seek table's uncompressed total.
+  let exact_utf8_stream = (proven_valid_utf8 || !self.saw_fffd) && !self.has_unterminated_tail && (is_zst || self.fed == disk_size)
   let header_flags = (if has_entries { BLOCK_FILTER_HDR_HAS_ENTRIES } else { 0L }) |
   (if self.has_parse_error { BLOCK_FILTER_HDR_HAS_PARSE_ERROR } else { 0L }) |
-  (if plain_exact_utf8 { BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8 } else { 0L })
+  (if exact_utf8_stream { BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8 } else { 0L }) |
+  (if is_zst { BLOCK_FILTER_HDR_ZST_V2 } else { 0L })
   let pool_len = if has_entries { self.rs_pool.length() } else { 0 }
   let raw_tbl_len = chunks * BLOCK_FILTER_CHUNK_REC_BYTES + pool_len
   let aligned_len = (raw_tbl_len + 7) / 8 * 8

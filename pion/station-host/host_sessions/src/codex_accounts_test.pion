@@ -56,7 +56,7 @@ fn cxa_two_turns(w : World, name : String, between : (String, String) -> Unit) -
   let owner = wt_test_owner(dir)
   let sessions = cxa_sessions()
   // (written before any process starts: one forked while it is written would hold it open)
-  let old = match station_sys::read_file_strict(program) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let old = read_text_strict(program)
   debug_assert(station_sys::write_file_atomic(program + ".new", (old + "# a newer one\n").to_bytes()) && station_sys::chmod(program + ".new", 493), "a newer one")
   let mark = fn() -> String { agent_env_of(disk_json(w, dir + "/config.json").unwrap_or(base_codec::json_null()))[0].1 }
   let spec = fn() -> station_drivers::DriverLaunchSpec {
@@ -183,7 +183,8 @@ test "codex: one installed without its code mode host is not started, and the ch
   debug_assert(station_sys::write_file_atomic(vendor + "/codex", base_codec::base64_decode(magic).unwrap_or("".to_bytes())), "its build")
   debug_assert(station_sys::write_file_atomic(modules + "/codex-" + target + "/package.json", "{}".to_bytes()), "its package")
   let real = modules + "/codex/bin/codex.js"
-  let made = match station_sys::read_file_strict(cxa_program(dir)) { Ok(b) => b; Err(e) => panic(e) }
+  let program = cxa_program(dir)
+  let made = match station_sys::read_file_strict(program) { Ok(b) => b; Err(_) => panic("failed to read " + program) }
   debug_assert(station_sys::write_file_atomic(real, made) && station_sys::chmod(real, 493), "its launcher")
   let door = host_upkeep::UpdatesDoor::new()
   let gen = register_read_status_procs(dir, StatusProcesses::new(), updates=Some(door))

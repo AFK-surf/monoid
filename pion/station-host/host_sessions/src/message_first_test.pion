@@ -340,7 +340,7 @@ fn mf_told_by(db : sql_db::Db, owner : TurnOwner, run : Running, receipt : Batch
   let _ = if run.queue.numbered { batch_receipt(db, owner, "chat:a", run.turn, run.queue.seq, receipt, 1000L) } else {
     match receipt {
       Wrote | Took(_) => handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
-      Rejected => { handle_turn_steer_rejected(owner, "chat:a", run.turn); Ok(false) }
+      Rejected => { handle_turn_steer_rejected(db, owner, "chat:a", run.turn); Ok(false) }
       Through | Echo => handle_turn_read(db, owner, "chat:a", run.turn, at_ms=1000L)
     }
   }

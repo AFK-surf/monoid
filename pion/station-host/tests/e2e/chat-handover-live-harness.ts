@@ -58,7 +58,7 @@ post() {
 # what a chat it leads told it meanwhile, past what is no such message (a control request): $came, by the name $uuid
 came_told() {
   while IFS= read -r came; do
-    case "$came" in *'"type":"user"'*'The chat you lead'*) ;; *) continue ;; esac
+    case "$came" in *'"type":"user"'*'The chat you lead'*|*'"type":"user"'*'ended with exit code'*) ;; *) continue ;; esac
     uuid=$(printf '%s' "$came" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
     [ -n "$uuid" ] || continue
     return
@@ -94,6 +94,9 @@ while IFS= read -r line; do
   next "n-$sid"
   printf '%s %s %s\\n' "$FAKE_STATION" "$tok" "$line" >> "$FAKE_OUT/prompts.log"
   case "$line" in *hold-this-turn*) while [ -e "$FAKE_OUT/hold" ]; do /bin/sleep 0.05; done ;; esac
+  for kind in later last; do
+    case "$line" in *hold-this-$kind-turn*) while [ -e "$FAKE_OUT/hold-$kind" ]; do /bin/sleep 0.05; done ;; esac
+  done
   # (it says that it read this one, and nothing of what came meanwhile)
   case "$line" in *says-it-read-this*)
     uuid=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')

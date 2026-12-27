@@ -206,3 +206,102 @@ test "archive sidebar returns to the top after a query or project change" {
   }
   wide_reset()
 }
+
+///|
+fn archive_hover_alpha_in(t : ui::Tester, rect : (Double, Double, Double, Double)) -> Double {
+  let mut best = 0.0
+  for d in t.drawn_order() {
+    if (d.0 == 0 || d.0 == 16) && d.1 >= rect.0 - 2.0 && d.1 <= rect.0 + 24.0 && d.1 + d.3 >= rect.0 + rect.2 - 24.0 && d.2 >= rect.1 - 6.0 && d.2 + d.4 <= rect.1 + rect.3 + 6.0 && d.3 >= rect.2 * 0.7 && d.4 >= 24.0 {
+      if d.5 > best { best = d.5 }
+    }
+  }
+  best
+}
+
+///|
+test "archive sidebar keeps hover ground over title text and expands truncated title in place" {
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  wide_reset()
+  let long_title = "归档侧边栏超长截断标题：验证悬停文字时不丢失底色且向右展开不遮挡下一行归档对话"
+  let short_title = "短归档"
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    guard name == "archive" else { return Option::None }
+    let items = [
+      side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String("a1")), ("session", codec::Json::String("a1")), ("thread", codec::Json::Null), ("title", codec::Json::String(long_title)), ("last", codec::Json::String("上一条消息")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
+      side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String("a2")), ("session", codec::Json::String("a2")), ("thread", codec::Json::Null), ("title", codec::Json::String(short_title)), ("last", codec::Json::String("上一条消息")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("09:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
+    ]
+    Some(side_obj([
+      ("days", codec::Json::Array([side_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+      ("errors", codec::Json::Array([])),
+      ("wait", side_obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+      ("total", codec::Json::Number(2.0, Option::None)),
+      ("more", codec::Json::False),
+      ("projects", codec::Json::Array([])),
+      ("unclassified", codec::Json::False),
+      ("tags", codec::Json::Array([])),
+    ]))
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=640.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let pane = root.box(fn(v) { v.width(.Is(Some(280.0))).height(.Is(Some(640.0))) |> ignore })
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    archive_pane_node(pane, src, fn() { "ws" }, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let mut w_long : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  let mut w_short : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0.starts_with("归档侧边栏超长") { w_long = Some(w) }
+    if w.0 == short_title { w_short = Some(w) }
+  }
+  let wl = match w_long { Some(w) => w, Option::None => panic("missing long archive row title") }
+  let ws = match w_short { Some(w) => w, Option::None => panic("missing short archive row title") }
+  let long_row = (0.0, wl.2 - 6.0, 280.0, ws.2 - wl.2)
+  let short_row = (0.0, ws.2 - 6.0, 280.0, 56.0)
+  // 1. Short archive row keeps hover ground when pointer moves from empty row space onto the title text.
+  t.move_to(180.0, ws.2 + ws.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let short_bg_alpha = archive_hover_alpha_in(t, short_row)
+  if short_bg_alpha <= 0.01 {
+    panic("short archive row did not show hover ground on empty space: \{short_bg_alpha}")
+  }
+  t.move_to(ws.1 + 8.0, ws.2 + ws.4 / 2.0)
+  t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+  let short_title_alpha = archive_hover_alpha_in(t, short_row)
+  if short_title_alpha <= 0.01 {
+    panic("short archive row lost hover ground over title text: bg=\{short_bg_alpha} title=\{short_title_alpha}")
+  }
+  if collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip && !s.hidden }).length() != 0 {
+    panic("short archive title unexpectedly opened a tooltip")
+  }
+  // 2. Truncated archive row keeps hover ground over title text and expands rightward without overlapping row 2.
+  t.move_to(180.0, wl.2 + wl.4 + 8.0)
+  t.run_for(ui::move_most_ms)
+  let long_bg_alpha = archive_hover_alpha_in(t, long_row)
+  if long_bg_alpha <= 0.01 {
+    panic("long archive row did not show hover ground on empty space: \{long_bg_alpha}")
+  }
+  t.move_to(wl.1 + 12.0, wl.2 + wl.4 / 2.0)
+  t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+  let long_title_alpha = archive_hover_alpha_in(t, long_row)
+  if long_title_alpha <= 0.01 {
+    panic("long archive row lost hover ground over title text: bg=\{long_bg_alpha} title=\{long_title_alpha}")
+  }
+  let tip = t.get(.Tooltip, label=long_title).rect
+  if (tip.0 - (wl.1 - ui::Space::px(.S1_5))).abs() > 0.5 || (tip.1 - (wl.2 - ui::Space::px(.S1))).abs() > 0.5 {
+    panic("archive tip origin (\{tip.0}, \{tip.1}) != expected (\{wl.1 - ui::Space::px(.S1_5)}, \{wl.2 - ui::Space::px(.S1)})")
+  }
+  if tip.0 + tip.2 <= 280.0 + 10.0 {
+    panic("archive tip did not extend past 280pt sidebar: right=\{tip.0 + tip.2}")
+  }
+  if tip.1 + tip.3 > ws.2 - 4.0 {
+    panic("archive tip overlapped row 2: bottom=\{tip.1 + tip.3} row2_title_y=\{ws.2}")
+  }
+  t.dispose()
+  wide_reset()
+}

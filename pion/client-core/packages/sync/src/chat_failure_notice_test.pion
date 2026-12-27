@@ -415,3 +415,48 @@ test "chat failure notice: only failure dismissals and their undo refresh chat" 
   imt_ok(core, 5, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + key + "\",\"undo\":true}")
   cfn_check(b6a_follow(gone, ops_frames(core), 1), key, false)
 }
+
+fn cfn_full_inbox(now : Int64) -> Unit {
+  let core = cfn_core()
+  core.choose.wall_now.read = Some(fn() -> Int64 { now })
+  imt_ok(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // As when a batch of snoozed chats wakes together.
+  let entries : Array[(String, Option[Int64], Int64)] = []
+  for i in 0..<INBOX_ENTRIES_MOST { entries.push((imt_key(i), Some(3L), 10000L)) }
+  core.inbox_auto_keep_batch(OPS_WS, entries)
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000))
+  let key = DL_ST + "/c8@5000"
+  let page = cfn_open(core, 1)
+  cfn_check(page, key, false)
+  let text = cj_string(present::cj_arr(page, "messages")[0], "text").unwrap_or("")
+  let before = inbox_state_copy(once_record(core).state)
+  imt_must(before.kept.length() == INBOX_ENTRIES_MOST && before.dismissed.length() == 0, "expected a full inbox of kept chats")
+  let _ = ops_frames(core)
+  let _ = core.take_device_touched()
+  core.with_deferred_marks_push(true, fn() { cfn_write(core, 3, true, key) })
+  imt_must(b6a_of(ops_frames(core), 1).length() == 0, "chat pushed before the runtime drained the touch")
+  for name in core.take_device_touched() { core.push_topic_changes(name) }
+  let updates = b6a_of(ops_frames(core), 1)
+  let after = match once_record(core).state { Some(s) => s; None => panic("missing inbox after dismissal") }
+  if now == 10000L {
+    imt_must(inbox_state_equal(before, after), "expected the dismissal to be trimmed")
+  } else {
+    imt_must(after.dismissed.get("fail:" + key) is Some(d) && d.at == now && !d.deleted, "expected the dismissal to be kept")
+  }
+  let mirror = ch_at(dns_ok(core.current_prefs_doc()), ["failsGone", OPS_WS])
+  imt_must(base_codec::json_eq(mirror, present::ch_str_arr([key])), "wrong failure mirror: " + b6a_json(mirror))
+  imt_must(updates.length() == 1, "expected one update to the open chat, got " + updates.length().to_string())
+  let updated = b6a_apply(page, updates[0])
+  cfn_check(updated, key, true)
+  let messages = present::cj_arr(updated, "messages")
+  imt_must(messages.length() == 1 && cj_string(messages[0], "ts") == Some("t1") &&
+    text != "" && cj_string(messages[0], "text") == Some(text), "dismissal changed the original message")
+}
+
+test "chat failure notice: inbox.dismiss refreshes the open chat even when the inbox trims the dismissal" {
+  cfn_full_inbox(10000L)
+}
+
+test "chat failure notice: inbox.dismiss refreshes the open chat once when both records change" {
+  cfn_full_inbox(10001L)
+}

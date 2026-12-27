@@ -62,6 +62,12 @@ fn modifier_bit(code : String) -> Int {
   }
 }
 
+fn normalize_key_code(pipe : ScreenCapture, code : String) -> String {
+  if pipe.desktop is Some(desktop) && desktop.wire is WinNative(_) {
+    match code { "OSLeft" => "MetaLeft"; "OSRight" => "MetaRight"; _ => code }
+  } else { code }
+}
+
 fn ScreenInput::modifiers(self : ScreenInput) -> Int {
   let mut mods = 0
   for code in self.held.keys() { mods |= modifier_bit(code) }
@@ -165,9 +171,12 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String, 
       let text = of("key")
       let code = of("code")
       if code.length() > 64 || text.length() > 64 || (kind != "up" && kind != "down") { return Ok(()) }
+      let code = normalize_key_code(pipe,code)
       let mods = station_common::json_int_field(doc,"mods").unwrap_or(0)&15
       let down = kind == "down"
-      if down && desktop_keycodes(code).is_some() {
+      let tracked = desktop_keycodes(code).is_some() ||
+      (pipe.desktop is Some(desktop) && desktop.wire is WinNative(_) && win_keycode(code).is_some())
+      if down && tracked {
         if !self.held.contains(code) { self.held_order.push(code) }
         self.held.set(code,HeldKey::{key:text,mods})
       } else {
@@ -244,12 +253,24 @@ fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
   for slot in self.browser_pads.keys() { let _ = self.browser_pad(pipe,released_pad(slot)) }
 }
 
-/// MacInput's own cleanup releases buttons first and only synthesizes modifier key-ups.
+/// Desktop cleanup releases buttons first, then non-modifier keys, then modifier keys.
 fn ScreenInput::release_helper(self : ScreenInput, pipe : ScreenCapture) -> Unit {
   self.release_buttons(pipe)
   for code in self.held_order {
-    let _ = self.held.remove(code)
-    if modifier_bit(code) != 0 { let _ = member_key(pipe,code,code,false,0,self.modifiers()) }
+    if modifier_bit(code) == 0 {
+      if let Some(key) = self.held.get(code) {
+        let _ = self.held.remove(code)
+        let _ = member_key(pipe,code,key.key,false,0,self.modifiers())
+      }
+    }
+  }
+  for code in self.held_order {
+    if modifier_bit(code) != 0 {
+      if let Some(key) = self.held.get(code) {
+        let _ = self.held.remove(code)
+        let _ = member_key(pipe,code,key.key,false,0,self.modifiers())
+      }
+    }
   }
   self.held_order.clear()
 }

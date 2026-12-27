@@ -6,8 +6,8 @@ test "usage_15m_kept_ddl and usage_15m_upgrade_ddl include staging table and all
   let kept = usage_15m_kept_ddl()
   expect(
     kept.contains("CREATE TABLE IF NOT EXISTS usage_15m_replace (") &&
-    kept.contains("output, gen_ms, gen_output, counted INTEGER NOT NULL, scope TEXT NOT NULL) WITHOUT ROWID;"),
-    "usage_15m_replace includes gen_ms and gen_output",
+    kept.contains("output, gen_ms, gen_output, unattributed_tokens INTEGER NOT NULL DEFAULT 0, unattributed_calls INTEGER NOT NULL DEFAULT 0, counted INTEGER NOT NULL, scope TEXT NOT NULL) WITHOUT ROWID;"),
+    "usage_15m_replace includes gen_ms, gen_output, unattributed_tokens, and unattributed_calls",
   )
   for trig in [
     "CREATE TRIGGER IF NOT EXISTS usage_15m_before_add BEFORE INSERT ON usage",

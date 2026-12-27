@@ -1,0 +1,63 @@
+// The worker asks for a language only when the core selects it. The Wasm instance keeps the decoded tables.
+import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
+
+interface WordOptions {
+  fetch?: typeof globalThis.fetch;
+  retry?: RetryBootOptions;
+  hashes?: Record<string, string>;
+}
+
+/** Strip the language and row count. Check the record boundaries before Pion reads the packed fields. */
+export function coreWordRows(bytes: Uint8Array, lang: string): Uint8Array {
+  const end = bytes.indexOf(10);
+  const head = new TextDecoder().decode(bytes.subarray(0, end));
+  const count = Number(head.slice(lang.length + 1));
+  if (end < 0 || head !== `${lang} ${count}` || !Number.isSafeInteger(count) || count <= 0) {
+    throw new Error(`Invalid core catalog header for ${lang}`);
+  }
+  const rows = bytes.subarray(end + 1);
+  let at = 0;
+  for (let i = 0; i < count; i++) {
+    const key = rows.indexOf(31, at + 1);
+    const value = rows.indexOf(31, key + 1);
+    if (rows[at] !== 30 || key <= at + 1 || value < 0) throw new Error(`Invalid core catalog row for ${lang}`);
+    at = value + 1;
+  }
+  if (at !== rows.length) throw new Error(`Invalid core catalog length for ${lang}`);
+  return rows;
+}
+
+/** The page needs the files of one build. Starting another core with the same URLs cannot repair a stale page. */
+export class CoreWordsError extends Error {}
+
+export async function loadCoreWords(wasmUrl: string, lang: string, options: WordOptions = {}): Promise<Uint8Array> {
+  try {
+    return await fetchCoreWords(wasmUrl, lang, options);
+  } catch (cause) {
+    throw new CoreWordsError(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+async function fetchCoreWords(wasmUrl: string, lang: string, options: WordOptions): Promise<Uint8Array> {
+  if (!/^(zh|zh-TW|en|ja|ko)$/.test(lang)) throw new Error("Unknown core catalog language");
+  const core = new URL(wasmUrl, globalThis.location?.href);
+  const file = `core-words-${lang}.txt`;
+  const url = new URL(file, core);
+  const version = core.searchParams.get("b");
+  if (version) url.searchParams.set("b", version);
+  const hash = options.hashes?.[file];
+  if (options.hashes) {
+    if (!hash || !/^[a-f0-9]{64}$/.test(hash)) throw new Error(`Missing hash for ${file}`);
+    url.searchParams.set("h", hash);
+  }
+  return retryBoot(async attempt => {
+    const response = await fetchWithProgress(retryUrl(url.href, attempt), options.fetch ? { fetch: options.fetch } : {});
+    const bytes = await response.arrayBuffer();
+    if (hash) {
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+      if (actual !== hash) throw new Error(`Wrong hash for ${file}`);
+    }
+    return coreWordRows(new Uint8Array(bytes), lang);
+  }, options.retry);
+}

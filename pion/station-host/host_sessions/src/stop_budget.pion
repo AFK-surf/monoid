@@ -1,5 +1,7 @@
 // Count from the start of station shutdown. Leave 2 s of the 20 s watchdog for handover and worker joins.
 let SESSIONS_TOTAL_STOP_CAP_MS : Int64 = 18000L
+// How long a stop waits for others' locks on the store, all its writes together.
+let STOP_LOCKS_MS : Int64 = 5000L
 
 fn sessions_stop_step_budget_ms(stop_began_us : Int64, now_us : Int64, step_cap_ms : Int64, reserve_after_ms : Int64, min_ms~ : Int64 = 0L) -> Int64 {
   if stop_began_us <= 0L { return step_cap_ms }
