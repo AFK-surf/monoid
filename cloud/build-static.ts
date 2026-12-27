@@ -43,8 +43,9 @@ if (pack) {
   await packWeb(join(root, "dist", "cloud-web"));
   const dir = join(root, "dist", "cloud-web");
   // A dry run can omit the whole app. The static job must always supply it.
-  if (process.env.STILLFAIL_WEB_SPLIT_BETA !== undefined || existsSync(join(dir, "mbui"))) {
+  const release = process.env.STILLFAIL_WEB_SPLIT_BETA !== undefined;
+  if (release || existsSync(join(dir, "mbui"))) {
     const { betaSplit, checkWebWasm } = await import("../web/build-assets.ts");
-    checkWebWasm(dir, betaSplit(), process.env.STILLFAIL_WEB_SPLIT_BETA === undefined ? undefined : process.env.GITHUB_SHA);
+    checkWebWasm(dir, release ? betaSplit() : undefined, release ? process.env.GITHUB_SHA : undefined);
   }
 }

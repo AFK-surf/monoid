@@ -13,7 +13,7 @@ import { heldFixture, prepareVisit } from "../pion/app/scripts/profile-web-fixtu
 // @ts-expect-error: the profiler is plain JavaScript
 import { holdList, holdLogin, loginReady, observeReconnect, observeWasm, readProfile, replies } from "../pion/app/scripts/profile-web-probe.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
-import { checkTraffic, publish, serve, settleProfile } from "../pion/app/scripts/profile-web-split.mjs";
+import { bundle, checkTraffic, publish, serve, settleProfile } from "../pion/app/scripts/profile-web-split.mjs";
 
 test("only stripped, optimized release input can supply a profile", () => {
   // A valid module with one empty function. Pin the count to the code section.
@@ -543,9 +543,11 @@ test("a slow list holds the workspace, list and blank new chat across the deadli
 
 test("the offline server cannot serve chat history or an early cold module", async t => {
   const unexpected = Promise.withResolvers<Error>();
-  const state = { files: new Map(), inputs: { "core.cold.wasm": "cold" }, requests: [] as string[], release: false, fail: unexpected.resolve };
-  const server = await serve(".", state);
+  const entries = ["/src/app/start.ts", "/src/core/worker.ts"];
+  const files = new Map(entries.map(path => [path, ["text/javascript", "globalThis.__PROFILE_VISIT__"]]));
+  const server = await serve(".", { files, inputs: { "core.cold.wasm": "cold" } });
   t.after(() => server.close());
+  const state = server.startVisit("replay", "list", unexpected.resolve);
   assert.match(server.origin, /^https:\/\/127\.0\.0\.1:\d+$/);
   function request(url: URL | string, signal?: AbortSignal) {
     return new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
@@ -555,6 +557,12 @@ test("the offline server cannot serve chat history or an early cold module", asy
         res.on("end", () => resolve({ status: res.statusCode, text }));
       }).on("error", reject);
     });
+  }
+  assert.match(bundle.toString(), /--define:__APP_VERSION__=globalThis\.__PROFILE_VISIT__/);
+  for (const path of entries) {
+    const script = await request(server.origin + path);
+    assert.equal(script.status, 200);
+    assert.equal(runInNewContext(script.text), state.id);
   }
   const url = new URL("/threads/1/entries", server.origin);
   assert.equal((await request(url)).status, 503);
@@ -568,6 +576,43 @@ test("the offline server cannot serve chat history or an early cold module", asy
   assert.deepEqual(state.requests, ["core.cold.wasm"]);
   state.release = true;
   assert.equal((await request(cold)).text, "cold");
+});
+
+test("a late cold request from a closed page cannot affect the next visit on the same origin", async t => {
+  const name = "stillfail_web.cold.wasm";
+  const server = await serve(".", { files: new Map(), inputs: { [name]: "cold" } });
+  t.after(() => server.close());
+  const failures: Error[] = [];
+  const fail = (error: Error) => failures.push(error);
+  const first = server.startVisit("calibrate", "list", assert.fail);
+  first.closed = true;
+  const next = server.startVisit("calibrate", "list-slow", fail);
+  assert.notEqual(first.id, next.id);
+  const request = (id?: string) => new Promise<number | undefined>((resolve, reject) => {
+    const url = new URL("/mbui/" + name, server.origin);
+    if (id !== undefined) url.searchParams.set("b", id);
+    get(url, { ca: server.cert }, res => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    }).on("error", reject);
+  });
+  assert.equal(await request(first.id), 410);
+  assert.deepEqual(first.requests, []);
+  assert.deepEqual(next.requests, []);
+  assert.equal(failures.length, 0);
+  assert.equal(await request("visit-missing"), 400);
+  assert.deepEqual(failures.map(error => error.message), ["Unknown profile visit"]);
+  assert.deepEqual(next.requests, []);
+  // Both marked and unmarked requests from the active visit count during setup.
+  assert.equal(await request(next.id), 200);
+  assert.equal(await request(), 200);
+  assert.equal(await request("profile"), 200);
+  assert.deepEqual(next.requests, [name, name, name]);
+  assert.equal(failures.length, 1);
+  next.closed = true;
+  assert.equal(await request(), 410);
+  assert.deepEqual(next.requests, [name, name, name]);
+  assert.equal(failures.length, 1);
 });
 
 test("both cold downloads must come from one real call each and must fill every slot", () => {

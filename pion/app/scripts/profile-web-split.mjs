@@ -55,7 +55,7 @@ export function bundle(inputs, dir, mode) {
     return execFileSync(process.env.ESBUILD || process.env.ESBUILD_BINARY_PATH || "esbuild", [
       join(repo, "web/src", file), "--bundle", "--define:__BUILT_AT__=" + builtAt, "--format=esm",
       "--define:import.meta.env.DEV=false",
-      '--define:__APP_VERSION__="profile"', '--define:__BUILD__="0.1.99999"', '--define:__PREVIEW_ORIGIN__="https://preview.invalid"',
+      "--define:__APP_VERSION__=globalThis.__PROFILE_VISIT__", '--define:__BUILD__="0.1.99999"', '--define:__PREVIEW_ORIGIN__="https://preview.invalid"',
       // Match Vite's split-test mode in both the page and the worker. The server binds to 127.0.0.1 only.
       '--define:__WASM_SPLIT__="local"', "--define:__APP_WASM_SIZES__=" + JSON.stringify(sizes),
       "--define:__APP_SPLIT__=" + Boolean(inputs["stillfail_web.hot.wasm"]),
@@ -76,18 +76,37 @@ export function bundle(inputs, dir, mode) {
   return files;
 }
 
-export async function serve(dir, state) {
+export async function serve(dir, variant) {
+  // Pages share an origin for OPFS. Playwright stops routing when page.close()
+  // starts, so the page and worker must put their visit ID in the URL themselves.
+  const visits = new Map();
+  let current;
   const server = createServer(loopback(), (req, res) => {
-    answer(req, res).catch(error => {
+    const url = new URL(req.url, "https://127.0.0.1");
+    const id = url.searchParams.get("b");
+    const target = id?.startsWith("visit-") ? visits.get(id) : current;
+    if (!target) {
+      res.writeHead(400).end();
+      if (current && !current.closed) current.fail(Error("Unknown profile visit"));
+      return;
+    }
+    answer(url.pathname, res, target).catch(error => {
       res.destroy();
-      state.fail(error);
+      if (!target.closed) target.fail(error);
     });
   });
-  async function answer(req, res) {
-    const url = new URL(req.url, "https://127.0.0.1");
-    const path = url.pathname;
+  async function answer(path, res, state) {
+    if (state.closed) {
+      if (path.startsWith("/mbui/") && path.endsWith(".wasm")) {
+        console.log("Late Wasm request", state.mode, state.sample, basename(path));
+      }
+      return res.writeHead(410).end();
+    }
     const send = (type, data) => res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store", "stillfail-build": "0.1.99999" }).end(data);
     const file = state.files.get(path.startsWith("/o/") ? "/" : path);
+    if (file && (path === "/src/app/start.ts" || path === "/src/core/worker.ts")) {
+      return send(js, `globalThis.__PROFILE_VISIT__=${JSON.stringify(state.id)};\n` + file[1]);
+    }
     if (file) return send(...file);
     if (path.endsWith("/iroh-pkg/built.js")) return send(js, "export const BUILT_AT = 1");
     if (path.endsWith("/iroh-pkg/stillfail_iroh_wasm.js")) return send(js, 'export default async function init() {} export function bind(){throw Error("offline")}');
@@ -111,8 +130,19 @@ export async function serve(dir, state) {
   }
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { origin: "https://127.0.0.1:" + server.address().port, cert: loopback().cert,
-    close() { server.close(); server.closeAllConnections(); } };
+  return {
+    origin: "https://127.0.0.1:" + server.address().port, cert: loopback().cert,
+    startVisit(mode, sample, fail) {
+      const id = "visit-" + mode + "-" + (visits.size + 1);
+      current = { ...variant, files: new Map(variant.files), id, mode, sample, fail,
+        requests: [], release: mode === "calibrate", closed: false };
+      visits.set(id, current);
+      return current;
+    },
+    get sample() { return current?.sample; },
+    closeIdleConnections() { server.closeIdleConnections(); },
+    close() { server.close(); server.closeAllConnections(); },
+  };
 }
 
 // Check the server and both JSPI call sites. A cached response, a fallback to
@@ -163,8 +193,7 @@ async function turnLogin(page) {
 // account each fresh page opens the same files after the old worker exits.
 export async function visits(browser, dir, plain, variant, out, mode, record) {
   const fixture = heldFixture();
-  const state = { ...variant, files: new Map(variant.files), assets: plain.assets };
-  const server = await serve(dir, state);
+  const server = await serve(dir, { ...variant, assets: plain.assets });
   try {
     for (const group of [samples.slice(0, 1), samples.slice(1)]) {
       const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1240, height: 840 }, locale: "en-US" });
@@ -172,7 +201,7 @@ export async function visits(browser, dir, plain, variant, out, mode, record) {
         // Keep remote sync pending while the app reads the held data.
         // The slow visit closes the socket to exercise the real retry.
         await context.routeWebSocket("**/*", socket => {
-          if (state.sample === "list-slow" || state.sample === "login") socket.close();
+          if (server.sample === "list-slow" || server.sample === "login") socket.close();
         });
         await context.route(url => url.origin !== server.origin, route => route.abort());
         if (group[0] !== "login") {
@@ -181,7 +210,7 @@ export async function visits(browser, dir, plain, variant, out, mode, record) {
         }
         for (const sample of group) {
           const { reject, promise: fail } = Promise.withResolvers();
-          Object.assign(state, { sample, requests: [], release: mode === "calibrate", slowCore: undefined, fail: reject });
+          const state = server.startVisit(mode, sample, reject);
           const page = await context.newPage();
           const deadline = AbortSignal.timeout(480_000);
           deadline.onabort = () => reject(Error("Deadline for " + sample));
@@ -193,9 +222,11 @@ export async function visits(browser, dir, plain, variant, out, mode, record) {
             const result = await visit(page, server.origin, fixture, state, plain.sizes, out, mode, fail);
             record(sample, result);
           } finally {
+            state.closed = true;
             deadline.onabort = null;
             page.off("pageerror", reject);
             await page.close();
+            server.closeIdleConnections();
           }
         }
       } finally {
