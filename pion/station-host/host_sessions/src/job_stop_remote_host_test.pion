@@ -100,8 +100,9 @@ test "admin_stop_job routes live #jobs-owned remote task through #jobs without p
   let h = DsHarness::open("admin-stop-live")
   let home = h.root + "/home"
   h.a.register_session("s1", home, h.clock[0])
+  let ready_marker = h.b.data + "/trap_ready.flag"
   let term_marker = h.b.data + "/term_seen.flag"
-  let cmd = "trap 'echo term > \"" + term_marker + "\"; sleep 0.25; exit 0' TERM; sleep 30 & wait $!"
+  let cmd = "trap 'echo term > \"" + term_marker + "\"; sleep 0.25; exit 0' TERM; echo ready > \"" + ready_marker + "\"; sleep 30 & wait $!"
   let started = ds_task(
     h,
     [
@@ -119,10 +120,10 @@ test "admin_stop_job routes live #jobs-owned remote task through #jobs without p
         job_id = p.id
       }
     }
-    if job_id != "" { break }
+    if job_id != "" && station_sys::lstat_raw(ready_marker).is_some() { break }
     let _ = h.pump_shell_events(25L)
   }
-  ds_must(job_id != "" && h.b.remoting.procs.keys().length() == 1, "remote task is live in Remoting.procs")
+  ds_must(job_id != "" && h.b.remoting.procs.keys().length() == 1 && station_sys::lstat_raw(ready_marker).is_some(), "remote task is live in Remoting.procs with SIGTERM trap armed")
 
   let stop_reply : Array[Option[host_http::Reply]] = [None]
   let sync_reply = admin_stop_job_async(
@@ -190,6 +191,13 @@ test "admin_stop_job on vanished adopted remote job notifies peer and frees CPU 
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)
 
+  let notified : Array[String] = []
+  let prev_cb = h.b.remoting.jobs.on_remote_changed
+  h.b.remoting.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    notified.push(j.id + ":" + state_name(j.state))
+    prev_cb(j)
+  }
+
   let stop_reply : Array[Option[host_http::Reply]] = [None]
   let sync_reply = admin_stop_job_async(
     w,
@@ -199,12 +207,16 @@ test "admin_stop_job on vanished adopted remote job notifies peer and frees CPU 
     "remote_admin_van",
     fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
   )
-  ds_must(sync_reply.is_none(), "admin_stop_job on remote job routes through hosts.jobs.stop")
   h.drain()
-  match stop_reply[0] {
-    Some(r) => ds_must(r.status == 200, "admin_stop_job on vanished remote job returned 200: " + r.status.to_string())
-    None => panic("missing async admin_stop_job reply for vanished remote job")
+  let final_reply = match sync_reply {
+    Some(r) => r
+    None => match stop_reply[0] {
+      Some(r) => r
+      None => panic("missing admin_stop_job reply for vanished remote job")
+    }
   }
+  ds_must(final_reply.status == 200, "admin_stop_job on vanished remote job returned 200: " + final_reply.status.to_string())
+  ds_must(notified.contains("remote_admin_van:stopped"), "vanished adopted remote job notified peer stopped")
   let s_after = h.b.plane.host_scheduling_in("ws1")
   ds_must(
     jsrh_sched_int(s_after, "busyCpuSlots") == 0 && jsrh_sched_int(s_after, "freeCpuSlots") == 1,
@@ -379,7 +391,8 @@ test "admin_stop_job returns 503 instead of 200 when station shutdown settles in
   let h = DsHarness::open("admin-stop-shutdown")
   let home = h.root + "/home"
   h.a.register_session("s1", home, h.clock[0])
-  let cmd = "trap 'sleep 5; exit 0' TERM; sleep 30 & wait $!"
+  let ready_marker = h.b.data + "/shut_trap_ready.flag"
+  let cmd = "trap 'sleep 5; exit 0' TERM; echo ready > \"" + ready_marker + "\"; sleep 30 & wait $!"
   let started = ds_task(
     h,
     [
@@ -399,10 +412,10 @@ test "admin_stop_job returns 503 instead of 200 when station shutdown settles in
         live_pgid = p.pgid
       }
     }
-    if job_id != "" { break }
+    if job_id != "" && station_sys::lstat_raw(ready_marker).is_some() { break }
     let _ = h.pump_shell_events(25L)
   }
-  ds_must(job_id != "" && live_pgid > 0, "live task running")
+  ds_must(job_id != "" && live_pgid > 0 && station_sys::lstat_raw(ready_marker).is_some(), "live task running with trap armed")
 
   let stop_reply : Array[Option[host_http::Reply]] = [None]
   let sync_reply = admin_stop_job_async(
@@ -422,5 +435,296 @@ test "admin_stop_job returns 503 instead of 200 when station shutdown settles in
     Some(r) => ds_must(r.status == 503, "shutdown settlement must reply 503, not 200; got " + r.status.to_string())
     None => panic("missing reply after Remoting::close")
   }
+  h.close()
+}
+
+test "admin_stop_job stops 2nd remote task queued behind head task during startup barrier without spawning or 503 on shutdown" (w : World) {
+  jsrh_acquire_shell(w)
+  // Sub-case A: Barrier opens after stopping 2nd queued remote task -> 2nd task returns 200 immediately and never spawns.
+  let h = DsHarness::open("admin-stop-queued-second-open")
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  h.b.plane.set_host_scheduling(base_codec::json_obj([("taskCpuSlots", base_codec::json_int(2))]))
+  let head_marker = h.b.data + "/head_ran.flag"
+  let second_marker = h.b.data + "/second_ran.flag"
+  let now = h.clock[0]
+  let make_queued_remote = fn(id : String, name : String, cmd : String, offset : Int64) -> Unit {
+    let rec = station_jobs::JobRecord::{
+      id,
+      session: "remote:ws1:station-A:s1",
+      name,
+      command: cmd,
+      cwd: h.b.data,
+      port: None,
+      token: "tok-" + id,
+      state: station_jobs::JobState::Running,
+      pgid: None,
+      start_time_ms: None,
+      exit_code: None,
+      started_at: now + offset,
+      ended_at: None,
+      restarts: 0,
+      log_path: h.b.remoting.jobs.jobs_dir + "/logs/" + id + ".log",
+      watch: false,
+      queued: true,
+      screen: false,
+      small: false,
+      ran_at: None,
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+    match persist_new_job(h.b.db, h.b.remoting.jobs.asks, rec, base_codec::json_obj([("cpus", base_codec::json_int(1))]), None) {
+      Ok(_) => ()
+      Err(e) => panic("persist queued job: " + e)
+    }
+    h.b.remoting.jobs.load_from_store(rec)
+  }
+  let _ = hydrate_job_asks(h.b.db, h.b.remoting.jobs.asks)
+  make_queued_remote("remote_bar_head", "bar-head", "echo head > \"" + head_marker + "\"", 0L)
+  make_queued_remote("remote_bar_second", "bar-second", "echo second > \"" + second_marker + "\"", 10L)
+
+  // Hold startup fence barrier; resume_jobs_queue admits head into pending_job_spawns (holding #jobs lock),
+  // leaving remote_bar_second queued behind it (NOT in pending_job_spawns).
+  h.b.remoting.jobs.fence_pending = true
+  h.b.remoting.jobs.fence_resolved = false
+  h.b.remoting.resume_jobs_queue()
+  h.drain()
+  ds_must(h.b.remoting.pending_job_spawns.length() == 1 && h.b.remoting.pending_job_spawns[0].id == "remote_bar_head", "head task held in pending_job_spawns while #jobs holds lock")
+
+  let notified_ids : Array[String] = []
+  let prev_cb = h.b.remoting.jobs.on_remote_changed
+  h.b.remoting.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    notified_ids.push(j.id + ":" + state_name(j.state))
+    prev_cb(j)
+  }
+
+  let stop_reply : Array[Option[host_http::Reply]] = [None]
+  let sync_reply = admin_stop_job_async(
+    w,
+    h.b.db,
+    h.b.remoting.jobs,
+    h.b.remoting,
+    "remote_bar_second",
+    fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
+  )
+  // Must return 200 immediately without blocking on #jobs's lock while head is still at the barrier!
+  let immediate = match sync_reply {
+    Some(r) => r
+    None => match stop_reply[0] {
+      Some(r) => r
+      None => panic("2nd queued remote task stop blocked on #jobs lock instead of stopping immediately")
+    }
+  }
+  ds_must(immediate.status == 200, "2nd queued task stop returned 200: " + immediate.status.to_string())
+  ds_must(notified_ids.contains("remote_bar_second:stopped"), "peer notified stopped immediately for 2nd queued task")
+
+  // Open barrier: head runs and finishes, 2nd task must NEVER execute!
+  h.b.remoting.set_job_fence(None)
+  let mut head_done = false
+  for _ in 0..<200 {
+    h.advance(25L)
+    let _ = h.pump_shell_events(25L)
+    if station_sys::lstat_raw(head_marker).is_some() && h.b.remoting.procs.keys().length() == 0 {
+      head_done = true
+      break
+    }
+  }
+  ds_must(head_done, "head task ran after barrier opened")
+  for _ in 0..<20 {
+    h.advance(25L)
+    let _ = h.pump_shell_events(10L)
+  }
+  ds_must(station_sys::lstat_raw(second_marker).is_none(), "stopped 2nd queued remote task must never execute after barrier opens")
+  match station_store::get_job(h.b.db, "remote_bar_second") {
+    Ok(Some(row)) => ds_must(row.state == "stopped" && row.queued.unwrap_or(0L) == 0L, "SQLite keeps 2nd task stopped/unqueued: " + row.state)
+    _ => panic("missing 2nd task row")
+  }
+  h.close()
+
+  // Sub-case B: Station shuts down before barrier opens -> stop still returned 200 (not 503) and persisted stopped.
+  let h2 = DsHarness::open("admin-stop-queued-second-shutdown")
+  h2.b.plane.set_host_scheduling(base_codec::json_obj([("taskCpuSlots", base_codec::json_int(2))]))
+  let now2 = h2.clock[0]
+  let make_q2 = fn(id : String, offset : Int64) -> Unit {
+    let rec = station_jobs::JobRecord::{
+      id,
+      session: "remote:ws1:station-A:s1",
+      name: id,
+      command: "echo should-not-run",
+      cwd: h2.b.data,
+      port: None,
+      token: "tok-" + id,
+      state: station_jobs::JobState::Running,
+      pgid: None,
+      start_time_ms: None,
+      exit_code: None,
+      started_at: now2 + offset,
+      ended_at: None,
+      restarts: 0,
+      log_path: h2.b.remoting.jobs.jobs_dir + "/logs/" + id + ".log",
+      watch: false,
+      queued: true,
+      screen: false,
+      small: false,
+      ran_at: None,
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+    match persist_new_job(h2.b.db, h2.b.remoting.jobs.asks, rec, base_codec::json_obj([("cpus", base_codec::json_int(1))]), None) {
+      Ok(_) => ()
+      Err(e) => panic("persist queued job 2: " + e)
+    }
+    h2.b.remoting.jobs.load_from_store(rec)
+  }
+  let _ = hydrate_job_asks(h2.b.db, h2.b.remoting.jobs.asks)
+  make_q2("remote_shut_head", 0L)
+  make_q2("remote_shut_second", 10L)
+  h2.b.remoting.jobs.fence_pending = true
+  h2.b.remoting.jobs.fence_resolved = false
+  h2.b.remoting.resume_jobs_queue()
+  h2.drain()
+  let stop2 : Array[Option[host_http::Reply]] = [None]
+  let sync2 = admin_stop_job_async(
+    w,
+    h2.b.db,
+    h2.b.remoting.jobs,
+    h2.b.remoting,
+    "remote_shut_second",
+    fn(r : host_http::Reply) -> Unit { stop2[0] = Some(r) },
+  )
+  let row_before_close = match station_store::get_job(h2.b.db, "remote_shut_second") {
+    Ok(Some(row)) => row
+    Ok(None) => panic("missing 2nd task row before shutdown (Ok(None))")
+    Err(e) => panic("get_job 2nd task error before shutdown: " + e.message)
+  }
+  h2.b.remoting.close()
+  let final2 = match sync2 {
+    Some(r) => r
+    None => match stop2[0] {
+      Some(r) => r
+      None => panic("missing reply for 2nd queued task before shutdown")
+    }
+  }
+  ds_must(final2.status == 200, "2nd queued task stop must return 200 before shutdown, not 503; got " + final2.status.to_string())
+  ds_must(row_before_close.state == "stopped" && row_before_close.queued.unwrap_or(0L) == 0L, "2nd task persisted stopped before shutdown so restart won't run it: " + row_before_close.state)
+  h2.close()
+}
+
+test "admin_stop_job on already-exited remote task preserves exited state in store and on caller" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("admin-stop-already-exited")
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  let started = ds_task(
+    h,
+    [
+      ("key", base_codec::json_str("k-done")),
+      ("action", base_codec::json_str("run")),
+      ("command", base_codec::json_str("echo already-done")),
+    ],
+  )
+  ds_must(started is Ok(_), "short remote task started")
+  let mut job_id = ""
+  let mut delivered = false
+  for _ in 0..<200 {
+    h.advance(25L)
+    let _ = h.pump_shell_events(25L)
+    if job_id == "" {
+      for j in h.b.remoting.jobs.list(None) {
+        if station_jobs::is_remote_job(j) { job_id = j.id }
+      }
+    }
+    let out = ds_read_json(ds_outgoing_path(h.a, "s1", "k-done"))
+    if prop(out, "delivered") is Bool(true) {
+      delivered = true
+      break
+    }
+  }
+  ds_must(delivered && job_id != "", "short remote task exited and delivered")
+  match ds_task(h, [("key", base_codec::json_str("k-done")), ("action", base_codec::json_str("get"))]) {
+    Ok(v) => ds_must(field(prop(v, "job"), "state") == "exited", "caller initially sees exited")
+    Err(e) => panic("initial task.get failed: " + e)
+  }
+
+  let stop_reply : Array[Option[host_http::Reply]] = [None]
+  let sync_reply = admin_stop_job_async(
+    w,
+    h.b.db,
+    h.b.remoting.jobs,
+    h.b.remoting,
+    job_id,
+    fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
+  )
+  h.drain()
+  let final_r = match sync_reply {
+    Some(r) => r
+    None => match stop_reply[0] {
+      Some(r) => r
+      None => panic("missing reply stopping exited remote task")
+    }
+  }
+  ds_must(final_r.status == 200, "stopping exited remote task returns 200")
+  match h.b.remoting.jobs.get(job_id) {
+    Some(j) => ds_must(j.state is Exited, "in-memory job stays Exited, got " + state_name(j.state))
+    None => panic("exited job missing")
+  }
+  match station_store::get_job(h.b.db, job_id) {
+    Ok(Some(row)) => ds_must(row.state == "exited", "SQLite job stays exited, got " + row.state)
+    _ => panic("exited SQLite row missing")
+  }
+  match ds_task(h, [("key", base_codec::json_str("k-done")), ("action", base_codec::json_str("get"))]) {
+    Ok(v) => ds_must(field(prop(v, "job"), "state") == "exited", "caller task.get must still see exited, not stopped: " + base_codec::json_stringify(v))
+    Err(e) => panic("post-stop task.get failed: " + e)
+  }
+  h.close()
+}
+
+test "stop_all_live_jobs kills live #jobs-owned remote task before notifying peer stopped" (w : World) {
+  jsrh_acquire_shell(w)
+  if station_sys::os_name() == "win32" { return }
+  let h = DsHarness::open("stop-all-live-remote")
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  let ready_marker = h.b.data + "/stop_all_ready.flag"
+  let cmd = "echo ready > \"" + ready_marker + "\"; sleep 30"
+  let started = ds_task(
+    h,
+    [
+      ("key", base_codec::json_str("k-all")),
+      ("action", base_codec::json_str("run")),
+      ("command", base_codec::json_str(cmd)),
+    ],
+  )
+  ds_must(started is Ok(_), "live remote task started")
+  let mut job_id = ""
+  let mut live_pgid = 0
+  for _ in 0..<200 {
+    h.drain()
+    for ev in h.b.remoting.procs.keys() {
+      if let Some(p) = h.b.remoting.procs.get(ev) {
+        job_id = p.id
+        live_pgid = p.pgid
+      }
+    }
+    if job_id != "" && station_sys::lstat_raw(ready_marker).is_some() { break }
+    let _ = h.pump_shell_events(25L)
+  }
+  ds_must(job_id != "" && live_pgid > 0 && station_sys::lstat_raw(ready_marker).is_some(), "live remote task running")
+
+  let notified_when_dead : Array[Bool] = []
+  let prev_cb = h.b.remoting.jobs.on_remote_changed
+  h.b.remoting.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    if j.id == job_id {
+      notified_when_dead.push(host_upkeep::process_over(live_pgid, group=true))
+    }
+    prev_cb(j)
+  }
+
+  let res = stop_all_live_jobs(h.b.db, h.b.remoting.jobs, "downgrade")
+  ds_must(res is Ok(_), "stop_all_live_jobs succeeded")
+  ds_must(notified_when_dead.length() == 1, "on_remote_changed fired once for stopped live remote task")
+  ds_must(notified_when_dead[0], "live remote task process group was already dead before peer was notified stopped")
   h.close()
 }

@@ -513,24 +513,46 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
   let theirs = fn(session : String) -> Bool { match only { Some(f) => f(session); None => true } }
   let ids : Array[base_codec::Json] = []
   let pgids : Array[Int] = []
+  let deferred_remote : Array[station_jobs::JobRecord] = []
   let note = "\n" + jobs.note("stopped: " + (if why == "" { "station stopped" } else { why }) + "\n")
+  let finish_stopped_job = fn(j : station_jobs::JobRecord, ts : Int64) -> Result[Unit, String] {
+    match jobs.stop(j.id, ts, true) {
+      Ok(stopped_j) => {
+        if !job_stop_already_persisted(db, stopped_j) {
+          let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+          let was_running = job_store_state(db, j.id) == "running"
+          match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(ts), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+            Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
+            _ => ()
+          }
+        }
+        let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
+        ids.push(base_codec::json_str(j.id))
+        Ok(())
+      }
+      Err(e) => Err("failed to stop job " + j.id + ": " + e)
+    }
+  }
   for j in jobs.list(None) {
     if (station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some()) && theirs(j.session) {
-      match jobs.stop(j.id, now, true) {
-        Ok(stopped_j) => {
-          match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
-          if !job_stop_already_persisted(db, stopped_j) {
-            let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-            let was_running = job_store_state(db, j.id) == "running"
-            match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
-              Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
-              _ => ()
-            }
+      match (station_jobs::is_remote_job(j), j.pgid) {
+        (true, Some(pg)) if pg > 0 => {
+          // Kill live remote process groups and confirm exit before `jobs.stop` marks them stopped
+          // and notifies peers, matching the single-job stop path.
+          let same_proc = match j.start_time_ms {
+            Some(st) => match station_sys::proc_start_time_ms(pg) { Some(cur) => cur == st; None => false }
+            None => true
           }
-          let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
-          ids.push(base_codec::json_str(j.id))
+          if same_proc {
+            let _ = station_sys::proc_kill(pg, station_sys::SIG_KILL, true)
+            pgids.push(pg)
+          }
+          deferred_remote.push(j)
         }
-        Err(e) => return Err("failed to stop job " + j.id + ": " + e)
+        _ => {
+          match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
+          finish_stopped_job(j, now)?
+        }
       }
     }
   }
@@ -559,6 +581,10 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
       }
       let _ = unsafe { usleep(20000) }
     }
+  }
+  let done_ts = host_shim::wall_ms()
+  for j in deferred_remote {
+    finish_stopped_job(j, done_ts)?
   }
   Ok(ids)
 }

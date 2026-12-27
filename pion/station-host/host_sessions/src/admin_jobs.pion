@@ -274,23 +274,6 @@ fn remoting_owns_live_job(remoting : Remoting, id : String) -> Bool {
   false
 }
 
-fn remoting_has_pending_spawn(remoting : Remoting, id : String) -> Bool {
-  for q in remoting.pending_job_spawns {
-    if q.id == id { return true }
-  }
-  false
-}
-
-fn admin_stop_should_use_hosts(remoting : Remoting, jobs : station_jobs::JobManager, id : String) -> Bool {
-  if remoting_owns_live_job(remoting, id) || id.starts_with("remote_") {
-    return true
-  }
-  match jobs.get(id) {
-    Some(j) => station_jobs::is_remote_job(j)
-    None => false
-  }
-}
-
 // `POST /admin-api/jobs/:id/stop` on the station's own door (local / synchronous path).
 fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> host_http::Reply {
   if id == "" { return reply(400, "{\"error\":\"missing job id\"}") }
@@ -305,7 +288,7 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
   }
   match jobs.stop(id, clock_now_ms(w), true) {
     Ok(j) => {
-      if !(j.state is Running) && !job_stop_already_persisted(db, j) {
+      if (j.state is Stopped || j.state is Stopping) && !job_stop_already_persisted(db, j) {
         let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
         let was_running = job_store_state(db, j.id) == "running"
         match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
@@ -319,8 +302,9 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
   }
 }
 
-// Routes live `#jobs`-owned and remote tasks through `hosts.jobs.stop` so live processes go through
-// the real signal / grace / exit-reap flow instead of prematurely reporting `stopped` to peers.
+// Routes live `#jobs`-owned processes through `hosts.jobs.stop` so they go through the real
+// signal / grace / exit-reap flow instead of prematurely reporting `stopped` to peers.
+// Unspawned, queued, vanished, or already-ended jobs stop directly in the store and notify peers immediately.
 fn admin_stop_job_async(
   w : World,
   db : sql_db::Db,
@@ -329,16 +313,7 @@ fn admin_stop_job_async(
   id : String,
   on_reply : (host_http::Reply) -> Unit,
 ) -> Option[host_http::Reply] {
-  // Cancel unspawned jobs waiting behind the job fence barrier directly before `#jobs` spawns them.
-  if id != "" && remoting_has_pending_spawn(remoting, id) {
-    let r = admin_stop_job(w, db, jobs, id)
-    if r.status == 200 {
-      let _ = remoting.cancel_pending_job_spawn(id)
-      remoting.resume_jobs_queue()
-    }
-    return Some(r)
-  }
-  if id != "" && admin_stop_should_use_hosts(remoting, jobs, id) {
+  if id != "" && remoting_owns_live_job(remoting, id) {
     match is_schedule_job(db, id) {
       Ok(true) => return Some(admin_stop_job(w, db, jobs, id))
       Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
@@ -359,12 +334,14 @@ fn admin_stop_job_async(
         })
         return None
       }
-      None => if remoting_owns_live_job(remoting, id) {
-        return Some(reply(503, "{\"error\":\"jobs host unavailable\"}"))
-      }
+      None => return Some(reply(503, "{\"error\":\"jobs host unavailable\"}"))
     }
   }
-  Some(admin_stop_job(w, db, jobs, id))
+  let r = admin_stop_job(w, db, jobs, id)
+  if r.status == 200 {
+    remoting.resume_jobs_queue()
+  }
+  Some(r)
 }
 
 // `POST /admin-api/jobs/:id/{pause,resume,trigger}` (and the members' `/jobs/:id/…`): a schedule paused, resumed or
@@ -401,7 +378,7 @@ fn stop_job_under_pressure_with(
   }
   match jobs.stop(id, now_ms, true) {
     Ok(j) => {
-      if !(j.state is Running) && !job_stop_already_persisted(db, j) {
+      if (j.state is Stopped || j.state is Stopping) && !job_stop_already_persisted(db, j) {
         let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
         let was_running = job_store_state(db, j.id) == "running"
         match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now_ms), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
