@@ -9,6 +9,7 @@ extern "C" fn hc_path_private_dir(path : Ptr) -> Int
 extern "C" fn hc_euid() -> Int64
 extern "C" fn hc_zip_dos_time(ms : Int64) -> Int64
 extern "C" fn hc_path_truncate(path : Ptr, size : Int64) -> Int
+extern "C" fn hc_path_set_mtime_ms(path : Ptr, ms : Int64) -> Int
 
 // Pure-Pion 256 KiB chunked streaming PK ZIP (Deflate Method 8 via ZipDeflateStream when smaller,
 // else Store Method 0 + rolling IEEE CRC32) with symlink & protected-dir confinement.

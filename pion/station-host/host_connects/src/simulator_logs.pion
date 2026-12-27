@@ -93,7 +93,7 @@ fn SimulatorLogFeed::page(self : SimulatorLogFeed, after : Int64) -> String {
 }
 
 fn SimulatorDebug::run(self : SimulatorDebug, w : World, stop : host_runtime::CancelToken, home : String) -> Unit {
-  recordings_sweep(home,unsafe { hc_wall_ms() })
+  self.recordings_sweep(home,unsafe { hc_wall_ms() })
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(_) => { self.work.stop(); return } }
   if !reactor.add(w,self.work.fd,0,net::EV_READ) { self.work.stop(); reactor.close(w); return }
