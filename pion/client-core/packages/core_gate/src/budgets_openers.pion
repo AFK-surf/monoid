@@ -131,32 +131,54 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
   let read_verdicts = fn() -> Result[base_codec::Json,String] {
     Ok(jarr(d.gs.all("SELECT address, readable FROM station_fit WHERE shapes GLOB 'pion/*' ORDER BY address",[])?))
   }
-  let first = list(ji(210))?
+  let _ = list(ji(210))?
+  ba_eq(d.overview_reads(secret,false),jarr([]),"the first read does not read a whole overview")?
+  ba_eq(read_verdicts()?,jarr([]),"the first read writes no verdicts in the foreground")?
+  ensure(d.core.maint_has("station.fit"),"the first read queues station.fit")?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
   let expected = jarr([jarr([ba_at(address,1),ji(1)]),jarr([ba_at(address,0),ji(1)]),jarr([ba_at(address,2),ji(0)])])
-  ba_eq(read_verdicts()?,expected,"the first read keeps a verdict for each station")?
+  ba_eq(read_verdicts()?,expected,"station.fit keeps a verdict for each station")?
+  ensure(d.core.take_fit_remade(),"station.fit reports unreadable overview")?
+  let first = list(ji(218))?
   ba_eq(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,2)) }),"problems"),jarr([js("incompatible")]),"incompatible station")?
+  ba_eq(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,2)) }),"overview"),ba_absent(),"incompatible overview withheld")?
   ba_eq(ba_optional(ba_optional(ba_find(first,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(2),"running count before restart")?
   d.log.clear()
   restart()?
   ba_eq(list(ji(211))?,first,"list(211)")?
   ba_eq(d.overview_reads(secret,false),jarr([]),"the list does not return a whole overview on a cold reopen with verdicts")?
+  ensure(!d.core.maint_has("station.fit"),"warm verdicts do not queue station.fit")?
   d.put("DELETE FROM station_fit WHERE address=?",[ba_at(address,0)])?
   d.put("INSERT INTO station_fit(address,shapes,readable) VALUES (?,'other/fixture',0)",[ba_at(address,0)])?
   restart()?
-  ba_eq(list(ji(212))?,first,"list(212)")?
+  let _ = list(ji(212))?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  ba_eq(list(ji(222))?,first,"list(222)")?
   ba_eq(read_verdicts()?,expected,"readVerdicts()")?
   ba_eq(ba_at(ba_at(jarr(d.gs.all("SELECT readable FROM station_fit WHERE shapes='other/fixture'",[])?),0),0),ji(0),"other verdict preserved")?
   d.exec("DROP TRIGGER station_part_put; DROP TRIGGER station_part_set; DROP TRIGGER station_part_drop; DROP TABLE station_part;")?
   d.exec("DROP TABLE station_fit")?
   restart()?
-  ba_eq(list(ji(213))?,first,"list(213)")?
+  let _ = list(ji(213))?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  ba_eq(list(ji(223))?,first,"list(223)")?
   ba_eq(read_verdicts()?,expected,"readVerdicts()")?
   ba_eq(ba_flat(jarr(d.gs.all("SELECT address FROM station_part ORDER BY address",[])?)),ba_map(expected,fn(r : base_codec::Json) -> base_codec::Json { ba_at(r,0) }),"sql.all(\"SELECT address FROM station_part ORDER BY address\").flat()")?
   ba_eq(ba_at(ba_at(jarr(d.gs.all("PRAGMA user_version",[])?),0),0),ji(1),"sql.all(\"PRAGMA user_version\")[0][0]")?
   d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(raw(ji(6),jobj([("via", js("mesh"))])))),ba_at(address,1)])?
   ba_eq(ba_some(read_verdicts()?,fn(r : base_codec::Json) -> Bool { protocol::json_equal(ba_at(r,0),ba_at(address,1)) }),jb(false),"an older writer invalidates the changed verdict")?
   restart()?
-  ba_eq(ba_optional(ba_optional(ba_find(list(ji(214))?,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(6),"running count after restart")?
+  let _ = list(ji(214))?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  ba_eq(ba_optional(ba_optional(ba_find(list(ji(224))?,fn(row : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(row,"station"),ba_at(address,1)) }),"counts"),"running"),ji(6),"running count after restart")?
   ba_eq(read_verdicts()?,expected,"readVerdicts()")?
   d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(patch(raw(ji(3),jobj([("via", js("mesh"))])),[("processes", js("invalid"))]))),ba_at(address,2)])?
   restart()?
@@ -164,7 +186,11 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
     d.value(ba_int(id),subscribe)
   }
   let page = jobj([("topic", js("station")),("scope", js("ws")),("station", ba_at(address,2))])
-  let row = ba_find(read_page(ji(215),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  let _ = read_page(ji(215),topic)?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  let row = ba_find(read_page(ji(225),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
   let detail = read_page(ji(216),page)?
   ba_eq(ba_column(ba_arr(row,"problems"),"key"),jarr([js("incompatible")]),"incompatible overview")?
   ba_eq(jarr([ba_prop(row,"summary"),ba_prop(row,"line"),ba_prop(row,"problems")]),jarr([ba_prop(detail,"summary"),ba_prop(detail,"summary"),ba_prop(detail,"problems")]),"[row.summary, row.line, row.problems]")?
@@ -172,7 +198,11 @@ fn budget_station_fit(g : Budgets,world : World) -> Result[Unit,String] {
   ba_eq(ba_prop(detail,"line"),ba_absent(),"detail.line")?
   d.put("UPDATE station SET json=? WHERE address=? AND kind='overview'",[js(encoded(raw(ji(3),jobj([("via", js("mesh"))])))),ba_at(address,2)])?
   restart()?
-  let fixed = ba_find(read_page(ji(217),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
+  let _ = read_page(ji(217),topic)?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  let fixed = ba_find(read_page(ji(227),topic)?,fn(s : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(s,"station"),ba_at(address,2)) })
   ba_eq(ba_prop(fixed,"problems"),jarr([]),"fixed.problems")?
   ba_eq(ba_prop(ba_prop(ba_prop(fixed,"overview"),"counts"),"running"),ji(3),"fixed.overview.counts.running")?
   Ok(())

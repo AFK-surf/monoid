@@ -36,6 +36,8 @@ pub struct JobsKeptState {
   /// `chat_agent` and `chat_tag` made again after the first views (`chat.remake`, cc_maint.pion), not yet told:
   /// what reads them is read again (`touched_refresh`).
   mut chat_remade : Bool
+  /// Background `station.fit` wrote an unreadable `OVERVIEW_FIT_KEY=0` row, not yet told (`touched_refresh`).
+  mut fit_remade : Bool
 }
 
 pub fn JobsKeptState::new() -> JobsKeptState {
@@ -49,6 +51,7 @@ pub fn JobsKeptState::new() -> JobsKeptState {
     epoch: 0L,
     station_epochs: Map::new(),
     chat_remade: false,
+    fit_remade: false,
   }
 }
 
@@ -294,6 +297,13 @@ pub fn ClientCore::jobs_pruning(self : ClientCore) -> Bool {
 pub fn ClientCore::take_chat_remade(self : ClientCore) -> Bool {
   let t = self.jobs_kept.chat_remade
   self.jobs_kept.chat_remade = false
+  t
+}
+
+/// Whether `station.fit` marked any station overview unreadable since last asked (`station_fit_maint.pion`).
+pub fn ClientCore::take_fit_remade(self : ClientCore) -> Bool {
+  let t = self.jobs_kept.fit_remade
+  self.jobs_kept.fit_remade = false
   t
 }
 

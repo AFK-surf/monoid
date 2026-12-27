@@ -43,12 +43,21 @@ test "sync: keep_missing_overview_fits failure leaves fits_checked unset and ret
   mt_run(core.db, "CREATE TEMP TRIGGER srm_fail_fit BEFORE INSERT ON station_fit BEGIN SELECT RAISE(ABORT, 'injected'); END;")
 
   let _ = core.station_rows_of("ws1", srm_host())
-  srm_must(core.overview_cache.station_rows.fits_checked.get("ws1").is_none(), "fits_checked must stay unset after keep_missing_overview_fits failure")
+  srm_must(core.overview_cache.station_rows.fits_checked.get("ws1").is_none(), "fits_checked must stay unset before station.fit succeeds")
+  srm_must(core.maint_has("station.fit"), "station.fit queued on missing fit")
+  srm_must(mt_rows(core.db, "SELECT address FROM station_fit WHERE address = 'ws1/st-1'").length() == 0, "foreground wrote no station_fit")
+  core.maint_begin()
+  let _ = core.maint_turn(rt.now(), None, false)
+  srm_must(core.overview_cache.station_rows.fits_checked.get("ws1").is_none(), "fits_checked stays unset after station.fit failure")
+  srm_must(mt_rows(core.db, "SELECT address FROM station_fit WHERE address = 'ws1/st-1'").length() == 0, "failed station.fit wrote no station_fit")
 
   mt_run(core.db, "DROP TRIGGER srm_fail_fit;")
   let _ = core.station_rows_of("ws1", srm_host())
-  srm_must(core.overview_cache.station_rows.fits_checked.get("ws1") == Some(true), "fits_checked set once keep_missing_overview_fits succeeds")
+  srm_must(core.maint_has("station.fit"), "station.fit re-queued on retry")
+  let _ = core.maint_turn(rt.now(), None, false)
   srm_must(core.overview_readable("ws1/st-1").is_some(), "station_fit backfilled on retry")
+  let _ = core.station_rows_of("ws1", srm_host())
+  srm_must(core.overview_cache.station_rows.fits_checked.get("ws1") == Some(true), "fits_checked set once station.fit succeeds")
 }
 
 test "sync: keep_software_updates rolls back overview write when station_fit write fails" {

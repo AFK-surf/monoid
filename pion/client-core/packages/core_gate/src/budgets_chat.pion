@@ -314,6 +314,9 @@ fn budget_settings_reads(g : Budgets, world : World) -> Result[Unit, String] {
   ba_overview(d,BA_ST,overview)?
   let groups = [["workspace","stations","connects","vaults","profiles"],["stations","connects"],["mine"],["connect"],["stations"],["profiles"],["vaults"],["settings","archiving"],["archive"],["stationUpdates"],["usage"]]
   let _ = ba_settings(d,groups[0])?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
   let one : Array[Int] = []
   for span in [(0,12),(12,60)] {
     d.exec("BEGIN")?

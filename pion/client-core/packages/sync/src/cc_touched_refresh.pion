@@ -153,6 +153,12 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
       out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
     }
   }
+  // a station overview found unreadable in background `station.fit` (`station_fit_maint.pion`): refresh readers
+  if self.take_fit_remade() {
+    for name in ["stations", "newChat", "pick", "station", "stationPart"] {
+      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
+    }
+  }
   // the team's replies on the chats' bug reports read or dismissed (`cc_chat_subchats.pion`)
   if self.take_feedback_touched() {
     out.push(("chatFeedback", fn(_topic : protocol::Topic) -> Bool { true }))

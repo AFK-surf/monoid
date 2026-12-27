@@ -70,9 +70,16 @@ fn budget_kept_profiles(g : Budgets,world : World) -> Result[Unit,String] {
   let take = fn(id : base_codec::Json,topic : base_codec::Json) -> Result[base_codec::Json,String] {
     d.value(ba_int(id),jobj([("topic", topic),("scope", js("ws"))]))
   }
-  let list = take(ji(331),js("stations"))?
-  ba_eq(ji(ba_len(list)),ji(3),"list.length")?
-  ba_eq(ji(ba_len(d.overview_reads(private_value,true))),ji(3),"the initial three seen overviews each need their first verdict")?
+  let first = take(ji(331),js("stations"))?
+  ba_eq(ji(ba_len(first)),ji(3),"list.length")?
+  ba_eq(d.overview_reads(private_value,true),jarr([]),"the foreground station list reads no whole overview")?
+  ensure(d.core.maint_has("station.fit"),"the initial station list queues station.fit")?
+  d.core.maint_begin()
+  let _ = d.core.maint_run()
+  let _ = d.core.maint_take_told()
+  ba_eq(ji(ba_len(d.overview_reads(private_value,true))),ji(3),"station.fit gives the initial three seen overviews their first verdict")?
+  let list = take(ji(335),js("stations"))?
+  ba_eq(ji(ba_len(list)),ji(3),"settled list.length")?
   let profiles = take(ji(332),js("profiles"))?
   ba_eq(ji(ba_len(ba_prop(profiles,"items"))),ji(3),"profiles.items.length")?
   ba_eq(ji(ba_len(d.overview_reads(private_value,true))),ji(3),"the profile list reuses the three prepared overview records")?
@@ -83,6 +90,7 @@ fn budget_kept_profiles(g : Budgets,world : World) -> Result[Unit,String] {
     ba_eq(ba_prop(ba_at(ba_prop(ba_prop(ba_prop(item,"profile"),"quota"),"windows"),0),"minutes"),ba_absent(),"item.profile.quota.windows[0].minutes")?
   }
   d.unsub(331)?
+  d.unsub(335)?
   d.unsub(332)?
   d.restart(account=true)?
   d.log.clear()
