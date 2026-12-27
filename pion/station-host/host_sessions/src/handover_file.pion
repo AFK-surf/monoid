@@ -1159,7 +1159,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         Err(err) => log_err(err.message)
         _ => ()
       }
-      Some(SteerRejected(key, turn)) => handle_turn_steer_rejected(owner, key, turn)
+      Some(SteerRejected(key, turn)) => handle_turn_steer_rejected(db, owner, key, turn)
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => runtime_session_opened(db, e, owner, key, id, r.profile, wall_now())
         _ => ()

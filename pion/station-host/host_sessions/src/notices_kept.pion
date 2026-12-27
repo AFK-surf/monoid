@@ -75,9 +75,10 @@ fn InboxNotice::said(self : InboxNotice) -> String {
 fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // (a store locked as it was opened may lack it yet)
   if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
-  self.store = Some(db)
   let gone : Array[Int64] = []
-  for r in db.all("SELECT n.*,(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session)) AS gone FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.id", [])? {
+  let rows = db.all("SELECT n.*,(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session)) AS gone FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.id", [])?
+  self.store = Some(db)
+  for r in rows {
     let row = int_column(r, "id")
     if int_column(r, "gone") != 0L { gone.push(row); continue }
     let key = text_column(r, "session")
@@ -197,13 +198,15 @@ fn InboxNotices::drop_notes(self : InboxNotices, notes : Array[InboxNotice]) -> 
 }
 
 /// The station before this one knew nothing of what is kept, and handed on in words what it had not told: what waited
-/// here from before it, it told.
+/// here from before it, it told, and what a turn had was that turn's, which went on or ended with it.
 fn InboxNotices::handed_unkept(self : InboxNotices) -> Unit {
-  for key in self.pending.keys() {
-    let old : Array[InboxNotice] = []
-    for n in self.pending[key] { if n.kept.is_some() && n.id <= self.taken_up { old.push(n) } }
-    notes_less(self.pending, key, old)
-    self.drop_notes(old)
+  for of in [self.pending, self.given] {
+    for key in of.keys() {
+      let old : Array[InboxNotice] = []
+      for n in of[key] { if n.kept.is_some() && n.id <= self.taken_up { old.push(n) } }
+      notes_less(of, key, old)
+      self.drop_notes(old)
+    }
   }
 }
 
@@ -281,11 +284,11 @@ fn InboxNotices::kept_turn_over(self : InboxNotices, db : sql_db::Db, key : Stri
 }
 
 /// Its agent said in `turn` that it read those written under `name`: that turn's, as if handed to it.
-fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : String, turn : String, name : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   let read : Array[InboxNotice] = []
   let runs : Array[String] = []
   for n in self.given.get(key).unwrap_or([]) {
-    if n.kept is Some(k) && k.written && k.name == name { read.push(n); if n.run != "" { runs.push(n.run) } }
+    if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { read.push(n); if n.run != "" { runs.push(n.run) } }
   }
   if read.length() == 0 { return Ok(()) }
   for n in read { if n.kept is Some(k) { k.to(turn, name, at); self.owe_save(key, n) } }

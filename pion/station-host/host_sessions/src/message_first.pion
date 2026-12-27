@@ -167,7 +167,10 @@ fn tell_moved_calls(w : World, db : sql_db::Db, owner : TurnOwner) -> Bool {
           Err(e) => Err(e)
         }
       }
-      Ok(false) => tell_moved_away(db, owner, c, body)
+      Ok(false) => match tell_moved_away(db, owner, c, body) {
+        Ok(true) => { if c.kept is Some(k) { owner.notices.drop_kept(k); owner.notices.save_kept() }; Ok(true) }
+        other => other
+      }
       Err(e) => Err(e)
     }
     match settled {
