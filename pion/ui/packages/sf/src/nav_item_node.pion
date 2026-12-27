@@ -237,9 +237,8 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
 ///|
 /// A row's title (nav_title's) in `parent`: a chat's title's look, as long as there is room (cut short where the row
 /// has not); `away()`, what it names is not there now: muted. `after` right after it on its line while `after_shown()`
-/// says (a tag: an account's plan), 8 apart across their middle, the first to leave the line where it has not the room
-/// for both: the title is never cut short for it (the user, 2026-11-14: the plan cut the name short in the narrowest
-/// sidebar; 2026-11-17: 「侧栏加回套餐，窄了先收起」).
+/// says (a tag: an account's plan), 8 apart across their middle; the title cuts short so `after` stays visible at
+/// normal sidebar widths, and `after` drops only when the line is too narrow to keep the title readable.
 
 pub fn nav_title_node(parent : view::View, words : () -> String, away? : () -> Bool, after? : (view::View) -> Unit, after_shown? : () -> Bool, loc~ : String = "") -> Unit {
   let away = match away { Some(v) => v, None => fn() { false } }
@@ -259,10 +258,11 @@ pub fn nav_title_node(parent : view::View, words : () -> String, away? : () -> B
       Option::None => words_node(w, words, look, loc="src/controls/nav_item_node.pion@ui") |> ignore
       Some(a) => {
         w.row(.Is(true), loc="src/controls/nav_item_node.pion@ui").lines_up_baseline(.Is(true), loc="src/controls/nav_item_node.pion@ui").fits(.Is(true), loc="src/controls/nav_item_node.pion@ui") |> ignore
-        // (the title kept whole while what follows may leave for it: cut short only once that has gone)
-        words_node(w, words, look, loc="src/controls/nav_item_node.pion@ui").shrink(.Is(1.0), loc="src/controls/nav_item_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui").fit_whole(.Is(true), loc="src/controls/nav_item_node.pion@ui") |> ignore
+        // (the title cuts short first so a plan/origin tag stays visible; `fits` drops `after` only if the title would
+        // shrink past its readable floor)
+        words_node(w, words, look, loc="src/controls/nav_item_node.pion@ui").shrink(.Is(1.0), loc="src/controls/nav_item_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
         w.show(after_shown, fn(s) {
-          s.margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/nav_item_node.pion@ui").drops(.Is(1), loc="src/controls/nav_item_node.pion@ui") |> ignore
+          s.shrink(.Is(0.0), loc="src/controls/nav_item_node.pion@ui").margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/controls/nav_item_node.pion@ui").drops(.Is(1), loc="src/controls/nav_item_node.pion@ui") |> ignore
           a(s)
         }, loc="src/controls/nav_item_node.pion@ui")
       }
