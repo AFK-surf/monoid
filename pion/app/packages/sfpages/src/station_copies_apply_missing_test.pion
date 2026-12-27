@@ -1,13 +1,13 @@
-test "backup page offers applying a partially covered S3 target to missing stations only" {
+test "backup page syncs a partially covered S3 target to missing stations via copies.syncS3 without re-entering secrets" {
   for pair in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = pair
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let calls : Array[(String, codec::Json)] = []
     let t = setting_tester(.Backup, w, platform=platform, mode="settings-backup", h=2600.0, over=fn(s) {
       sfbase::Source::{ ..s, call: fn(name, params, done) {
-        if name == "copies.setSettings" {
+        if name == "copies.syncS3" {
           calls.push((name, params))
-          done(Ok(settings::obj([])))
+          done(Ok(settings::obj([("ok", codec::Json::Array([settings::str("st2")])), ("failed", codec::Json::Array([]))])))
           return
         }
         (s.call)(name, params, done)
@@ -30,57 +30,37 @@ test "backup page offers applying a partially covered S3 target to missing stati
 
     t.click(.Button, label=apply_btn)
     presented_in(t)
-    let submit_label = sf::t("web-pages.backup.s3.applyMissingSubmit")
     if !(t.find(sf::t("web-pages.backup.s3.applyMissingTitle", args=[("name", "Cloudflare R2")])) is Some(_)) {
-      panic("expected apply-to-missing dialog title: \{at}")
+      panic("expected apply-to-missing confirm title: \{at}")
     }
-    if !(t.find(sf::t("web-pages.backup.s3.encKeyRequired")) is Some(_)) {
-      panic("expected encryption key required hint: \{at}")
+    // Must not ask the user to re-enter secrets.
+    if t.query(.TextField, label=sf::t("web-pages.stations.copies.s3FieldSecretKey")) is Some(_) {
+      panic("sync confirm dialog must not ask for secret key: \{at}")
     }
-    // Submit must stay disabled until access key, secret key, and encryption key are all entered.
-    t.click(.Button, label=submit_label)
-    t.run_for(ui::move_most_ms)
-    if calls.length() != 0 {
-      panic("apply must not submit without credentials and encryption key: \{at}")
-    }
-    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldAccessKey"))
-    t.type_text("AKTEST123")
-    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldSecretKey"))
-    t.type_text("SKTEST456")
-    t.click(.Button, label=submit_label)
-    t.run_for(ui::move_most_ms)
-    if calls.length() != 0 {
-      panic("apply must not submit without encryption key: \{at}")
-    }
-    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldEncKey"))
-    t.type_text("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-    t.click(.Button, label=submit_label)
+    t.click(.Button, label=sf::t("web-pages.backup.s3.applyMissingSubmit"))
     presented_in(t)
     if calls.length() != 1 {
-      panic("expected exactly one station write (missing station Maple only), got \{calls.length()}: \{at}")
+      panic("expected one copies.syncS3 call, got \{calls.length()}: \{at}")
     }
-    let write = calls[0].1
-    if settings::text(Some(write), "station") != "ws1/st2" {
-      panic("expected write only to missing station ws1/st2, got \{settings::text(Some(write), "station")}: \{at}")
+    let req = calls[0].1
+    if settings::text(Some(req), "station") != "ws1/st1" {
+      panic("expected holder station ws1/st1, got \{settings::text(Some(req), "station")}: \{at}")
     }
-    let s3_items = settings::items(Some(write), "s3")
-    if s3_items.length() != 1 {
-      panic("expected 1 s3 target in write, got \{s3_items.length()}: \{at}")
+    if settings::text(Some(req), "id") != "r2-1" {
+      panic("expected target id r2-1, got \{settings::text(Some(req), "id")}: \{at}")
     }
-    let sent = s3_items[0]
-    if settings::text(Some(sent), "id") != "r2-1" {
-      panic("expected target id preserved as r2-1, got \{settings::text(Some(sent), "id")}: \{at}")
+    let targets = match settings::field(Some(req), "targets") {
+      Some(codec::Json::Array(arr)) => arr
+      _ => []
     }
-    if settings::text(Some(sent), "accessKeyId") != "AKTEST123" ||
-    settings::text(Some(sent), "secretAccessKey") != "SKTEST456" ||
-    settings::text(Some(sent), "encryptionKey") != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
-      panic("expected entered credentials and encryption key sent to missing station: \{at}")
+    if targets.length() != 1 || match targets[0] { String(s) => s != "st2"; _ => true } {
+      panic("expected targets [st2]: \{at}")
     }
     if !(t.audit() == []) {
-      panic("audit failed after apply \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}")
+      panic("audit failed after sync \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}")
     }
     if !(t.squeeze_faults() == []) {
-      panic("squeeze faults after apply \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}")
+      panic("squeeze faults after sync \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}")
     }
   }
 }

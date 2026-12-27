@@ -880,6 +880,15 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
       OpEffect::None,
     )
   }
+  if op == "copies.syncS3" {
+    return make_station_op(
+      params,
+      "POST",
+      "/copies/s3/sync",
+      Some(p_pick(params, ["id", "targets"])),
+      OpEffect::Overview,
+    )
+  }
   if op == "copies.restore" {
     let from_obj = if p_has(params, "fromS3") {
       match op_str(params, "fromS3") {

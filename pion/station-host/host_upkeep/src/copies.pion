@@ -255,7 +255,7 @@ pub fn CopiesHandle::start(w : World, loose : Scope, data : String, plane : host
     while true {
       let got = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[host_mesh::PeerRequest] { h.peers.recv() }, fn(ms : Int64) -> Result[Option[host_mesh::PeerRequest], Unit] { h.peers.recv_timeout(ms) })
       trimmed_idle = got.1
-      match got.0 { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break }
+      match got.0 { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) },world=Some(w)) }; None => break }
       host_runtime::trim_thread_if_due()
     }
   }) })
