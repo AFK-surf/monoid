@@ -117,6 +117,13 @@ fn live_recover_attachment_unlocked(
   Ok(None)
 }
 
+fn live_has_unreplaced_broken(plan : LivePlan, meta : Map[String, station_replica::FileMeta]) -> Bool {
+  for hash in plan.broken_prev_hashes.keys() {
+    if !meta.contains(hash) { return true }
+  }
+  false
+}
+
 fn live_stage_missing_attachment(
   plan : LivePlan,
   stager : LiveStagedPass,
@@ -134,6 +141,7 @@ fn live_stage_missing_attachment(
   match recovered {
     Some(m) => stager.meta.set(hash, m)
     None => {
+      if plan.broken_prev_hashes.contains(hash) { return Err("S3 attachment pack unavailable and local copy missing") }
       stager.missing += 1
       if let Some(ss) = step_stats {
         if reason == "oversized" { ss.skip_oversized += 1 }

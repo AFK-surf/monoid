@@ -497,13 +497,14 @@ fn live_build_plan(
   let need : Array[String] = []
   let broken_prev_hashes : Map[String, Bool] = Map::new()
   for hash in head.files.keys() {
+    let required = originals || light.contains(hash) || tf.contains(hash)
     let picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
     if picked.is_none() {
       if let Some(list) = previous.get(hash) {
-        for m in list { if inv_state.confirmed_broken_locators.contains(m.stored_sha256) { broken_prev_hashes.set(hash, true); break } }
+        for m in list { if inv_state.confirmed_broken_locators.contains(m.stored_sha256) || (required && inv_state.confirmed_broken_paths.contains(m.stored_sha256)) { broken_prev_hashes.set(hash, true); break } }
       }
     }
-    if !originals && !light.contains(hash) && !tf.contains(hash) {
+    if !required {
       if let Some(m) = picked { meta.set(hash, m) }
       else if broken_prev_hashes.contains(hash) { return Err("S3 attachment pack unavailable for retained attachment") }
       continue

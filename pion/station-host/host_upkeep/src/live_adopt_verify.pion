@@ -274,7 +274,7 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
         }
         None => ()
       }
-      cat.forget_small(c.stored)?
+      cat.forget_small(c.stored, at=Some(now_ms))?
     }
     Some(prior) => {
       if !prev_set.contains(prior) {
@@ -380,7 +380,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
           None => ()
         }
         if kept_small { continue }
-        cat.forget_small(stored)?
+        cat.forget_small(stored, at=Some(now_ms))?
         adopt.push(stored)
       }
       Some(prior) => {

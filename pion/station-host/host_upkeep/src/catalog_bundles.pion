@@ -63,11 +63,11 @@ fn Catalog::attachment_loader(self : Catalog, path : String, meta : station_repl
   cas_attachment_load(path,meta,kept,check)
 }
 
-fn Catalog::forget_small(self : Catalog, hash : String) -> Result[Unit,String] {
+fn Catalog::forget_small(self : Catalog, hash : String, at : Option[Int64] = None) -> Result[Unit,String] {
   let id = catalog_logical(hash,true)
   if self.get("c:"+hash)?.unwrap_or("") != id { return Err(catalog_bad) }
   self.set("c:"+hash,None)?
-  self.forget_pack_item(id)
+  self.forget_pack_item(id, at=at)
 }
 
 fn Catalog::settle_broken_pack(self : Catalog, locator : String, mark_if_held_at : Option[Int64] = None) -> Result[Unit, String] {
@@ -97,12 +97,12 @@ fn Catalog::settle_broken_pack(self : Catalog, locator : String, mark_if_held_at
   Ok(())
 }
 
-fn Catalog::forget_pack_item(self : Catalog,id : String) -> Result[Unit,String] {
+fn Catalog::forget_pack_item(self : Catalog,id : String, at : Option[Int64] = None) -> Result[Unit,String] {
   let locator = self.get(id)?
   self.set(id,None)?
   let _ = self.pending.remove(id)
   let old = match locator { Some(v) => v; None => return Ok(()) }
-  self.settle_broken_pack(old)
+  self.settle_broken_pack(old, mark_if_held_at=at)
 }
 
 /// Reads a bundle's ranges at one ETag, holding the sink and the object's name and size alone.

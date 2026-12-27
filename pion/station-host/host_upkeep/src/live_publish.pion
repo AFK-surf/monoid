@@ -276,7 +276,7 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
         inv.present.set(stored,true)
         return Ok(meta)
       }
-      cat.forget_small(stored)?
+      cat.forget_small(stored, at=Some(cat.client.catalog_time()))?
     }
     Some(prior) => {
       if !inv.broken.contains(stored) && live_exists_sink(self.cat.sink,live_key(cat,"cas",prior)?)? {

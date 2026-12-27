@@ -365,7 +365,7 @@ fn live_prewrite_pass(
     }
     let mut is_stepped_claim = false
     let (pub_head, pub_meta, retire_arg, chk_arg, pub_logs, keep_ledger) = match plan.current {
-      Some(old) if stager.stepped && !old.head.partial => {
+      Some(old) if stager.stepped && (!old.head.partial || live_has_unreplaced_broken(plan, meta_copy)) => {
         is_stepped_claim = true
         let (claimed, claims) = live_claimed(old, head, tf, meta_copy, inv_copy.present)
         (claimed, claims, false, None, Some(old.logs), true)
@@ -490,7 +490,7 @@ fn live_prewrite_pass(
         if flush_broken.length() > 0 { pw.aborted = true; return Ok(()) }
         pw.bundles_flushed = true
       }
-      Err(e) => { if broken_arg.length() > 0 || flush_broken.length() > 0 { adopt_precheck_err = Some(e) }; return Err(e) }
+      Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
     }
     let leaves = snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     pw.leaves = leaves

@@ -455,7 +455,6 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
       None => {
-        if plan.broken_prev_hashes.contains(hash) { return Err("S3 attachment pack unavailable and local copy missing") }
         let skip_r = if miss_r == "oversized" { on_oversized(hash); "oversized" } else if miss_r == "origin_missing" || path == "" { "missing" } else { "read_err" }
         live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason=skip_r)?
       }
@@ -643,7 +642,7 @@ fn live_commit_pass(
       if let Some(pw) = prewrite { pw.adopted_paths.push(path) }
     }
     match current {
-      Some(old) if stager.stepped && !old.head.partial => {
+      Some(old) if stager.stepped && (!old.head.partial || live_has_unreplaced_broken(plan, meta)) => {
         if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
           let t_head0 = live_cs_lap(commit_stats, 2, t_seg)
           head_started = true
@@ -762,6 +761,7 @@ fn live_commit_pass(
       }
     }
     live_cs_finish_logs(commit_stats, t_seg, sweep_acc); seg_kind = -1
+    if (current.is_some() || retire_older) && live_has_unreplaced_broken(plan, meta) { return Err("S3 attachment pack unavailable for retained attachment") }
     let main_plan = if !contended && !round_swept && !obj_swept && plan.confirmed_broken_locators.length() == 0 && carry.broken_locs.length() == 0 {
       live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, false,
         head.gen, head.to, wire_partial, retire_older, false, head.batches, logs, stager)
