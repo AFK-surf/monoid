@@ -169,6 +169,8 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     Some(m) => m
     None => "proxy"
   })
+  // (whether the way it is given was picked here: until then an item given in two ways stays so)
+  let mode_picked : signals::Signal[Bool] = signals::signal(false)
   let lasts : signals::Signal[Int] = signals::signal(collections::arr_search(settings::vault_lasts, item.lasts).unwrap_or(0))
   let mine : signals::Signal[Bool] = signals::signal(item.mine)
   // (whether it may be changed here: the vault it goes to a personal one, the viewer its owner)
@@ -350,6 +352,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
               |> ignore
             } else {
               choice(p, fn() { [settings::mode_name("proxy"), settings::mode_name("env")] }, fn() { if mode.get() == "env" { 1 } else { 0 } }, fn(i) {
+                mode_picked.set(true)
                 mode.set(if i == 1 { "env" } else { "proxy" })
               })
             }
@@ -422,7 +425,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
       saving.set(true)
       error.set("")
       v.focus_let_go()
-      settings::vault_act(core, ws, "putItem", settings::vault_put_params(signals::untracked(target_vault), collections::opt_map(row, fn(r) { r.id }), was, k(), words(), agent.get(), mode.get(), settings::vault_lasts[lasts.get()], mine?=if signals::untracked(mine_editable) { Some(mine.get()) } else { Option::None }), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
+      settings::vault_act(core, ws, "putItem", settings::vault_put_params(signals::untracked(target_vault), collections::opt_map(row, fn(r) { r.id }), was, k(), words(), agent.get(), mode.get(), settings::vault_lasts[lasts.get()], mine?=if signals::untracked(mine_editable) { Some(mine.get()) } else { Option::None }, given=if signals::untracked(fn() { mode_picked.get() }) { [] } else { item.modes.items.to_array() }), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
         saving.set(false)
         dismiss_editor()
       }, failed=fn(err) {
@@ -530,7 +533,7 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
     let mine = if vd_mine_editable(core, ws, vault) { Some(row.mine) } else { Option::None }
     saving.set(true)
     error.set("")
-    settings::vault_act(core, ws, "putItem", settings::vault_put_params(vault, Some(row.id), was, k, words, row.listed, mode, lasts, mine?=mine), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
+    settings::vault_act(core, ws, "putItem", settings::vault_put_params(vault, Some(row.id), was, k, words, row.listed, mode, lasts, mine?=mine, given=row.modes.items.to_array()), sf::t("web-pages.vault.saveWhat"), done=sf::t("web-pages.vault.saved"), then=fn(_) {
       saving.set(false)
       shut()
     }, failed=fn(err) {

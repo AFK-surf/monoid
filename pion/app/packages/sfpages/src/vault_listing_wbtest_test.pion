@@ -1,0 +1,88 @@
+import "codec"
+import "settings"
+import "ui"
+import "sf"
+import "sfbase"
+import "collections"
+
+///|
+/// The item `it1` as agents get it by `modes`, its hosts and variable said, opened by the button `by`, `act` done in the
+/// dialog and saved: what `vault.putItem` is given as its listing.
+fn listing_saved(modes : Array[String], by : String, act : (ui::Tester) -> Unit) -> Option[codec::Json] {
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let puts : Array[codec::Json] = []
+  let t = vault_isolation_tester(pending, w=1100.0, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "vault.putItem" { puts.push(params) }
+      (base.call)(name, params, done)
+    }, topic_read: fn(name, params) {
+      let read = (base.topic_read)(name, params)
+      match (name, read.value) {
+        ("vaultItems", Some(codec::Json::Object(m))) => {
+          let out = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(m))
+          out.set("items", codec::Json::Array(collections::arr_map(settings::items(read.value, "items"), fn(it) {
+            match it {
+              codec::Json::Object(f) if settings::text(Some(it), "id") == "it1" => {
+                let g = collections::ordered_map_from_iter(collections::ordered_map_iter_lazy(f))
+                g.set("kind", settings::str("token"))
+                g.set("listed", codec::Json::True)
+                g.set("modes", codec::Json::Array(collections::arr_map(modes, settings::str)))
+                g.set("hosts", codec::Json::Array([settings::str("api.example.com"), settings::str("example.org")]))
+                g.set("env", settings::str("EXAMPLE_VALUE"))
+                codec::Json::Object(g)
+              }
+              _ => it
+            }
+          })))
+          sfbase::Topic::{ ..read, value: Some(codec::Json::Object(out)) }
+        }
+        _ => read
+      }
+    } }
+  }, fn(root, core) {
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+    root.grow(.Is(1.0), loc="src/sfpages/vault_listing_wbtest.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/vault_listing_wbtest.pion@stillfail") |> ignore
+    vault_item_node(root, core, here, "v1", "it1", on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  t.click(.Button, label=by)
+  t.draw()
+  let plain = settings::obj([("name", settings::str("example")), ("kind", settings::str("token")), ("fields", settings::obj([("value", settings::str("abc"))])), ("notes", settings::str("prior"))])
+  pending[0](Ok(settings::obj([("plain", plain), ("shown", codec::Json::Array([]))])))
+  t.draw()
+  presented_in(t)
+  act(t)
+  t.draw()
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  t.dispose()
+  if puts.length() != 1 { panic(by + ": written " + puts.length().to_string() + " times") }
+  settings::field(Some(puts[0]), "listing")
+}
+
+///|
+test "an item given to agents in two ways keeps both and its hosts through an edit of its name or its about, and has one once one is picked" {
+  let both_hosts = ["api.example.com", "example.org"]
+  let typed = fn(label : String) { fn(t : ui::Tester) {
+    t.click(.TextField, label=label)
+    t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+    t.paste("updated")
+  } }
+  for modes in [["proxy", "env"], ["env", "proxy"], ["proxy"], ["env"]] {
+    for by in [("编辑", "名称"), ("说明", "说明")] {
+      let l = listing_saved(modes, by.0, typed(by.1))
+      if settings::strings(l, "modes") != modes { panic(by.0 + ": " + modes.join(",") + " saved as " + settings::strings(l, "modes").join(",")) }
+      if settings::strings(l, "hosts") != both_hosts { panic(by.0 + ": " + modes.join(",") + ": its hosts are " + settings::strings(l, "hosts").join(",")) }
+      if settings::text(l, "env") != "EXAMPLE_VALUE" { panic(by.0 + ": its variable is lost") }
+    }
+  }
+  let pick = fn(mode : String) { fn(t : ui::Tester) { t.click(.Radio, label=settings::mode_name(mode)) } }
+  let env = listing_saved(["proxy", "env"], "编辑", pick("env"))
+  if settings::strings(env, "modes") != ["env"] || settings::strings(env, "hosts") != [] { panic("the variable picked: " + settings::strings(env, "modes").join(",")) }
+  let proxy = listing_saved(["proxy", "env"], "编辑", fn(t) {
+    pick("env")(t)
+    t.draw()
+    pick("proxy")(t)
+  })
+  if settings::strings(proxy, "modes") != ["proxy"] || settings::strings(proxy, "hosts") != both_hosts { panic("the proxy picked: " + settings::strings(proxy, "modes").join(",")) }
+}
