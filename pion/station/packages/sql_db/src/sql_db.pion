@@ -343,6 +343,11 @@ pub struct Db {
   mut timing_clock : Option[() -> Int64]
   mut timing_global : Bool
   mut timing_label : String
+  /// What is left (ms) of all this connection may wait for others' locks (`lock_waits_most`), -1 with no such bound.
+  mut lock_left : Int64
+  /// When that bound begins (`clock_monotonic_us`, 0 not yet), and how long it is (ms); None once it began.
+  mut lock_from : Option[(() -> Int64, Int64)]
+  mut lock_began_us : Int64
   /// What `sqlite_master` holds, kept across reads while SQLite's schema cookie stays as it was (schema.pion).
   schema : SchemaKnown
   /// Whether a table has a column (`has_column`, keyed `table.column`), kept as `schema` is, under `cols_cookie`.
@@ -1021,6 +1026,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     timing_clock: None,
     timing_global: false,
     timing_label: "",
+    lock_left: -1L,
+    lock_from: None,
+    lock_began_us: 0L,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -1261,6 +1269,9 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     timing_clock: None,
     timing_global: false,
     timing_label: "",
+    lock_left: -1L,
+    lock_from: None,
+    lock_began_us: 0L,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -2313,7 +2324,9 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
     return Err(sql_error(1, "busy timeout must not be below 0 ms"))
   }
-  self.conn_pragmas("PRAGMA busy_timeout = " + ms.to_string())
+  // (nor longer than is left of `lock_waits_most`: a step that waited for less puts back what it found)
+  let most = if self.lock_left >= 0L && ms.to_int64() > self.lock_left { self.lock_left.to_int() } else { ms }
+  self.conn_pragmas("PRAGMA busy_timeout = " + most.to_string())
 }
 
 /// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.

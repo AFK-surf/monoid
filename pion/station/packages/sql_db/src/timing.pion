@@ -197,12 +197,54 @@ pub fn Db::with_timing_label[T](self : Db, label : String, f : () -> T) -> T {
   res
 }
 
+/// Once `from` says when (`clock_monotonic_us`, 0 not yet), this connection waits for others' locks `ms` in all from then
+/// on, a wait under way then too, whatever its busy timeout is for one: with nothing left, a statement that finds the
+/// store locked fails at once. For what many writes in a row may not hold up (a stop), where a lock may stay for as long
+/// as its holder likes. Told by the statements that begin a transaction and by those a lock refused: another that got
+/// its lock in the end is not counted.
+pub fn Db::lock_waits_most(self : Db, ms : Int64, from : () -> Int64) -> Unit {
+  self.lock_left = -1L
+  self.lock_from = Some((from, if ms < 0L { 0L } else { ms }))
+}
+
+fn Db::lock_bounded(self : Db) -> Bool { self.lock_left >= 0L || self.lock_from.is_some() }
+
+// Whether the bound began just now.
+fn Db::lock_bound_begun(self : Db) -> Bool {
+  match self.lock_from {
+    Some((from, ms)) => {
+      let at = from()
+      if at <= 0L { return false }
+      self.lock_from = None
+      self.lock_began_us = at
+      self.lock_left = ms
+      true
+    }
+    None => false
+  }
+}
+
+// (only ever lowered: a step that waits for less, or for nothing, keeps what it set)
+fn Db::lock_timeout_within(self : Db) -> Unit {
+  let now = match self.first("PRAGMA busy_timeout", []) { Ok(Some(r)) => match row_val(r, "timeout") { Num(n, _) => n.to_int64(); _ => 0L }; _ => return }
+  if now > self.lock_left { let _ = self.set_busy_timeout_ms(self.lock_left.to_int()) }
+}
+
 fn Db::timing_finish(self : Db, op : String, sql : String, t0 : Int64, rows : Int, failed : Option[String]) -> Unit {
-  if !self.timing_global && self.timing.is_none() {
+  if !self.timing_global && self.timing.is_none() && !self.lock_bounded() {
     return
   }
   let elapsed = self.timing_end() - t0
   let ms = if elapsed < 0L { 0L } else { elapsed }
+  if self.lock_bounded() && ms > 0L && (sql == "BEGIN IMMEDIATE" || (match failed { Some(m) => m.contains("is locked"); None => false })) {
+    let _ = self.lock_bound_begun()
+    if self.lock_left >= 0L {
+      let since = (clock_monotonic_us() - self.lock_began_us) / 1000L
+      let waited = if ms < since { ms } else { since }
+      self.lock_left = if waited < self.lock_left { self.lock_left - waited } else { 0L }
+      self.lock_timeout_within()
+    }
+  }
   let who = if self.timing_label != "" { self.timing_label } else { op }
   if self.timing_global {
     record_global_sql_timing(who, sql, ms, rows, failed)
