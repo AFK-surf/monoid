@@ -177,6 +177,10 @@ function toApp(data: unknown, from: PageWorker): void {
   }
   // An error the core survived: the worker's console is out of reach, so said here.
   if (message.fault) {
+    if (message.fault.name === "WasmSplit") {
+      errors.split(errorPost(), message.fault.message);
+      return;
+    }
     console.error("still.fail core:", message.fault.message, message.fault.stack ?? "");
     reportClientError("core_fault", `${message.fault.name}: ${message.fault.message}`);
     return;
@@ -311,11 +315,18 @@ function load(src: string): Promise<void> {
 /// (handover.ts), once the accounts are handed (below).
 const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 hearErrors();
+let splitFailed = false;
+cores.onReady(() => {
+  if (!splitFailed) errors.flushSplit(errorPost());
+});
 startWorker();
 const preparing = __APP_SPLIT__ && splitApp ? retryBoot(() => import("./split-app.ts")).then(({ prepareSplitApp }) =>
   prepareSplitApp(() => {
     stop();
     bootFailed();
+  }, code => {
+    if (code.includes(".demand.")) splitFailed = true;
+    errors.split(errorPost(), "app." + code);
   })) : undefined;
 // The host and the fonts load in parallel. The boot below awaits the original promise.
 preparing?.catch(() => undefined);
@@ -472,6 +483,7 @@ try {
   if (appBoot !== null) await appBoot;
   else await beforeRun();
 } catch (failed) {
+  if (preparing && splitFailed) throw failed; // The tab already kept the category for the next worker.
   // (reported as the app's end, once: one its instance's `invar:fatal` said already is the same summary, the gate's)
   const text = thrownText(failed);
   if (text !== "" && !isNoise(text)) reportClientError(WEB_FATAL, text);

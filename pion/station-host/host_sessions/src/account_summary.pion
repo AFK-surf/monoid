@@ -326,7 +326,111 @@ fn profile_models_off(prof : station_drivers::Profile) -> Array[String] {
 // one snapshot of the share's slots (`view`), never from the file again.
 // An account whose check failed (not one signed out) is left out too, but with `allow_failed_check`: a check that
 // did not go through says nothing of the account, and the pick still runs on it (`select_profile`).
-fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64, allow_failed_check~ : Bool = false, snap~ : Option[ProfileStatusSnapshot] = None) -> Array[UsableAccount] {
+fn json_env_path_override(obj : base_codec::Json, os : String) -> Option[String] {
+  let mut found : Option[String] = None
+  match obj {
+    Obj(fields) => {
+      for kv in fields {
+        let is_path = if os == "win32" { station_common::ascii_lower(kv.0) == "path" } else { kv.0 == "PATH" }
+        if is_path {
+          match kv.1 { Str(s) => found = Some(s); _ => () }
+        }
+      }
+    }
+    _ => ()
+  }
+  found
+}
+
+fn env_pairs_path_override(env : Array[(String, String)], os : String) -> Option[String] {
+  let mut found : Option[String] = None
+  for kv in env {
+    let is_path = if os == "win32" { station_common::ascii_lower(kv.0) == "path" } else { kv.0 == "PATH" }
+    if is_path { found = Some(kv.1) }
+  }
+  found
+}
+
+fn acp_needs_no_subprocess(acp : Option[station_drivers::AcpSpec]) -> Bool {
+  match acp {
+    Some(a) => station_drivers::acp_runtime_transport(a.command, a.plugin) == Some("http_sse") || a.command.trim() == "" || a.command.starts_with("~")
+    None => true
+  }
+}
+
+/// Whether the program for `runtime` (and optional `acp` spec) is installed on this station, using a precomputed OS and PATH.
+fn runtime_program_here_with_env(
+  w : World,
+  data : String,
+  runtime : String,
+  acp : Option[station_drivers::AcpSpec],
+  os : String,
+  path : String,
+) -> Bool {
+  let name = match runtime {
+    "cursor" => return find_cursor_sdk(w, data).is_some()
+    "copilot" => return find_copilot_sdk(w, data).is_some()
+    "claude" | "codex" | "dsh" | "devin" | "grok" | "hermes" | "agy" | "pi" | "fx" => runtime
+    "kiro" => "kiro-cli"
+    "vibe" => "vibe-acp"
+    "acp" => match acp {
+      Some(a) if !acp_needs_no_subprocess(Some(a)) => a.command
+      _ => return true
+    }
+    // (one the station brings itself, such as `mar`)
+    _ => return true
+  }
+  host_upkeep::program_on_path_for_os(path, name, os) || ((runtime == "claude" || runtime == "codex") && host_upkeep::resolve_desktop_cli(w, runtime).is_some())
+}
+
+/// Whether the program for `runtime` is installed on this station, looked for as its first turn would.
+fn runtime_program_here(w : World, data : String, runtime : String, acp : Option[station_drivers::AcpSpec], path_override~ : Option[String] = None) -> Bool {
+  let os = station_sys::os_name()
+  let base_raw = match path_override {
+    Some(p) => p
+    None => session_env_get(w, "PATH").unwrap_or("")
+  }
+  let path = host_upkeep::path_with_own_nodes_for(base_raw, data, os, station_sys::arch_name())
+  runtime_program_here_with_env(w, data, runtime, acp, os, path)
+}
+
+/// Per-call cached runtime installation checker for `account_summaries_text` and scheduling world projection.
+/// Overlays `cfg.agentEnv.PATH` (if set) and optional per-profile `env.PATH`, matching launch PATH resolution.
+fn runtime_installed_checker(w : World, data : String, cfg : base_codec::Json) -> (String, Option[station_drivers::AcpSpec], Option[String]) -> Bool {
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let sys_path = session_env_get(w, "PATH").unwrap_or("")
+  let base_raw = match json_env_path_override(prop(cfg, "agentEnv"), os) {
+    Some(p) => p
+    None => sys_path
+  }
+  let base_path = host_upkeep::path_with_own_nodes_for(base_raw, data, os, arch)
+  let cache : Map[String, Bool] = Map::new()
+  fn(runtime : String, acp : Option[station_drivers::AcpSpec], prof_path : Option[String]) -> Bool {
+    let path_key = match prof_path { Some(p) => "1\u{0}" + p; None => "0" }
+    let key = match runtime {
+      "acp" => match acp {
+        Some(a) if !acp_needs_no_subprocess(Some(a)) => "acp\u{0}" + a.command + "\u{0}" + path_key
+        _ => return true
+      }
+      _ => runtime + "\u{0}" + path_key
+    }
+    match cache.get(key) {
+      Some(ok) => ok
+      None => {
+        let eff_path = match prof_path {
+          Some(p) => host_upkeep::path_with_own_nodes_for(p, data, os, arch)
+          None => base_path
+        }
+        let ok = runtime_program_here_with_env(w, data, runtime, acp, os, eff_path)
+        cache.set(key, ok)
+        ok
+      }
+    }
+  }
+}
+
+fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64, allow_failed_check~ : Bool = false, snap~ : Option[ProfileStatusSnapshot] = None, runtime_installed~ : Option[(String, Option[station_drivers::AcpSpec], Option[String]) -> Bool] = None) -> Array[UsableAccount] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
   let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   let loads = account_loads(snap,cfg,owner.data,active,view)
@@ -335,17 +439,25 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
   let profiles = values(prop(cfg,"profiles"))
   let positions = Some(first_profile_positions(profiles))
   let mar_fast_here = mar_here_runs_fast(owner.data)
+  let os = station_sys::os_name()
   for entry in profiles {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) || host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
     if console_only && !is_pool_borrowed_profile(entry) { continue }
+    let entry_path = json_env_path_override(prop(entry, "env"), os)
     let explicit_rt = field(entry,"runtime")
     let explicit_rts = string_items(prop(entry,"runtimes"))
     let has_rt_override = string_items(prop(entry,"disabledRuntimes")).length() > 0 || string_items(prop(entry,"runtimeOrder")).length() > 0
     for runtime in effective_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
       if !has_rt_override && runtime != "mar" && (explicit_rt != "" || explicit_rts.length() > 0) && explicit_rt != runtime && !has_name(explicit_rts,runtime) { continue }
+      if runtime != "acp" {
+        match runtime_installed { Some(check) if !check(runtime, None, entry_path) => continue; _ => () }
+      }
       let prof = match parse_profile_config(cfg,owner.data,id,runtime,positions~) { Ok(p) => p; Err(_) => continue }
+      if runtime == "acp" {
+        match runtime_installed { Some(check) if !check(runtime, prof.acp, entry_path) => continue; _ => () }
+      }
       let account = snap.resolve_account_key(prof)
       let health = snap.health_at(id,Some(owner),now_ms,account_key=account)
       if station_drivers::quota_unavailable(health) { continue }
@@ -400,9 +512,9 @@ fn usable_in(usable : Array[UsableAccount], cfg : base_codec::Json, data : Strin
 }
 
 // The usable accounts of workspace `ws` on this station now.
-fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64, allow_failed_check~ : Bool = false) -> Array[UsableAccount] {
+fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64, allow_failed_check~ : Bool = false, runtime_installed~ : Option[(String, Option[station_drivers::AcpSpec], Option[String]) -> Bool] = None) -> Array[UsableAccount] {
   let console_only = is_console_only_mode(owner.borrow.share)
-  usable_in(usable_profiles(db,owner,cfg,active,owner.borrow.slots_snapshot(),now_ms,allow_failed_check~),cfg,owner.data,home,ws,console_only~)
+  usable_in(usable_profiles(db,owner,cfg,active,owner.borrow.slots_snapshot(),now_ms,allow_failed_check~,runtime_installed~),cfg,owner.data,home,ws,console_only~)
 }
 
 // The sessions under way here by account (config.json's profile id).
@@ -462,9 +574,10 @@ fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::
 
 // Sorted, deduplicated runtimes with at least one enabled, non-login-expired profile allowed in `ws`
 // (matching Node `station/src/sessions/config.ts` `allowedIn` and `hubConfig`, excluding terminal `check=login`).
-fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String, snap~ : Option[ProfileStatusSnapshot] = None) -> Array[String] {
+fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : String, snap~ : Option[ProfileStatusSnapshot] = None, runtime_installed~ : Option[(String, Option[station_drivers::AcpSpec], Option[String]) -> Bool] = None) -> Array[String] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
   let at = if ws != "" { ws } else { home.unwrap_or("") }
+  let os = station_sys::os_name()
   let out : Array[String] = []
   for entry in values(prop(cfg,"profiles")) {
     if prop(entry,"enabled") is Bool(false) || kept_local(entry,at) { continue }
@@ -488,9 +601,17 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
       at == "" || !has_name(string_items(prop(entry,"withheld")),at)
     }
     if !allowed { continue }
+    let entry_path = json_env_path_override(prop(entry, "env"), os)
     for rt in effective_profile_runtimes(entry) {
       if has_name(off,rt) { continue }
       if rt == "acp" && at != "" && !acp_at_home(at,home) && station_drivers::custom_acp(entry) { continue }
+      match runtime_installed {
+        Some(check) => {
+          let acp = if rt == "acp" { station_drivers::acp_spec(prop(entry,"acp")) } else { None }
+          if !check(rt, acp, entry_path) { continue }
+        }
+        None => ()
+      }
       if !out.contains(rt) { out.push(rt) }
     }
   }
@@ -504,7 +625,7 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
 // to a fair share (`fairShare`). None where config.json, a workspace's policy or its turns' chats cannot be read: what
 // was said stands.
-fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }, snap~ : Option[ProfileStatusSnapshot] = None, kept~ : Option[KeptProfileStatus] = None) -> Option[String] {
+fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }, snap~ : Option[ProfileStatusSnapshot] = None, kept~ : Option[KeptProfileStatus] = None, runtime_installed~ : Option[(String, Option[station_drivers::AcpSpec], Option[String]) -> Bool] = None) -> Option[String] {
   phase(PHASE_SUMMARY_CONFIG)
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
@@ -516,7 +637,14 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
     (None, Some(k)) => k.load(db)
     (None, None) => ProfileStatusSnapshot::load(db)
   }
-  let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms,snap=Some(snap))
+  let installed = match runtime_installed {
+    Some(_) => runtime_installed
+    None => match w_opt {
+      Some(w) => Some(runtime_installed_checker(w, owner.data, cfg))
+      None => None
+    }
+  }
+  let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms,snap=Some(snap),runtime_installed=installed)
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
   let runtimes_by_ws : Array[(String,base_codec::Json)] = []
@@ -527,7 +655,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
     let policies = match kept { Some(k) => k.said; None => [] }
     summaries.push((ws,account_summary_of(summary_accounts(usable_in(usable,cfg,owner.data,home,ws),policies,here,egress,now_ms))))
     let rts : Array[base_codec::Json] = []
-    for rt in enabled_runtimes_in(cfg,home,ws,snap=Some(snap)) { rts.push(base_codec::json_str(rt)) }
+    for rt in enabled_runtimes_in(cfg,home,ws,snap=Some(snap),runtime_installed=installed) { rts.push(base_codec::json_str(rt)) }
     runtimes_by_ws.push((ws,base_codec::json_arr(rts)))
     match kept { Some(k) if k.fair => fair.push(ws); _ => () }
   }

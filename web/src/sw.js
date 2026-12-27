@@ -10,10 +10,11 @@ import { langOf, pushBody, pushWordsComplete } from "./push-notice.ts";
 const ASSET_CACHE_PREFIX = "stillfail-assets-";
 const ASSET_CACHE = "stillfail-assets-v1";
 const VITE_ASSET = /^(\/assets\/[\w.-]+)-[\w-]{8}(\.(?:m?js|css|wasm|woff2?|ttf|png|svg|webp))$/;
-const WASM_DELTA_PATHS = new Set(["/mbui/stillfail_web.wasm", "/mbui/core.wasm"]);
-const SPLIT_WASM_PATHS = new Set([
-  "/mbui/core.hot.wasm", "/mbui/core.cold.wasm", "/mbui/stillfail_web.hot.wasm", "/mbui/stillfail_web.cold.wasm",
-]);
+// Only these files have published deltas. Cold downloads do not advance the boot screen.
+const WASM_DELTAS = new Map([
+  ["core", "core"], ["core.hot", "core"], ["core.cold", null],
+  ["stillfail_web", "app"], ["stillfail_web.hot", "app"], ["stillfail_web.cold", null],
+].map(([name, channel]) => [`/mbui/${name}.wasm`, { name, channel }]));
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PROGRESS_CHANNEL = "stillfail-boot-progress";
 const PROGRESS_MIN_BYTES = 32 * 1024;
@@ -288,12 +289,8 @@ self.addEventListener("message", (event) => {
         for (const [pathname, group] of byPath) {
           const hasActive = group.some((item) => item.build === activeBuild);
           const stale = group.filter((item) => item.build !== activeBuild);
-          if (WASM_DELTA_PATHS.has(pathname)) {
-            // Retain activeBuild plus the 1 newest other version (2 total) so slow tabs or delta baselines survive.
-            const keepOther = hasActive ? 1 : 2;
-            if (stale.length > keepOther) {
-              for (const item of stale.slice(0, stale.length - keepOther)) toDelete.push(item.req);
-            }
+          if (WASM_DELTAS.has(pathname)) {
+            toDelete.push(...oldWasmVersions(group, activeBuild));
           } else if (hasActive) {
             for (const item of stale) toDelete.push(item.req);
           } else if (stale.length > 1) {
@@ -323,6 +320,32 @@ function assetCacheKey(url) {
   const clean = new URL(url.href);
   clean.searchParams.delete("r");
   return clean.href;
+}
+
+// Keep the active build and the newest other build, or the two newest before the active one arrives.
+function oldWasmVersions(group, activeBuild) {
+  const keep = new Map();
+  for (const item of group) {
+    if (item.build === activeBuild) keep.set(activeBuild, item);
+  }
+  for (let i = group.length - 1; i >= 0 && keep.size < 2; i--) {
+    const item = group[i];
+    if (!keep.has(item.build)) keep.set(item.build, item);
+  }
+  return group.filter(item => keep.get(item.build) !== item).map(item => item.req);
+}
+
+// A cold part can arrive long after stillfailBuild. Bound its cache on every write too.
+async function putWasm(cache, url, key, response) {
+  await cache.put(key, response);
+  const group = [];
+  for (const req of await cache.keys()) {
+    const entry = new URL(req.url);
+    if (entry.origin === url.origin && entry.pathname === url.pathname) {
+      group.push({ req, build: entry.searchParams.get("b") });
+    }
+  }
+  await Promise.all(oldWasmVersions(group, url.searchParams.get("b")).map(req => cache.delete(req)));
 }
 
 function matchesAssetMime(pathname, mime) {
@@ -383,7 +406,7 @@ function makeWasmResponse(bytes) {
 }
 
 async function verifyWasmForCache(response, url) {
-  if (!WASM_DELTA_PATHS.has(url.pathname) && !SPLIT_WASM_PATHS.has(url.pathname)) return true;
+  if (!WASM_DELTAS.has(url.pathname)) return true;
   const expected = url.searchParams.get("h");
   if (typeof expected !== "string" || !SHA256_HEX.test(expected)) return true;
   if (typeof crypto === "undefined" || !crypto.subtle) return true;
@@ -405,7 +428,7 @@ async function readDeltaBytesWithStall(deltaRes, progressMeta, arm, disarm, sign
   const total = rawLen !== null && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
   let bc = null;
   try {
-    if (typeof BroadcastChannel === "function") bc = new BroadcastChannel(PROGRESS_CHANNEL);
+    if (progressMeta && typeof BroadcastChannel === "function") bc = new BroadcastChannel(PROGRESS_CHANNEL);
   } catch {
     bc = null;
   }
@@ -460,7 +483,8 @@ async function readDeltaBytesWithStall(deltaRes, progressMeta, arm, disarm, sign
 }
 
 async function tryWasmDelta(event, cache, url, key) {
-  if (!WASM_DELTA_PATHS.has(url.pathname)) return null;
+  const part = WASM_DELTAS.get(url.pathname);
+  if (!part) return null;
   if (event.request?.signal?.aborted) return null;
   const toSha = url.searchParams.get("h");
   if (typeof toSha !== "string" || !SHA256_HEX.test(toSha)) return null;
@@ -475,10 +499,12 @@ async function tryWasmDelta(event, cache, url, key) {
       if (entryUrl.origin !== url.origin || entryUrl.pathname !== url.pathname || entryUrl.href === key) continue;
       const h = entryUrl.searchParams.get("h");
       if (typeof h === "string" && SHA256_HEX.test(h)) {
-        withHash = { req, hash: h };
-        break;
-      }
-      if (!withoutHash) withoutHash = { req, hash: null };
+        if (h === toSha) {
+          withHash = { req, hash: h };
+          break;
+        }
+        withHash ??= { req, hash: h };
+      } else if (!withoutHash) withoutHash = { req, hash: null };
     }
     const candidate = withHash ?? withoutHash;
     if (!candidate) return null;
@@ -493,17 +519,15 @@ async function tryWasmDelta(event, cache, url, key) {
       if (actualSha !== toSha) return null;
       const reused = makeWasmResponse(oldBytes);
       const copy = reused.clone();
-      const store = cache.put(key, copy).catch(() => {});
+      const store = putWasm(cache, url, key, copy).catch(() => {});
       if (typeof event.waitUntil === "function") event.waitUntil(store);
       else void store;
       return reused;
     }
     // Path B: fetch SFDELTA1 patch from /releases/web-deltas/ with a per-chunk stall timeout and reconstruct + verify SHA-256.
     if (typeof DecompressionStream !== "function") return null;
-    const baseName = url.pathname === "/mbui/core.wasm" ? "core" : "stillfail_web";
-    const channelName = baseName === "core" ? "core" : "app";
-    const progressMeta = { channel: channelName, url: key, build: url.searchParams.get("b") || "", delta: true };
-    const deltaUrl = `${url.origin}/releases/web-deltas/${baseName}-${fromSha.slice(0, 16)}-to-${toSha.slice(0, 16)}.delta`;
+    const progressMeta = part.channel && { channel: part.channel, url: key, build: url.searchParams.get("b") || "", delta: true };
+    const deltaUrl = `${url.origin}/releases/web-deltas/${part.name}-${fromSha.slice(0, 16)}-to-${toSha.slice(0, 16)}.delta`;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     let stallTimer = 0;
     const disarm = () => {
@@ -539,9 +563,10 @@ async function tryWasmDelta(event, cache, url, key) {
     const reconstructed = await applyWasmDelta(oldBytes, deltaBytes, { expectedSha256: toSha, maxOutputBytes: DEFAULT_MAX_OUTPUT });
     const wasmRes = makeWasmResponse(reconstructed);
     const copy = wasmRes.clone();
-    const store = cache.put(key, copy).catch(() => {});
+    const store = putWasm(cache, url, key, copy).catch(() => {});
     if (typeof event.waitUntil === "function") event.waitUntil(store);
     else void store;
+    if (!progressMeta) return wasmRes;
     try {
       const bc = new BroadcastChannel(PROGRESS_CHANNEL);
       try {
@@ -559,7 +584,8 @@ async function tryWasmDelta(event, cache, url, key) {
 
 async function assetAnswer(event, url) {
   const key = assetCacheKey(url);
-  const isRetry = url.searchParams.has("r") || (SPLIT_WASM_PATHS.has(url.pathname) && event.request.cache === "reload");
+  const part = WASM_DELTAS.get(url.pathname);
+  const isRetry = url.searchParams.has("r") || (part?.name.includes(".") && event.request.cache === "reload");
   let cache = null;
   try {
     if (typeof caches !== "undefined") {
@@ -582,6 +608,7 @@ async function assetAnswer(event, url) {
     const store = (async () => {
       try {
         if (!(await verifyWasmForCache(copy, url))) return;
+        if (part) return await putWasm(cache, url, key, copy);
         await cache.put(key, copy);
         const assetMatch = VITE_ASSET.exec(url.pathname);
         if (assetMatch) {

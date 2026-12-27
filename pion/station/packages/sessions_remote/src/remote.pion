@@ -124,6 +124,8 @@ pub struct RemoteState {
   pub rename_inflight : Map[String, (Int, effect::Deferred[Unit])]
   pub mut over : Double
   pub mut incoming_stamp : Option[String]
+  pub mut incoming_gen : Int64
+  pub mut incoming_stamp_gen : Int64
   pub mut indexing : Option[IndexingRun]
   pub mut root : String
   pub mut stopped : Bool
@@ -164,6 +166,8 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
     rename_inflight: Map::new(),
     over: 0.0,
     incoming_stamp: None,
+    incoming_gen: 0.to_int64(),
+    incoming_stamp_gen: (-1).to_int64(),
     indexing: None,
     root: "",
     stopped: false,
@@ -180,6 +184,11 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
 pub fn RemoteState::alloc_gen(self : RemoteState) -> Int64 {
   self.next_gen = self.next_gen + 1.to_int64()
   self.next_gen
+}
+
+pub fn RemoteState::invalidate_incoming(self : RemoteState) -> Unit {
+  self.incoming_gen = self.incoming_gen + 1.to_int64()
+  self.incoming_stamp = None
 }
 
 /// Retire hook registered on `HubGenResources::add_retire_hook` (captures only `RemoteState`).
@@ -202,7 +211,7 @@ pub fn RemoteState::retire(self : RemoteState) -> Unit {
   self.bounded_wakers.clear()
   self.check_last.clear()
   self.rename_inflight.clear()
-  self.incoming_stamp = None
+  self.invalidate_incoming()
   self.indexing = None
 }
 

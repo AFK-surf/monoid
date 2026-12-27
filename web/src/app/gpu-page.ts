@@ -60,7 +60,7 @@ const STYLE = `
 #gpu .note { margin: 0; padding: 4px 18px 6px; color: var(--muted); font-size: 12px; line-height: 18px; text-wrap: pretty; }
 #gpu .note b { color: var(--ink); overflow-wrap: anywhere; }
 #gpu button {
-  font: inherit; font-weight: 500; cursor: pointer; border: 0; margin: 0; -webkit-tap-highlight-color: transparent;
+  font: inherit; font-weight: 500; cursor: default; border: 0; margin: 0; -webkit-tap-highlight-color: transparent;
   border-radius: 999px; transition: background-color 150ms ease-out, transform 100ms ease-out;
 }
 #gpu button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

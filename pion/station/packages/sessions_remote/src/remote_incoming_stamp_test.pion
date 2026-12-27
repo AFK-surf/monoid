@@ -1,0 +1,246 @@
+///| Regression test for `index_incoming_k` cache invalidation when the filesystem
+/// keeps the same `ino`, `mtimeMs`, and `ctimeMs` across mutations (e.g. 1-second HFS+ granularity).
+
+import "base_codec"
+import "effect"
+import "host_shim"
+import "sessions_core"
+
+fn ris_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("remote-incoming-stamp failed: " + msg)
+  }
+}
+
+fn ris_pump_fixed_incoming_stamp(
+  host : sessions_core::SessionHost,
+  gen : sessions_core::HubGen,
+  mem : sessions_core::MemHostTransport,
+  fs : MemFs,
+  cur : PumpCursor,
+  incoming_dir : String,
+  rpc : (String, Array[base_codec::Json]) -> base_codec::Json,
+) -> Unit {
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      let (json, err) = if call.op == "fs.lstat" || call.op == "fs.meta" {
+        let a_json = match sessions_core::parse_json_strict(call.json) {
+          Ok(v) => v
+          Err(_) => base_codec::json_null()
+        }
+        let p = sessions_core::text_of(a_json, "path")
+        if p == incoming_dir && fs.dirs.contains(p) {
+          (
+            base_codec::json_stringify(
+              base_codec::json_obj([
+                ("kind", sessions_core::jstr("dir")),
+                ("ino", sessions_core::jint(42)),
+                ("mtimeMs", sessions_core::jnum(1000.0)),
+                ("ctimeMs", sessions_core::jnum(1000.0)),
+                ("size", sessions_core::jint(1)),
+              ]),
+            ),
+            "",
+          )
+        } else {
+          fs.handle_shell(call)
+        }
+      } else {
+        fs.handle_shell(call)
+      }
+      host.dispatch_event(
+        host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+          id: call.id,
+          error: err,
+          json: json,
+          bytes: None,
+        }),
+      )
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => {
+          match sessions_core::jget(msg, "rpc") {
+            Some(base_codec::Json::Num(id_f, _)) => {
+              let f = sessions_core::text_of(msg, "fn")
+              let args = match sessions_core::field_of(msg, "args") {
+                base_codec::Json::Arr(a) => a
+                _ => []
+              }
+              let reply_v = rpc(f, args)
+              gen.handle_answer(host, id_f.to_int(), base_codec::json_obj([("value", reply_v)]))
+              progressed = true
+            }
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+}
+
+fn ris_task_keys(ans : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match sessions_core::field_of(ans, "tasks") {
+    base_codec::Json::Arr(a) => {
+      for i in 0..<a.length() {
+        out.push(sessions_core::text_of(a[i], "key"))
+      }
+    }
+    _ => panic("tasks must be array")
+  }
+  out.sort()
+  out
+}
+
+test "remote incoming index refreshes after prepare and expire when dir mtime/ctime do not change" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let incoming_dir = "/data/remote/incoming"
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
+  let ended_at : Map[String, Double] = Map::new()
+  let now_ms = 100_000.0
+
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsUp" || f == "store.listJobNotices" {
+      base_codec::json_arr([])
+    } else if f == "store.jobsEnds" {
+      let pairs : Array[(String, base_codec::Json)] = []
+      if args.length() > 0 {
+        match args[0] {
+          base_codec::Json::Arr(ids) => {
+            for i in 0..<ids.length() {
+              let id = sessions_core::str_of(Some(ids[i])).unwrap_or("")
+              match ended_at.get(id) {
+                Some(ts) => {
+                  pairs.push((
+                    id,
+                    base_codec::json_obj([
+                      ("id", sessions_core::jstr(id)),
+                      ("state", sessions_core::jstr("exited")),
+                      ("endedAt", sessions_core::jnum(ts)),
+                    ]),
+                  ))
+                }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      base_codec::json_obj(pairs)
+    } else if f == "node.jobJson" {
+      args[0]
+    } else if f == "node.readLog" {
+      sessions_core::jstr("")
+    } else {
+      base_codec::json_null()
+    }
+  }
+
+  let call_handle = fn(req : base_codec::Json) -> base_codec::Json {
+    let out : Array[Option[base_codec::Json]] = [None]
+    fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.remote_called_k(
+        "handle",
+        [sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), req],
+        fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(v) => out[0] = Some(v)
+            effect::Exit::Failed(e) => panic("handle failed: " + sessions_core::error_message(e))
+            effect::Exit::Interrupted => panic("handle interrupted")
+          }
+          fk(effect::Exit::Succeeded(()))
+        },
+      )
+    })
+    let mut rounds = 0
+    while out[0] is None && rounds < 20 {
+      rounds = rounds + 1
+      ris_pump_fixed_incoming_stamp(host, gen, mem, fs, cur, incoming_dir, rpc)
+    }
+    match out[0] {
+      Some(v) => v
+      None => panic("handle produced no result")
+    }
+  }
+
+  let list_keys = fn() -> Array[String] {
+    let ans = call_handle(
+      base_codec::json_obj([
+        ("method", sessions_core::jstr("task.list")),
+        ("session", sessions_core::jstr("s")),
+      ]),
+    )
+    ris_task_keys(ans)
+  }
+
+  let prepare = fn(key : String) -> Unit {
+    let _ = call_handle(
+      base_codec::json_obj([
+        ("method", sessions_core::jstr("task.prepare")),
+        ("session", sessions_core::jstr("s")),
+        ("key", sessions_core::jstr(key)),
+        ("spec", base_codec::json_obj([("command", sessions_core::jstr("true"))])),
+      ]),
+    )
+  }
+
+  prepare("k1")
+  let keys1 = list_keys()
+  ris_must(keys1.length() == 1 && keys1[0] == "k1", "sees k1")
+
+  // Same incoming dir ino/mtimeMs/ctimeMs (42:1000:1000) after second prepare.
+  prepare("k2")
+  let keys2 = list_keys()
+  ris_must(keys2.length() == 2 && keys2[0] == "k1" && keys2[1] == "k2", "sees k1 and k2 with unchanged dir stamp")
+
+  // Expire k1 while incoming dir stamp still stays 42:1000:1000.
+  let h1 = ctx.rhash(base_codec::json_arr([
+    sessions_core::jstr("ws"),
+    sessions_core::jstr("peer-a"),
+    sessions_core::jstr("s"),
+    sessions_core::jstr("k1"),
+  ]))
+  ended_at.set("remote_" + h1, now_ms - TASKS_KEPT_MS - 1000.0)
+  let out_exp : Array[Option[Int]] = [None]
+  fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.expire_k(now_ms, fn(ex : effect::Exit[Int]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(n) => out_exp[0] = Some(n)
+        effect::Exit::Failed(e) => panic("expire failed: " + sessions_core::error_message(e))
+        effect::Exit::Interrupted => panic("expire interrupted")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let mut erounds = 0
+  while out_exp[0] is None && erounds < 20 {
+    erounds = erounds + 1
+    ris_pump_fixed_incoming_stamp(host, gen, mem, fs, cur, incoming_dir, rpc)
+  }
+  ris_must(out_exp[0] == Some(1), "expired 1 task")
+
+  let keys3 = list_keys()
+  ris_must(keys3.length() == 1 && keys3[0] == "k2", "sees only k2 after expire with unchanged dir stamp")
+}

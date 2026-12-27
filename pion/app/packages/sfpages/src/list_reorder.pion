@@ -254,11 +254,16 @@ pub fn ListReorder::row(self : ListReorder, id : String, row : view::View, key :
     h == "" || h == id
   }))
   |> ignore
-  // (held, the hand's pointer the drag's, grabbing, over the row and its key alike, never a link's hand)
-  let grabbing = fn() { if self.held.get() == id && !self.finger { Some(view::Cursor::Grabbing) } else { Option::None } }
-  row.cursor(.By(grabbing), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  // (held, the hand's pointer the drag's, grabbing, over the row and its key alike; at rest the pressed shape, never a link's hand)
+  let cursor_for = fn(v : view::View) {
+    fn() { if self.held.get() == id && !self.finger { Some(view::Cursor::Grabbing) } else { Some(v.tree.pressed_shape()) } }
+  }
+  row.cursor(.By(cursor_for(row)), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
   if !physical_equal(key, row) {
-    key.cursor(.By(grabbing), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+    key.cursor(.By(cursor_for(key)), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
+  }
+  if !physical_equal(grip, row) && !physical_equal(grip, key) {
+    grip.cursor(.By(cursor_for(grip)), loc="src/sfpages/list_reorder.pion@stillfail") |> ignore
   }
   // (drawn over the rest of its list, and whole where what scrolls it fades its ends, while held, or gliding to its
   // slot once let go)

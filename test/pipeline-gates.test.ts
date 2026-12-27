@@ -2518,6 +2518,86 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
 });
 
+test("stable uses only validated previous web hashes and leaves beta's history alone", t => {
+  const jobs = docs[".github/workflows/stable.yml"]!.jobs!;
+  const web = jobs.web!.steps!;
+  const record = web.find(step => step.id === "prev-web")!;
+  const make = jobs["deltas-web"]!.steps!.find(step => step.name === "Web WASM deltas")!;
+  assert.ok(web.indexOf(record) < web.findIndex(step => step.uses?.startsWith("actions/checkout")));
+  assert.ok(jobBlock(stable, "web").includes("prev_wasm_bases: ${{ steps.prev-web.outputs.bases }}"));
+  assert.equal(make.env?.PREV_WASM_BASES, "${{ needs.web.outputs.prev_wasm_bases }}");
+  const dir = mkdtempSync(join(tmpdir(), "stable-bases-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "app"));
+  writeFileSync(join(dir, "app/core.wasm"), "");
+  const output = join(dir, "output");
+  const args = (build: string) => {
+    writeFileSync(output, "");
+    execFileSync("bash", ["-ec", 'curl() { printf "%s" "$BUILD"; }\n' + record.run], {
+      cwd: dir, env: { ...process.env, BUILD: build, GITHUB_OUTPUT: output },
+    });
+    const bases = readFileSync(output, "utf8").trim().replace(/^bases=/, "");
+    return execFileSync("bash", ["-ec", 'node() { printf "%s\\n" "$@"; }\n' + make.run], {
+      cwd: dir, env: { ...process.env, PREV_WASM_BASES: bases, RUNNER_TEMP: dir }, encoding: "utf8",
+    }).trimEnd().split("\n");
+  };
+  const fixed = ["scripts/web-deltas.ts", join(dir, "app"), "--deadline", "180", "--no-manifest-write"];
+  const names = ["stillfail_web.hot", "core.hot", "stillfail_web", "core", "stillfail_web.cold", "core.cold"];
+  const hashes = Object.fromEntries(names.map((name, i) => [name + ".wasm", String(i).repeat(64)]));
+  assert.deepEqual(args(JSON.stringify({ wasmHashes: hashes })), [...fixed,
+    ...names.flatMap((n, i) => ["--extra-base", `${n}:${String(i).repeat(16)}`])]);
+  assert.deepEqual(args(JSON.stringify({ wasmHashes: {
+    "core.wasm": "3".repeat(16), "core.hot.wasm": "a".repeat(15), "core.cold.wasm": ["b".repeat(64)],
+    "stillfail_web.hot.wasm": "a".repeat(17), "stillfail_web.cold.wasm": "b".repeat(65),
+    "stillfail_web.wasm": "c".repeat(16) + "\nother=value", "stillfail_webXhot.wasm": "d".repeat(64),
+  } })), [...fixed, "--extra-base", "core:" + "3".repeat(16)]);
+  for (const unavailable of ["", "{}", "invalid"]) assert.deepEqual(args(unavailable), fixed);
+});
+
+test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => {
+  const dir = mkdtempSync(join(tmpdir(), "web-tools-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tools = join(dir, ".cache/pion-web-tools");
+  mkdirSync(tools, { recursive: true });
+  const key = "pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2";
+  const installs = new Set<string>();
+  for (const [workflow, job, caches] of [
+    ["pion-ui", "pion-app-web-build", 2], ["pipeline", "app-web", 2], ["stable", "app-web", 1], ["pion-wasm-vm", "wasm-vm", 1],
+  ] as const) {
+    const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
+    const keys = steps.filter(s => s.with?.path === "~/.cache/pion-web-tools").map(s => s.with!.key);
+    assert.deepEqual(keys, Array(caches).fill(key), workflow);
+    if (workflow === "pion-wasm-vm") continue;
+    const source = steps.find(s => s.run?.includes('T="$HOME/.cache/pion-web-tools"'))!.run!;
+    installs.add(source.slice(0, source.indexOf('} >> "$GITHUB_ENV"') + '} >> "$GITHUB_ENV"'.length));
+  }
+  assert.equal(installs.size, 1);
+  const script = [...installs][0]!;
+  assert.match(script, /binaryen\.tar\.gz" \| sha256sum -c -\n\s+tar .*bin\/wasm-opt .*bin\/wasm-split/);
+  const output = join(dir, "env");
+  const run = () => spawnSync("bash", ["-ec", 'curl() { exit 42; }\n' + script], {
+    env: { ...process.env, HOME: dir, RUNNER_TEMP: dir, GITHUB_ENV: output }, cwd: dir, encoding: "utf8",
+  });
+  const put = (tool: string, version: string) => writeFileSync(join(tools, tool), `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 });
+  put("wasm-opt", "wasm-opt version 134");
+  put("esbuild", "0.24.2");
+  assert.equal(run().status, 42, "missing split triggers a download");
+  put("wasm-split", "wasm-split version 123");
+  assert.equal(run().status, 42, "wrong split triggers a download");
+  put("wasm-split", "wasm-split version 134");
+  for (const [tool, expected] of [["wasm-opt", "wasm-opt version 134"], ["esbuild", "0.24.2"]] as const) {
+    put(tool, "wrong");
+    assert.equal(run().status, 42, `wrong ${tool} triggers a download`);
+    put(tool, expected);
+  }
+  const hit = run();
+  assert.equal(hit.status, 0, hit.stderr);
+  const env = readFileSync(output, "utf8").split("\n");
+  for (const pair of [`WASM_SPLIT=${tools}/wasm-split`, `PION_WASM_OPT=${tools}/wasm-opt`, `ESBUILD=${tools}/esbuild`]) {
+    assert.ok(env.includes(pair));
+  }
+});
+
 test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
   assert.deepEqual(needsOf(block), ["plan", "app-web", "static"]);
@@ -4077,6 +4157,12 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(gate, new RegExp(`${gateEnv}:\\s*\\$\\{\\{\\s*needs\\.${coldJob}\\.result\\s*\\}\\}`), coldJob);
     assert.match(gate, new RegExp(`"${coldJob}:\\$${gateEnv}"`), coldJob);
   }
+});
+
+test("pion-app-host-build gives the build and its trailing uploads the same five-minute budget", () => {
+  const host = jobBlock(pionUi, "pion-app-host-build");
+  assert.match(host, /^    timeout-minutes: 5$/m);
+  assert.ok(host.includes('echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"'));
 });
 
 test("pion-ui: test_check_android_java whole-lane path gate fails closed and keeps full input list", () => {

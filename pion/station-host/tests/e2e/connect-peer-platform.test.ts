@@ -349,6 +349,9 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
     { id: "sl-off", kind: "slack", enabled: false, workspace: "w1", slack: { botToken: "xoxb-off" }, bind: { runtime: "claude", profile: "cc" } },
   ];
   const host = stationDir({ language: "en", profiles, connects, maxNudges: 0 });
+  const fakeBin = join(host.data, "node", "global", process.platform === "win32" ? "" : "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, process.platform === "win32" ? "claude.cmd" : "claude"), process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   mkdirSync(join(host.data, "agent", "skills", "demo-skill"), { recursive: true });
   writeFileSync(join(host.data, "agent", "skills", "demo-skill", "SKILL.md"), "# Demo Skill\nBody\n", { mode: 0o644 });
   writeFileSync(join(host.data, "agent", "skills", "demo-skill", "notes.md"), "# Notes\nDetails\n", { mode: 0o644 });

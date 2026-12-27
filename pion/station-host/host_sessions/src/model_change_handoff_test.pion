@@ -300,6 +300,7 @@ test "model change: active app applies the selected account without pinning or c
   let dir = hs_dir("hot")
   let cfg = "{\"profiles\":[{\"id\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"models\":[\"old\"]},{\"id\":\"acct-2\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"models\":[\"opus\"]}]}"
   debug_assert(station_sys::write_file_mode(dir + "/config.json",cfg.to_bytes(),384,false),"config")
+  test_install_fake_runtime(dir, "claude")
   let store = hs_store(dir)
   let db = store.db
   let owner = hs_owner(dir)

@@ -590,7 +590,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   if new_effort_refusal(db, cfg, mode, req.model, jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return said(400, why) }
   match link {
     Some(opening) => {
-      if !link_program_here(w, owner.data, mode, profile) { return link_refused("program", name=runtime_title_of(mode)) }
+      if !link_program_here(w, owner.data, mode, profile, cfg~) { return link_refused("program", name=runtime_title_of(mode)) }
       if !(opening.keep)() { return said(500, "the room's file could not be written") }
     }
     None => ()

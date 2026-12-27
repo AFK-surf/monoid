@@ -455,7 +455,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         })
         let unread = row_part(fn() { item().unread })
         let settled = row_part(fn() { item().settled })
-        let words = sf::styled_words(n, said, fn() {
+        let title_style = fn() {
           let look = t().chat_list
           let title = if unread() { look.title_unread } else { look.title }
           if offline() || settled() {
@@ -463,13 +463,14 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           } else {
             title
           }
-        })
+        }
+        let words = sf::styled_words(n, said, title_style)
         if compact { words.words_optical_ink(.Is(true)) |> ignore }
         // (a mouse's pointer resting on it while it shows cut short: all of it in a tip, gone as the row is pressed;
         // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
         // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
         if !finger {
-          sf::tip_node(tips, words, said, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+          sf::tip_node(tips, words, said, within=true, repeats=true, in_place=at != .Whole, text_style=title_style, optical_ink=compact, pressed=fn() { row.pressed() }) |> ignore
           words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")

@@ -26,7 +26,9 @@ pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64, hover_ok? 
     }
   })
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
+  // Callers needing a custom cursor (IBeam/Grab/NotAllowed) must bind `.cursor(...)` after calling this primitive.
   v
+  .cursor(.By(fn() { Some(v.tree.pressed_shape()) }), loc="src/controls/side_rows_node.pion@ui")
   .focus_ring_theme(loc="src/controls/side_rows_node.pion@ui")
   .ground(.By(fn() {
     let t = theme()

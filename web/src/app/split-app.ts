@@ -1,11 +1,11 @@
 // Loaded only when the build contains both page modules and the browser supports JSPI.
-import { CoreWasmError, instantiateSplitWasm } from "../core/core-split.ts";
+import { CoreWasmError, instantiateSplitWasm, type SplitReport } from "../core/core-split.ts";
 import type { JSPI } from "../core/pion-host.ts";
-import { loadWasmPart } from "../core/split-fetch.ts";
+import { loadHotWasm, loadWasmPart } from "../core/split-fetch.ts";
 import { appFile, bootProgress } from "./boot.ts";
 
 type Runtime = { imports: WebAssembly.Imports; rawFree(ptr: number): void };
-type Bridge = { enter(fn: Function, ...args: unknown[]): unknown };
+type Bridge = { enter(fn: Function, ...args: unknown[]): unknown; dead(): unknown };
 type Host = {
   stop(): void;
   requestFrame(): void;
@@ -20,6 +20,16 @@ export function pageEntries(rt: Runtime, bridge: Bridge, host: Host, split: Awai
   const { instance, installed } = split;
   const queue: (() => unknown)[] = [];
   let busy = false, redraw = false, stopped = false;
+  let prewarm = false;
+
+  function schedulePrewarm() {
+    if (!prewarm || busy || stopped || bridge.dead()) return;
+    const step = instance.exports.web_idle_prewarm;
+    if (typeof step !== "function") return;
+    prewarm = false;
+    // Invar advances n on every call. Register only after the suspended entry has returned.
+    host.setIdlePrewarm(n => bridge.enter(step, n) ? 1 : 0);
+  }
 
   function failed(error: unknown) {
     if (stopped) return;
@@ -38,14 +48,18 @@ export function pageEntries(rt: Runtime, bridge: Bridge, host: Host, split: Awai
     busy = true;
     try {
       await first();
-      for (const next of queue) await next();
+      for (const next of queue) {
+        if (stopped || bridge.dead()) break;
+        await next();
+      }
       queue.length = 0;
-      if (redraw && !stopped) host.requestFrame();
+      if (redraw && !stopped && !bridge.dead()) host.requestFrame();
     } catch (error) {
       failed(error);
       return error;
     } finally {
       busy = redraw = false;
+      schedulePrewarm();
     }
     return null;
   }
@@ -69,7 +83,7 @@ export function pageEntries(rt: Runtime, bridge: Bridge, host: Host, split: Awai
     }
     const call = js.promising(fn as (...args: unknown[]) => unknown);
     exports[key] = (...args: unknown[]) => {
-      if (stopped) return;
+      if (stopped || bridge.dead()) return;
       if (busy) {
         if (key === "web_frame") redraw = true;
         else queue.push(() => installed() ? fn(...args) : call(...args));
@@ -85,23 +99,22 @@ export function pageEntries(rt: Runtime, bridge: Bridge, host: Host, split: Awai
     instance, exports,
     start: (main: () => unknown) => run(() => bridge.enter(js.promising(main), 0, 0n)),
     warm: () => split.warm().then(() => {
-      // This callback must return a synchronous boolean to Invar's idle scheduler.
-      const step = instance.exports.web_idle_prewarm;
-      if (installed() && !stopped && typeof step === "function") {
-        host.setIdlePrewarm(n => busy || bridge.enter(step, n) ? 1 : 0);
-      }
+      prewarm = installed();
+      schedulePrewarm();
     }).catch(failed),
   };
 }
 
-export function prepareSplitApp(fail: () => void) {
-  const hot = loadWasmPart(appFile("stillfail_web.hot.wasm"), { onProgress: bootProgress });
+export function prepareSplitApp(fail: () => void, report: SplitReport) {
+  const hot = loadHotWasm(appFile("stillfail_web.hot.wasm"), report, {
+    onProgress: (loaded, total) => bootProgress(loaded, total, "app"),
+  });
   hot.catch(() => undefined); // The host scripts may still be loading.
   let page: ReturnType<typeof pageEntries> | undefined;
   return {
     async load(rt: Runtime, bridge: Bridge, host: Host) {
       try {
-        const split = await instantiateSplitWasm(await hot, rt.imports, js, () => loadWasmPart(appFile("stillfail_web.cold.wasm")));
+        const split = await instantiateSplitWasm(await hot, rt.imports, js, () => loadWasmPart(appFile("stillfail_web.cold.wasm")), report);
         return page = pageEntries(rt, bridge, host, split, fail);
       } catch (error) {
         host.stop();

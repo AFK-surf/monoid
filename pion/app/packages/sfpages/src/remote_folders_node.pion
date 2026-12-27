@@ -561,7 +561,7 @@ pub fn remote_folder_sheet(src : sfbase::Source, ws : String, editing? : core_bu
       }, loc="src/sfpages/remote_folders_node.pion@stillfail")
       |> ignore
       sf::field_node(b, fn() { sf::t("web-pages.remote.folders.note") }, fn(f) {
-        sf::input_node(f, note_field, placeholder=sf::t("web-pages.remote.folders.notePlaceholder"), label=sf::t("web-pages.remote.folders.note"), submitted=fn(_) { submit(close) }) |> ignore
+        sf::input_node(f, note_field, placeholder=sf::t("web-pages.remote.folders.notePlaceholder"), label=sf::t("web-pages.remote.folders.note"), most=4, submitted=fn(_) { submit(close) }) |> ignore
       }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     |> ignore

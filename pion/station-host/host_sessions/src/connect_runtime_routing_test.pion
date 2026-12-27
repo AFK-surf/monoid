@@ -202,6 +202,8 @@ test "account_summaries_text publishes per-workspace runtimes map" (w : World) {
   debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), 384), "write cloud.json")
   let cfg = "{\"profiles\":[{\"id\":\"p-claude\",\"runtime\":\"claude\",\"home\":\"h1\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-codex\",\"runtime\":\"codex\",\"home\":\"h2\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"}}]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  test_install_fake_runtime(dir, "claude")
+  test_install_fake_runtime(dir, "codex")
   let owner = wt_test_owner(dir)
   let raw = match account_summaries_text(Some(w), db, owner, 1800000000000L) {
     Some(s) => s

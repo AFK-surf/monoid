@@ -152,5 +152,6 @@ fn updates_door_for(data : String) -> Option[host_upkeep::UpdatesDoor] {
 }
 
 fn notify_runtime_missing(data : String, runtime : String) -> Unit {
+  account_summary_due()
   if let Some(d) = updates_door_for(data) { d.runtime_missing(runtime) }
 }

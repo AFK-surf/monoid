@@ -13,7 +13,8 @@ import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
 import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
-import { loadWasmPart } from "./split-fetch.ts";
+import { loadHotWasm, loadWasmPart } from "./split-fetch.ts";
+import type { SplitReport } from "./core-split.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 
@@ -66,6 +67,7 @@ export type LoadPionCoreArtifactsOptions = {
   compileStreaming?: typeof WebAssembly.compileStreaming;
   compile?: typeof WebAssembly.compile;
   importModule?: (url: string) => Promise<PionRuntimeModule>;
+  splitReport?: SplitReport;
   onProgress?: ((loaded: number, total?: number) => void) | undefined;
   stallMs?: number;
   retry?: RetryBootOptions;
@@ -105,7 +107,7 @@ export async function loadPionCoreArtifacts(
   };
 
   return Promise.all([
-    urls.coldUrl ? loadWasmPart(urls.wasmUrl, fetchOpts, opts.retry) : retryBoot(async (attempt) => {
+    urls.coldUrl ? loadHotWasm(urls.wasmUrl, opts.splitReport, fetchOpts, opts.retry) : retryBoot(async (attempt) => {
       const response = await fetchWithProgress(retryUrl(urls.wasmUrl, attempt), fetchOpts);
       const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       const canStream = typeof compileStreaming === "function" && response.body !== null && mime === "application/wasm";
@@ -129,7 +131,14 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   const dir = options.dir ?? "stillfail-core";
   const origin = options.origin ?? (typeof self !== "undefined" && self.location?.origin && self.location.origin !== "null" ? self.location.origin : "");
 
-  const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress });
+  const splitReport: SplitReport = code => {
+    // Use the worker's fault channel before it closes. Send only the category.
+    const error = new Error("core." + code);
+    error.name = "WasmSplit";
+    delete error.stack;
+    onReport?.(error);
+  };
+  const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress, splitReport });
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
   const meter = WEB_METER;
@@ -378,7 +387,7 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         pushSecure(secureGen, id, 0, "{}");
       },
     };
-  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined);
+  }, error => queueMicrotask(() => fatal(error)), coldUrl ? () => loadWasmPart(coldUrl) : undefined, splitReport);
 
   owner.bind(() => core.stop(), () => shellShutdown?.());
   const held = await owner.startHeld();

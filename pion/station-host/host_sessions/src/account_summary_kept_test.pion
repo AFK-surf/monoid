@@ -21,6 +21,8 @@ fn ask_file_store(name : String) -> (sql_db::Db, String, String) {
 fn ask_remoting(w : World, data : String, db : sql_db::Db, cfg : base_codec::Json) -> (Remoting, TurnOwner, host_mesh::PlaneInbox, SessionEngine) {
   sched_must(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_mode(data + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
   sched_must(station_sys::write_file_mode(data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  test_install_fake_runtime(data, "claude")
+  test_install_fake_runtime(data, "codex")
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)

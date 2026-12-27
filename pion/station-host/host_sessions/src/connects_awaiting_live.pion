@@ -83,7 +83,11 @@ fn take_awaited_event(ev : host_connects::ConnectInboundEvent, stopping : (host_
 // The chats connects here wait for that are here already (shown, not handed on): a station stopped after one came and
 // before what was kept for it was given (`arrived_awaited` as it starts serving).
 fn awaited_here(db : sql_db::Db, data : String) -> Array[String] {
-  let keys = host_upkeep::awaiting_keys(data)
+  awaited_live_keys(db, host_upkeep::awaiting_keys(data))
+}
+
+// An old show can name chats that are still on their way back or have already left.
+fn awaited_live_keys(db : sql_db::Db, keys : Array[String]) -> Array[String] {
   let out : Array[String] = []
   if keys.length() == 0 { return out }
   let asked : Array[base_codec::Json] = []

@@ -3295,7 +3295,8 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
     sf::style_node(t, fn() { pf_env_table() }, loc="src/sfpages/accounts.pion@stillfail")
     t.show(contents=true, fn() { show_cmd() }, fn(cmd_box) {
       sf::field_node(cmd_box, fn() { sf::t("core-views.flow.acp_command") }, error=cmd_err, fn(c) {
-        sf::input_node(c, cmd_field, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=asker.busy) |> ignore
+        // (one line in what it takes, but shown as it is pasted: two lines made one here would pass can_save unseen)
+        sf::input_node(c, cmd_field, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=asker.busy, most=3) |> ignore
       }, loc="src/sfpages/accounts.pion@stillfail")
       sf::field_node(cmd_box, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
         sf::textarea_node(c, args_field, rows=3, placeholder=sf::t("core-views.flow.acp_args_placeholder"), disabled=asker.busy) |> ignore

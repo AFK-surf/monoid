@@ -52,6 +52,7 @@ export const row = style({
   display: "flex", alignItems: "center", gap: "12px", minWidth: "0", padding: "8px 12px", borderRadius: vars.rNav,
   color: vars.text, cornerShape: vars.cornerShape, transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: {
+    "a&": { cursor: "default" },
     "&:not([data-static]):hover": { background: vars.hover },
     "&[aria-current=page]": { background: vars.selected },
   },
@@ -83,7 +84,7 @@ export const scopeList = style({
 });
 export const scopeOption = style({
   display: "flex", alignItems: "flex-start", gap: "8px", padding: "6px 10px", borderRadius: vars.rOption, background: vars.sidebar,
-  fontSize: vars.textMeta, lineHeight: "18px", color: vars.text, cornerShape: vars.cornerShape, cursor: "pointer",
+  fontSize: vars.textMeta, lineHeight: "18px", color: vars.text, cornerShape: vars.cornerShape, cursor: "default",
 });
 export const scopeBody = style({ display: "grid", gap: "1px", minWidth: "0" });
 export const scopeName = style({ fontSize: vars.textMeta, fontWeight: "500", color: vars.text });
@@ -118,6 +119,7 @@ globalStyle(`${detailTitle} > b`, { fontSize: vars.textTitle, fontWeight: "600",
 globalStyle(`${detailTitle} > span`, { fontSize: vars.textMeta, color: vars.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 export const close = style({
   alignSelf: "flex-start", display: "grid", placeItems: "center", width: "28px", height: "28px", borderRadius: "50%", color: vars.muted,
+  cursor: "default",
   selectors: { "&:hover": { background: vars.hover, color: vars.text } },
   "@media": { [NARROW]: { display: "none" } },
 });
@@ -129,6 +131,7 @@ export const line = style({
   display: "flex", alignItems: "center", gap: "8px", minWidth: "0", minHeight: "36px", padding: "6px 12px", borderRadius: vars.rOption,
   background: vars.canvas, color: vars.text, cornerShape: vars.cornerShape,
   selectors: {
+    "a&": { cursor: "default" },
     "a&:hover": { background: vars.hover },
     "&[data-quiet]": { color: vars.muted },
     // (a button at its end, 32px: centred where a chevron of a row of words is, the row as tall as one, 36px)
@@ -193,7 +196,7 @@ export const stats = style({
 });
 export const stat = style({
   display: "grid", padding: "16px 18px", borderRadius: vars.rCard, background: vars.sidebar, color: vars.text, fontSize: vars.textMeta,
-  cornerShape: vars.cornerShape, transition: `background ${vars.dur} ${vars.easeOut}`,
+  cornerShape: vars.cornerShape, cursor: "default", transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: { "&:hover": { background: vars.selected } },
 });
 export const statValue = style({ fontSize: vars.textDisplay, lineHeight: "40px", fontWeight: "600", fontVariantNumeric: "tabular-nums" });
@@ -213,7 +216,7 @@ export const barLabel = style({ marginTop: "6px", fontSize: vars.textCaption, li
 export const h2 = style({ marginTop: "0", marginBottom: "8px", paddingLeft: "12px", fontSize: vars.textBody, fontWeight: "600" });
 export const todo = style({
   display: "flex", alignItems: "center", gap: "12px", minHeight: "44px", padding: "0 12px", borderRadius: vars.rNav, color: vars.text,
-  fontSize: vars.textUi, cornerShape: vars.cornerShape,
+  fontSize: vars.textUi, cornerShape: vars.cornerShape, cursor: "default",
   selectors: { "&:hover": { background: vars.hover } },
 });
 globalStyle(`${todo} > svg`, { marginLeft: "auto", flex: "none", color: vars.subtle });
@@ -398,7 +401,7 @@ globalStyle(`${orgHead} > ${growStack}`, { flexBasis: "190px" });
 export const choices = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "8px", overflowWrap: "anywhere" });
 export const choice = style({
   display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 10px", minWidth: "0", textAlign: "start",
-  padding: "10px 12px", background: vars.canvas, color: vars.text, border: "0", borderRadius: vars.rOption, cursor: "pointer",
+  padding: "10px 12px", background: vars.canvas, color: vars.text, border: "0", borderRadius: vars.rOption, cursor: "default",
   selectors: { "&:hover": { background: vars.hover } },
 });
 export const policy = style({ width: "100%" });

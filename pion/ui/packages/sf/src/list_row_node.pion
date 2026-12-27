@@ -54,6 +54,8 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
       look
     }
   }, loc="src/controls/list_row_node.pion@ui")
+  // Callers needing a custom cursor (IBeam/Grab/NotAllowed) must bind `.cursor(...)` after calling this primitive.
+  row.cursor(.By(fn() { Some(row.tree.pressed_shape()) }), loc="src/controls/list_row_node.pion@ui") |> ignore
   row.ground(.By(ground), loc="src/controls/list_row_node.pion@ui") |> ignore
   row.box(fn(text) {
     style_node(text, fn() { theme().chat_list.text }, in_row=true, loc="src/controls/list_row_node.pion@ui")

@@ -1,0 +1,224 @@
+// The row undo and the file undo can finish on different attempts.
+import "base_codec"
+import "station_sys"
+
+fn hdr_start(w : World, ins : HandIns) -> Unit {
+  hsa_ask(w, ins, "handover.begin", more=",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\"")
+  hsa_rows(w, ins)
+  // Leave the receiver unable to undo a file. It can still undo the SQLite rows.
+  htr_write(handover_dir(ins.data) + "/in/h-1/made.txt", "{")
+  let r = hsa_reply(w, ins, "handover.drop")
+  match r { Err(e) => hsa_check(e.contains("unreadable"), e); Ok(_) => panic("undid an unreadable file list") }
+  hsa_check(hsa_one(ins.data, "SELECT COUNT(*) AS v FROM sessions") == "0", "rows already undone")
+  hsa_check(jstr(hsa_meta(w, ins.data), "step") == "coming", "still owes the file undo")
+}
+
+fn hdr_not_held(w : World, ins : HandIns) -> Unit {
+  let held = match hsa_reply(w, ins, "handover.held") { Ok(j) => j; Err(e) => panic(e) }
+  hsa_check(base_codec::json_stringify(held) == "{\"held\":false}", "reported a dropped chat as held: " + base_codec::json_stringify(held))
+  hsa_check(hsa_one(ins.data, "SELECT json_type(ctx,'$.dropped') AS v FROM handover_in WHERE id='h-1'") == "\"true\"", "drop marker")
+}
+
+fn hdr_finish(w : World, ins : HandIns) -> Unit {
+  hsa_ask(w, ins, "handover.drop")
+  hsa_ask(w, ins, "handover.drop")
+  hsa_check(jstr(hsa_meta(w, ins.data), "step") == "dropped", "drop recorded")
+  hsa_check(hsa_one(ins.data, "SELECT COUNT(*) AS v FROM handover_in") == "0", "marker released")
+  hsa_check(!fs_exists(w, handover_dir(ins.data) + "/in/h-1"), "inbox removed")
+  hsa_check(ins.taking_snapshot().length() == 0 && !ins.in_index.with_lock(fn(idx) { idx.is_coming("chat:c1") }), "key released")
+}
+
+test "handover recovery refuses requests after the row undo and before the file undo" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-files")
+  let shown : Array[String] = []
+  let ins = hsa_ins(dir, shown)
+  hdr_start(w, ins)
+  hdr_not_held(w, ins)
+  let file = dir + "/sessions/chat/c1/workspace/placed.txt"
+  htr_write(file, "copy")
+  htr_write(handover_dir(dir) + "/in/h-1/made.txt", "{\"path\":" + rrs_q(file) + "}\n")
+  for method in ["show", "rows", "place", "prune", "lacking", "put", "counts"] {
+    let more = if method == "rows" { ",\"table\":\"sessions\",\"rows\":[]" } else { "" }
+    hsa_refused(ins, hsa_reply(w, ins, "handover." + method, more=more), key="droppedThere")
+  }
+  hsa_refused(ins, hsa_reply(w, ins, "handover.rows"), key="droppedThere")
+  hsa_check(shown.length() == 0 && htr_read(file) == "copy", "no show and no implicit second undo")
+  hdr_not_held(w, ins)
+  hdr_finish(w, ins)
+  hsa_check(!fs_exists(w, file), "explicit retry undid the file")
+  hsa_cleanup(dir)
+}
+
+test "handover recovery keeps an unfinished drop in the startup index" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-index")
+  hdr_start(w, hsa_ins(dir, []))
+  let next = hsa_ins(dir, [])
+  next.settle(w)
+  let begin = ",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\""
+  hsa_refused(next, hsa_reply(w, next, "handover.begin", more=begin), key="droppedThere")
+  hsa_refused(next, hsa_reply(w, next, "handover.begin", more=begin, id="h-2"), key="chatHandingAlready")
+  hsa_check(next.taking_snapshot() == [("st-a", "w1", "h-1")] && next.in_index.with_lock(fn(idx) { idx.is_coming("chat:c1") }), "key reserved")
+  hdr_not_held(w, next)
+  htr_write(handover_dir(dir) + "/in/h-1/made.txt", "")
+  hdr_finish(w, next)
+  hsa_ask(w, next, "handover.begin", more=begin, id="h-2")
+  hsa_rows(w, next, id="h-2")
+  hsa_ask(w, next, "handover.drop")
+  hsa_ask(w, next, "handover.show", id="h-2")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions") == "null", "the new import survived")
+  hsa_cleanup(dir)
+}
+
+// Block replacement of the step after the caller has read the old one, even when tests run as root.
+fn hdr_block_step(dir : String) -> Unit {
+  let path = in_meta(dir, "h-1")
+  hsa_check(station_sys::rename(path, path + "-saved") && station_sys::mkdir_p(path), "block the step write")
+}
+
+fn hdr_restore_step(dir : String) -> Unit {
+  let path = in_meta(dir, "h-1")
+  hsa_check(station_sys::rename(path, path + "-block") && station_sys::rename(path + "-saved", path), "restore the old step")
+}
+
+test "handover recovery keeps the drop marker when saving dropped fails" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-step")
+  let ins = hsa_ins(dir, [])
+  hsa_ask(w, ins, "handover.begin", more=",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\"")
+  hsa_rows(w, ins)
+  let m = hsa_meta(w, dir)
+  hdr_block_step(dir)
+  let r = ins.try_drop(w, "h-1", m)
+  hdr_restore_step(dir)
+  hsa_check(r.is_err() && !fs_exists(w, handover_dir(dir) + "/in/h-1"), "file undo complete but step write failed")
+  hdr_not_held(w, ins)
+  hsa_refused(ins, hsa_reply(w, ins, "handover.show"), key="droppedThere")
+  hdr_finish(w, ins)
+  hsa_cleanup(dir)
+}
+
+test "handover recovery refuses a malformed drop marker" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-invalid")
+  let ins = hsa_ins(dir, [])
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  for value in ["null", "1", "\"false\""] {
+    hsa_sql(dir, "UPDATE handover_in SET ctx=json_set(ctx,'$.dropped',json('" + value + "'))")
+    for method in ["held", "drop", "show", "counts"] {
+      hsa_check(hsa_reply(w, ins, "handover." + method).is_err(), "ignored invalid dropped on " + method)
+    }
+    hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions") == "\"coming:w1\"", "unreadable record kept")
+  }
+  hsa_sql(dir, "UPDATE handover_in SET ctx=json_set(ctx,'$.dropped',json('false'))")
+  hsa_ask(w, ins, "handover.show")
+  hsa_cleanup(dir)
+}
+
+test "handover recovery syncs the row undo before it removes files" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-sync")
+  let ins = hsa_ins(dir, [])
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  hsa_sql(dir, "CREATE TABLE sample(level INTEGER); CREATE TRIGGER sample_drop AFTER UPDATE OF ctx ON handover_in WHEN json_type(NEW.ctx,'$.dropped')='true' BEGIN INSERT INTO sample SELECT synchronous FROM pragma_synchronous; END")
+  hsa_ask(w, ins, "handover.drop")
+  let level = hsa_one(dir, "SELECT level AS v FROM sample")
+  hsa_cleanup(dir)
+  hsa_check(level == "2", "synchronous drop=" + level)
+}
+
+test "handover recovery rolls the row undo back if SQLite refuses its marker" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-atomic")
+  let ins = hsa_ins(dir, [])
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  hsa_sql(dir, "CREATE TRIGGER refuse_drop BEFORE UPDATE OF ctx ON handover_in WHEN json_type(NEW.ctx,'$.dropped')='true' BEGIN SELECT RAISE(ABORT,'cannot save drop'); END")
+  hsa_check(hsa_reply(w, ins, "handover.drop").is_err(), "drop requires the marker")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions") == "\"coming:w1\"", "no partial row undo")
+  hsa_sql(dir, "DROP TRIGGER refuse_drop")
+  hsa_ask(w, ins, "handover.drop")
+  hsa_cleanup(dir)
+}
+
+fn hdr_live(dir : String) -> Unit {
+  let db = htr_db(dir)
+  htr_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','chat:c1','claude','cc',?1,'live',3,4,NULL)", [dir + "/sessions/chat/c1/workspace"])
+  db.close()
+}
+
+// The chat came back without a file transfer between the row undo and the file undo.
+fn hdr_back(w : World, startup : Bool) -> Unit {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-back")
+  let ins = hsa_ins(dir, [])
+  hdr_start(w, ins)
+  hdr_not_held(w, ins)
+  let inbox = handover_dir(dir) + "/in/h-1"
+  let file = dir + "/sessions/chat/c1/workspace/placed.txt"
+  htr_write(inbox + "/made.txt", "{\"path\":" + rrs_q(file) + "}\n")
+  htr_write(inbox + "/aside/list.txt", "{\"path\":" + rrs_q(file) + ",\"name\":\"original\"}\n")
+  htr_write(inbox + "/aside/original", "before")
+  hdr_live(dir)
+  htr_write(file, "in use")
+  let next = if startup { hsa_ins(dir, []) } else { ins }
+  if startup { next.settle(w) } else { hsa_ask(w, next, "handover.drop") }
+  let current = htr_read(file)
+  hsa_check(current == "in use", "the old drop replaced the live file with " + current)
+  hsa_check(htr_read(inbox + "/aside/original") == "before", "kept the original aside")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null", "chat still live")
+  hsa_check(jstr(hsa_meta(w, dir), "step") == "dropped" && hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "0", "drop completed")
+  hsa_check(next.taking_snapshot().length() == 0 && next.in_index.with_lock(fn(idx) { !idx.is_coming("chat:c1") && !idx.shown_by_key.contains("chat:c1") }), "old key released")
+  hsa_ask(w, next, "handover.drop")
+  hsa_check(htr_read(file) == "in use" && htr_read(inbox + "/aside/original") == "before", "retry left both files alone")
+  hsa_cleanup(dir)
+}
+
+test "handover drop retry keeps the files of a chat that came back" (w : World) {
+  hdr_back(w, false)
+}
+
+test "handover drop at startup keeps the files of a chat that came back" (w : World) {
+  hdr_back(w, true)
+}
+
+test "handover drop after held false retries until the receiver releases the key" (w : World) {
+  station_sys::set_world(w)
+  let a = hsa_station("drop-sender")
+  let b = hsa_station("drop-receiver")
+  let ins = hsa_ins(b, [])
+  hdr_start(w, ins)
+  hdr_live(a)
+  hsa_sql(a, "INSERT INTO handed_over(session,station,ws,at) VALUES('chat:c1','st-here','w1',5)")
+  let path = out_meta(a, "h-1")
+  htr_write(path, "{\"v\":1,\"id\":\"h-1\",\"to\":\"st-here\",\"ws\":\"w1\",\"keys\":[\"chat:c1\"],\"step\":\"gone\"}")
+  let record = fn() -> base_codec::Json { match base_codec::json_parse(htr_read(path)) { Ok(m) => m; Err(e) => panic(e) } }
+  let asked : Array[String] = []
+  let hooks = HandoverHooks::{
+    hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () },
+  }
+  let settle = fn() -> Unit {
+    settle_outs(w, a, "st-a", "st-here", hooks, fn(_, _) {
+      fn(req, bytes) {
+        asked.push(jstr(req, "method"))
+        ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes)
+      }
+    })
+  }
+  settle()
+  hsa_check(asked == ["handover.held"] && hsa_one(a, "SELECT COUNT(*) AS v FROM handed_over") == "0", "chat reclaimed")
+  hsa_check(jstr(record(), "step") == "failed" && jtrue(record(), "dropOwed"), "file cleanup still owed after held false")
+  settle()
+  hsa_check(jtrue(record(), "dropOwed") && ins.taking_snapshot().length() == 1, "file undo failed again")
+  htr_write(handover_dir(b) + "/in/h-1/made.txt", "")
+  settle()
+  hsa_check(!jtrue(record(), "dropOwed") && jstr(hsa_meta(w, b), "step") == "dropped", "drop acknowledged")
+  hsa_check(ins.taking_snapshot().length() == 0 && !fs_exists(w, handover_dir(b) + "/in/h-1"), "receiver released the key and files")
+  settle()
+  hsa_check(asked == ["handover.held", "handover.drop", "handover.drop"], "stopped after the first successful drop")
+  hsa_cleanup(a)
+  hsa_cleanup(b)
+}

@@ -517,6 +517,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     // the two knows from the store alone whether it went (`deciding`).
     match note_out(w,o,"deciding",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body)) { Err(e) => return undo(e,true); Ok(_) => () }
     let now = base_codec::json_int64(clock_now_ms(w))
+    // Sync the route before the other station can show the chat.
+    match db.set_synchronous_full() { Err(e) => return undo(e.message,true); Ok(_) => () }
     let gone = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
       // (a letter for it that came after its rows went, to a station that does not take letters: it does not go, in
       // the same step that would say it went; once said, letters to it are refused here until it is there)
@@ -547,6 +549,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       }
       Ok(())
     })
+    let _ = db.set_synchronous_normal()
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
     match left {
       Some(why) => {
@@ -570,8 +573,22 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   r
 }
 
-fn mark_sessions_handed(db : sql_db::Db, keys : Array[String], ws : String) -> Result[Unit, String] {
+// A returning chat keeps its old route until the show. The show can also finish while we wait
+// for the peer. Check both the import and the route under the same write lock as the update.
+fn check_returning_chats(db : sql_db::Db, keys : Array[String], to : String) -> Result[Unit, sql_db::SqlError] {
+  let sessions = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+  let sql = "SELECT 1 FROM json_each(?1) k WHERE " +
+  "EXISTS (SELECT 1 FROM sessions WHERE key=k.value AND ws LIKE 'coming:%') OR " +
+  "(?2<>'' AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=k.value AND station=?2)) LIMIT 1"
+  match db.first(sql, [sessions,base_codec::json_str(to)])? {
+    Some(_) => Err(sql_db::sql_error(-1, "a chat has returned or changed stations"))
+    None => Ok(())
+  }
+}
+
+fn mark_sessions_handed(db : sql_db::Db, keys : Array[String], ws : String, to~ : String = "") -> Result[Unit, String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    check_returning_chats(t, keys, to)?
     for k in keys {
       let _ = t.run_opened_view_session("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')", [base_codec::json_str("handed:" + ws), base_codec::json_str(k)], k, false)?
     }
@@ -605,7 +622,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
     Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
     Ok(_) => ()
   }
-  mark_sessions_handed(db, o.keys, o.ws)?
+  mark_sessions_handed(db, o.keys, o.ws, to=o.to)?
   // Only after peer `handover.show` succeeded and local rows are marked `handed:` do we clear stopped.log & ReleaseStopped.
   // If `handover.show` fails and settles to rollback (`not held there`), stopped.log and HoldStopped remain intact.
   forget_arrived(o.data,o.keys)
@@ -615,7 +632,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   send_rows(db,o.keys,usage,letters,false,sent,true,ask,thread_mentions=thread_mentions,rows_body=rows_body)?
   let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
-  given_there(w,o,db,sent)?
+  given_there_checked(w,o,db,sent)?
   match routes { Some(route) => route(o,db)?; None => () }
   if !usage { usage_again_for(w, o.data, o.to) }
   note_out(w,o,"done",[("usage",base_codec::json_bool(usage))])
@@ -641,138 +658,6 @@ fn sent_fields(sent : Sent, usage : Bool, letters : Bool, thread_mentions : Bool
 fn sent_of(meta : base_codec::Json) -> Sent {
   let s = jget(meta,"sent")
   Sent::{entries:map_of(jget(s,"entries")),letters:map_of(jget(s,"letters")),usage:map_of(jget(s,"usage")),counts:counts_zero(),given:match jget(s,"given") { Arr(xs) => xs; _ => [] }}
-}
-
-// The station a hand-over went to as people read it: its name, or the start of its id where it told none.
-fn to_shown(o : HandOut) -> String {
-  if o.to_name == o.to { short_id(o.to) } else { o.to_name }
-}
-
-// Why a chat goes on here that this station stopped handing over (handover.ts `restartedMidway`).
-fn restarted_midway(o : HandOut) -> String {
-  o.lang.tr("station.move.restartedMidway",[("station",to_shown(o))])
-}
-
-// At start and before each turn: what a hand-over from here still owes the other station (handover.ts `#go` at
-// start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
-// says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
-// workspace; a station that does not answer is asked again next time (`only`: the one station a turn goes to).
-pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None, order~ : SettleOrder = SettleOrder::new()) -> Unit {
-  let dir = handover_dir(data) + "/out"
-  let round = order.round("out")
-  for name in round.sorted(fs_list_dir(w,dir),fn(n : String) -> String { n }) {
-    if !name.ends_with(".json") { continue }
-    let id = name.slice(0,name.length() - 5)
-    if !valid_handover_id(id) { continue }
-    let meta = match fs_read(w,dir + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }; Err(_) => continue }
-    let step = jstr(meta,"step")
-    let owed = station_common::json_bool_field(meta,"dropOwed").unwrap_or(false)
-    if (!owed && step != "gone" && step != "deciding" && step != "held" && step != "files") || (only != "" && jstr(meta,"to") != only) { continue }
-    let update_hold = host_runtime::UpdateHold::acquire()
-    let settle_one = fn() -> Unit {
-      let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:if jstr(meta,"toName") != "" { jstr(meta,"toName") } else { jstr(meta,"to") },ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:"",no_history:false}
-      let settled = fn() -> Unit { match told { Some(t) => (t.settled)(id); None => () } }
-      // (it went and is not shown there yet)
-      let unshown = fn() -> Unit {
-        match told { Some(t) => (t.unshown)(id,o.ws,o.to,to_shown(o),o.keys); None => () }
-      }
-      let ask0 = ask_for(o.to,o.ws)
-      let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-        let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
-        base_codec::json_obj_set(fields,"id",base_codec::json_str(id))
-        base_codec::json_obj_set(fields,"workspace",base_codec::json_str(o.ws))
-        base_codec::json_obj_set(fields,"origin",base_codec::json_str(here))
-        let r = ask0(base_codec::json_obj(fields),bytes)
-        round.asked(name,o.to,r is Ok(_))
-        r
-      }
-      let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(_) => return }
-      // (stopped as it was deciding: whether it went is what the store says)
-      // (and still there: a chat that came back since is over for this one, never hidden again by it)
-      // (the store not read now: asked again later, nothing decided on a guess)
-      let handed = match count_handed(db,o.keys,o.to) { Ok(n) => n; Err(e) => { db.close(); io_eprintln(w,"handover: " + id + " not settled: " + e); return } }
-      let went = (step == "gone" || step == "deciding") && o.keys.length() > 0 && o.keys.length() == handed
-      if step == "gone" && !went {
-        db.close()
-        match note_out(w,o,"done",[("ended",base_codec::json_bool(true))]) {
-          Ok(_) => settled()
-          Err(e) => io_eprintln(w,"handover: " + id + " not marked done: " + e)
-        }
-        return
-      }
-      if owed || !went {
-        db.close()
-        // (stopped before it went: what the other put in is taken out there, and it goes on here)
-        let why = match jstr(meta,"error") { "" => restarted_midway(o); e => e }
-        match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))]),None) {
-          Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why))]) }
-          Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true))]) }
-        }
-        settled()
-        return
-      }
-      // (it went: said moving before that station is asked, which may not answer for long, till it is settled)
-      unshown()
-      let asked = ask(base_codec::json_obj([("method",base_codec::json_str("handover.held")),("keys",station_common::json_str_arr(o.keys))]),None)
-      // (all of it came there already, only its answer lost: done here too, nothing shown again)
-      match asked {
-        Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
-          let r = given_there(w,o,db,sent_of(meta))
-          match r {
-            Ok(_) => {
-              let routed = match routes { Some(route) => route(o,db); None => Ok(()) }
-              db.close()
-              match routed {
-                Ok(_) => {
-                  let meta_usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
-                  forget_arrived(o.data,o.keys)
-                  for k in o.keys { (hooks.release_stopped)(k) }
-                  if !meta_usage { usage_again_for(w, o.data, o.to) }
-                  match note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))]) {
-                    Ok(_) => settled()
-                    Err(e) => io_eprintln(w,"handover: " + id + " not marked done: " + e)
-                  }
-                }
-                Err(e) => { io_eprintln(w,"handover: " + id + " route update failed on settle: " + e) }
-              }
-            }
-            Err(e) => {
-              db.close()
-              io_eprintln(w,"handover: " + id + " not marked given: " + e)
-            }
-          }
-          return
-        }
-        _ => ()
-      }
-      let held = match asked { Ok(a) => station_common::json_bool_field(a,"held"); Err(_) => None }
-      match held {
-        Some(true) => {
-          let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
-          let rows_body = station_common::json_bool_field(meta,"rowsBody").unwrap_or(false)
-          match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),ask,routes,kept_sends=kept_sends,thread_mentions=station_common::json_bool_field(meta,"threadMentions").unwrap_or(false),rows_body=rows_body) {
-            Err(e) => { io_eprintln(w,"handover: " + id + " still not shown there: " + e) }
-            Ok(_) => settled()
-          }
-        }
-        Some(false) => {
-          // (that station holds none of it: it goes on here, said gone nowhere)
-          match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-            for k in o.keys { let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? }
-            Ok(())
-          }) {
-            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o)))]); (hooks.changed)(o.keys); settled() }
-            Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
-          }
-        }
-        // (that station not reached: asked again later, said moving meanwhile)
-        None => ()
-      }
-      db.close()
-    }
-    settle_one()
-    update_hold.release()
-  }
 }
 
 // Index newest hand-over failure per chat key toward `to` in a single scan of `<data>/replica/handover/out`,
@@ -847,21 +732,31 @@ fn handover_mark_messages_sql(db : sql_db::Db) -> Result[String, sql_db::SqlErro
 
 // Its input given there, here marked so, the letters that went alone (handover.ts `deliveredThere`). A chat on its way back
 // here by now, or here again, brought along what waits: that is this station's to give.
-fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[Unit,String] {
+fn given_there_in_tx(w : World, o : HandOut, t : sql_db::Db, sent : Sent) -> Result[Unit,sql_db::SqlError] {
+  let mark_messages = handover_mark_messages_sql(t)?
+  let there : Map[String,Bool] = Map::new()
+  for k in o.keys {
+    if t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND s.ws LIKE 'handed:%' AND h.station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? is None { continue }
+    there.set(k,true)
+    let whose = [base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))]
+    let _ = t.run(mark_messages,whose)?
+    let _ = t.run(station_store::ASIDE_GONE_SQL,whose)?
+  }
+  // (only the letters that went: one said meanwhile and not sent stays to be taken here)
+  for g in sent.given { match g { Arr(p) if p.length() == 3 && p[2] is Str(k) && there.contains(k) => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
+  Ok(())
+}
+
+fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent, check_returning~ : Bool = false) -> Result[Unit,String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let mark_messages = handover_mark_messages_sql(t)?
-    let there : Map[String,Bool] = Map::new()
-    for k in o.keys {
-      if t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND s.ws LIKE 'handed:%' AND h.station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? is None { continue }
-      there.set(k,true)
-      let whose = [base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))]
-      let _ = t.run(mark_messages,whose)?
-      let _ = t.run(station_store::ASIDE_GONE_SQL,whose)?
-    }
-    // (only the letters that went: one said meanwhile and not sent stays to be taken here)
-    for g in sent.given { match g { Arr(p) if p.length() == 3 && p[2] is Str(k) && there.contains(k) => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
-    Ok(())
+    if check_returning { check_returning_chats(t, o.keys, o.to)? }
+    given_there_in_tx(w,o,t,sent)
   }) { Err(e) => Err(e.message); Ok(_) => Ok(()) }
+}
+
+// A retry also updates the routes and completes the hand-over. Stop it if any chat has returned.
+fn given_there_checked(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[Unit,String] {
+  given_there(w,o,db,sent,check_returning=true)
 }
 
 // How the connects chats `keys` take part in through go on station `to` (handover.ts `#beginThere`, retire.ts

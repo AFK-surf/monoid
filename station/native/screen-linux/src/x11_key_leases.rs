@@ -1,6 +1,7 @@
 // X11 keymaps outlive the client that changed them. Mark each temporary mapping with an X11
 // selection so the next view can recover it if the view that made it exits unexpectedly.
 
+use std::collections::HashSet;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ConnectionExt as XprotoExt, CreateWindowAux, PropMode, Window, WindowClass,
@@ -67,7 +68,7 @@ impl KeyLeases {
         Ok(this)
     }
 
-    fn locked<T>(
+    pub(crate) fn locked<T>(
         &self,
         conn: &RustConnection,
         action: impl FnOnce() -> Result<T, String>,
@@ -194,6 +195,12 @@ impl KeyLeases {
             self.write(conn, &kept)?;
         }
         Ok(())
+    }
+
+    /// Returns the set of keycodes currently leased by any live view.
+    /// Callers needing a consistent snapshot alongside keymap reads should invoke this inside `locked`.
+    pub fn leased_keycodes(&self, conn: &RustConnection) -> Result<HashSet<u8>, String> {
+        Ok(self.read(conn)?.into_iter().map(|l| l.keycode).collect())
     }
 
     /// Reserve a still-empty keycode, or update one already reserved by this view.

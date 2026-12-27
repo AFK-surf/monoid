@@ -92,14 +92,19 @@ fn strings_of(j : base_codec::Json) -> Map[String,String] {
   m
 }
 
-pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportState {
-  let g = fn(k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
-  let s = station_store::HandoverImportState::new(text(g("from")),text(g("fromData")),text(g("toData")),text(g("ws")),here_station=opt_text(g("here")),home_ws=text(g("homeWs")))
-  for k in strings_of(g("connects")).keys() { s.connects.set(k,strings_of(g("connects"))[k]) }
-  for k in strings_of(g("profiles")).keys() { s.profiles.set(k,strings_of(g("profiles"))[k]) }
+// Both hosts keep the same station, account and connect names in the import.
+fn import_names(j : base_codec::Json) -> station_store::HandoverImportState {
+  let s = station_store::HandoverImportState::new(jstr(j,"from"),jstr(j,"fromData"),jstr(j,"toData"),jstr(j,"ws"),here_station=opt_text(jget(j,"here")),home_ws=jstr(j,"homeWs"))
   for p in items(j,"consoleRebound") { let pid = text(p); if pid != "" { s.console_rebound.push(pid) } }
-  let crp = strings_of(g("consoleRuntimeProfiles"))
-  for k in crp.keys() { s.console_runtime_profiles.set(k,crp[k]) }
+  station_store::HandoverImportState::{ ..s,
+    connects: strings_of(jget(j,"connects")),
+    profiles: strings_of(jget(j,"profiles")),
+    console_runtime_profiles: strings_of(jget(j,"consoleRuntimeProfiles")),
+  }
+}
+
+pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportState {
+  let s = import_names(j)
   for t in items(j,"threads") {
     let f = fn(k : String) -> base_codec::Json { base_codec::json_get(t,k).unwrap_or(base_codec::json_null()) }
     let flag = fn(k : String) -> Bool { match f(k) { Bool(b) => b; _ => false } }
@@ -108,8 +113,8 @@ pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportSta
   for k in items(j,"sessions") { s.added_sessions.push(text(k)) }
   for b in items(j,"befores") { match b { Arr(p) => s.session_befores.push((text(at(p,0)),match at(p,1) { Null => None; r => Some(row_of(r)) })); _ => () } }
   for m in items(j,"members") { match m { Arr(p) => s.added_members.push((num64(at(p,0)),text(at(p,1)))); _ => () } }
-  for p in pairs_of(g("entries")) { s.added_entries.push(p) }
-  for p in pairs_of(g("letters")) { s.added_letters.push(p) }
+  for p in pairs_of(jget(j,"entries")) { s.added_entries.push(p) }
+  for p in pairs_of(jget(j,"letters")) { s.added_letters.push(p) }
   for a in items(j,"rows") {
     match a {
       Arr(p) => {
@@ -125,15 +130,41 @@ pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportSta
   s
 }
 
+// Node stored each remote number as a property name and the local number as its value.
+fn node_numbers(t : base_codec::Json, key : String) -> Option[Array[(Int64,Int64)]] {
+  let pairs : Array[(Int64,Int64)] = []
+  let fields = match base_codec::json_get(t,key) { None => return Some(pairs); Some(Obj(f)) => f; _ => return None }
+  for kv in fields {
+    let remote = match sql_db::parse_int64_strict(kv.0) { Some(n) => n; None => return None }
+    let local = match kv.1 {
+      Num(d,"") if sql_db::double_is_i64_integer(d) => Some(d.to_int64())
+      Num(_,repr) => sql_db::parse_int64_strict(repr)
+      _ => None
+    }
+    match local { Some(n) => pairs.push((remote,n)); None => return None }
+  }
+  Some(pairs)
+}
+
 // What Node's store kept of an import (store/handover.ts `ImportCtx`, `made`), as this host's: a hand-over Node took
 // in part before the station's engine changed is taken out the same. None: not that form.
 pub fn node_import_state(j : base_codec::Json) -> Option[station_store::HandoverImportState] {
   let made = match base_codec::json_get(j,"made") { Some(Obj(_)) => jget(j,"made"); _ => return None }
-  let s = station_store::HandoverImportState::new(text(jget(j,"from")),text(jget(j,"fromData")),text(jget(j,"toData")),text(jget(j,"ws")))
-  match jget(j,"threads") { Obj(fs) => { for kv in fs { let (k,t) = kv
+  let s = import_names(j)
+  let threads = match jget(j,"threads") { Obj(fs) => fs; _ => return None }
+  for kv in threads {
+    let (k,t) = kv
+    let remote = match sql_db::parse_int64_strict(k) { Some(n) => n; None => return None }
+    let local = num64(jget(t,"id"))
+    let ns = match node_numbers(t,"ns") { Some(pairs) => pairs; None => return None }
+    let ls = match node_numbers(t,"ls") { Some(pairs) => pairs; None => return None }
     // (the classification it last wrote there, so a drop keeps one a member set since: store/handover.ts dropImport)
-    match base_codec::json_get(t,"lastLocked") { Some(_) => s.thread_written_class.push((num64(jget(t,"id")),opt_text(jget(t,"lastProject")),num64(jget(t,"lastLocked")),opt_text(jget(t,"lastTags")))); None => () }
-    s.threads.push(station_store::HandoverThreadMap::{remote_id:match sql_db::parse_int64_strict(k) { Some(n) => n; None => 0L },local_id:num64(jget(t,"id")),fresh:match jget(t,"fresh") { Bool(b) => b; _ => false },linear:false,letters_linear:false,ns:[],ls:[]}) } }; _ => return None }
+    match base_codec::json_get(t,"lastLocked") { Some(_) => s.thread_written_class.push((local,opt_text(jget(t,"lastProject")),num64(jget(t,"lastLocked")),opt_text(jget(t,"lastTags")))); None => () }
+    s.threads.push(station_store::HandoverThreadMap::{
+      remote_id: remote, local_id: local, fresh: jtrue(t,"fresh"),
+      linear: jtrue(t,"linear"), letters_linear: jtrue(t,"lettersLinear"), ns, ls,
+    })
+  }
   for x in items(made,"sessions") {
     let key = text(jget(x,"key"))
     match jget(x,"before") { Null => s.added_sessions.push(key); before => s.session_befores.push((key,Some(row_of(before)))) }
@@ -160,7 +191,9 @@ pub fn forget_import(db : sql_db::Db, id : String) -> Result[Unit,sql_db::SqlErr
 fn import_note(db : sql_db::Db, id : String) -> Result[base_codec::Json,sql_db::SqlError] {
   match station_store::load_handover_in(db,id)? {
     Some(raw) => match base_codec::json_parse(raw) {
-      Ok(j) if j is Obj(_) && (base_codec::json_get(j,"shown") is None || jget(j,"shown") is Bool(_)) => Ok(j)
+      Ok(j) if j is Obj(_)
+      && (base_codec::json_get(j,"shown") is None || jget(j,"shown") is Bool(_))
+      && (base_codec::json_get(j,"dropped") is None || jget(j,"dropped") is Bool(_)) => Ok(j)
       _ => Err(sql_db::sql_error(1,"cannot read the import record for hand-over " + id))
     }
     None => Ok(base_codec::json_null())
@@ -178,24 +211,48 @@ fn mark_shown(db : sql_db::Db, id : String, back : Array[String]) -> Result[Unit
 
 fn kept_back(db : sql_db::Db, id : String) -> Result[Array[String],sql_db::SqlError] { Ok(strs(jget(import_note(db,id)?,"back"))) }
 
-fn HandIns::show_committed(self : HandIns, id : String) -> Result[Bool,String] {
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+// The file can still say coming after either decision. The receiver handles one request at a time.
+fn HandIns::committed_step(self : HandIns, id : String) -> Result[InStep,String] {
+  let db = match sql_db::Db::attach_brief(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let note = import_note(db,id)
   db.close()
-  match note { Ok(j) => Ok(jtrue(j,"shown")); Err(e) => Err(e.message) }
+  match note {
+    Err(e) => Err(e.message)
+    Ok(j) if jtrue(j,"dropped") => Ok(Dropped)
+    Ok(j) if jtrue(j,"shown") => Ok(Shown)
+    Ok(_) => Ok(Coming)
+  }
 }
 
-// Check the marker under the same write lock as the undo. False means the chat was shown, so keep its files too.
-fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[Bool,sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+// Once the file records the terminal step, cleanup can no longer change the answer to the sender.
+fn HandIns::forget_ended(self : HandIns, w : World, id : String) -> Unit {
+  let r = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
+    Ok(db) => { let result = forget_import(db,id); db.close(); result }
+    Err(e) => Err(e)
+  }
+  if let Err(e) = r { io_eprintln(w,"handover: " + id + " could not remove the import record: " + e.message) }
+}
+
+enum DropPlan { Unplace, SkipFiles, KeepShown }
+
+// Check the marker and the live keys under the same write lock as the undo.
+fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[DropPlan,sql_db::SqlError] {
+  // A power loss after file removal must not bring the imported rows back.
+  db.set_synchronous_full()?
+  db.tx(fn(t : sql_db::Db) -> Result[DropPlan,sql_db::SqlError] {
     let note = import_note(t,id)?
-    if jtrue(note,"shown") { return Ok(false) }
+    let live = match live_of(t,keys) { Ok(here) => here; Err(e) => return Err(sql_db::sql_error(1,e)) }
+    if jtrue(note,"dropped") {
+      // The chat can return without its files after the row undo. Its workspace now belongs to that chat.
+      if live.length() > 0 { return Ok(SkipFiles) }
+      return Ok(Unplace)
+    }
+    if jtrue(note,"shown") { return Ok(KeepShown) }
     // Older hosts could commit the show without a marker. Begin refused every live key.
     // Record that proof now in case the file write fails again and the chat moves on.
-    let live = match live_of(t,keys) { Ok(here) => here; Err(e) => return Err(sql_db::sql_error(1,e)) }
     if live.length() > 0 {
       mark_shown(t,id,strs(jget(note,"back")))?
-      return Ok(false)
+      return Ok(KeepShown)
     }
     if note is Obj(_) {
       // A station can still have an incomplete import from the Node host.
@@ -205,7 +262,8 @@ fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[Bo
       }
       station_store::drop_import_in_tx(t,state)?
     }
-    forget_import(t,id)?
-    Ok(true)
+    // Keep the decision until the file undo and the dropped step both reach disk.
+    station_store::save_handover_in(t,id,"{\"dropped\":true}")?
+    Ok(Unplace)
   })
 }

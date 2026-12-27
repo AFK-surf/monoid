@@ -2515,37 +2515,44 @@ jobs:
       # JS glue through esbuild --minify, as invar's own web build ships them (invar#340). The runner has neither:
       # without wasm-opt the wasm is ~6 MB larger raw, so build-stillfail.sh refuses a release web build lacking one.
       # Both are pinned release binaries checked by SHA-256 and kept in the Actions cache.
-      - name: Restore web build tools (binaryen wasm-opt, esbuild)
+      - name: Restore web build tools (wasm-opt, wasm-split, esbuild)
         id: web-tools-cache
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
 
-      - name: Install web build tools (cache miss only)
+      - name: Check and install web build tools
         run: |
           set -eu
           T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+          web_tools_ready() {
+            [ -x "$T/wasm-opt" ] && [ "$("$T/wasm-opt" --version)" = "wasm-opt version 134" ] &&
+            [ -x "$T/wasm-split" ] && [ "$("$T/wasm-split" --version)" = "wasm-split version 134" ] &&
+            [ -x "$T/esbuild" ] && [ "$("$T/esbuild" --version)" = "0.24.2" ]
+          }
+          if ! web_tools_ready; then
             mkdir -p "$T"
             D="$RUNNER_TEMP/web-tools"
             mkdir -p "$D"
             curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
               https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
             echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt binaryen-version_134.a/bin/wasm-split
             curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
             echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
             tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/binaryen-version_134.a/bin/"{wasm-opt,wasm-split} "$T/"
             install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
             rm -rf "$D"
+            web_tools_ready || { echo "::error::Unexpected web build tool version"; exit 1; }
           fi
-          "$T/wasm-opt" --version
-          "$T/esbuild" --version
-          echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
-          echo "ESBUILD=$T/esbuild" >> "$GITHUB_ENV"
-          echo "STILLFAIL_WEB_JS_MINIFY=1" >> "$GITHUB_ENV"
+          {
+            echo "PION_WASM_OPT=$T/wasm-opt"
+            echo "WASM_SPLIT=$T/wasm-split"
+            echo "ESBUILD=$T/esbuild"
+            echo "STILLFAIL_WEB_JS_MINIFY=1"
+          } >> "$GITHUB_ENV"
 
       - name: Save web build tools (main / workflow_dispatch)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.web-tools-cache.outputs.cache-hit != 'true'
@@ -2554,7 +2561,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -4495,7 +4502,7 @@ jobs:
     needs: [plan, pion-ui-cold-cas]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -4503,7 +4510,7 @@ jobs:
         run: |
           now="$(date +%s)"
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 

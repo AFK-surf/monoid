@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -776,6 +777,30 @@ test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A
   if !(t.get(.Radio, label="Responses").check == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:831") }
   if !(t.drawn_glass().length() == 0) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:832") }
   t.assert_idle()
+}
+
+///|
+test "new_profile_form_node: an ACP command pasted in two lines is told to the draft as it is, which refuses it" {
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let core = make_opt_test_core(topics, gens, calls)
+  let np = settings::new_profile_opened(core, "ws1/st1", Option::None)
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root)
+  }, w=390.0, h=700.0, platform=0, pointing=.Mouse, native=.Mouse)
+  sf::set_words(sfbase::fill)
+  let draft = { ..core_bus::TypedProfileFlow::blank(), step: "connect", method: Some("key"), show_acp: true, can_submit: false }
+  let told : Array[String] = []
+  ui::set_view_app(fn(root) { new_profile_form_node(root, core, "ws1/st1", np, fn() { draft }, fn(input) { told.push(settings::obj(input).stringify()) }) }, theme=sf::ui_theme_now)
+  t.draw()
+  let tip = sf::t("core-views.flow.acp_command_placeholder")
+  t.click(.TextField, label=tip)
+  t.paste("sample one\nsample two")
+  t.run_for(ui::move_most_ms)
+  if t.get(.TextField, label=tip).value != "sample one\nsample two" { panic("shown as " + t.get(.TextField, label=tip).value) }
+  if told.length() != 1 || told[0] != "{\"acpCommand\":\"sample one\\nsample two\"}" { panic("told: " + told.join(" | ")) }
 }
 
 ///|

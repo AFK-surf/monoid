@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
 
       - name: Restore compiled wasmi 2.0.5 reference runner
         id: wasmi-ref

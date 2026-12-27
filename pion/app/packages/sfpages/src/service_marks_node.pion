@@ -268,7 +268,8 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
   let m = p.marks
   parent.box(fn(b) {
     sf::style_node(b, fn() { mark_note() }, loc="src/sfpages/service_marks_node.pion@stillfail")
-    mark_bubble_node(b)
+    // (its ends half its one line's height, however many it holds)
+    mark_bubble_node(b, corner=mark_note_h / 2.0)
     let width = fn() { sf::dmin(note_most, size().0 - 2.0 * note_clear) }
     b
     .over(.Is(true), loc="src/sfpages/service_marks_node.pion@stillfail")
@@ -276,7 +277,9 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
     .offset(.By(fn() {
       let (x, y) = pin_at(b)
       let sw = size().0
-      (sf::dmin(sf::dmax(note_clear, x + note_off), sf::dmax(note_clear, sw - width() - note_clear)), sf::dmax(note_clear, y - note_off))
+      // (whole in the stage, however many lines it holds)
+      let tall = match b.laid_size_told() { Some(s) => sf::dmax(s.1, mark_note_h); Option::None => mark_note_h }
+      (sf::dmin(sf::dmax(note_clear, x + note_off), sf::dmax(note_clear, sw - width() - note_clear)), sf::dmax(note_clear, sf::dmin(y - note_off, size().1 - note_clear - tall)))
     }), loc="src/sfpages/service_marks_node.pion@stillfail")
     |> ignore
     b.box(fn(f) {
@@ -284,7 +287,7 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
       f.shrink(.Is(1.0), loc="src/sfpages/service_marks_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/service_marks_node.pion@stillfail") |> ignore
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(f, m.note)
-      ui::field(f, m.note, placeholder=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", kind)]), font_size=note_font, max_lines=1, enter_sends=true, colors_by=fn() {
+      ui::field(f, m.note, placeholder=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", kind)]), font_size=note_font, max_lines=4, enter_sends=true, colors_by=fn() {
         let t = sf::theme()
         (t.p.text, t.p.muted, t.p.accent)
       }, label=sfbase::svc("android-chat.preview.mark.comment", args=[("kind", kind)]), edited=fn(words) {
@@ -318,7 +321,9 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
 ///|
 /// A bubble over the page in node `v` (what is said of a mark, its note): 75% panel liquid glass, with the light or
 /// dark bubble color as solid fallback so text and icons stay legible over any web page background.
-fn mark_bubble_node(v : view::View) -> Unit {
-  sf::glass_capsule_node(v, sharing=false, panel=true, solid=fn() { ui::tree_theme().color(if sf::theme().dark { sf::mark_bubble_dark } else { sf::mark_bubble }) })
+fn mark_bubble_node(v : view::View, corner? : Double) -> Unit {
+  // (Comma's look has its own corner for a control)
+  let radius = if sf::comma_look_now() { Option::None } else { corner }
+  sf::glass_capsule_node(v, radius=radius, sharing=false, panel=true, solid=fn() { ui::tree_theme().color(if sf::theme().dark { sf::mark_bubble_dark } else { sf::mark_bubble }) })
   |> ignore
 }

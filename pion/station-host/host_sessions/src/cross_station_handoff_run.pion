@@ -903,7 +903,7 @@ fn try_submit_cross_station_handoff(
     return try_submit_native_chat_handoff(
       db, owner, cloud, here, here_name, home_ws, pool, plane, key, reason, explicit_to,
       now_ms, turn, error_msg, fail_kind, pending_reply, change, active_turn~, defer_transfer~, infer_runtime~, subscription_only~,
-      unlock_auto~, resume_unanswered~, allow_pinned_manual~, move_turn~,
+      unlock_auto~, resume_unanswered~, allow_pinned_manual~, move_turn~, w_opt~,
     )
   }
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
@@ -953,7 +953,7 @@ fn try_submit_cross_station_handoff(
   let target = handoff_target_settings(elig.row,change)
   let refused = refused_carry(owner, key, reason, now_ms)
   let job = CrossStationHandoffJob::{
-    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model")),
+    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model"),w_opt~),
     token, data: owner.data, here, here_name, key, ws: elig.ws, reason, explicit_to,
     connect: cid, connect_host, hub_connect_id: hub_cid, known_id, known_origin,
     described_json: base_codec::json_stringify(desc_j), policy_json, plugins: owner.failover.handoff_plugins,

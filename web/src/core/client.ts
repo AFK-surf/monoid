@@ -5,6 +5,7 @@
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
 import { bootFailed } from "../app/boot.ts";
+import { ClientErrors } from "../app/client-error.ts";
 import { pageLife } from "../app/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
@@ -961,12 +962,12 @@ const workerName = `stillfail-core-${BUILT_AT}${BETA ? "-test" : ""}`;
  * Opens a channel to this tab's core worker (worker.ts: one of the tabs' workers runs the core, the others relay to
  * it). The browser is asked to keep what the core stores (it is the only copy of what was sent offline).
  */
-function workerOpener(): Opener {
+function workerOpener(ready: () => void): Opener {
   void navigator.storage?.persist?.().catch(() => false);
   return (onMessage, onFail) => {
     // Spelled out: Vite bundles a worker only from a literal `new Worker(new URL(…, import.meta.url))`.
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: workerName });
-    const page = workerPage(worker, onMessage);
+    const page = workerPage(worker, onMessage, undefined, ready);
     worker.onerror = (event) => onFail(event.message || t("web-main.core.workerFailed"));
     return { post: page.postMessage, close: page.terminate };
   };
@@ -978,7 +979,17 @@ function same(a: ChatShown, b: ChatShown): boolean {
 
 /** Starts (or joins) the core and keeps the page's client in step with the page's lifecycle. */
 export function connectCore(): CoreClient {
-  const client = new CoreClient(workerOpener(), { onFault: (error) => console.error("still.fail core:", error), endWithPage: true });
+  const errors = new ClientErrors();
+  const post = (source: string, message: string) => {
+    void client.call("client.error", { source, message }).catch(() => {});
+  };
+  const client = new CoreClient(workerOpener(() => errors.flushSplit(post)), {
+    onFault(error) {
+      if (error.name === "WasmSplit") errors.split(post, error.message);
+      else console.error("still.fail core:", error);
+    },
+    endWithPage: true,
+  });
   // Hidden since when (wall clock: a frozen page's monotonic clock may stand still).
   let hidden = document.visibilityState === "hidden" ? Date.now() : null;
   const back = () => {
