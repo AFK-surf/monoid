@@ -598,7 +598,8 @@ test "left: a command is nothing a person said to a 取消 before any look at it
   // (what was said since a notice's turn waits for its own try: "there" in a thread put away as that try was cancelled too.
   // First, the command said as the first ask was cancelled. So many put aside by then, what the press on that one's notice
   // gives, or does: a "command" alone, or its turn "alone"; and whether the first ask waits still. `older`: in a store of before
-  // that reads no edits yet, each said some other way first)
+  // that reads no edits yet, each said some other way first. "its edits first": an edit is numbered before its message, as
+  // two threads made one may leave it. "edited there": its platform says so before that index is made)
   for scene in [
     ("", ["-clear"], 2L, "command", true),
     ("", ["-compact"], 2L, "command", true),
@@ -612,29 +613,39 @@ test "left: a command is nothing a person said to a 取消 before any look at it
     // (or have done that one, brought back with the first ask, before it let go of both)
     ("-clear", ["there", "-stop"], 1L, "command", false),
     ("-compact", ["there", "-stop"], 1L, "command", false),
-  ] { for older in [false, true] {
+  ] { for older in ["", "older", "older, its edits first", "older, edited there"] {
     let (then, said, aside, gives, keeps) = scene
     // (what is said after a command that keeps its place waits for that)
     for by in (if then != "" || said.contains("-clear") || said.contains("-compact") { ["pressed"] } else { ["pressed", "said"] }) {
       bpr_run(w, "left-command-again", ["s1", "s2"], fn(s, engine, db, base, told) {
         let clock = ActorClock::new(1700000000000L, 0L)
         let owner = br_clock_owner(base, clock)
-        let at = then + "; " + said.join(", ") + ", " + by + (if older { ", an older store" } else { "" })
+        let at = then + "; " + said.join(", ") + ", " + by + (if older != "" { ", a store " + older } else { "" })
         ln_left(w, s, engine, db, owner, at, then~)
         ln_told(w, db, owner, clock)
         let _ = ln_alone(w, s, engine, db, owner, told, at)
         ln_over(w, s, engine, db, owner, clock, true, "network")
+        let there : Array[(String, String)] = []
         for text in said {
           if text == "there" { ln_elsewhere(db, clock); continue }
           clock.advance(10L)
-          rk_said_since(db, clock, text=if older { "some other way" } else { text })
-          let n = ma_row(db, "SELECT MAX(n) AS n FROM entries WHERE thread=1")["n"]
+          rk_said_since(db, clock, text=if older != "" { "some other way" } else { text })
+          let last = ma_row(db, "SELECT n,ts FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1")
+          let n = last["n"]
           if text == "an agent" { jno_must_run(db, "UPDATE entries SET author_kind='agent',author='s2' WHERE thread=1 AND n=?1", [n]) }
-          if older { jno_must_run(db, "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1+1,'edit',?1,'person','lin@example.com',?2,2)", [n, base_codec::json_str(text)]) }
+          if older == "" { continue }
+          if older == "older, edited there" { there.push((text_column(last, "ts"), text)); continue }
+          let first = older == "older, its edits first"
+          if first { for table in ["entries", "deliveries"] { jno_must_run(db, "UPDATE " + table + " SET n=n+1 WHERE thread=1 AND n=?1", [n]) } }
+          jno_must_run(db, "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1+?3,'edit',?1+1-?3,'person','lin@example.com',?2,2)", [n, base_codec::json_str(text), base_codec::json_int(if first { 0 } else { 1 })])
         }
-        if older { ln_older_store(db, at) }
+        if older != "" { ln_older_store(db, at) }
+        for edit in there {
+          let ev = host_connects::ConnectInboundEvent::{ ..pe_event(edit.0, edit.1), connect_id: "ember", workspace: BPR_WS, surface: "chat", channel: "CHAT", thread_ts: "s1.1" }
+          debug_assert(edit_inbound_in_db(db, clock.now_wall(), ev, BPR_WS, BPR_WS) == Ok(true), at + ": edited")
+        }
         lg_cancel(w, db, owner, at)
-        if older { ln_indexed(db, owner, at) }
+        if older != "" { ln_indexed(db, owner, at) }
         ln_waits(w, s, engine, db, owner, told, at, aside~)
         debug_assert(lg_commands(w, s, engine, db, owner) == 0, at + ": none done after that")
         if said.contains("there") { jno_must_run(db, "UPDATE threads SET hidden_by='manual' WHERE id=3", []) }

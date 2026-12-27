@@ -151,14 +151,6 @@ fn LegacyEditsCoordinator::signal_wake(self : LegacyEditsCoordinator) -> Unit {
   }
 }
 
-fn has_active_legacy_edits_coordinator() -> Bool {
-  let has = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
-    let has = cur.length() > 0
-    has
-  })
-  has
-}
-
 fn wake_active_legacy_edits_coordinator() -> Unit {
   let target = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
     let mut target : Option[LegacyEditsCoordinator] = None

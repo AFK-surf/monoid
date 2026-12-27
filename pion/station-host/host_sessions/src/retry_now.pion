@@ -34,8 +34,8 @@ import "station_store"
 //   look at the inbox, but for what a turn given up on left (`held_as_wait_ends`).
 
 // What the next look at the inbox would find there for `key`, one made once the edits of an older store are indexed.
-fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[InputBatch], sql_db::SqlError] {
-  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key)?
+fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String, walked~ : Map[Int64, Map[Int64, String]] = Map::new()) -> Result[Option[InputBatch], sql_db::SqlError] {
+  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key, walked~)?
   for b in batches { if text_column(b.session, "key") == key { return Ok(Some(b)) } }
   Ok(None)
 }
@@ -75,8 +75,10 @@ fn put_waiting_aside(t : sql_db::Db, owner : TurnOwner, key : String, ended : In
   }
   // (what a look would give, which waits again after them)
   let taken : Array[InputMark] = []
+  // (none of its messages is edited meanwhile)
+  let walked : Map[Int64, Map[Int64, String]] = Map::new()
   while true {
-    let b = match waiting_batch(t, owner, key)? { Some(b) => b; None => break }
+    let b = match waiting_batch(t, owner, key, walked~)? { Some(b) => b; None => break }
     // (what that brings back is in its place before it: read with it)
     if b.person.is_some() && station_store::put_back(t, key)? { continue }
     for c in b.commands {

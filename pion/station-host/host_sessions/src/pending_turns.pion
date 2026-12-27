@@ -609,7 +609,8 @@ fn pending_batches_read(
   if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
 }
 
-// `asked`: the chat a person acts on, whose messages are read with no wait for the index of older edits.
+// `asked`: the chat a person acts on, whose messages are read with no wait for the index of older edits (`last_edit_in`, which
+// fills `walked`).
 fn inbox_batches(
   db : sql_db::Db,
   notices : InboxNotices,
@@ -620,6 +621,7 @@ fn inbox_batches(
   people : Option[host_connects::PeopleNames],
   held : Map[String, HeldRunner],
   asked~ : String = "",
+  walked~ : Map[Int64, Map[Int64, String]] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -641,11 +643,9 @@ fn inbox_batches(
         let nval = sql_db::row_val(row, "n")
         let merged_row = if edits_ready {
           sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM merged WHERE thread=?1 AND n=?2", [thr, nval])?
-        } else if key == asked {
-          // (among what came after it in its thread)
-          sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1", [thr, nval])?
         } else {
-          match builders_legacy::bounded_edit_key(sp_db, thr, nval) {
+          let edit = if key == asked { Ok(builders_legacy::EditKey::Key(last_edit_in(sp_db, walked, json_id(thr)?, json_id(nval)?)?)) } else { builders_legacy::bounded_edit_key(sp_db, thr, nval) }
+          match edit {
             Ok(builders_legacy::EditKey::Key(Some(ek))) => sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM entries WHERE thread=?1 AND n=CAST(?2 AS INTEGER)", [thr, base_codec::json_str(ek)])?
             Ok(builders_legacy::EditKey::Key(None)) => None
             Ok(builders_legacy::EditKey::Unprepared) => { unprepared_keys.set(key, true); None }
