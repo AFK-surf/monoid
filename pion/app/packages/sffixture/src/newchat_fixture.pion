@@ -918,7 +918,7 @@ pub fn fix_pick() -> codec::Json {
     codec::Json::Array([codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high"), codec::Json::String("max")])
   } else {
     codec::Json::Array([codec::Json::String("low"), codec::Json::String("medium"), codec::Json::String("high")])
-  }), ("defaultTui", (if n.default_tui { codec::Json::True } else { codec::Json::False })), ("claudeModeAvailable", (if (n.claude_mode && n.d_runtime == "claude") { codec::Json::True } else { codec::Json::False })), ("fastAvailable", (if (n.tall || n.ultrafast) { codec::Json::True } else { codec::Json::False })), ("ultrafastAvailable", (if (n.ultrafast && n.d_runtime == "codex" && n.d_model == "gpt-6.2-sol") { codec::Json::True } else { codec::Json::False })), ("fastText", match n.d_speed {
+  }), ("defaultTui", (if n.default_tui { codec::Json::True } else { codec::Json::False })), ("claudeModeAvailable", (if (n.claude_mode && n.d_runtime == "claude") { codec::Json::True } else { codec::Json::False })), ("fastAvailable", (if (n.tall || n.ultrafast) { codec::Json::True } else { codec::Json::False })), ("ultrafastAvailable", (if (n.ultrafast && n.d_runtime == "codex" && n.d_model == "gpt-6.2-sol") { codec::Json::True } else { codec::Json::False })), ("fastPlan", codec::Json::False), ("fastText", match n.d_speed {
     "fast" => codec::Json::String("Fast")
     "ultrafast" => codec::Json::String("Ultrafast")
     _ => codec::Json::Null
