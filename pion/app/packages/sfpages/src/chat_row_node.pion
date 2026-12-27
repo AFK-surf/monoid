@@ -470,7 +470,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
         // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
         if !finger {
-          sf::tip_node(tips, words, said, within=true, repeats=true, in_place=at != .Whole, text_style=title_style, optical_ink=compact, in_place_ground=face_ground, in_place_radius=fn() { if compact { sf::side_compact_corner() } else { sf::side_item_corner() } }, in_place_cover_to=row, pressed=fn() { row.pressed() }) |> ignore
+          sf::tip_node(tips, words, said, within=true, repeats=true, in_place=at != .Whole, text_style=title_style, optical_ink=compact, in_place_ground=face_ground, in_place_radius=fn() { if compact { compact_outer_corner() } else { sf::side_item_corner() } }, in_place_cover_to=row, pressed=fn() { row.pressed() }) |> ignore
           words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")

@@ -123,7 +123,7 @@ fn in_place_tip_scene(words : String, comma : Bool, dark? : Bool, vw? : Double, 
           r1.box(fn(n) {
             n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
             let w = styled_words(n, fn() { words }, ts)
-            tip_node(tips, w, fn() { words }, within=true, repeats=true, in_place=true, text_style=ts, optical_ink=comma, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, pressed=fn() { r1.pressed() }) |> ignore
+            tip_node(tips, w, fn() { words }, within=true, repeats=true, in_place=true, text_style=ts, optical_ink=comma, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, in_place_cover_to=r1, pressed=fn() { r1.pressed() }) |> ignore
           })
           |> ignore
         })
@@ -134,7 +134,7 @@ fn in_place_tip_scene(words : String, comma : Bool, dark? : Bool, vw? : Double, 
           r2.box(fn(n) {
             n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
             let w = styled_words(n, fn() { words + " 第二行" }, ts)
-            tip_node(tips, w, fn() { words + " 第二行" }, within=true, repeats=true, in_place=true, text_style=ts, pressed=fn() { r2.pressed() }) |> ignore
+            tip_node(tips, w, fn() { words + " 第二行" }, within=true, repeats=true, in_place=true, text_style=ts, in_place_cover_to=r2, pressed=fn() { r2.pressed() }) |> ignore
           })
           |> ignore
         })
@@ -644,6 +644,69 @@ test "plain tip (in_place=false) preserves original card surface appearance" {
     }
     t.dispose()
   }
+  set_comma_look(false)
+}
+
+///|
+test "in_place tip tracks anchor left shift while open and keeps covering cover_to right edge" {
+  let words = "中等截断标题测试"
+  let pad_l = tip_in_place_pad_l()
+  let vw = 420.0
+  let row_w = 180.0
+  let has_lead = signals::signal(true)
+  let t = ui::Tester::new(fn(_c) { }, w=vw, h=240.0, dark=false, platform=0, loc="src/controls/tip_repeats_node_wbtest.pion@ui")
+  t.check_looks(false)
+  set_comma_look(true)
+  set_dark(Some(false))
+  ui::set_tree_theme(ui_theme_now)
+  let ts = fn() { ui::text_style(size=.Ui, color=.Fg, leading=.L6, wrap=false, w=.Full, tabular=false) }
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    let layer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tips = TipLayer::new(fn() { layer.v })
+    root.box(fn(col) {
+      col.width(.Is(Some(row_w))).height(.Is(Some(120.0))).clips(.Is(true)) |> ignore
+      col.box(fn(r1) {
+        r1.row(.Is(true)).width(.Is(Some(row_w))).height(.Is(Some(32.0))).padding(.Is((8.0, 6.0, 8.0, 6.0))).lines_up(.Is(Some(.Middle))).says(.Is(Some(view::said(.Button, label="row-shift")))) |> ignore
+        presses_node(r1, fn() { })
+        r1.show(fn() { has_lead.get() }, along_row=true, fn(m) {
+          m.width(.Is(Some(18.0))).height(.Is(Some(16.0))) |> ignore
+        })
+        r1.box(fn(n) {
+          n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+          let w = styled_words(n, fn() { words }, ts)
+          tip_node(tips, w, fn() { words }, within=true, repeats=true, in_place=true, text_style=ts, optical_ink=true, in_place_cover_to=r1, pressed=fn() { r1.pressed() }) |> ignore
+        })
+        |> ignore
+        r1.box(fn(end_icon) { end_icon.width(.Is(Some(48.0))).height(.Is(Some(16.0))) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    layer.v = Some(root.box(fn(l) { l.over(.Is(true)) |> ignore }))
+  })
+  t.draw()
+  let r1 = t.get(.Button, label="row-shift").rect
+  t.move_to(r1.0 + 40.0, r1.1 + r1.3 / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  let tip0 = t.get(.Tooltip, label=words).rect
+  if tip0.0 + tip0.2 < r1.0 + r1.2 - 0.5 {
+    panic("initial tip right \{tip0.0 + tip0.2} < row right \{r1.0 + r1.2}")
+  }
+  // Hide leading mark while tip stays open: anchor shifts left ~18pt, tip must shift left AND still cover row right edge.
+  has_lead.set(false)
+  t.run_for(ui::move_most_ms)
+  let tip1 = t.get(.Tooltip, label=words).rect
+  if tip1.0 >= tip0.0 - 10.0 {
+    panic("tip did not shift left with anchor: x0=\{tip0.0} x1=\{tip1.0} pad_l=\{pad_l}")
+  }
+  if tip1.0 + tip1.2 < r1.0 + r1.2 - 0.5 {
+    panic("after left shift tip right \{tip1.0 + tip1.2} fell short of row right \{r1.0 + r1.2}")
+  }
+  if tip1.0 + tip1.2 > vw - tip_in_place_right_margin + 0.5 {
+    panic("after left shift tip overflowed right margin: right=\{tip1.0 + tip1.2}")
+  }
+  t.dispose()
   set_comma_look(false)
 }
 
