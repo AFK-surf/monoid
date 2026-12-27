@@ -197,6 +197,40 @@ test "a thread's -clear or -compact after a message that is held is done at once
   db.close()
 }
 
+test "a message whose start fails at once holds up no -clear or -compact that came with it, nor what was said after" (w : World) {
+  station_sys::set_world(w)
+  for command in ["-clear", "-compact"] {
+    let (dir, engine, db) = hcr_station("start-fails" + command)
+    os_no_context(db)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let asked : Channel[String] = Channel::new(8)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let mut starts = false
+        while launches.recv() is Some(r) {
+          let _ = asked.send(r.launch.prompt)
+          let _ = r.reply.send(if starts { Ok(()) } else { Err("cannot start") })
+          starts = true
+        }
+      })
+      let owner = hcr_process(dir, clock, launches)
+      let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
+      hcr_counted(w, s, engine, db, owner, clock, 0)
+      hcr_says(db, "say M")
+      tc_say(db, "chat", 1L, 10, command)
+      tc_say(db, "chat", 1L, 11, "say N")
+      owner.inbox_changed = true
+      let did = os_alone(w, s, engine, db, owner, clock, dir, 1000L)
+      let went = bpr_launched(asked)
+      tc_must(did == 1 && tc_delivered(db, "chat", 10), command + ": done at once: " + did.to_string() + ", " + hcr_told(db))
+      tc_must(went.length() == 2 && went[1].contains("say M") && went[1].contains("say N") && !went[1].contains(command) && owner.active.contains("chat"), command + ": then both given: " + went.join(" | "))
+      launches.close()
+    })
+    engine.close()
+  }
+}
+
 test "a thread command not handed on to be done is given back to wait, and taken the next round" (w : World) {
   station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["-stop"])

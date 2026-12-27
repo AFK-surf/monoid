@@ -1214,7 +1214,8 @@ fn deliver_pending_with(
             mark_tags_told(owner, key, tags)
             commit_turn_notes(db, key, next_told)
           }
-          Ok(false) => ()
+          // (it failed at once, so what it was to be given is held from now on)
+          Ok(false) => if owner.failed_input.get(key) == Some(newest) { stays() }
           Err(err) => fails(err)
         }
       }
