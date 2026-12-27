@@ -57,12 +57,7 @@ fn live_probe_legacy_raw_fallback(
   if let Some(bad_loc) = tmp_st.confirmed_broken_locators.get(hash) {
     let bad_map : Map[String, Bool] = Map::new()
     bad_map.set(bad_loc, true)
-    let grew = live_note_new_broken_locs(bad_map, carry, verified_packs)
-    let mut hit_small = false
-    for h in inv_state.verified_small.keys() {
-      if inv_state.verified_small[h] == bad_loc { hit_small = true; break }
-    }
-    if grew || hit_small { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    let _ = live_note_new_broken_locs(bad_map, carry, verified_packs)
     return Ok(false)
   }
   if tmp_st.inv.present.contains(hash) {
@@ -70,6 +65,14 @@ fn live_probe_legacy_raw_fallback(
     return Ok(true)
   }
   Ok(false)
+}
+
+fn live_broken_hits_small(inv_state : LiveInvState, carry : LiveCarry, hit_existing : Bool) -> Bool {
+  if hit_existing { return true }
+  for h in inv_state.verified_small.keys() {
+    if carry.broken_locs.contains(inv_state.verified_small[h]) { return true }
+  }
+  false
 }
 
 // Pre-include native cross-generation `stored_sha256` candidates for attachments that

@@ -486,16 +486,15 @@ fn live_build_plan(
   }
   let inv_bad : Map[String, Bool] = Map::new()
   for h in inv_state.confirmed_broken_locators.keys() { inv_bad.set(inv_state.confirmed_broken_locators[h], true) }
-  if live_note_new_broken_locs(inv_bad, carry, verified_packs) {
-    let mut hit_small = existing.length() > 0
-    if !hit_small { for h in inv_state.verified_small.keys() { if carry.broken_locs.contains(inv_state.verified_small[h]) { hit_small = true; break } } }
-    if hit_small { return Ok(PlanRetry(true)) }
+  if live_note_new_broken_locs(inv_bad, carry, verified_packs) && live_broken_hits_small(inv_state, carry, existing.length() > 0) {
+    return Ok(PlanRetry(true))
   }
   let inv = inv_state.inv
   for hash in existing.keys() { inv.present.set(hash, true) }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
   let need : Array[String] = []
   let broken_prev_hashes : Map[String, Bool] = Map::new()
+  let prev_broken = carry.broken_locs.length()
   let mut probed_raw_fallback = false
   for hash in head.files.keys() {
     let required = originals || light.contains(hash) || tf.contains(hash)
@@ -512,21 +511,22 @@ fn live_build_plan(
     }
     match picked {
       Some(m) => meta.set(hash, m)
-      None if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && inv.present.contains(hash) => meta.set(hash, live_raw_meta(hash, head.files[hash]))
+      None if legacy.length() > 0 && tf.contains(hash) && live_matches_legacy(legacy, hash, head.files[hash]) && inv.present.contains(hash) => meta.set(hash, live_raw_meta(hash, head.files[hash]))
       None if legacy.length() > 0 && live_matches_legacy(legacy, hash, head.files[hash]) && !wanted.contains(hash) && !existing.contains(hash) => {
         probed_raw_fallback = true
         match live_probe_legacy_raw_fallback(snap, hash, inv_state, verified_packs, carry) {
           Ok(true) => meta.set(hash, live_raw_meta(hash, head.files[hash]))
           Ok(false) => need.push(hash)
           Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
-          Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
           Err(e) => return Err(e)
         }
       }
       None => need.push(hash)
     }
   }
-  if probed_raw_fallback && catalog_sweep_seq(level.client.target, ws, head.origin) != init.sweep_seq { return Ok(PlanRetry(true)) }
+  if probed_raw_fallback && (catalog_sweep_seq(level.client.target, ws, head.origin) != init.sweep_seq || live_broken_hits_small(inv_state, carry, carry.broken_locs.length() > prev_broken && existing.length() > 0)) {
+    return Ok(PlanRetry(true))
+  }
   live_note_broken_prev_chunks(heads, head, tf, inv.present, broken_prev_hashes)
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()

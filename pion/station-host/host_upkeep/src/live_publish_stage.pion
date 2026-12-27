@@ -615,7 +615,7 @@ fn live_commit_pass(
     }
     if contended {
       for hash in tf.keys() {
-        if plan.inv.present.contains(hash) && !inv.present.contains(hash) {
+        if !meta.contains(hash) && plan.inv.present.contains(hash) && !inv.present.contains(hash) {
           return Ok(Retry(false))
         }
       }
