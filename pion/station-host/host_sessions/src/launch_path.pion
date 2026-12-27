@@ -3,9 +3,9 @@ import "host_upkeep"
 import "station_drivers"
 import "station_sys"
 
-/// Resolves the `node` executable for JS bridges (`copilot`, `cursor`):
+/// Resolves the `node` executable for the Copilot bridge after merging child `env["PATH"]`:
 /// 1. Explicit `STILLFAIL_NODE` (trimmed, non-empty);
-/// 2. `node` on `path` (system PATH);
+/// 2. `node` on the effective child `path`;
 /// 3. Latest station-owned `<data>/node/node-v*` executable (`own_node_exec_in`, no `npm` required);
 /// 4. `"node"` fallback.
 fn resolve_node_exec_for(
@@ -28,18 +28,6 @@ fn resolve_node_exec_for(
     None => ()
   }
   "node"
-}
-
-fn resolve_node_exec(w : World, data : String) -> String {
-  let os = station_sys::os_name()
-  let arch = station_sys::arch_name()
-  resolve_node_exec_for(
-    session_env_get(w, "STILLFAIL_NODE"),
-    session_env_get(w, "PATH").unwrap_or(""),
-    data,
-    os,
-    arch,
-  )
 }
 
 fn saved_windows_dirs() -> Option[Array[String]] {

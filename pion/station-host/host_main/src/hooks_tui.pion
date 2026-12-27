@@ -234,7 +234,7 @@ fn run_repo_rules_hook_os() -> Int {
   let cwd = station_sys::getcwd().unwrap_or(".")
   let shell_dir = station_sys::tmpdir() + "/stillfail-repo-rules-shell-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let shell_started = host_shim::start(shell_dir, true)
-  if !shell_started && !host_shim::start("", true) { return 0 }
+  if !shell_started && !host_shim::start("", true) { return 1 }
   let env = station_hooks_tui::RepoRulesEnv::{
     sep: sep,
     windows: is_win,

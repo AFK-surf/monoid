@@ -230,11 +230,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   } else { (None, true) }
   let (profile, external) = match keyed_profile(profile_entry_json(w,data,profile.id),profile,external) { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
-  let node_exec = if c.runtime == "cursor" || c.runtime == "copilot" {
-    resolve_node_exec(w, data)
-  } else {
-    match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
-  }
+  let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   // (runtime.ts `cleanEnv`: the variables the station's owners set for what it starts, a helper's as a turn's)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   // (no-keychain.ts `fileCredentialsSoon`: a helper's Claude Code too)
