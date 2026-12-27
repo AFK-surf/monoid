@@ -82,8 +82,55 @@ test "stop_locked: a wait under way as it is told counts only from then" (w : Wo
     // (asked before the write, not yet; told while it waits, just before it is over)
     db.lock_waits_most(50L, fn() -> Int64 { asked.push(0L); if asked.length() < 2 { 0L } else { clock_monotonic_us() } })
     debug_assert(!sl_write(db), "locked")
-    debug_assert(asked.length() == 2 && sl_timeout(db) > 0L, "nothing before it counts: " + sl_timeout(db).to_string())
+    let left = sl_timeout(db)
+    debug_assert(asked.length() == 2 && left > 0L && left <= 50L, "nothing before it counts: " + left.to_string())
   })
+  db.close()
+}
+
+test "stop_locked: a stop word or a budget let go of puts back no longer wait than is left" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(scratch("lock-let-go"))
+  debug_assert(db.set_busy_timeout_ms(5000).is_ok())
+  let word = sql_db::stop_word()
+  let at : Array[Int64] = [0L]
+  let brings = [false]
+  db.lock_waits_most(40L, fn() -> Int64 { at[0] })
+  // (each began before the stop, with the wait of then to put back)
+  debug_assert(unsafe { db.stop_on(word) })
+  at[0] = clock_monotonic_us()
+  debug_assert(db.first("SELECT 1 AS n", []).is_ok(), "the bound begun")
+  debug_assert(db.stop_off() && sl_timeout(db) == 40L, "the stop word: " + sl_timeout(db).to_string())
+  debug_assert(db.set_busy_timeout_ms(5000).is_ok() && sl_timeout(db) == 40L, "nor set by hand")
+  db.lock_waits_most(-1L, fn() -> Int64 { 0L })
+  debug_assert(db.set_busy_timeout_ms(5000).is_ok())
+  db.lock_waits_most(30L, fn() -> Int64 { if brings[0] { at[0] } else { 0L } })
+  let r = db.all_within(sql_db::Budget::{ steps: -1L, ms: 1000L, give_way: false }, "SELECT 1 AS n", [])
+  debug_assert(r is sql_db::Within::Done(_) && sl_timeout(db) == 5000L, "not begun: as it was")
+  owe_locked(db, fn() -> Unit {
+    // (begun by the budget's own statement: all of it waited in there)
+    brings[0] = true
+    at[0] = clock_monotonic_us()
+    let out = db.run_within(sql_db::Budget::{ steps: -1L, ms: 60L, give_way: false }, "UPDATE sessions SET created_at=created_at", [])
+    debug_assert(!(out is sql_db::Within::Done(_)), "locked")
+    debug_assert(sl_timeout(db) == 0L, "the budget: " + sl_timeout(db).to_string())
+    debug_assert(!sl_write(db), "locked")
+  })
+  debug_assert(sl_write(db), "a store that is free is written as ever")
+  db.close()
+}
+
+test "stop_locked: what is waited is counted beside the connection's own statements" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(scratch("lock-observed"))
+  debug_assert(db.set_busy_timeout_ms(60).is_ok())
+  let seen : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) { seen.push(sql) }))
+  let at = clock_monotonic_us()
+  db.lock_waits_most(20L, fn() -> Int64 { at })
+  owe_locked(db, fn() -> Unit { debug_assert(!sl_write(db) && !sl_write(db), "locked") })
+  debug_assert(seen.length() > 0 && !seen.join(";").contains("busy_timeout"), seen.join(";"))
+  debug_assert(sl_timeout(db) == 0L, "all of it waited")
   db.close()
 }
 
@@ -96,8 +143,8 @@ test "stop_locked: a stop waits as long for the store whatever the turns, and th
 }
 
 // `n`'s station stops with the store locked until somebody waits for it: nothing before did (`busy_timeout` 0). What the
-// next one has, told what was handed on.
-fn sl_notices(dir : String, db : sql_db::Db, n : InboxNotices, body : () -> Unit) -> InboxNotices {
+// next one has, told what was handed on, and whether somebody did wait.
+fn sl_notices(dir : String, db : sql_db::Db, n : InboxNotices, body : () -> Unit) -> (InboxNotices, Bool) {
   let owner = nk_owner(n)
   let engine = r2_test_engine(dir, owner.events)
   debug_assert(db.set_busy_timeout_ms(0).is_ok())
@@ -115,12 +162,13 @@ fn sl_notices(dir : String, db : sql_db::Db, n : InboxNotices, body : () -> Unit
   body()
   debug_assert(held[0], "nobody waited")
   let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+  let waited = !held[0]
   if held[0] { debug_assert(other.exec("ROLLBACK").is_ok(), "let go") }
   let _ = other.close()
   engine.close()
   let next = nk_open(db)
   take_up_notices(db, nk_owner(next), pending_notices(n), 3100L)
-  next
+  (next, waited)
 }
 
 test "stop_locked: what an agent was told as the store was locked is as it was left on the next station" (w : World) {
@@ -135,12 +183,14 @@ test "stop_locked: what an agent was told as the store was locked is as it was l
       dreg_seed_base(db, "live", "t1")
       let n = nk_open(db)
       if before { nk_push(db, n, "the job ended") }
-      let next = sl_notices(dir, db, n, fn() -> Unit {
+      let (next, waited) = sl_notices(dir, db, n, fn() -> Unit {
         if !before { nk_push(db, n, "the job ended") }
         take_notices(db, n, "t1", 1200L)
         if n.given["live"][0].kept is Some(k) { k.name = "u1" }
         if over { n.kept_turn_over(db, "live", "t1") }
       })
+      // (told and over under the lock, it has nothing in the store, nor anything to put there)
+      if waited != (before || !over) { wrong.push(what + (if waited { "waited for nothing" } else { "nobody waited for the store" })) }
       if nk_waiting(next) != "" { wrong.push(what + "told beside the turn that has it: " + nk_waiting(next)) }
       if nk_rows(db) != (if over { 0 } else { 1 }) { wrong.push(what + nk_rows(db).to_string() + " rows") }
       // (its agent went and never had it)
@@ -151,4 +201,25 @@ test "stop_locked: what an agent was told as the store was locked is as it was l
     }
   }
   debug_assert(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "stop_locked: the last write of what agents were told waits what is left of the stop's time, not its own" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("stop-notices-most")
+  let db = hr_open_db(dir)
+  dreg_seed_base(db, "live", "t1")
+  let n = nk_open(db)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  owe_locked(db, fn() -> Unit {
+    nk_push(db, n, "the job ended")
+    let at = clock_monotonic_us()
+    db.lock_waits_most(30L, fn() -> Int64 { at })
+    n.save_kept(wait_ms=STOP_LOCKS_MS)
+    let took = (clock_monotonic_us() - at) / 1000L
+    debug_assert(took < STOP_LOCKS_MS && nk_rows(db) == 0, "waited " + took.to_string())
+    debug_assert(db.set_busy_timeout_ms(5000).is_ok() && sl_timeout(db) == 0L, "all of it waited")
+  })
+  n.save_kept(wait_ms=STOP_LOCKS_MS)
+  debug_assert(nk_rows(db) == 1, "written once the store is free")
+  ws_close(dir, db)
 }

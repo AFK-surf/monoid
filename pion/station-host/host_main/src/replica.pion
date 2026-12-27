@@ -551,6 +551,23 @@ fn copies_stop_plan(handover : Bool) -> (Bool, Int64) {
   if handover { (false, 200L) } else { (true, 2000L) }
 }
 
+// When the station's stop began: how long the sessions actor may still wait is counted from it (`STOP_LOCKS_MS`). The
+// first to say it stands.
+fn mark_stop_began(cell : Mutex[Int64], began : Int64) -> Unit {
+  let was = cell.lock()
+  if was == 0L { cell.set(began) }
+  cell.unlock()
+}
+
+// The sessions actor told to stop, a write it waits with as it starts too. The one way to: a stop before the station
+// served (no `service_loop`) has said nowhere else when it began.
+fn tell_sessions_stop(began : Mutex[Int64], stop : host_runtime::CancelToken, startup_db_stop : Int64) -> Unit {
+  mark_stop_began(began, clock_monotonic_us())
+  host_runtime::cancel(stop)
+  host_sessions::wake()
+  unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(startup_db_stop)) }
+}
+
 fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began_us : Option[Mutex[Int64]] = None) -> Result[Unit,String] {
   let state = state_file(w,data + "/mesh/cloud.json")?
   exporter.enabled.store(1)
@@ -569,11 +586,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
     let began = clock_monotonic_us()
     if stop_began.length() > 0 { stop_began[0] = began }
-    if let Some(cell) = shutdown_began_us {
-      let _ = cell.lock()
-      cell.set(began)
-      cell.unlock()
-    }
+    if let Some(cell) = shutdown_began_us { mark_stop_began(cell, began) }
     // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
     // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
     // (marked here, not once the watch looks: a thread ending before that is counted from the stop's beginning too)

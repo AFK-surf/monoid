@@ -39,6 +39,8 @@ for (const [over, later, running] of (process.env.STOP_TURNS ?? "4,0,0;2,2,2").s
     db.exec("ROLLBACK");
     db.close();
     t.diagnostic(`stopped in ${took} ms, exit ${child.exitCode}`);
+    // (what the lock may hold up and what a stop takes without it, well under the 20 s it is ended at)
+    assert.ok(took < 14_000, `stopped in ${took} ms\n${c.logs()}`);
     // (past its time it ends itself with 1, and the next one takes what it was writing for cut off)
     assert.equal(child.exitCode, 0, `stopped in its time: ${took} ms\n${c.logs()}`);
     rmSync(holds[2]!);
