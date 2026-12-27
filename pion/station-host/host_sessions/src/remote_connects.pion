@@ -299,16 +299,24 @@ fn remote_connect_forget_locked(data : String, local : String) -> Result[Unit, S
   }
 }
 
-fn remote_hub_alias(data : String, ws : String, id : String) -> Option[String] {
+fn remote_hub_aliases(data : String, ws : String, id : String) -> Array[String] {
+  let out : Array[String] = []
   match remote_connects_kept(data) {
     Obj(records) => {
       for row in records {
-        if field(row.1, "station") == station_mesh::HUB_PEER && field(row.1, "connectId") == id && field(prop(row.1, "described"), "workspace") == ws { return Some(row.0) }
+        if field(row.1, "station") == station_mesh::HUB_PEER && field(row.1, "connectId") == id && field(prop(row.1, "described"), "workspace") == ws && !out.contains(row.0) {
+          out.push(row.0)
+        }
       }
     }
     _ => ()
   }
-  None
+  out
+}
+
+fn remote_hub_alias(data : String, ws : String, id : String) -> Option[String] {
+  let aliases = remote_hub_aliases(data, ws, id)
+  if aliases.length() > 0 { Some(aliases[0]) } else { None }
 }
 
 fn remote_hub_forget(data : String, id : String) -> Result[Unit, String] {
@@ -1431,14 +1439,12 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   let local = if from_hub {
     match imported {
       Some(imp) => imp
-      None => if is_hub_relay {
-        remote_hub_alias(data, workspace, id).unwrap_or(connect_local_of(id, origin, here))
-      } else {
+      None => {
         let ev_obj = prop(request, "event")
         let ev_kind = field(ev_obj, "type")
         let ev_item = if ev_kind == "message" || ev_kind == "ownNotice" { prop(ev_obj, "message") } else { ev_obj }
         let ev_thread = optional(field(ev_item, "threadTs")).unwrap_or(field(ev_item, "ts"))
-        remote_hub_resolve_alias(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), ev_thread).unwrap_or(connect_local_of(id, origin, here))
+        remote_hub_alias_for_thread(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), ev_thread, relayed=is_hub_relay).unwrap_or(connect_local_of(id, origin, here))
       }
     }
   } else {
@@ -1624,19 +1630,14 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         }
       }
     }
-    let direct_alias = remote_hub_alias(self.data,req.workspace,connect)
-    let alias = if relayed {
-      direct_alias
-    } else if imported.is_some() {
+    let has_direct_alias = remote_hub_aliases(self.data,req.workspace,connect).length() > 0
+    let alias = if imported.is_some() && !relayed {
       None
     } else {
-      match direct_alias {
-        Some(a) => Some(a)
-        None => remote_hub_resolve_alias(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread)
-      }
+      remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~)
     }
     if relayed && alias.is_none() { req.reject("Hub connector handover not found"); return }
-    if from_hub && !relayed && imported.is_none() && direct_alias.is_none() {
+    if from_hub && !relayed && imported.is_none() && !has_direct_alias {
       match alias {
         Some(adopted) => { let _ = remote_connect_learn(self.data,adopted,station_mesh::HUB_PEER,desc,wire_id=connect) }
         None => ()
