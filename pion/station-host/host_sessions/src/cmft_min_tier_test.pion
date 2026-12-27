@@ -1,0 +1,491 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Targeted tests for CMFT auto-tier explicit `min_tier` floor, unified manual-override protection,
+// stale async `tier_decided` safety, escalation & prompt-cache preservation, quota-exhaustion delegation,
+// and partial/unserved-high fallback + recovery.
+
+fn cmt_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+fn cmt_cfg_three_tiers() -> String {
+  "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\",\"gemini-4-neon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\",\"claude-opus-4-5\"]},{\"id\":\"p-jev\",\"runtime\":\"claude\",\"home\":\"h-jev\",\"env\":{\"JEV_API_KEY\":\"fake-jev\",\"TYPESAFE_BASE_URL\":\"https://example.invalid/v1/\"}}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}}}}}]}"
+}
+
+fn cmt_seed_verified_jev(db : sql_db::Db, data : String) -> Unit {
+  let jev_prof = match base_codec::json_parse("{\"id\":\"p-jev\",\"runtime\":\"claude\",\"home\":\"h-jev\",\"env\":{\"JEV_API_KEY\":\"fake-jev\",\"TYPESAFE_BASE_URL\":\"https://example.invalid/v1/\"}}") { Ok(j) => j; Err(_) => panic("jev prof") }
+  let cap = capability_json("ready", "", "", Some("jev-latest"), Some("jev"), ["jev-latest"], decision_fingerprint_fs(data, jev_prof))
+  let check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("jev-acc")), ("decision", cap)])
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10,\"resetsAt\":9999999999999}]}"
+  cmt_check(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,quota_json) VALUES('p-jev',?1,?2)", [base_codec::json_str(base_codec::json_stringify(check)), base_codec::json_str(quota)]).is_ok(), "seed jev status")
+}
+
+fn cmt_three_targets() -> Map[String, CmftTarget] {
+  let targets : Map[String, CmftTarget] = Map::new()
+  targets.set("low", CmftTarget::{ runtime: "agy", model: Some("gemini-4-hydrogen"), effort: "", profiles: None, from_bind: true })
+  targets.set("medium", CmftTarget::{ runtime: "agy", model: Some("gemini-4-carbon"), effort: "", profiles: None, from_bind: true })
+  targets.set("high", CmftTarget::{ runtime: "agy", model: Some("gemini-4-neon"), effort: "", profiles: None, from_bind: true })
+  targets
+}
+
+test "cmft_min_tier: rank, max_tier, metadata floor extraction, and spoof-proof meta merge" (w : World) {
+  let _ = w
+  cmt_check(cmft_tier_rank("low") == 0 && cmft_tier_rank("medium") == 1 && cmft_tier_rank("high") == 2 && cmft_tier_rank("bogus") == -1, "tier ranks")
+  cmt_check(cmft_max_tier("low", "medium") == "medium" && cmft_max_tier("high", "low") == "high" && cmft_max_tier("medium", "medium") == "medium", "max_tier")
+
+  let m_high = match base_codec::json_parse("{\"min_tier\":\"high\"}") { Ok(j) => j; Err(_) => panic("json") }
+  cmt_check(cmft_read_min_tier(m_high) == Some("high"), "explicit high")
+  let m_upper = match base_codec::json_parse("{\"min_tier\":\" HIGH \"}") { Ok(j) => j; Err(_) => panic("json") }
+  cmt_check(cmft_read_min_tier(m_upper) == Some("high"), "case-insensitive trimmed min_tier")
+  let m_persist = match base_codec::json_parse("{\"ephemeral\":false}") { Ok(j) => j; Err(_) => panic("json") }
+  cmt_check(cmft_read_min_tier(m_persist).is_none(), "ephemeral=false without min_tier imposes no implicit floor")
+  let m_med = match base_codec::json_parse("{\"min_tier\":\"medium\",\"ephemeral\":false}") { Ok(j) => j; Err(_) => panic("json") }
+  cmt_check(cmft_read_min_tier(m_med) == Some("medium"), "explicit min_tier=medium")
+  let m_ephem = match base_codec::json_parse("{\"ephemeral\":true}") { Ok(j) => j; Err(_) => panic("json") }
+  cmt_check(cmft_read_min_tier(m_ephem).is_none(), "ephemeral=true has no floor")
+  let m_bad = match base_codec::json_parse("{\"min_tier\":\"invalid\"}") { Ok(j) => j; Err(_) => panic("json") }
+  cmt_check(cmft_read_min_tier(m_bad).is_none(), "invalid min_tier ignored")
+
+  // Incoming metadata cannot spoof internal _auto_min_tier or _auto_landed_* keys.
+  let spoof = match base_codec::json_parse("{\"_auto_min_tier\":\"high\",\"_auto_landed_runtime\":\"evil\",\"_auto_landed_model\":\"evil\",\"ok\":1}") { Ok(j) => j; Err(_) => panic("spoof") }
+  let merged = cmft_merge_meta("{}", spoof, Some("S"), auto_tier=Some("medium"))
+  cmt_check(cmft_read_stored_min_tier(merged).is_none() && cmft_read_auto_landed(merged).is_none(), "spoofed internal keys stripped: " + merged)
+}
+
+test "cmft_min_tier: real WaitPool positive control (ordinary/ephemeral=false hold & land low; min_tier=high skips 4s judge; min_tier=medium clamps low)" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-min-pool-" + host_shim::pid().to_string()
+  cmt_check(station_sys::mkdir_p(data), "mkdir")
+  cmt_check(station_sys::write_file_mode(data + "/config.json", cmt_cfg_three_tiers().to_bytes(), 420, false), "config")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cmt_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  cmt_seed_verified_jev(db, data)
+  let owner = wt_test_owner(data)
+  let pool = WaitPool::new(1, 16)
+  owner.tiers.pool = Some(pool)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  let targets = cmt_three_targets()
+
+  scope(w, fn(s : Scope) -> Unit {
+    // 1. Positive control: ordinary persistent Worker without min_tier (ephemeral=false) enters real judge hold and lands on low.
+    let k_ord = "channel:c:comma-2:cmft:worker:ord-ctrl"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"o-1\",\"thread_key\":\"cmft:worker:ord-ctrl\",\"text\":\"ping\",\"metadata\":{\"role\":\"worker\",\"ephemeral\":false}}").is_ok(), "ord")
+    cmt_check(owner.tiers.holds(k_ord), "positive control: Worker without min_tier MUST enter judge hold")
+    let due_ord = owner.tiers.held.get(k_ord).unwrap_or(0L)
+    tier_decided(w, db, owner, TierDecided::{ key: k_ord, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets), hidden: false, held: true, thread: 0L, due_mono_ms: due_ord })
+    let r_ord = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_ord)]) { Ok(Some(r)) => r; _ => panic("r_ord") }
+    cmt_check(text_column(r_ord, "model") == "gemini-4-hydrogen", "Worker without min_tier (even ephemeral=false) lands on low: " + text_column(r_ord, "model"))
+
+    // 2. Short first message with min_tier=high skips real judge hold completely and starts directly on high.
+    let k_hi = "channel:c:comma-2:cmft:worker:new-high"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"nh-1\",\"thread_key\":\"cmft:worker:new-high\",\"text\":\"2h reflect\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "dispatch high")
+    cmt_check(!owner.tiers.holds(k_hi), "min_tier=high must skip 4s judge hold")
+    let r_hi = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(k_hi)]) { Ok(Some(r)) => r; _ => panic("r_hi") }
+    cmt_check(text_column(r_hi, "runtime") == "agy" && text_column(r_hi, "model") == "gemini-4-neon", "new high landed directly on high model")
+    let cc_hi = match cmft_session_row(db, k_hi) { Some(r) => r; None => panic("cc_hi") }
+    cmt_check(cmft_read_auto_tier(text_column(cc_hi, "meta_json")) == Some("high"), "persisted _auto_tier=high")
+
+    // 3. Explicit min_tier=medium enters real judge hold; low judge is clamped to medium via DB _auto_min_tier.
+    let k_med = "channel:c:comma-2:cmft:worker:new-persist"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"nm-1\",\"thread_key\":\"cmft:worker:new-persist\",\"text\":\"2h reflect\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"medium\"}}").is_ok(), "dispatch persist")
+    cmt_check(owner.tiers.holds(k_med), "min_tier=medium enters real judge hold so high remains reachable")
+    let due_m = owner.tiers.held.get(k_med).unwrap_or(0L)
+    // Pass targets WITHOUT _min_tier to prove DB _auto_min_tier alone clamps low -> medium.
+    tier_decided(w, db, owner, TierDecided::{ key: k_med, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets), hidden: false, held: true, thread: 0L, due_mono_ms: due_m })
+    let r_med = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_med)]) { Ok(Some(r)) => r; _ => panic("r_med") }
+    cmt_check(text_column(r_med, "model") == "gemini-4-carbon", "judge=low clamped to medium: " + text_column(r_med, "model"))
+    let cc_med = match cmft_session_row(db, k_med) { Some(r) => r; None => panic("cc_med") }
+    cmt_check(cmft_read_auto_tier(text_column(cc_med, "meta_json")) == Some("medium"), "clamped _auto_tier remains medium")
+
+    // 4. Explicit min_tier=medium still upgrades to high when judge chooses high.
+    let k_up = "channel:c:comma-2:cmft:worker:new-persist-up"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"nu-1\",\"thread_key\":\"cmft:worker:new-persist-up\",\"text\":\"deep audit\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"medium\"}}").is_ok(), "dispatch persist up")
+    cmt_check(owner.tiers.holds(k_up), "min_tier=medium held for judge")
+    let due_u = owner.tiers.held.get(k_up).unwrap_or(0L)
+    tier_decided(w, db, owner, TierDecided::{ key: k_up, kind: "cmft", tier: "high", decided: true, why: "", targets: cmft_targets_json(targets), hidden: false, held: true, thread: 0L, due_mono_ms: due_u })
+    let r_up = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_up)]) { Ok(Some(r)) => r; _ => panic("r_up") }
+    cmt_check(text_column(r_up, "model") == "gemini-4-neon", "judge=high upgrades persistent Worker to high")
+  })
+  pool.stop()
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_min_tier: stale first-frame tier_decided(low) cannot downgrade after second frame raises floor or user switches model" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-min-race-" + host_shim::pid().to_string()
+  cmt_check(station_sys::mkdir_p(data), "mkdir")
+  cmt_check(station_sys::write_file_mode(data + "/config.json", cmt_cfg_three_tiers().to_bytes(), 420, false), "config")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cmt_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  cmt_seed_verified_jev(db, data)
+  let owner = wt_test_owner(data)
+  let pool = WaitPool::new(1, 16)
+  owner.tiers.pool = Some(pool)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  let stale_targets = cmft_targets_json(cmt_three_targets())
+
+  scope(w, fn(s : Scope) -> Unit {
+    // Case A: Frame 1 (no floor) enters hold -> Frame 2 arrives with min_tier=high -> hold released immediately; stale low dropped.
+    let ka = "channel:c:comma-2:cmft:worker:race-high"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ra-1\",\"thread_key\":\"cmft:worker:race-high\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ra1")
+    cmt_check(owner.tiers.holds(ka), "ra1 enters hold")
+    let due_a = owner.tiers.held.get(ka).unwrap_or(0L)
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ra-2\",\"thread_key\":\"cmft:worker:race-high\",\"text\":\"now high\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "ra2")
+    cmt_check(!owner.tiers.holds(ka), "min_tier=high frame releases pending hold immediately")
+    tier_decided(w, db, owner, TierDecided::{ key: ka, kind: "cmft", tier: "low", decided: true, why: "", targets: stale_targets, hidden: false, held: true, thread: 0L, due_mono_ms: due_a })
+    let ra = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(ka)]) { Ok(Some(r)) => r; _ => panic("ra") }
+    cmt_check(text_column(ra, "model") == "gemini-4-neon", "stale low callback dropped after min_tier=high: " + text_column(ra, "model"))
+    let cca = match cmft_session_row(db, ka) { Some(r) => r; None => panic("cca") }
+    cmt_check(cmft_read_auto_tier(text_column(cca, "meta_json")) == Some("high"), "_auto_tier stays high")
+
+    // Case B: Frame 1 (no floor) enters hold -> Frame 2 arrives with min_tier=medium -> stale Frame-1 low callback re-reads DB and clamps to medium.
+    let kb = "channel:c:comma-2:cmft:worker:race-med"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rb-1\",\"thread_key\":\"cmft:worker:race-med\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "rb1")
+    cmt_check(owner.tiers.holds(kb), "rb1 enters hold")
+    let due_b = owner.tiers.held.get(kb).unwrap_or(0L)
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rb-2\",\"thread_key\":\"cmft:worker:race-med\",\"text\":\"raise to med\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"medium\"}}").is_ok(), "rb2")
+    tier_decided(w, db, owner, TierDecided::{ key: kb, kind: "cmft", tier: "low", decided: true, why: "", targets: stale_targets, hidden: false, held: true, thread: 0L, due_mono_ms: due_b })
+    let rb = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(kb)]) { Ok(Some(r)) => r; _ => panic("rb") }
+    cmt_check(text_column(rb, "model") == "gemini-4-carbon", "stale low callback clamped by DB _auto_min_tier=medium: " + text_column(rb, "model"))
+    let ccb = match cmft_session_row(db, kb) { Some(r) => r; None => panic("ccb") }
+    cmt_check(cmft_read_auto_tier(text_column(ccb, "meta_json")) == Some("medium"), "_auto_tier stays medium")
+
+    // Case C: User manually switches model while judge is in flight -> tier_decided(low) preserves manual model.
+    let kc = "channel:c:comma-2:cmft:worker:race-manual"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rc-1\",\"thread_key\":\"cmft:worker:race-manual\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "rc1")
+    cmt_check(owner.tiers.holds(kc), "rc1 enters hold before in-flight manual switch")
+    let due_c = owner.tiers.held.get(kc).unwrap_or(0L)
+    cmt_check(db.run("UPDATE sessions SET model='gemini-4-manual' WHERE key=?1", [base_codec::json_str(kc)]).is_ok(), "manual in-flight")
+    tier_decided(w, db, owner, TierDecided::{ key: kc, kind: "cmft", tier: "low", decided: true, why: "", targets: stale_targets, hidden: false, held: true, thread: 0L, due_mono_ms: due_c })
+    let rc = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(kc)]) { Ok(Some(r)) => r; _ => panic("rc") }
+    cmt_check(text_column(rc, "model") == "gemini-4-manual", "in-flight manual switch preserved over tier_decided(low): " + text_column(rc, "model"))
+
+    // Case D (P1-3): Frame 1 enters hold -> config removes high tier (auto revoked) -> Frame 2 releases hold & stale low callback does not overwrite bind.
+    let kd = "channel:c:comma-2:cmft:worker:race-revoke-auto"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rd-1\",\"thread_key\":\"cmft:worker:race-revoke-auto\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "rd1")
+    cmt_check(owner.tiers.holds(kd), "rd1 enters hold")
+    let due_d = owner.tiers.held.get(kd).unwrap_or(0L)
+    let cfg_revoked = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\",\"gemini-4-neon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"}}}}}]}"
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cfg_revoked.to_bytes(), 420, false), "revoke auto")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rd-2\",\"thread_key\":\"cmft:worker:race-revoke-auto\",\"text\":\"after revoke\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "rd2")
+    cmt_check(!owner.tiers.holds(kd), "revoked auto releases pending hold immediately")
+    tier_decided(w, db, owner, TierDecided::{ key: kd, kind: "cmft", tier: "low", decided: true, why: "", targets: stale_targets, hidden: false, held: true, thread: 0L, due_mono_ms: due_d })
+    let rd = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(kd)]) { Ok(Some(r)) => r; _ => panic("rd") }
+    cmt_check(text_column(rd, "model") == "gemini-4-carbon", "stale low callback dropped after auto revoked: " + text_column(rd, "model"))
+  })
+  pool.stop()
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_min_tier: manual override protected across auto_fb->auto recovery, missing/empty sig, runtime-only edit; explicit frame returns cleanly" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-min-manual-" + host_shim::pid().to_string()
+  cmt_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_no_high = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\",\"claude-opus-4-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}}}}}]}"
+  cmt_check(station_sys::write_file_mode(data + "/config.json", cfg_no_high.to_bytes(), 420, false), "config no high")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cmt_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  scope(w, fn(s : Scope) -> Unit {
+    // 1. auto_fb -> auto recovery after manual switch (same-runtime model edit AND cross-runtime edit) MUST keep manual pick!
+    let kf1 = "channel:c:comma-2:cmft:worker:fb-man-same"
+    let kf2 = "channel:c:comma-2:cmft:worker:fb-man-cross"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"fm1-1\",\"thread_key\":\"cmft:worker:fb-man-same\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "fm1-1")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"fm2-1\",\"thread_key\":\"cmft:worker:fb-man-cross\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "fm2-1")
+    // Both landed on medium fallback (agy/gemini-4-carbon) with auto_fb sig. User manually switches both.
+    cmt_check(db.run("UPDATE sessions SET model='gemini-4-manual' WHERE key=?1", [base_codec::json_str(kf1)]).is_ok(), "manual same")
+    cmt_check(db.run("UPDATE sessions SET runtime='claude', profile='p-cc', model='claude-opus-4-5' WHERE key=?1", [base_codec::json_str(kf2)]).is_ok(), "manual cross")
+    // Now high model (gemini-4-neon) becomes served again (auto_fb -> auto).
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cmt_cfg_three_tiers().to_bytes(), 420, false), "restore high")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"fm1-2\",\"thread_key\":\"cmft:worker:fb-man-same\",\"text\":\"back\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "fm1-2")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"fm2-2\",\"thread_key\":\"cmft:worker:fb-man-cross\",\"text\":\"back\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "fm2-2")
+    let rf1 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(kf1)]) { Ok(Some(r)) => r; _ => panic("rf1") }
+    cmt_check(text_column(rf1, "runtime") == "agy" && text_column(rf1, "model") == "gemini-4-manual", "auto_fb->auto preserves same-runtime manual model: " + text_column(rf1, "model"))
+    let rf2 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(kf2)]) { Ok(Some(r)) => r; _ => panic("rf2") }
+    cmt_check(text_column(rf2, "runtime") == "claude" && text_column(rf2, "model") == "claude-opus-4-5", "auto_fb->auto preserves cross-runtime manual switch: " + text_column(rf2, "runtime") + "/" + text_column(rf2, "model"))
+
+    // 2. Runtime-only manual switch (model=NULL on claude) + missing/empty _applied_target_sig manual switch are both preserved.
+    let k_rt = "channel:c:comma-2:cmft:worker:man-rt-only"
+    let k_nosig = "channel:c:comma-2:cmft:worker:man-empty-sig"
+    cmt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','WR','claude','p-cc',NULL,'/w','tok-rtonly',1,1,'ws-1')", [base_codec::json_str(k_rt)]).is_ok(), "seed rt-only")
+    cmt_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:man-rt-only','mcp_only',1,'','{}','{\"_auto_tier\":\"low\"}','connect','comma-2',1)", [base_codec::json_str(k_rt)]).is_ok(), "seed cc rt-only")
+    cmt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','WN','agy','p-agy','gemini-4-manual','/w','tok-nosig',1,1,'ws-1')", [base_codec::json_str(k_nosig)]).is_ok(), "seed nosig")
+    cmt_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:man-empty-sig','mcp_only',1,'','{}','{\"_auto_tier\":\"low\",\"_applied_target_sig\":\"\"}','connect','comma-2',1)", [base_codec::json_str(k_nosig)]).is_ok(), "seed cc nosig")
+
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rt-1\",\"thread_key\":\"cmft:worker:man-rt-only\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "rt1")
+    let r_rt = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(k_rt)]) { Ok(Some(r)) => r; _ => panic("r_rt") }
+    cmt_check(text_column(r_rt, "runtime") == "claude" && text_column(r_rt, "model") == "", "runtime-only manual switch preserved: " + text_column(r_rt, "runtime") + "/" + text_column(r_rt, "model"))
+
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ns-1\",\"thread_key\":\"cmft:worker:man-empty-sig\",\"text\":\"hi\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "ns1")
+    let r_ns = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_nosig)]) { Ok(Some(r)) => r; _ => panic("r_ns") }
+    cmt_check(text_column(r_ns, "model") == "gemini-4-manual", "empty-sig manual model preserved: " + text_column(r_ns, "model"))
+
+    // 3. Explicit msg.model frame wins over min_tier:
+    //    (a) Untouched -> empty frame cleanly returns to auto high;
+    //    (b) User manually switches UI model after explicit frame -> empty frame preserves user's UI pick!
+    let k_exp = "channel:c:comma-2:cmft:worker:explicit-return"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ex-1\",\"thread_key\":\"cmft:worker:explicit-return\",\"model\":\"claude-opus-4-5\",\"text\":\"explicit\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "ex1")
+    let re1 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(k_exp)]) { Ok(Some(r)) => r; _ => panic("re1") }
+    cmt_check(text_column(re1, "runtime") == "claude" && text_column(re1, "model") == "claude-opus-4-5", "explicit frame wins")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ex-2\",\"thread_key\":\"cmft:worker:explicit-return\",\"text\":\"back to auto\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "ex2")
+    let re2 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(k_exp)]) { Ok(Some(r)) => r; _ => panic("re2") }
+    cmt_check(text_column(re2, "runtime") == "agy" && text_column(re2, "model") == "gemini-4-neon", "empty frame after untouched explicit frame returns to auto high: " + text_column(re2, "runtime") + "/" + text_column(re2, "model"))
+
+    let k_exp_man = "channel:c:comma-2:cmft:worker:explicit-then-manual"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"em-1\",\"thread_key\":\"cmft:worker:explicit-then-manual\",\"model\":\"claude-opus-4-5\",\"text\":\"explicit\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "em1")
+    cmt_check(db.run("UPDATE sessions SET model='claude-sonnet-5-5' WHERE key=?1", [base_codec::json_str(k_exp_man)]).is_ok(), "ui switch after explicit")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"em-2\",\"thread_key\":\"cmft:worker:explicit-then-manual\",\"text\":\"empty frame\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "em2")
+    let rem2 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(k_exp_man)]) { Ok(Some(r)) => r; _ => panic("rem2") }
+    cmt_check(text_column(rem2, "runtime") == "claude" && text_column(rem2, "model") == "claude-sonnet-5-5", "UI switch after explicit frame preserved on empty frame: " + text_column(rem2, "model"))
+
+    // 4. Legacy row without _auto_landed_* (prev_sig=auto_fb(medium), row untouched on medium) cleanly recovers to high and backfills _auto_landed_*.
+    let k_leg = "channel:c:comma-2:cmft:worker:legacy-autofb"
+    let targets = cmt_three_targets()
+    let med_t = targets.get("medium").unwrap_or(CmftTarget::{ runtime: "agy", model: Some("gemini-4-carbon"), effort: "", profiles: None, from_bind: true })
+    let leg_fb_sig = cmft_auto_fallback_signature(cmft_auto_signature(targets), med_t)
+    let leg_meta = base_codec::json_stringify(base_codec::json_obj([("_auto_tier", base_codec::json_str("high")), ("_applied_target_sig", base_codec::json_str(leg_fb_sig))]))
+    cmt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','WL','agy','p-agy','gemini-4-carbon','/w','tok-leg',1,1,'ws-1')", [base_codec::json_str(k_leg)]).is_ok(), "seed leg")
+    cmt_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:legacy-autofb','mcp_only',1,'','{}',?2,'connect','comma-2',1)", [base_codec::json_str(k_leg), base_codec::json_str(leg_meta)]).is_ok(), "seed cc leg")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"lg-1\",\"thread_key\":\"cmft:worker:legacy-autofb\",\"text\":\"high back\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "lg1")
+    let r_leg = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_leg)]) { Ok(Some(r)) => r; _ => panic("r_leg") }
+    cmt_check(text_column(r_leg, "model") == "gemini-4-neon", "legacy auto_fb row without _auto_landed_* recovers to high: " + text_column(r_leg, "model"))
+    let cc_leg = match cmft_session_row(db, k_leg) { Some(r) => r; None => panic("cc_leg") }
+    cmt_check(cmft_read_auto_landed(text_column(cc_leg, "meta_json")) == Some(("agy", "gemini-4-neon")), "backfills _auto_landed_* on recovery")
+
+    // 5. Partial auto config (missing high -> falls back to workerBind) MUST NOT overwrite user's manual model pick,
+    //    AND MUST persist min_tier=high so once full 3-tier auto returns, an empty-min_tier frame upgrades to high!
+    let cfg_partial = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\",\"gemini-4-neon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-opus-4-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"}}}}}]}"
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cfg_partial.to_bytes(), 420, false), "cfg partial")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"pb-1\",\"thread_key\":\"cmft:worker:fb-man-cross\",\"text\":\"partial bind\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "pb1")
+    let r_pb = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(kf2)]) { Ok(Some(r)) => r; _ => panic("r_pb") }
+    cmt_check(text_column(r_pb, "runtime") == "claude" && text_column(r_pb, "model") == "claude-opus-4-5", "partial auto bind fallback preserves manual model: " + text_column(r_pb, "runtime") + "/" + text_column(r_pb, "model"))
+
+    let k_p1 = "channel:c:comma-2:cmft:worker:partial-keeps-floor"
+    let low_auto_meta = base_codec::json_stringify(base_codec::json_obj([("_auto_tier", base_codec::json_str("low")), ("_applied_target_sig", base_codec::json_str(cmft_auto_signature(targets))), ("_auto_landed_runtime", base_codec::json_str("agy")), ("_auto_landed_model", base_codec::json_str("gemini-4-hydrogen"))]))
+    cmt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','WP','agy','p-agy','gemini-4-hydrogen','/w','tok-p1',1,1,'ws-1')", [base_codec::json_str(k_p1)]).is_ok(), "seed p1")
+    cmt_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:partial-keeps-floor','mcp_only',1,'','{}',?2,'connect','comma-2',1)", [base_codec::json_str(k_p1), base_codec::json_str(low_auto_meta)]).is_ok(), "seed cc p1")
+    // Under partial auto (missing high), min_tier=high runs on workerBind (medium) AND persists _auto_min_tier=high.
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"p1-1\",\"thread_key\":\"cmft:worker:partial-keeps-floor\",\"text\":\"need high\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "p1-1")
+    let rp1a = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_p1)]) { Ok(Some(r)) => r; _ => panic("rp1a") }
+    cmt_check(text_column(rp1a, "model") == "gemini-4-carbon", "partial auto runs on workerBind medium: " + text_column(rp1a, "model"))
+    let ccp1a = match cmft_session_row(db, k_p1) { Some(r) => r; None => panic("ccp1a") }
+    cmt_check(cmft_read_stored_min_tier(text_column(ccp1a, "meta_json")) == Some("high"), "partial auto preserves _auto_min_tier=high")
+    // Restore full 3-tier auto config, then send a frame with NO min_tier -> upgrades to high (gemini-4-neon)!
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cmt_cfg_three_tiers().to_bytes(), 420, false), "restore full auto")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"p1-2\",\"thread_key\":\"cmft:worker:partial-keeps-floor\",\"text\":\"next wake\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "p1-2")
+    let rp1b = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_p1)]) { Ok(Some(r)) => r; _ => panic("rp1b") }
+    cmt_check(text_column(rp1b, "model") == "gemini-4-neon", "restored auto applies persisted _auto_min_tier=high: " + text_column(rp1b, "model"))
+  })
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_min_tier: low->medium->high ladder, stable turns preserve context with zero reopen, and non-CMFT control" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-min-ladder-" + host_shim::pid().to_string()
+  cmt_check(station_sys::mkdir_p(data), "mkdir")
+  cmt_check(station_sys::write_file_mode(data + "/config.json", cmt_cfg_three_tiers().to_bytes(), 420, false), "config")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cmt_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  let auto_sig = cmft_auto_signature(cmt_three_targets())
+  let k = "channel:c:comma-2:cmft:worker:ladder"
+  cmt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,context,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','WL','agy','p-agy','gemini-4-hydrogen',100000,'/w','tok-lad',1,1,'ws-1')", [base_codec::json_str(k)]).is_ok(), "seed ladder")
+  let meta_low = base_codec::json_stringify(base_codec::json_obj([("_auto_tier", base_codec::json_str("low")), ("_applied_target_sig", base_codec::json_str(auto_sig)), ("_auto_landed_runtime", base_codec::json_str("agy")), ("_auto_landed_model", base_codec::json_str("gemini-4-hydrogen"))]))
+  cmt_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:ladder','mcp_only',1,'','{}',?2,'connect','comma-2',1)", [base_codec::json_str(k), base_codec::json_str(meta_low)]).is_ok(), "seed cc")
+
+  scope(w, fn(s : Scope) -> Unit {
+    // low -> medium via explicit min_tier=medium
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ld-1\",\"thread_key\":\"cmft:worker:ladder\",\"text\":\"step1\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"medium\"}}").is_ok(), "ld1")
+    let r1 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k)]) { Ok(Some(r)) => r; _ => panic("r1") }
+    cmt_check(text_column(r1, "model") == "gemini-4-carbon", "low -> medium: " + text_column(r1, "model"))
+
+    // medium -> high via min_tier=high
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ld-2\",\"thread_key\":\"cmft:worker:ladder\",\"text\":\"step2\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "ld2")
+    let r2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k)]) { Ok(Some(r)) => r; _ => panic("r2") }
+    cmt_check(text_column(r2, "model") == "gemini-4-neon", "medium -> high: " + text_column(r2, "model"))
+
+    // Stable follow-up turns (same high, lower low, omitted): 0 reopen, 0 reconvergence, context preserved.
+    cmt_check(db.run("UPDATE sessions SET context=200000 WHERE key=?1", [base_codec::json_str(k)]).is_ok(), "seed context")
+    let _ = owner.cmft.reopen_on_end.remove(k)
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ld-3\",\"thread_key\":\"cmft:worker:ladder\",\"text\":\"step3\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "ld3")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ld-4\",\"thread_key\":\"cmft:worker:ladder\",\"text\":\"step4\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"low\"}}").is_ok(), "ld4")
+    let r4 = match db.first("SELECT model, context FROM sessions WHERE key=?1", [base_codec::json_str(k)]) { Ok(Some(r)) => r; _ => panic("r4") }
+    cmt_check(text_column(r4, "model") == "gemini-4-neon" && row_int(r4, "context") == 200000L, "stable turns preserve high & context")
+    cmt_check(!owner.cmft.reopen_on_end.contains(k), "no reopen on stable turns")
+
+    // Non-CMFT (kind="connect") tier_decided still routes to low cleanly.
+    let cfg_sl = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\"]}],\"connects\":[{\"id\":\"sl-1\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"}}}}}]}"
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cfg_sl.to_bytes(), 420, false), "cfg sl")
+    let k_sl = "sl-1:C1:1700.001"
+    cmt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'sl-1','all','SL','agy','p-agy','gemini-4-carbon','/w','tok-sl',1,1,'ws-1')", [base_codec::json_str(k_sl)]).is_ok(), "seed sl")
+    let due_sl = owner.tiers.hold(k_sl, owner.mono_ms())
+    tier_decided(w, db, owner, TierDecided::{ key: k_sl, kind: "connect", tier: "low", decided: true, why: "", targets: "{}", hidden: false, held: true, thread: 0L, due_mono_ms: due_sl })
+    let r_sl = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k_sl)]) { Ok(Some(r)) => r; _ => panic("r_sl") }
+    cmt_check(text_column(r_sl, "model") == "gemini-4-hydrogen", "non-CMFT connect unaffected: " + text_column(r_sl, "model"))
+  })
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_min_tier: quota-exhausted high accounts delegate to select_profile/failover without downgrading _auto_tier; unserved high falls back and recovers" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-min-quota-" + host_shim::pid().to_string()
+  cmt_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_two = "{\"profiles\":[{\"id\":\"p-spent\",\"runtime\":\"agy\",\"home\":\"h-s\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\",\"gemini-4-neon\"]},{\"id\":\"p-ok\",\"runtime\":\"agy\",\"home\":\"h-o\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\",\"gemini-4-neon\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}}}}}]}"
+  cmt_check(station_sys::write_file_mode(data + "/config.json", cfg_two.to_bytes(), 420, false), "config two")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cmt_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let spent_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":9999999999999}]}"
+  let ok_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10,\"resetsAt\":9999999999999}]}"
+  let ok_c = "{\"state\":\"ok\"}"
+  cmt_check(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,quota_json) VALUES('p-spent',?1,?2),('p-ok',?1,?3)", [base_codec::json_str(ok_c), base_codec::json_str(spent_q), base_codec::json_str(ok_q)]).is_ok(), "seed quota")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  scope(w, fn(s : Scope) -> Unit {
+    // 1. Two accounts serve high, p-spent is 100% exhausted -> select_profile picks p-ok, _auto_tier stays high.
+    let k1 = "channel:c:comma-2:cmft:worker:quota-two"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"q-1\",\"thread_key\":\"cmft:worker:quota-two\",\"text\":\"reflect\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "q1")
+    let r1 = match db.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(k1)]) { Ok(Some(r)) => r; _ => panic("r1") }
+    cmt_check(text_column(r1, "profile") == "p-ok" && text_column(r1, "model") == "gemini-4-neon", "picks healthy account p-ok for high: " + text_column(r1, "profile") + "/" + text_column(r1, "model"))
+
+    // 2. All accounts serving high are exhausted -> does NOT deadlock or downgrade _auto_tier to low/medium.
+    cmt_check(db.run("UPDATE profile_status SET quota_json=?1 WHERE profile='p-ok'", [base_codec::json_str(spent_q)]).is_ok(), "exhaust all")
+    let k2 = "channel:c:comma-2:cmft:worker:quota-all-spent"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"q-2\",\"thread_key\":\"cmft:worker:quota-all-spent\",\"text\":\"reflect\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "q2")
+    let r2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k2)]) { Ok(Some(r)) => r; _ => panic("r2") }
+    cmt_check(text_column(r2, "model") == "gemini-4-neon", "all-spent keeps high model for downstream failover: " + text_column(r2, "model"))
+    let cc2 = match cmft_session_row(db, k2) { Some(r) => r; None => panic("cc2") }
+    cmt_check(cmft_read_auto_tier(text_column(cc2, "meta_json")) == Some("high"), "all-spent does not pin low/medium into _auto_tier")
+
+    // 3. Unserved high falls back to medium without pinning medium into _auto_tier, and recovers when high returns.
+    let cfg_no_high = "{\"profiles\":[{\"id\":\"p-ok\",\"runtime\":\"agy\",\"home\":\"h-o\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}}}}}]}"
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cfg_no_high.to_bytes(), 420, false), "cfg no high")
+    let k3 = "channel:c:comma-2:cmft:worker:fb-high"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"fb-1\",\"thread_key\":\"cmft:worker:fb-high\",\"text\":\"reflect\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "fb1")
+    let r3 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k3)]) { Ok(Some(r)) => r; _ => panic("r3") }
+    cmt_check(text_column(r3, "model") == "gemini-4-carbon", "unserved high falls back to medium")
+    let cc3 = match cmft_session_row(db, k3) { Some(r) => r; None => panic("cc3") }
+    cmt_check(cmft_read_auto_tier(text_column(cc3, "meta_json")) == Some("high"), "_auto_tier preserves high")
+    cmt_check(station_sys::write_file_mode(data + "/config.json", cmt_cfg_three_tiers().to_bytes(), 420, false), "cfg restored")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"fb-2\",\"thread_key\":\"cmft:worker:fb-high\",\"text\":\"reflect\",\"metadata\":{\"role\":\"worker\",\"min_tier\":\"high\"}}").is_ok(), "fb2")
+    let r3b = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(k3)]) { Ok(Some(r)) => r; _ => panic("r3b") }
+    cmt_check(text_column(r3b, "model") == "gemini-4-neon", "recovers to high when served again")
+  })
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_min_tier: pool-disabled borrow converges back on pool re-enable for both non-auto workerBind and auto sessions while preserving real manual edits" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-min-pool-borrow-" + host_shim::pid().to_string()
+  cmt_check(station_sys::mkdir_p(data), "mkdir")
+  let mk_non_auto_cfg = fn(pool_enabled : Bool, use_pool_bind : Bool) -> String {
+    let pe = if pool_enabled { "true" } else { "false" }
+    let wb = if use_pool_bind {
+      "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"p-pool-a\",\"p-pool-b\"]}"
+    } else {
+      "{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"}"
+    }
+    "{\"profiles\":[{\"id\":\"p-codex\",\"runtime\":\"codex\",\"home\":\"h-cx\",\"models\":[\"gpt-6.2-sol\"]},{\"id\":\"p-opus\",\"runtime\":\"claude\",\"home\":\"h-op\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]},{\"id\":\"p-pool-a\",\"runtime\":\"claude\",\"home\":\"h-pa\",\"models\":[\"claude-opus-5-5\"],\"enabled\":" + pe + "},{\"id\":\"p-pool-b\",\"runtime\":\"claude\",\"home\":\"h-pb\",\"models\":[\"claude-opus-5-5\"],\"enabled\":" + pe + "}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"},\"workerBind\":" + wb + "}]}"
+  }
+  let mk_auto_cfg = fn(pool_enabled : Bool) -> String {
+    let pe = if pool_enabled { "true" } else { "false" }
+    "{\"profiles\":[{\"id\":\"p-codex\",\"runtime\":\"codex\",\"home\":\"h-cx\",\"models\":[\"gpt-6.2-sol\"]},{\"id\":\"p-opus\",\"runtime\":\"claude\",\"home\":\"h-op\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]},{\"id\":\"p-pool-a\",\"runtime\":\"claude\",\"home\":\"h-pa\",\"models\":[\"claude-opus-5-5\"],\"enabled\":" + pe + "},{\"id\":\"p-pool-b\",\"runtime\":\"claude\",\"home\":\"h-pb\",\"models\":[\"claude-opus-5-5\"],\"enabled\":" + pe + "}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"},\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"},\"medium\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"p-pool-a\",\"p-pool-b\"]}}}}}]}"
+  }
+  cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(false, false).to_bytes(), 420, false), "cfg non-auto initial")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cmt_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  scope(w, fn(s : Scope) -> Unit {
+    // 1. Non-auto workerBind (reproduces cmft-dispatch.test.ts:569-584):
+    //    w3 lands on codex/gpt-6.2-sol -> w4 switches to disabled pool -> borrows p-opus -> w5 re-enables pool -> converges into [p-pool-a, p-pool-b].
+    let kw = "channel:c:comma-2:cmft:worker:non-auto-pool"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-1\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w3\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na1")
+    let cc_na1 = match cmft_session_row(db, kw) { Some(r) => r; None => panic("cc_na1") }
+    cmt_check(cmft_read_auto_landed(text_column(cc_na1, "meta_json")).is_none(), "non-auto workerBind must never write _auto_landed_*")
+    cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(false, true).to_bytes(), 420, false), "cfg non-auto pool disabled")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-2\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w4\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na2")
+    let r_na2 = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(kw)]) { Ok(Some(r)) => r; _ => panic("r_na2") }
+    cmt_check(text_column(r_na2, "runtime") == "claude" && text_column(r_na2, "profile") == "p-opus" && text_column(r_na2, "model") == "claude-opus-5-5", "borrowed p-opus when pool disabled: " + text_column(r_na2, "profile"))
+    cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(true, true).to_bytes(), 420, false), "cfg non-auto pool enabled")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-3\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w5\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na3")
+    let r_na3 = match db.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(kw)]) { Ok(Some(r)) => r; _ => panic("r_na3") }
+    let p_na3 = text_column(r_na3, "profile")
+    cmt_check(p_na3 == "p-pool-a" || p_na3 == "p-pool-b", "non-auto workerBind converges back into re-enabled pool: " + p_na3)
+
+    // 2. Auto session (is_auto_session=true): starts on auto medium (codex/gpt-6.2-sol) -> auto temporarily removed and
+    //    workerBind switches to claude/claude-opus-5-5 with disabled pool [p-pool-a, p-pool-b] -> borrows p-opus
+    //    (landed=false, cfg_changed=true, updates _auto_landed to claude/claude-opus-5-5) ->
+    //    when pool re-enables, converges into [p-pool-a, p-pool-b] without false manual_override;
+    //    sibling session where user genuinely switches model to claude-sonnet-5-5 keeps manual pick!
+    cmt_check(station_sys::write_file_mode(data + "/config.json", mk_auto_cfg(false).to_bytes(), 420, false), "cfg auto initial")
+    let ka1 = "channel:c:comma-2:cmft:worker:auto-pool-recover"
+    let ka2 = "channel:c:comma-2:cmft:worker:auto-pool-manual"
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-1\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"med\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap1-1")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-1\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"med\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap2-1")
+    // Switch connect to disabled-pool workerBind while both sessions carry _auto_tier="medium" (is_auto_session=true).
+    cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(false, true).to_bytes(), 420, false), "cfg pool disabled borrow")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-2\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"borrow\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap1-2")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-2\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"borrow\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap2-2")
+    let r_ap1 = match db.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(ka1)]) { Ok(Some(r)) => r; _ => panic("r_ap1") }
+    cmt_check(text_column(r_ap1, "profile") == "p-opus" && text_column(r_ap1, "model") == "claude-opus-5-5", "auto session borrowed p-opus: " + text_column(r_ap1, "profile"))
+    // User manually switches ka2 to claude-sonnet-5-5 while pool is disabled.
+    cmt_check(db.run("UPDATE sessions SET model='claude-sonnet-5-5' WHERE key=?1", [base_codec::json_str(ka2)]).is_ok(), "manual switch ka2")
+    // Re-enable pool.
+    cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(true, true).to_bytes(), 420, false), "cfg pool enabled")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-3\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"pool back\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap1-3")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-3\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"pool back\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap2-3")
+    let r_ap1b = match db.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(ka1)]) { Ok(Some(r)) => r; _ => panic("r_ap1b") }
+    let p_ap1b = text_column(r_ap1b, "profile")
+    cmt_check((p_ap1b == "p-pool-a" || p_ap1b == "p-pool-b") && text_column(r_ap1b, "model") == "claude-opus-5-5", "auto session converges back into re-enabled pool: " + p_ap1b)
+    let r_ap2b = match db.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(ka2)]) { Ok(Some(r)) => r; _ => panic("r_ap2b") }
+    cmt_check(text_column(r_ap2b, "profile") == "p-opus" && text_column(r_ap2b, "model") == "claude-sonnet-5-5", "manual model edit during borrow still respected on pool recovery: " + text_column(r_ap2b, "profile") + "/" + text_column(r_ap2b, "model"))
+  })
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

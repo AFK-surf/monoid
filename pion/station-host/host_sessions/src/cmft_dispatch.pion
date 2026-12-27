@@ -251,20 +251,53 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(db, cfg, owner.data, accounts, m, pref) }
   // A connect's automatic run applies only to single-task Workers (`worker == true`) when Cue names no runtime or
   // model (model_tiers.pion): persistent Routers (`worker == false`) always converge on explicit `bind`.
-  let auto = if worker && msg.runtime.trim() == "" && msg.model.trim() == "" { connect_auto(cfg, cid, true) } else { None }
-  // (a frame naming its runtime or model wins over a tier still asked for its session: let go at once, the answer dropped)
-  if auto.is_none() && (msg.runtime.trim() != "" || msg.model.trim() != "") && owner.tiers.let_go(key) {
+  let explicit_frame = msg.runtime.trim() != "" || msg.model.trim() != ""
+  let auto = if worker && !explicit_frame { connect_auto(cfg, cid, true) } else { None }
+  let targets : Map[String, CmftTarget] = Map::new()
+  let min_tier = cmft_read_min_tier(msg.metadata)
+  // Release any pending judge hold when auto is inactive/revoked, a frame names runtime/model, or min_tier=high.
+  if (auto.is_none() || min_tier == Some("high")) && owner.tiers.let_go(key) {
     io_eprintln(w, "hub: automatic run's tier let go session=" + key)
   }
-  let targets : Map[String, CmftTarget] = Map::new()
+  let prev_meta = match cc { Some(r) => text_column(r, "meta_json"); None => "{}" }
+  let is_auto_session = auto.is_some() || cmft_read_auto_tier(prev_meta).is_some()
+  let prev_sig = cmft_read_target_sig(prev_meta)
+  let prev_min_tier = cmft_read_stored_min_tier(prev_meta)
+  let stored_min_tier : Option[String] = match (prev_min_tier, min_tier) {
+    (Some(a), Some(b)) => Some(cmft_max_tier(a, b))
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
   let mut auto_tier : Option[String] = None
+  let mut tier_upgraded = false
+  let mut manual_override = false
   let mut fb_warn : Option[(String, String, String, String, String, Option[String])] = None
   let (target, next_sig) = match auto {
     Some(a) => {
       for t in TIERS { targets.set(t, cmft_resolve_target(msg.runtime, msg.model, msg.effort, Some(cmft_bind_of(a.tiers.get(t).unwrap_or(base_codec::json_null()))), infer)) }
-      let tier = if srow.is_none() { "medium" } else { match cc { Some(r) => cmft_read_auto_tier(text_column(r, "meta_json")).unwrap_or("medium"); None => "medium" } }
-      auto_tier = Some(tier)
       let snap = ProfileStatusSnapshot::load(db)
+      let tier = match srow {
+        None => match stored_min_tier { Some(f) => cmft_max_tier("medium", f); None => "medium" }
+        Some(row) => {
+          let kept = cmft_read_auto_tier(prev_meta).unwrap_or("medium")
+          let raised = match stored_min_tier { Some(f) => cmft_max_tier(kept, f); None => kept }
+          let overridden = match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg.effort, targets, kept, infer) {
+            Some((kept_eff, _, _)) => cmft_auto_manually_overridden(snap, cfg, owner.data, accounts, row, prev_meta, prev_sig, kept, kept_eff)
+            None => false
+          }
+          manual_override = overridden
+          if manual_override {
+            kept
+          } else if raised != kept {
+            tier_upgraded = true
+            raised
+          } else {
+            kept
+          }
+        }
+      }
+      auto_tier = Some(tier)
       let req = match targets.get(tier) { Some(x) => x; None => return Err("automatic run without its tier") }
       let (eff, sig, fb) = match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg.effort, targets, tier, infer) {
         Some(r) => r
@@ -277,17 +310,32 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       (eff, sig)
     }
     None => {
+      if worker && !explicit_frame && min_tier.is_some() {
+        host_upkeep::station_log_warn(w, "cmft", "auto min_tier requested without configured auto tiers, falling back to bind", [
+          ("connect_id", base_codec::json_str(cid)),
+          ("min_tier", base_codec::json_str(min_tier.unwrap_or(""))),
+        ])
+      }
       let t = cmft_resolve_target(msg.runtime, msg.model, msg.effort, cmft_connect_bind(cfg, cid, worker), infer)
+      if is_auto_session && worker && !explicit_frame {
+        match srow {
+          Some(row) => {
+            let snap = ProfileStatusSnapshot::load(db)
+            let kept = cmft_read_auto_tier(prev_meta).unwrap_or("medium")
+            manual_override = cmft_auto_manually_overridden(snap, cfg, owner.data, accounts, row, prev_meta, prev_sig, kept, t)
+          }
+          None => ()
+        }
+      }
       (t, cmft_target_signature(t))
     }
   }
-  let prev_sig = match cc { Some(r) => cmft_read_target_sig(text_column(r, "meta_json")); None => None }
   let sig_changed = prev_sig != Some(next_sig)
   let now = clock_now_ms(w)
   let title = if msg.title != "" { msg.title } else { msg.thread_key }
   let author = station_connects::CLOUD_CHANNEL_PREFIX + station_connects::resolve_cloud_channel_sender(msg)
   let existed = srow.is_some()
-  if sig_changed || !existed {
+  if ((sig_changed || tier_upgraded) && !manual_override) || !existed {
     match fb_warn {
       Some((tier, req_rt, unserved, kind, eff_rt, eff_model)) => {
         host_upkeep::station_log_warn(w, "cmft", "auto tier model unserved, falling back", [
@@ -319,7 +367,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
           Err(_) => ()
         }
       }
-      if sig_changed {
+      if (sig_changed || tier_upgraded) && !manual_override {
         let (changed, landed) = cmft_converge(w, db, owner, cfg, ws_opt, accounts, key, row, target, now)
         cfg_changed = changed
         applied = landed
@@ -348,11 +396,34 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     }
     None => cmft_home_thread(db, key, title, author, now)?
   }
-  let converged = sig_changed || !existed
+  let converged = ((sig_changed || tier_upgraded) && !manual_override) || !existed
+  let mut auto_landed : Option[(String, String)] = None
   if converged {
-    match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) if cmft_row_landed(db, r, target) => (); _ => applied = false }
+    match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) {
+      Ok(Some(r)) => {
+        let landed = cmft_row_landed(db, r, target)
+        if !landed { applied = false }
+        if is_auto_session && (landed || cfg_changed || !existed) {
+          auto_landed = Some((text_column(r, "runtime"), text_column(r, "model")))
+        }
+      }
+      _ => applied = false
+    }
+  } else if is_auto_session && !explicit_frame && !manual_override && cmft_read_auto_landed(prev_meta).is_none() {
+    match srow {
+      Some(row) => {
+        let kept = cmft_read_auto_tier(prev_meta).unwrap_or("medium")
+        let cur_rt = text_column(row, "runtime")
+        let cur_model = text_column(row, "model")
+        match cmft_sig_landed_rt_model(prev_sig, kept) {
+          Some((lrt, lm, _)) if cur_rt == lrt && cur_model == lm => auto_landed = Some((cur_rt, cur_model))
+          _ => ()
+        }
+      }
+      None => ()
+    }
   }
-  let applied_sig = if applied { Some(next_sig) } else if converged { Some("") } else { prev_sig }
+  let applied_sig = if manual_override { prev_sig } else if applied { Some(next_sig) } else if converged { Some("") } else { prev_sig }
   let meta_json = base_codec::json_stringify(msg.metadata)
   let mut instr_changed = false
   let mut mode_changed = false
@@ -368,7 +439,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     let mcp_json = match msg.session_mcp { Some(smcp) => base_codec::json_stringify(smcp); None => match prev { Some(r) => text_column(r, "session_mcp_json"); None => "{}" } }
     let mcp_frame_id : Option[String] = match msg.session_mcp { Some(_) => Some(msg.id); None => None }
     let mcp_sha256 : Option[String] = match msg.session_mcp { Some(_) => Some(cmft_session_mcp_sha256(mcp_json)); None => None }
-    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=auto_tier, clear_auto_tier=!worker, mcp_frame_id=mcp_frame_id, mcp_sha256=mcp_sha256)
+    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=if manual_override { None } else { auto_tier }, auto_min_tier=if worker && !explicit_frame { stored_min_tier } else { None }, auto_landed=auto_landed, clear_auto_tier=!worker, mcp_frame_id=mcp_frame_id, mcp_sha256=mcp_sha256)
     let _ = t.run("INSERT INTO cloud_channel_sessions (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'connect', ?8, ?9) ON CONFLICT(chat_key) DO UPDATE SET thread_key = excluded.thread_key, outbound_mode = excluded.outbound_mode, context_rev = excluded.context_rev, system_instructions = excluded.system_instructions, session_mcp_json = excluded.session_mcp_json, meta_json = excluded.meta_json, transport = excluded.transport, connect_id = excluded.connect_id, updated_at = excluded.updated_at", [
       k, base_codec::json_str(msg.thread_key), base_codec::json_str(msg.outbound_mode), sql_db::int64_to_json(rev), base_codec::json_str(instr),
       base_codec::json_str(mcp_json), base_codec::json_str(next_meta), base_codec::json_str(cid), sql_db::int64_to_json(now),
@@ -408,7 +479,10 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // (its servers' names changed: its warm process opened again before its turn is given it, never after)
   for k in owner.cmft.take_reopen() { cmft_reopen(owner, k) }
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
-  if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid, effort=msg.effort) }
+  if !existed {
+    let ask_auto = if min_tier == Some("high") { None } else { auto }
+    ask_new(w, db, owner, "cmft", key, prompt_text, ask_auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid, effort=msg.effort, min_tier=min_tier.unwrap_or(""))
+  }
   told_session(owner, key)
   for p in unarchived_parents { told_session(owner, p) }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
