@@ -1876,3 +1876,370 @@ test "whole maintenance task does not shrink on overtime" {
   mt_must(tracked.n == 4, "whole task did not shrink on 500ms step, got " + tracked.n.to_string())
   s.dispose()
 }
+
+test "web jobs.prune starts capped at 64 and shrinks with overtime while native keeps full initial batch" {
+  let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
+  for web in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let now_us = [1_000_000L]
+    let step_us = [0L]
+    let range_limits : Array[Int] = []
+    let wrapped = shell::Shell::stood_in(
+      rt,
+      fn(_, _, _, _) {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        if op == "sql.all" {
+          let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+          if q == range_sql {
+            match base_codec::json_get(args, "params") {
+              Some(base_codec::Json::Arr(ps)) if ps.length() >= 3 => {
+                match ps[2] {
+                  base_codec::Json::Num(v, _) => range_limits.push(v.to_int())
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        let res = s.sh.ask(op, args)
+        if op == "sql.end" && step_us[0] > 0L {
+          match base_codec::json_get(args, "commit") {
+            Some(base_codec::Json::Bool(true)) => now_us[0] += step_us[0]
+            _ => ()
+          }
+        }
+        res
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    seed_empty_account(s, MT_ACCT)
+    let h = match store::open_account_db(wrapped, MT_ACCT) {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("maint: open web-cap: " + e.message)
+    }
+    let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+    let _ = core.set_db_account_sub("u-alice")
+    core.set_spent_clock_us(Some(fn() -> Int64 { now_us[0] }))
+    let total_closed = store::CLOSED_JOBS_KEPT + 700
+    mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(total_closed)])
+    core.maint.pending = []
+    core.maint_prune()
+    core.maint_only("jobs.prune")
+    core.maint_begin()
+    let tag = if web { "web" } else { "native" }
+    let want_n = if web { store::MAINT_WEB_START_N } else { 512 }
+    let want_limit = if web { store::MAINT_WEB_START_N } else { store::CLOSED_JOBS_STEP }
+    let size_of = fn() -> Int {
+      match core.maint.sizes.get("jobs.prune") {
+        Some(sz) => sz.n
+        None => -1
+      }
+    }
+    let task_of = fn() -> MaintTask {
+      for p in core.maint.pending {
+        if p.name == "jobs.prune" { return p }
+      }
+      panic("maint: jobs.prune still pending (" + tag + ")")
+    }
+
+    // Phase 1 (edge scan) and Phase 2 (range scan) run within budget.
+    mt_must(core.maint_turn(rt.now(), None, web) == Some(0L), tag + ": phase 1 ok")
+    mt_must(size_of() == want_n, tag + ": initial n=" + want_n.to_string() + ", got " + size_of().to_string())
+    mt_must(core.maint_turn(rt.now(), None, web) == Some(0L), tag + ": phase 2 ok")
+    mt_must(range_limits.length() == 1 && range_limits[0] == want_limit, tag + ": first scan limit=" + want_limit.to_string() + ", got " + range_limits[0].to_string())
+
+    // Phase 3 COMMIT hits #18028 overtime threshold (2x budget) and shrinks from 64 -> 32 on web (512 -> 256 on native).
+    step_us[0] = store::maint_step_budget_ms(web) * 2000L
+    let r = core.maint_turn(rt.now(), None, web)
+    step_us[0] = 0L
+    mt_must(r == Some(0L), tag + ": overtime commit returns Some(0L)")
+    mt_must(total_closed - mt_closed_jobs(core) == want_limit, tag + ": first delete removed " + want_limit.to_string() + " rows")
+    mt_must(size_of() == want_n / 2, tag + ": shrunk to " + (want_n / 2).to_string() + ", got " + size_of().to_string())
+    mt_must(task_of().stuck_outs == 0 && task_of().not_before == 0L, tag + ": no stuck or backoff")
+    s.dispose()
+  }
+}
+
+test "web jobs.prune read-only rescans do not grow batch size before Phase 3 commits" {
+  let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let range_limits : Array[Int] = []
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        if q == range_sql {
+          match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) if ps.length() >= 3 => {
+              match ps[2] {
+                base_codec::Json::Num(v, _) => range_limits.push(v.to_int())
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, MT_ACCT)
+  let h = match store::open_account_db(wrapped, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("maint: open prune-rescan: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  let total_closed = store::CLOSED_JOBS_KEPT + 700
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(total_closed)])
+  core.maint.pending = []
+  core.maint_prune()
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let size_of = fn() -> Int {
+    match core.maint.sizes.get("jobs.prune") {
+      Some(sz) => sz.n
+      None => -1
+    }
+  }
+  // Repeat Phase 1 read-only edge scans 8 times (> MAINT_GROW_AFTER), invalidating DbGuard with new open jobs.
+  for i in 0..<8 {
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "rescan phase 1 ok " + i.to_string())
+    mt_must(size_of() == store::MAINT_WEB_START_N, "phase 1 rescan must not grow size.n, got " + size_of().to_string())
+    mt_must(mt_closed_jobs(core) == total_closed, "no row deleted during phase 1 rescans")
+    mt_run(core.db, "INSERT INTO job (station, id, open, json) VALUES ('w/a', ?, 1, '{}')", params=[base_codec::json_str("new-open-" + i.to_string())])
+  }
+  // Phase 1 -> Phase 2 -> Phase 3 with no more invalidations.
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "final phase 1 ok")
+  mt_must(size_of() == store::MAINT_WEB_START_N, "still 64 after final phase 1")
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "phase 2 ok")
+  mt_must(size_of() == store::MAINT_WEB_START_N, "phase 2 scan must not grow size.n, got " + size_of().to_string())
+  mt_must(range_limits.length() == 1 && range_limits[0] == store::MAINT_WEB_START_N, "first range LIMIT must be 64, got " + range_limits[0].to_string())
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "first phase 3 ok")
+  mt_must(total_closed - mt_closed_jobs(core) == store::MAINT_WEB_START_N, "first delete must remove 64 rows")
+  mt_must(size_of() == store::MAINT_WEB_START_N, "first write commit keeps 64 (held_n=1)")
+
+  // After MAINT_GROW_AFTER - 1 more Phase 3 commits (each preceded by Phase 2), size.n doubles to 128.
+  for step in 0..<(store::MAINT_GROW_AFTER - 1) {
+    // Phase 2 (read-only) must not grow.
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "next phase 2 ok " + step.to_string())
+    mt_must(size_of() == store::MAINT_WEB_START_N, "phase 2 does not grow size.n at step " + step.to_string())
+    // Phase 3 (write commit).
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "next phase 3 ok " + step.to_string())
+  }
+  mt_must(size_of() == store::MAINT_WEB_START_N * 2, "4 consecutive Phase 3 commits double 64 -> 128, got " + size_of().to_string())
+  s.dispose()
+}
+
+test "web jobs.prune edge_fallback paging does not regrow batch size before Phase 3 commits" {
+  let edge_sql = "SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?"
+  let edge_page_sql = "SELECT rowid, open FROM job NOT INDEXED WHERE rowid <= ? ORDER BY rowid DESC LIMIT ?"
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let edge_pages = [0]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if op == "sql.all" && base_codec::json_get(args, "budget").is_some() {
+        if q == edge_sql {
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"edge\"}" })
+        }
+        if q == edge_page_sql {
+          edge_pages[0] += 1
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, MT_ACCT)
+  let h = match store::open_account_db(wrapped, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("maint: open edge-fallback: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_spent_clock_us(Some(fn() -> Int64 { 0L }))
+  let total_closed = store::CLOSED_JOBS_KEPT + 200
+  // 34000 trailing open=1 rows force >= 8 physical edge_page scans (page size 4096).
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'c' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(total_closed)])
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'o' || i, 1, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 34000 - 1) SELECT i FROM r)")
+  core.maint.pending = []
+  core.maint_prune()
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let size_of = fn() -> Int {
+    match core.maint.sizes.get("jobs.prune") {
+      Some(sz) => sz.n
+      None => -1
+    }
+  }
+  // Trigger Phase 1 Out -> edge_fallback (size.n halves 64 -> 32).
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "phase 1 out enters fallback")
+  mt_must(size_of() == 32, "phase 1 out halved 64 -> 32, got " + size_of().to_string())
+  let mut turns = 0
+  let mut deleted_first = 0
+  while turns < 40 {
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "fallback turn ok")
+    let deleted = total_closed - mt_closed_jobs(core)
+    if deleted > 0 {
+      deleted_first = deleted
+      break
+    }
+    mt_must(size_of() == 32, "read-only fallback step must keep size.n=32, got " + size_of().to_string())
+    turns += 1
+  }
+  mt_must(edge_pages[0] >= 8, "exercised >= 8 edge_page scans, got " + edge_pages[0].to_string())
+  mt_must(deleted_first > 0 && deleted_first <= 32, "first delete must be <= 32, got " + deleted_first.to_string())
+  mt_must(deleted_first == 32, "first delete removed 32 rows, got " + deleted_first.to_string())
+  mt_must(size_of() == 32, "still 32 after first delete")
+  s.dispose()
+}
+
+test "web jobs.prune all-spared empty commits do not grow batch size" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, MT_ACCT)
+  let h = match store::open_account_db(s.sh, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("maint: open spared-empty: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  // Oldest closed row is shown (spared), followed by CLOSED_JOBS_KEPT closed rows and 128 open rows.
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) VALUES (?, 's0', 0, '{}')", params=[base_codec::json_str(DL_ST)])
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT ?, 'c' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_str(DL_ST), base_codec::json_int(store::CLOSED_JOBS_KEPT)])
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT ?, 'o' || i, 1, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 128 - 1) SELECT i FROM r)", params=[base_codec::json_str(DL_ST)])
+  match core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + DL_ST + "\",\"id\":\"s0\"}}") {
+    Some(_) => ()
+    None => panic("maint: subscribe spared job returned None")
+  }
+  mt_must(core.job_shown(DL_ST, "s0"), "spared job is shown")
+  core.maint.pending = []
+  core.maint_prune()
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let size_of = fn() -> Int {
+    match core.maint.sizes.get("jobs.prune") {
+      Some(sz) => sz.n
+      None => -1
+    }
+  }
+  let base_closed = store::CLOSED_JOBS_KEPT + 1
+  // Repeat Phase 1 -> Phase 2 -> Phase 3 (all-spared empty commit) >= MAINT_GROW_AFTER times,
+  // inserting an open job between cycles so DbGuard resets and rescans the same spared row.
+  for i in 0..<(store::MAINT_GROW_AFTER + 1) {
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "spared cycle phase 1 " + i.to_string())
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "spared cycle phase 2 " + i.to_string())
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "spared cycle phase 3 " + i.to_string())
+    mt_must(mt_closed_jobs(core) == base_closed, "all-spared commit deleted 0 rows at cycle " + i.to_string())
+    mt_must(size_of() == store::MAINT_WEB_START_N, "all-spared commit must not grow size.n, got " + size_of().to_string())
+    mt_run(core.db, "INSERT INTO job (station, id, open, json) VALUES (?, ?, 1, '{}')", params=[base_codec::json_str(DL_ST), base_codec::json_str("inv-" + i.to_string())])
+  }
+  // Close the 128 open jobs; next first DELETE must stay capped at <= 64 (not 127).
+  mt_run(core.db, "UPDATE job SET open = 0 WHERE station = ? AND id LIKE 'o%'", params=[base_codec::json_str(DL_ST)])
+  let closed_before = mt_closed_jobs(core)
+  mt_must(closed_before == base_closed + 128, "128 open jobs closed")
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "post-close phase 1")
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "post-close phase 2")
+  mt_must(size_of() == store::MAINT_WEB_START_N, "size.n still 64 before first real delete")
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "post-close phase 3")
+  let deleted = closed_before - mt_closed_jobs(core)
+  mt_must(deleted > 0 && deleted <= store::MAINT_WEB_START_N, "first delete must remove <= 64 rows (not 127), got " + deleted.to_string())
+  mt_must(deleted == store::MAINT_WEB_START_N - 1, "expected 63 deleted with s0 spared, got " + deleted.to_string())
+  s.dispose()
+}
+
+test "web jobs.prune successful read-only page clears stuck before Phase 3 delete Out" {
+  let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
+  let range_page_sql = "SELECT rowid, open, CASE WHEN open = 0 THEN station ELSE '' END, CASE WHEN open = 0 THEN id ELSE '' END FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? ORDER BY rowid LIMIT ?"
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let fail_range_page = [true]
+  let fail_delete = [false]
+  let out_err = fn(fp : String) -> shell::AskResult {
+    shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"" + fp + "\"}" })
+  }
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      let has_budget = base_codec::json_get(args, "budget").is_some()
+      if has_budget && op == "sql.all" {
+        if q == range_sql {
+          return out_err("range")
+        }
+        if q == range_page_sql && fail_range_page[0] {
+          return out_err("range_page")
+        }
+      }
+      if has_budget && op == "sql.begin" && fail_delete[0] {
+        return out_err("delete")
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, MT_ACCT)
+  let h = match store::open_account_db(wrapped, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("maint: open readonly-clears-stuck: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  // 30 open rows first so one range_page (scan_page=32) hits closed rows and populates state.found immediately.
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'o' || i, 1, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 30 - 1) SELECT i FROM r)")
+  mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'c' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 100)])
+  core.maint.pending = []
+  core.maint_prune()
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let size_of = fn() -> Int {
+    match core.maint.sizes.get("jobs.prune") {
+      Some(sz) => sz.n
+      None => -1
+    }
+  }
+  let task_of = fn() -> MaintTask {
+    for p in core.maint.pending {
+      if p.name == "jobs.prune" { return p }
+    }
+    panic("maint: jobs.prune still pending")
+  }
+  // Phase 1 succeeds (n=64); Phase 2 range_sql hits Out -> range_fallback (n=32).
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "phase 1 ok")
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "phase 2 out enters range_fallback")
+  mt_must(size_of() == 32, "halved 64 -> 32")
+  // 5 Out calls halve 32->16->8->4->2->1; MAINT_STUCK - 1 more bring size.stuck to MAINT_STUCK - 1.
+  // scan_page stays > 1 throughout (4096 -> ... -> 32), so out_shrank=true and stuck_outs stays 0.
+  for i in 0..<(5 + store::MAINT_STUCK - 1) {
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "range_page out " + i.to_string())
+  }
+  mt_must(size_of() == 1, "size.n reached 1")
+  mt_must(task_of().stuck_outs == 0 && task_of().not_before == 0L, "no backoff while scan_page shrinks")
+  // One in-budget read-only range_page succeeds, populating state.found and calling held(grow=false) to clear stuck.
+  fail_range_page[0] = false
+  fail_delete[0] = true
+  mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "read-only range_page succeeds")
+  mt_must(size_of() == 1, "read-only page did not enlarge n")
+  mt_must(task_of().prune.found.is_some(), "read-only range_page populated state.found")
+  // First MAINT_STUCK - 1 Phase 3 DELETE Out calls must not trigger backoff.
+  for i in 0..<(store::MAINT_STUCK - 1) {
+    mt_must(core.maint_turn(rt.now(), None, true) == Some(0L), "delete out " + i.to_string() + " not backed off")
+    mt_must(task_of().stuck_outs == 0 && task_of().not_before == 0L, "no backoff before MAINT_STUCK delete Outs at " + i.to_string())
+  }
+  // The MAINT_STUCK-th consecutive Phase 3 DELETE Out triggers backoff.
+  let backed = core.maint_turn(rt.now(), None, true)
+  mt_must(backed.is_some() && backed.unwrap_or(0L) > 0L, "MAINT_STUCK-th delete Out backs off")
+  mt_must(task_of().stuck_outs == 1 && task_of().not_before > 0L, "backoff armed after MAINT_STUCK delete Outs")
+  s.dispose()
+}

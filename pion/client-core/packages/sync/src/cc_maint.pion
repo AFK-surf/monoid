@@ -836,7 +836,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   let size = match self.maint.sizes.get(t.name) {
     Some(s) => s
     None => {
-      let s = store::MaintSize::new(spec)
+      let s = store::MaintSize::new(spec, web=web)
       self.maint.sizes.set(t.name, s)
       s
     }
@@ -863,10 +863,14 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   self.maint.spent.set(t.name, (was.0 + 1, was.1 + outs, was.2 + (self.maint.last - now)))
   match stepped {
     store::MaintStepped::More(more) => {
+      let may_grow = match t.job {
+        MaintJob::Prune => t.prune.last_wrote
+        _ => true
+      }
       if !spec.whole && step_elapsed_us >= store::maint_step_budget_ms(web) * 2000L {
         size.shrink()
       } else {
-        size.held()
+        size.held(grow=may_grow)
       }
       if t.stuck_outs > 0 {
         t.stuck_outs = 0

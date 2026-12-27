@@ -33,6 +33,7 @@ pub let MAINT_TRIES : Int = 3
 pub let MAINT_OPENS : Int = 3
 pub let MAINT_IDLE_MS : Int64 = 30000L
 pub let MAINT_IDLE_HIDDEN_MS : Int64 = 5000L
+pub let MAINT_WEB_START_N : Int = 64
 
 /// A task's family: `index` of `index:chat_recent`.
 pub fn maint_family(name : String) -> String {
@@ -136,12 +137,21 @@ pub struct MaintSize {
   mut stuck : Int
 }
 
-pub fn MaintSize::new(spec : MaintSpec) -> MaintSize {
-  MaintSize::{ first: spec.n, least: spec.least, n: spec.n, held_n: 0, stuck: 0 }
+pub fn MaintSize::new(spec : MaintSpec, web : Bool = false) -> MaintSize {
+  let start = if web && !spec.whole && spec.n > MAINT_WEB_START_N {
+    let lo = if spec.least > MAINT_WEB_START_N { spec.least } else { MAINT_WEB_START_N }
+    if lo > spec.n { spec.n } else { lo }
+  } else {
+    spec.n
+  }
+  MaintSize::{ first: spec.n, least: spec.least, n: start, held_n: 0, stuck: 0 }
 }
 
-pub fn MaintSize::held(self : MaintSize) -> Unit {
+pub fn MaintSize::held(self : MaintSize, grow : Bool = true) -> Unit {
   self.stuck = 0
+  if !grow {
+    return
+  }
   self.held_n += 1
   if self.held_n >= MAINT_GROW_AFTER {
     self.held_n = 0
@@ -780,6 +790,7 @@ pub fn maint_remake(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintSte
 }
 
 fn maint_prune_unbudgeted(db : sql::Sql, state : JobPruneState, limit : Int, spared : (String, String) -> Bool) -> MaintStepped {
+  state.last_wrote = false
   if !state.same_db(db) {
     state.reset_all()
   }
@@ -798,11 +809,12 @@ fn maint_prune_unbudgeted(db : sql::Sql, state : JobPruneState, limit : Int, spa
     }
     sql::SqlResult::Ok(Some(rows)) => rows
   }
-  match maint_within(db, None, fn(d : sql::Sql) -> sql::SqlResult[Int64] { prune_found(d, found, spared) }) {
-    sql::Within::Done(at) => {
+  match maint_within(db, None, fn(d : sql::Sql) -> sql::SqlResult[(Int64, Int)] { prune_found_counted(d, found, spared) }) {
+    sql::Within::Done((at, deleted)) => {
       if at > state.delete_after { state.delete_after = at }
       state.reset_scan()
       state.pin_guard(db)
+      state.last_wrote = deleted > 0
       MaintStepped::More(true)
     }
     sql::Within::Out(_) => MaintStepped::Out
@@ -818,6 +830,7 @@ fn maint_prune_unbudgeted(db : sql::Sql, state : JobPruneState, limit : Int, spa
 /// resets state conservatively whenever `job` changes in any unwatched way.
 pub fn maint_prune_step(db : sql::Sql, b : Option[sql::Budget], state : JobPruneState, n : Int, spared : (String, String) -> Bool) -> MaintStepped {
   state.out_shrank = false
+  state.last_wrote = false
   if db.is_read_only() {
     state.reset_all()
     return MaintStepped::More(false)
@@ -856,8 +869,8 @@ pub fn maint_prune_step(db : sql::Sql, b : Option[sql::Budget], state : JobPrune
         for i in 0..<take { out.push(rows[i]) }
         out
       }
-      return match maint_within(db, Some(budget), fn(d : sql::Sql) -> sql::SqlResult[Int64] { prune_found(d, batch, spared) }) {
-        sql::Within::Done(at) => {
+      return match maint_within(db, Some(budget), fn(d : sql::Sql) -> sql::SqlResult[(Int64, Int)] { prune_found_counted(d, batch, spared) }) {
+        sql::Within::Done((at, deleted)) => {
           if at > state.delete_after { state.delete_after = at }
           if take < rows.length() {
             let rest : Array[ClosedFound] = Array::with_capacity(rows.length() - take)
@@ -869,6 +882,7 @@ pub fn maint_prune_step(db : sql::Sql, b : Option[sql::Budget], state : JobPrune
           }
           // Deleting rows strictly below `edge` leaves the newest `CLOSED_JOBS_KEPT` closed rows untouched.
           state.pin_guard(db)
+          state.last_wrote = deleted > 0
           MaintStepped::More(true)
         }
         sql::Within::Out(_) => {

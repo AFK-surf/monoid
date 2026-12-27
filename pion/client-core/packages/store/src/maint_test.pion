@@ -177,6 +177,68 @@ test "MaintSize::shrink halves to least, clears held_n without counting stuck, a
   maint_must(s.n == 4, "regrows from least after MAINT_GROW_AFTER held")
 }
 
+test "MaintSize::new caps initial n on web while keeping first so fast devices grow back" {
+  let jobs = MaintSpec::{ name: "jobs.prune", whole: false, never: true, recurring: true, after: [], n: 512, least: 1 }
+  let w512 = MaintSize::new(jobs, web=true)
+  maint_must(w512.n == MAINT_WEB_START_N && w512.n == 64, "web n=512 starts at 64, got " + w512.n.to_string())
+  for want in [128, 256, 512, 512] {
+    for _ in 0..<MAINT_GROW_AFTER {
+      w512.held()
+    }
+    maint_must(w512.n == want, "web n=512 grows back to " + want.to_string() + ", got " + w512.n.to_string())
+  }
+  let mid = MaintSpec::{ name: "chat.derive", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 }
+  let w256 = MaintSize::new(mid, web=true)
+  maint_must(w256.n == MAINT_WEB_START_N, "web n=256 starts at 64, got " + w256.n.to_string())
+  for want in [128, 256, 256] {
+    for _ in 0..<MAINT_GROW_AFTER {
+      w256.held()
+    }
+    maint_must(w256.n == want, "web n=256 grows back to " + want.to_string() + ", got " + w256.n.to_string())
+  }
+  maint_must(MaintSize::new(jobs, web=false).n == 512, "native keeps 512")
+  maint_must(MaintSize::new(jobs).n == 512, "default keeps 512")
+  let exact = MaintSpec::{ name: "chat.find", whole: false, never: true, recurring: true, after: [], n: 64, least: 1 }
+  maint_must(MaintSize::new(exact, web=true).n == 64, "n=64 unchanged on web")
+  let small = MaintSpec::{ name: "files.trim", whole: false, never: true, recurring: true, after: [], n: 16, least: 1 }
+  maint_must(MaintSize::new(small, web=true).n == 16, "n<64 unchanged on web")
+  let high_least = MaintSpec::{ name: "big-least", whole: false, never: true, recurring: false, after: [], n: 128, least: 96 }
+  maint_must(MaintSize::new(high_least, web=true).n == 96, "web start respects spec.least > 64")
+  let clamped_by_n = MaintSpec::{ name: "n-below-least", whole: false, never: true, recurring: false, after: [], n: 80, least: 96 }
+  let wn = MaintSize::new(clamped_by_n, web=true)
+  maint_must(wn.n == 80, "web start never exceeds spec.n when 64 < spec.n < spec.least, got " + wn.n.to_string())
+  for _ in 0..<MAINT_GROW_AFTER {
+    wn.held()
+  }
+  maint_must(wn.n == 80, "held() never grows past first=80, got " + wn.n.to_string())
+  let whole = MaintSpec::{ name: "index", whole: true, never: false, recurring: false, after: [], n: 512, least: 1 }
+  maint_must(MaintSize::new(whole, web=true).n == 512, "whole spec unchanged on web")
+}
+
+test "MaintSize::held(grow=false) clears stuck without growing held_n or n" {
+  let s = MaintSize::new(MaintSpec::{ name: "step", whole: false, never: true, recurring: false, after: [], n: 4, least: 1 })
+  maint_must(!s.ran_out() && s.n == 2, "4 -> 2")
+  maint_must(!s.ran_out() && s.n == 1, "2 -> 1")
+  for _ in 0..<(MAINT_STUCK - 1) {
+    maint_must(!s.ran_out(), "not stuck before MAINT_STUCK")
+  }
+  // A read-only success resets stuck without advancing held_n or enlarging n.
+  s.held(grow=false)
+  maint_must(s.n == 1, "held(grow=false) keeps n=1")
+  maint_must(!s.ran_out(), "next ran_out after held(grow=false) is not stuck")
+  // Calling held(grow=false) MAINT_GROW_AFTER times neither enlarges n nor preloads held_n.
+  for _ in 0..<MAINT_GROW_AFTER {
+    s.held(grow=false)
+    maint_must(s.n == 1, "repeated held(grow=false) keeps n=1")
+  }
+  for _ in 0..<(MAINT_GROW_AFTER - 1) {
+    s.held()
+    maint_must(s.n == 1, "still 1 before MAINT_GROW_AFTER growing held calls")
+  }
+  s.held()
+  maint_must(s.n == 2, "grows after MAINT_GROW_AFTER growing held calls")
+}
+
 test "a task runs once those it runs after are done" {
   let none : Map[String, Bool] = Map::new()
   maint_must(maint_next_of(["slack.bot", "index:a", "chat.remake"], none) == 1, "the index first")
