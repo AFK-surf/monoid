@@ -336,7 +336,7 @@ fn Plane::forwards_tick(self : Plane, now : Int64) -> Unit {
       // A connect or an open still under way keeps its slot (peer_rpc.pion's way): what it gives late is closed.
       Tunneling(t) if t.deadline<=now && !t.gone => {
         if t.stage is TConnect && t.conn<0L { t.gone=true } else { let _=self.forwards.calls.remove(id) }
-        self.end_tunnel(t,tunnel_timeout_why(t),timed_out=true,now=now)
+        if t.stage is TWhy { self.tunnel_lost(t,now) } else { self.end_tunnel(t,tunnel_timeout_why(t),timed_out=true,now=now) }
       }
       Serving(s) if s.deadline<=now && !s.gone => {
         if s.stage is SOpen && s.tcp<0L { s.gone=true } else { let _=self.forwards.calls.remove(id) }
@@ -364,7 +364,7 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
     forward_allowed(store, ws, station, secs, false)
   }
   if !admitted { refuse("station has no current admitted peer"); return }
-  let t=Tunnel::{peer:station,name:name,workspace:ws,port:port,device:device,session:session,controlled:controlled,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet,rig_until:rig_until}
+  let t=Tunnel::{peer:station,name:name,workspace:ws,port:port,device:device,session:session,controlled:controlled,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet,rig_until:rig_until,lost:"",lost_unreachable:false}
   if self.hold_tunnel(t,now,secs) { return }
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
   let mut ips = match controlled_target_peer(store, Some(ws), station, secs) {
@@ -583,17 +583,37 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
   true
 }
 
+fn Plane::tunnel_lost(self : Plane, t : Tunnel, now : Int64) -> Unit {
+  let label = if t.name != "" { t.name } else { t.peer }
+  let why = if t.lost_unreachable { "station " + label + " cannot be reached: " + t.lost } else { t.lost }
+  self.end_tunnel(t,why,unreachable=t.lost_unreachable,now=now)
+}
+
+// A tunnel failed on its way for `said`, which seldom says why the other station closed the connection under it (the
+// stream's own error, or its end alone): that is asked of the endpoint (`conn.closed`, as `member_ask_why`). The tunnel
+// ends once it answers or in `CLOSED_WHY_MS`: as not reached for the reason the connection closed, else as it failed.
+fn Plane::tunnel_ask_why(self : Plane, t : Tunnel, said : String, unreachable : Bool, now : Int64) -> Unit {
+  t.lost=said
+  t.lost_unreachable=unreachable
+  if t.conn<0L { self.tunnel_lost(t,now); return }
+  t.stage=TWhy
+  // timer: a deadline on the endpoint's answer
+  t.deadline=now+CLOSED_WHY_MS
+  self.fwd_issue(Tunneling(t),mesh_door::ShellEnvelope::{ op: "conn.closed", args: base_codec::json_obj([("id", base_codec::json_int64(t.conn))]), bytes: None })
+}
+
 fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle : Int64, now : Int64, secs : Int64) -> Unit {
   if t.gone { if handle>=0L { let _=self.issue(mesh_door::direct_conn_close(handle,0,"forward given up")) }; return }
   if t.stage is TConnect { t.conn=handle }
-  if d.error!="" || t.conn<0L {
-    let label = if t.name != "" { t.name } else { t.peer }
-    let detail = if d.error != "" { d.error } else { "connection was gone" }
-    let why = "station " + label + " cannot be reached: " + detail
-    self.end_tunnel(t,why,unreachable=true,now=now)
+  if (d.error!="" || t.conn<0L) && !(t.stage is TWhy) {
+    self.tunnel_ask_why(t,if d.error!="" { d.error } else { "connection was gone" },true,now)
     return
   }
   match t.stage {
+    TWhy => {
+      match station_common::json_str_field(decoded(d.json),"reason") { Some(why) if why!="" => { t.lost=why; t.lost_unreachable=true }; _ => () }
+      self.tunnel_lost(t,now)
+    }
     TConnect => { t.stage=TOpen; self.fwd_issue(Tunneling(t),mesh_door::direct_conn_open_bi(t.conn)) }
     TOpen => {
       if self.hold_tunnel(t,now,secs) { return }
@@ -615,7 +635,7 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
         None => t.frame.eof=true
       }
       match t.frame.head {
-        None => if t.frame.eof { self.end_tunnel(t,"the other station ended the connection without an answer",now=now) } else { self.fwd_issue(Tunneling(t),mesh_door::direct_istream_read(t.stream)) }
+        None => if t.frame.eof { self.tunnel_ask_why(t,"the other station ended the connection without an answer",false,now) } else { self.fwd_issue(Tunneling(t),mesh_door::direct_istream_read(t.stream)) }
         Some(head) => {
           let status=station_common::json_int_field(head,"status").unwrap_or(502)
           if status!=200 {
