@@ -1,0 +1,226 @@
+fn fb289_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+}
+
+fn fb289_temp_dir(tag : String) -> String {
+  let dir = "/tmp/sf-fb289-" + tag + "-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir temp dir")
+  dir
+}
+
+test "fb289: win32 pty_wrap_command uses stillfail-runner --relay-pty and honors STILLFAIL_NO_TERMINAL" {
+  let runner = "C:\\stillfail\\stillfail-runner.exe"
+  match pty_wrap_command("agy", [], 1000, 40, os_name="win32", runner_bin=Some(runner), no_terminal=false) {
+    Some((prog, args)) => {
+      debug_assert(prog == runner, "win32 agy runner program")
+      debug_assert(args == ["--relay-pty", "--size", "1000x40", "agy"], "win32 agy relay-pty args")
+    }
+    None => panic("expected win32 pty_wrap_command to wrap agy with runner_bin")
+  }
+  match pty_wrap_command("devin", ["auth", "login", "--force-manual-token-flow"], 1000, 40, os_name="win32", runner_bin=Some(runner), no_terminal=false) {
+    Some((prog, args)) => {
+      debug_assert(prog == runner, "win32 devin runner program")
+      debug_assert(args == ["--relay-pty", "--size", "1000x40", "devin", "auth", "login", "--force-manual-token-flow"], "win32 devin relay-pty args")
+    }
+    None => panic("expected win32 pty_wrap_command to wrap devin with runner_bin")
+  }
+  debug_assert(
+    pty_wrap_command("agy", [], 1000, 40, os_name="win32", runner_bin=None, no_terminal=false).is_none(),
+    "win32 without runner_bin returns None",
+  )
+  debug_assert(
+    pty_wrap_command("agy", [], 1000, 40, os_name="win32", runner_bin=Some(""), no_terminal=false).is_none(),
+    "win32 with empty runner_bin returns None",
+  )
+  debug_assert(
+    pty_wrap_command("agy", [], 1000, 40, os_name="win32", runner_bin=Some(runner), no_terminal=true).is_none(),
+    "STILLFAIL_NO_TERMINAL=1 disables win32 pty_wrap_command",
+  )
+}
+
+test "fb289: prepare_cli_login_spec wraps agy, devin, kiro, and ultra on win32 and cleans up when missing" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let root = fb289_temp_dir("specs")
+  let home = root + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let words = fb289_words()
+  let runner = "C:\\stillfail\\stillfail-runner.exe"
+
+  // 1. agy with runner_bin
+  let agy_env : Array[String] = []
+  match prepare_cli_login_spec(root, "p-agy", "agy", home, "lin@example.com", "", false, 11L, agy_env, words, os_name="win32", runner_bin=Some(runner)) {
+    Ok((prog, args, cwd, kiro_st, agy_st)) => {
+      debug_assert(prog == runner, "agy prog")
+      debug_assert(args == ["--relay-pty", "--size", "1000x40", "agy"], "agy args")
+      debug_assert(cwd == root + "/run/agy-login/p-agy-11", "agy stage cwd")
+      debug_assert(kiro_st.is_none() && agy_st.is_some(), "agy steps present")
+      profile_login_finalize_pty_parts(kiro_st, agy_st, false)
+    }
+    Err((_, msg)) => panic("agy win32 failed: " + msg)
+  }
+
+  // 2. devin with runner_bin
+  let devin_env : Array[String] = []
+  match prepare_cli_login_spec(root, "p-devin", "devin", home, "", "", false, 12L, devin_env, words, os_name="win32", runner_bin=Some(runner)) {
+    Ok((prog, args, _, _, _)) => {
+      debug_assert(prog == runner, "devin prog")
+      debug_assert(args == ["--relay-pty", "--size", "1000x40", "devin", "auth", "login", "--force-manual-token-flow"], "devin args")
+    }
+    Err((_, msg)) => panic("devin win32 failed: " + msg)
+  }
+
+  // 3. kiro with runner_bin
+  let kiro_env : Array[String] = []
+  match prepare_cli_login_spec(root, "p-kiro", "kiro", home, "", "builder-id", false, 13L, kiro_env, words, os_name="win32", runner_bin=Some(runner)) {
+    Ok((prog, args, _, kiro_st, _)) => {
+      debug_assert(prog == runner, "kiro prog")
+      debug_assert(args == ["--relay-pty", "--size", "1000x40", "kiro-cli", "login", "--use-device-flow"], "kiro args")
+      debug_assert(kiro_st.is_some(), "kiro steps present")
+      profile_login_finalize_pty_parts(kiro_st, None, false)
+    }
+    Err((_, msg)) => panic("kiro win32 failed: " + msg)
+  }
+
+  // 4. ultra (pi) with runner_bin
+  let ultra_env : Array[String] = []
+  match prepare_cli_login_spec(root, "p-ultra", "pi", home, "", "", false, 14L, ultra_env, words, os_name="win32", plan=station_drivers::ULTRA_PLAN, runner_bin=Some(runner)) {
+    Ok((prog, args, _, _, _)) => {
+      debug_assert(prog == runner, "ultra prog")
+      debug_assert(args == ["--relay-pty", "--size", "1000x40", "pi", "auth", "login", "google-ai-ultra"], "ultra args")
+    }
+    Err((_, msg)) => panic("ultra win32 failed: " + msg)
+  }
+
+  // 5. Missing runner_bin returns 400 *NoTerminal for all 4 and cleans up agy stage dir
+  let agy_missing_env : Array[String] = []
+  let agy_stage = root + "/run/agy-login/p-agy-miss-21"
+  match prepare_cli_login_spec(root, "p-agy-miss", "agy", home, "", "", false, 21L, agy_missing_env, words, os_name="win32", runner_bin=None) {
+    Err((code, msg)) => {
+      debug_assert(code == 400, "agy missing runner 400")
+      debug_assert(msg == words.tr("station.login.agyNoTerminal", []), "agy missing runner message")
+      debug_assert(!station_sys::lstat_raw(agy_stage).is_some(), "agy stage dir cleaned up on missing runner")
+    }
+    Ok(_) => panic("agy without runner_bin must fail")
+  }
+  match prepare_cli_login_spec(root, "p-devin-miss", "devin", home, "", "", false, 22L, [], words, os_name="win32", runner_bin=None) {
+    Err((code, msg)) => {
+      debug_assert(code == 400, "devin missing runner 400")
+      debug_assert(msg == words.tr("station.login.devinNoTerminal", []), "devin missing runner message")
+    }
+    Ok(_) => panic("devin without runner_bin must fail")
+  }
+  match prepare_cli_login_spec(root, "p-kiro-miss", "kiro", home, "", "builder-id", false, 23L, [], words, os_name="win32", runner_bin=None) {
+    Err((code, msg)) => {
+      debug_assert(code == 400, "kiro missing runner 400")
+      debug_assert(msg == words.tr("station.login.kiroNoTerminal", []), "kiro missing runner message")
+    }
+    Ok(_) => panic("kiro without runner_bin must fail")
+  }
+  match prepare_cli_login_spec(root, "p-ultra-miss", "pi", home, "", "", false, 24L, [], words, os_name="win32", plan=station_drivers::ULTRA_PLAN, runner_bin=None) {
+    Err((code, msg)) => {
+      debug_assert(code == 400, "ultra missing runner 400")
+      let h = match station_drivers::ultra_plan_of("pi", "subscription", station_drivers::ULTRA_PLAN) {
+        Some(x) => x
+        None => panic("expected pi ultra harness")
+      }
+      debug_assert(msg == words.tr("station.login.ultraNoTerminal", [("runtime", station_drivers::ultra_label(h))]), "ultra missing runner message")
+    }
+    Ok(_) => panic("ultra without runner_bin must fail")
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "fb289: darwin and linux pty_wrap_command preserve script wrapping" {
+  if station_sys::is_executable("/usr/bin/script") || station_sys::is_executable("/bin/script") {
+    match pty_wrap_command("agy", [], 1000, 40, os_name="linux", runner_bin=Some("C:\\ignored.exe"), no_terminal=false) {
+      Some((prog, args)) => {
+        debug_assert(prog == "/usr/bin/script" || prog == "/bin/script", "linux uses script")
+        debug_assert(args.length() == 3 && args[0] == "-qfec" && args[2] == "/dev/null", "linux script args")
+        debug_assert(args[1].contains("stty cols 1000 rows 40"), "linux script sets stty size")
+      }
+      None => panic("expected linux script wrap when /usr/bin/script exists")
+    }
+  }
+  if station_sys::is_executable("/usr/bin/script") {
+    match pty_wrap_command("agy", ["--flag"], 1000, 40, os_name="darwin", runner_bin=Some("C:\\ignored.exe"), no_terminal=false) {
+      Some((prog, args)) => {
+        debug_assert(prog == "/bin/sh", "darwin wraps via /bin/sh")
+        debug_assert(args.length() == 5 && args[0] == "-c" && args[3] == "agy" && args[4] == "--flag", "darwin script args")
+      }
+      None => panic("expected darwin script wrap when /usr/bin/script exists")
+    }
+  }
+}
+
+test "fb289: win32 runner resolution stages from STILLFAIL_RUNNER, assets, and RunnerCopies" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let root = fb289_temp_dir("runner")
+  let data = root + "/data"
+  let assets = root + "/assets"
+  let custom = root + "/custom"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
+  debug_assert(station_sys::mkdir_p(custom), "mkdir custom")
+
+  let assets_runner = assets + "/stillfail-runner.exe"
+  let custom_runner = custom + "/stillfail-runner.exe"
+  debug_assert(station_sys::write_file_atomic(assets_runner, "fake-assets-runner-v1".to_bytes(), mode=493), "write assets runner")
+  debug_assert(station_sys::write_file_atomic(custom_runner, "fake-custom-runner-v1".to_bytes(), mode=493), "write custom runner")
+
+  // Non-win32 returns None
+  debug_assert(
+    resolve_win_pty_runner_with(data, assets, "linux", None, env_runner=Some(custom_runner)).is_none(),
+    "non-win32 ignores win runner resolution",
+  )
+
+  // Assets fallback stages into <data>/run/bin (never returns raw assets path)
+  match resolve_win_pty_runner_with(data, assets, "win32", None, env_runner=None) {
+    Some(staged) => {
+      debug_assert(staged != assets_runner, "assets runner must be staged out of assets dir")
+      debug_assert(staged.starts_with(data + "/run/bin/stillfail-runner-"), "staged under <data>/run/bin")
+      debug_assert(rc_is_file(staged), "staged file exists")
+    }
+    None => panic("expected assets runner to resolve and stage")
+  }
+
+  // STILLFAIL_RUNNER takes precedence over assets and is also staged
+  match resolve_win_pty_runner_with(data, assets, "win32", None, env_runner=Some(custom_runner)) {
+    Some(staged) => {
+      debug_assert(staged != custom_runner, "env runner must be staged out of source dir")
+      debug_assert(staged.starts_with(data + "/run/bin/stillfail-runner-"), "env runner staged under <data>/run/bin")
+      debug_assert(rc_is_file(staged), "env staged file exists")
+    }
+    None => panic("expected STILLFAIL_RUNNER to resolve and stage")
+  }
+
+  // RunnerCopies in RunnerFound state returns its staged copy in rc.dir
+  let rc_dir = data + "/runner-copies"
+  let rc = RunnerCopies::new(rc_dir)
+  let _ = rc.copy_of(assets_runner)
+  rc.set_source_state(RunnerSourceState::RunnerFound(assets_runner))
+  match resolve_win_pty_runner_with(data, "", "win32", Some(rc), env_runner=None) {
+    Some(staged) => {
+      debug_assert(staged != assets_runner, "RunnerCopies must not return raw install path")
+      debug_assert(staged.starts_with(rc_dir + "/stillfail-runner-"), "RunnerCopies copy lives in rc.dir")
+      debug_assert(rc_is_file(staged), "RunnerCopies staged file exists")
+    }
+    None => panic("expected RunnerCopies RunnerFound to return staged copy")
+  }
+
+  // RunnerCopies in RunnerMissing state returns None without falling back
+  let rc_miss = RunnerCopies::new(data + "/runner-copies-miss")
+  rc_miss.set_source_state(RunnerSourceState::RunnerMissing)
+  debug_assert(
+    resolve_win_pty_runner_with(data, assets, "win32", Some(rc_miss), env_runner=Some(custom_runner)).is_none(),
+    "RunnerMissing returns None",
+  )
+
+  // ProfileLogins stores assets from open_profile_logins
+  let pl = open_profile_logins(data, assets=assets)
+  debug_assert(pl.assets == assets, "ProfileLogins stores assets")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
