@@ -1,0 +1,48 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+fn saved_windows_dirs() -> Option[Array[String]] {
+  host_runtime::windows_saved_path_with(clock_monotonic_us() / 1000L, host_runtime::windows_saved_path_raw)
+}
+
+// An explicit PATH can have the same value as the station's. Check before the driver
+// merges the settings and loses where that value came from.
+fn inherits_windows_path(os : String, agent : Array[(String, String)], profile : Array[(String, String)]) -> Bool {
+  os == "win32" && env_pairs_path_override(agent, os).is_none() && env_pairs_path_override(profile, os).is_none()
+}
+
+// A running station keeps the PATH it inherited. An installer can add a CLI to the saved
+// Windows PATH later. Check that PATH only on a miss and leave a configured PATH alone.
+fn launch_command_path(
+  path : String,
+  command : String,
+  os : String,
+  inherited : Bool,
+  saved~ : () -> Option[Array[String]] = saved_windows_dirs,
+) -> Option[String] {
+  if host_upkeep::program_on_path_for_os(path, command, os) { return Some(path) }
+  if os != "win32" || !inherited || command == "" || command.contains("/") || command.contains("\\") { return None }
+  host_upkeep::windows_path_for_command(path, command, saved(), fn(p : String, cli : String) -> Bool {
+    host_upkeep::program_on_path_for_os(p, cli, "win32")
+  })
+}
+
+// Model discovery runs the same CLI before the first turn. It receives a copy of the
+// driver's environment, with the PATH that found that CLI.
+fn catalog_launch_env(
+  spec : station_drivers::DriverLaunchSpec,
+  opts : station_drivers::OpenOptions,
+  saved~ : () -> Option[Array[String]] = saved_windows_dirs,
+) -> Array[(String, String)] {
+  let env = spec.env.to_array()
+  let os = opts.os_name
+  if !inherits_windows_path(os, opts.agent_env, opts.profile.env) { return env }
+  let path = spec_env_path(spec.env, "", os)
+  let own = host_upkeep::path_with_own_nodes_for(path, opts.data_dir, os, station_sys::arch_name())
+  match launch_command_path(own, spec.program, os, true, saved~) {
+    Some(found) if found != path => station_drivers::env_set(env, "PATH", found, case_insensitive=true)
+    _ => env
+  }
+}

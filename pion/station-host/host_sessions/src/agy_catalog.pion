@@ -116,7 +116,7 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
   let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), sep: sep, data_dir: data, station_env: station_environment(), agent_env: agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())) }
   let spec = station_drivers::build_agy_launch(opts)?
   let env : Map[String, String] = Map::new()
-  for kv in spec.env { env.set(kv.0, kv.1) }
+  for kv in catalog_launch_env(spec, opts) { env.set(kv.0, kv.1) }
   apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
   let argv = [if program != "" { program } else { spec.program }]
   for a in spec.args { argv.push(a) }

@@ -539,7 +539,18 @@ fn MachineLogins::path_for_windows_with(
   read_saved : () -> Option[Array[String]],
   found : (String, String) -> Bool,
 ) -> Option[String] {
-  let dirs = match host_runtime::windows_saved_path_with(now_ms, read_saved) {
+  windows_path_for_command(own, cli, host_runtime::windows_saved_path_with(now_ms, read_saved), found)
+}
+
+/// A station can outlive an installer that changed the machine or user PATH.
+/// Keep the inherited order and pass the extra directories on only if they supply the missing command.
+pub fn windows_path_for_command(
+  own : String,
+  cli : String,
+  saved : Option[Array[String]],
+  found : (String, String) -> Bool,
+) -> Option[String] {
+  let dirs = match saved {
     Some(ds) => ds
     None => return None
   }

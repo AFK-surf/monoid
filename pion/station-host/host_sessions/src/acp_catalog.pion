@@ -116,7 +116,7 @@ fn acp_catalog_launch(w : World, data : String, profile : base_codec::Json, kind
   let spec = station_drivers::build_driver_launch(kind, opts)?
   acp_prepare_launch(kind, p, spec, key, "", None)?
   let env : Map[String, String] = Map::new()
-  for kv in spec.env { env.set(kv.0, kv.1) }
+  for kv in catalog_launch_env(spec, opts) { env.set(kv.0, kv.1) }
   apply_pool_egress_to_env_map(w, data, p.id, field(prop(profile, "share"), "id"), env, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))?
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
