@@ -347,6 +347,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     plain: Bytes::new(0),
     deferred_delete: None,
     deferred_superseded: false,
+    drained_previous_pin: "",
     forbid_remote_leaf_reads: false,
     last_stats: CatalogCommitStats::new(),
   }

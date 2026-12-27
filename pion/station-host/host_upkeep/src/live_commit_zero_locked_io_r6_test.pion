@@ -543,13 +543,21 @@ test "zlio r9: deferred-delete retained log deleted after unlocked HEAD is never
     let locked = catalog_write_locks_held() > 0
     if locked && method == "HEAD" { locked_head += 1 }
     if !locked && !failed_drain && clm_is_delete(method, url) {
+      // Return HTTP 200 with matching `<Deleted>` entries without removing `log_path` to model S3 eventual consistency.
       failed_drain = true
-      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "drain-503".to_bytes() })
+      let resp_xml = StringBuilder::new()
+      resp_xml.write_string("<DeleteResult>")
+      for deleted in station_replica::extract_all_xml_tags(body.to_string(), "Key") {
+        resp_xml.write_string("<Deleted><Key>" + station_replica::escape_xml(deleted) + "</Key></Deleted>")
+      }
+      resp_xml.write_string("</DeleteResult>")
+      return Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: resp_xml.to_string().to_bytes() })
     }
     let resp = base_send(method, url, h, body)
     if !locked && !side_deleted && method == "HEAD" && key == log_path {
-      // Unlocked HEAD saw b2 log present; side unrelated x: commit deletes previous (L) before lock.
+      // Unlocked HEAD saw b2 log present; another station (empty confirmation cache) commits and deletes it before lock.
       side_deleted = true
+      cdr_clear_confirmed_cache()
       let side = open_at(make_level(base_send))
       live_ok(side.set("x:" + crypto::sha256_hex("r9-side-x".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
       live_ok(side.commit([], clock[0]))

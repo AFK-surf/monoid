@@ -6,6 +6,8 @@ import "station_replica"
 let CATALOG_CONFIRMED_MAX_FENCES : Int = 64
 let CATALOG_CONFIRMED_MAX_BATCH_KEYS : Int = 4096
 let CATALOG_CONFIRMED_MAX_TOTAL_KEYS : Int = 16384
+let CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED : String = "__catalog_unconfirmed_previous_deferred__"
+let CATALOG_MAX_CARRIED_RETIRED : Int = 256
 
 struct CatalogDeferredDelete {
   state : station_replica::FenceState
@@ -210,23 +212,85 @@ fn catalog_unconfirmed_previous(
   }
 }
 
-/// Best-effort unlocked drain of `self.previous` entries not yet confirmed deleted in this process
-/// (e.g. after a restart). Allocates `seq` before deleting so a slow response cannot overwrite a
-/// newer commit's confirmation entry, and keeps `Catalog::commit`'s in-lock delete as safety net.
-fn Catalog::drain_unconfirmed_previous_unlocked(self : Catalog) -> Unit {
-  if self.closed || self.snapshot || self.previous.length() == 0 { return }
-  let st = match self.state { Some(s) => s; None => return }
-  let unconf = catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, st.pin.hash, self.previous)
-  if unconf.length() == 0 { return }
-  let seq = catalog_alloc_confirm_seq()
-  if self.fence.ensure_conditions_probed().is_err() { return }
-  if self.delete_retired(st, unconf).is_ok() {
-    let confirmed : Array[String] = []
-    for k in self.previous {
-      if self.valid_object(k) { confirmed.push(k) }
-    }
-    catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, st.pin.hash, confirmed, seq=seq)
+fn Catalog::unconfirmed_previous(self : Catalog, pin_hash : String) -> Array[String] {
+  if self.previous.length() == 0 || (pin_hash != "" && self.drained_previous_pin == pin_hash) {
+    return []
   }
+  catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, pin_hash, self.previous)
+}
+
+fn Catalog::check_deferred_previous_cap(
+  self : Catalog,
+  defer_delete : Bool,
+  unconf_prev : Array[String],
+  t_commit0 : Int64,
+) -> Result[Unit, String] {
+  if defer_delete && unconf_prev.length() > 0 && self.retired.length() + unconf_prev.length() > CATALOG_MAX_CARRIED_RETIRED {
+    self.last_stats.delete_ms = 0L
+    self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
+    return Err(CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED)
+  }
+  Ok(())
+}
+
+fn Catalog::settle_unconfirmed_previous(
+  self : Catalog,
+  state : station_replica::FenceState,
+  unconf_prev : Array[String],
+  defer_delete : Bool,
+  t_commit0 : Int64,
+) -> Result[Int64, String] {
+  if defer_delete {
+    for k in unconf_prev { self.retired.set(k, true) }
+    return Ok(0L)
+  }
+  let t_del_prev0 = clock_monotonic_us() / 1000L
+  let del_prev_res = self.delete_retired(state, unconf_prev)
+  let del_prev_ms = clock_monotonic_us() / 1000L - t_del_prev0
+  if del_prev_res.is_err() {
+    self.last_stats.delete_ms = del_prev_ms
+    self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
+  }
+  del_prev_res?
+  Ok(del_prev_ms)
+}
+
+fn Catalog::note_confirmed_sync(
+  self : Catalog,
+  pin_hash : String,
+  retired_keys : Array[String],
+  seq : Int64,
+) -> Unit {
+  let source = if retired_keys.length() > 0 { retired_keys } else { self.previous }
+  let obj_keys : Array[String] = []
+  for k in source {
+    if self.valid_object(k) || self.valid_legacy(k) { obj_keys.push(k) }
+  }
+  catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, pin_hash, obj_keys, seq=seq)
+}
+
+/// Unlocked drain of `self.previous` entries not yet confirmed deleted in this process
+/// (e.g. after a restart). Fails closed before entering the write lock, allocates `seq` before
+/// deleting so a slow response cannot overwrite a newer commit's confirmation entry, and records
+/// `drained_previous_pin` so batches above `CATALOG_CONFIRMED_MAX_BATCH_KEYS` avoid locked re-delete.
+fn Catalog::drain_unconfirmed_previous_unlocked(self : Catalog) -> Result[Unit, String] {
+  if self.closed || self.snapshot || self.previous.length() == 0 { return Ok(()) }
+  let st = match self.state { Some(s) => s; None => return Ok(()) }
+  let unconf = catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, st.pin.hash, self.previous)
+  if unconf.length() == 0 {
+    self.drained_previous_pin = st.pin.hash
+    return Ok(())
+  }
+  let seq = catalog_alloc_confirm_seq()
+  catalog_s3(self.fence.ensure_conditions_probed())?
+  self.delete_retired(st, unconf)?
+  self.drained_previous_pin = st.pin.hash
+  let confirmed : Array[String] = []
+  for k in self.previous {
+    if self.valid_object(k) || self.valid_legacy(k) { confirmed.push(k) }
+  }
+  catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, st.pin.hash, confirmed, seq=seq)
+  Ok(())
 }
 
 fn Catalog::base_pending_work(self : Catalog) -> CatalogPending {
@@ -238,7 +302,7 @@ fn Catalog::base_pending_work(self : Catalog) -> CatalogPending {
 fn Catalog::pending_work(self : Catalog) -> CatalogPending {
   let base = self.base_pending_work()
   let has_unconf = match self.state {
-    Some(s) => catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, s.pin.hash, self.previous).length() > 0
+    Some(s) => self.unconfirmed_previous(s.pin.hash).length() > 0
     None => false
   }
   CatalogPending::{ legacy: base.legacy, compaction: base.compaction || has_unconf }
@@ -275,7 +339,7 @@ fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
         if cleared {
           let obj_keys : Array[String] = []
           for k in dd.keys {
-            if self.valid_object(k) { obj_keys.push(k) }
+            if self.valid_object(k) || self.valid_legacy(k) { obj_keys.push(k) }
           }
           catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, dd.state.pin.hash, obj_keys, seq=dd.seq)
         } else {
