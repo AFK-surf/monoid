@@ -87,4 +87,6 @@
   beside the chat on top.
 - A web service or a visualization is shown by one window beside the app's own at a time, whichever way it was opened (its
   page, its chat's tab, beside its chat in the chat's own window): what leads to it asks for that window
-  (`service_window_front`, `window_front`, `tab_window_front`) before it changes anything of the app's.
+  (`service_window_front`, `window_front`, `tab_window_front`) before it changes anything of the app's. What a chat's own
+  window has beside the chat is let go of as its tab, the panel or the window closes, never as what else showed it goes
+  (`window_side_has`).

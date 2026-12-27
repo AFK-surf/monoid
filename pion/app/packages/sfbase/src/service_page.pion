@@ -330,14 +330,24 @@ fn service_opens_at(station : String, job : String, path : String, by : Int) -> 
     return
   }
   let key = service_key(station, job)
-  // (the windows that have it: each that shows it, or, closed and kept, the one it opens in again)
+  // (the windows that have it: each that shows it, or, none left or closed and kept, the one it opens in again)
   let (page, wids) = match service_pages.get(key) {
-    Some(p) => (Some(p), p.shown_in)
+    Some(p) if !p.shown_in.is_empty() => (Some(p), p.shown_in)
+    Some(p) => (Some(p), [current_shell()])
     None => (collections::opt_map(service_kept.get(key), fn(k) { k.page }), [current_shell()])
   }
   match page {
     Some(p) if p.site is Some(v) => if p.marks.marks.is_empty() || collections::arr_iter(wids).all(fn(w) { w == by }) { v.load(path) }
     _ => service_starts.set(key, path)
+  }
+}
+
+///|
+/// Window `wid` closed: counted no more among those that have a page (ServicePage's shown_in: the last to draw one its
+/// tab holds behind another is), or a link to it would find a window that is gone, or another of the same id.
+fn service_window_gone(wid : Int) -> Unit {
+  for p in service_pages.values() {
+    while collections::arr_search(p.shown_in, wid) is Some(i) { collections::arr_remove(p.shown_in, i) |> ignore }
   }
 }
 

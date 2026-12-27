@@ -930,6 +930,7 @@ fn window_here_gone(wid : Int) -> Unit {
   // (what the window told the core of its attention and the chat it showed let go of, its alone, whatever it showed or
   // gave back before it closed: app_frame.pion)
   focus_window_closed(wid)
+  service_window_gone(wid)
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
   windows_here_remove(wid)

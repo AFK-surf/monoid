@@ -64,7 +64,7 @@ pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (the chat's column, its bar over it, then the window's own panel: beside it in a wide window, over it from its
   // end in a narrow one, window_side.pion)
   p.row(.Is(true)) |> ignore
-  let side = window_side_made(p, r, wid)
+  let side = window_side_made(p, src, r, wid)
   p.box(fn(chat_col) {
     chat_col.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
     chat_col.box(fn(col) {

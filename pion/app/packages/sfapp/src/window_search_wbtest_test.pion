@@ -751,9 +751,9 @@ fn MenuDesk::service_shows(self : MenuDesk) -> (String, Int) {
 }
 
 ///|
-/// A note on the page that service shows, picked in window `wid`, which shows it.
-fn MenuDesk::service_noted(self : MenuDesk, wid : Int) -> Unit {
-  guard sfbase::service_pages.get(sfbase::service_key("ws1/st1", "j-web")) is Some(p) else { panic("the service is not open") }
+/// A note on the page that service shows (or `job`'s: another of that machine's), picked in window `wid`, which shows it.
+fn MenuDesk::service_noted(self : MenuDesk, wid : Int, job? : String) -> Unit {
+  guard sfbase::service_pages.get(sfbase::service_key("ws1/st1", job.unwrap_or("j-web"))) is Some(p) else { panic("the service is not open") }
   guard codec::parse_json("{\"event\":\"picked\",\"mark\":{\"n\":1,\"rect\":{\"x\":20,\"y\":40,\"width\":100,\"height\":30}}}") is Ok(note) else { panic("no note") }
   self.t.in_window(wid, fn() { sfbase::service_marked(p, note) })
   self.t.run_for(ui::move_most_ms)
@@ -879,6 +879,11 @@ test "a link to another page of a chat's web service with a note on the one it s
         d.service_link(from)
         if d.service_shows() != ("/", 1) { panic("\{at}, pressed in window \{from}: at [\{d.service_shows().0}] with \{d.service_shows().1} notes") }
       }
+      // (the page the app's window's alone from then)
+      d.t.close_window_beside(wid)
+      d.t.run_for(ui::move_most_ms)
+      d.service_link(0)
+      if d.service_shows().0 != "/docs?x=1" { panic("\{at}, that window closed, pressed in the app's: at [\{d.service_shows().0}]") }
     }
   }
 }
