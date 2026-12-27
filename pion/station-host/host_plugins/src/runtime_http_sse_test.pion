@@ -844,3 +844,110 @@ test "runtime_http_sse: P2-15 per-turn CancelToken cancels turn stream without t
   set_station_alpha_for_test(None)
   remove_tree(data)
 }
+
+test "runtime_http_sse: list_runtime_plugins filters disabled, quarantined, non-runtime, and alpha-off; notifies overview_dirty" (w : World) {
+  station_sys::set_world(w)
+  let box = SyncBox::new()
+  let marks : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
+  box.mark_overview_with(marks)
+  box.notify_overview_dirty()
+  ck(marks.try_recv() is Ok(Some(true)), "notify_overview_dirty fires non-blocking mark")
+  ck(!(marks.try_recv() is Ok(Some(_))), "single mark queued")
+
+  let d = temp_data("sse-list-rt")
+  install_tools(d, sse_manifest_text(), sse_wasm(), fn(_k) { true })
+  let tools = PluginTools::new(d, box)
+  let pol = locked()
+
+  // Alpha off -> empty list.
+  set_station_alpha_for_test(Some(false))
+  ck(tools.list_runtime_plugins(WS, pol).length() == 0, "alpha off returns empty")
+
+  // Alpha on -> contains runtime_http_sse_demo with metadata.
+  set_station_alpha_for_test(Some(true))
+  let listed = tools.list_runtime_plugins(WS, pol)
+  ck(listed.length() == 1, "expected 1 usable runtime plugin, got " + listed.length().to_string())
+  let rp = listed[0]
+  ck(rp.id == SSE_ID, "id mismatch: " + rp.id)
+  ck(rp.name != "" && rp.framing == "sse" && rp.transports == ["http_sse"], "summary fields: " + rp.name + " / " + rp.framing)
+  ck(rp.capabilities.contains("cancel") && rp.capabilities.contains("usage") && rp.capabilities.contains("tools"), "capabilities preserved")
+
+  // Quarantine -> excluded.
+  let st0 = must(load_local(d, WS), "load_local")
+  let st1 = reg::record_trap(reg::record_trap(reg::record_trap(st0, SSE_ID, 1000L, "boom"), SSE_ID, 2000L, "boom"), SSE_ID, 3000L, "boom")
+  ck(save_local(d, st1) is Ok(_), "save quarantine")
+  ck(tools.list_runtime_plugins(WS, pol).length() == 0, "quarantined plugin excluded")
+
+  // Lift quarantine + disable -> excluded.
+  ck(save_local(d, reg::empty_local(WS)) is Ok(_), "clear local")
+  let r0 = must(load_registry(d, WS), "load_registry")
+  let r1 = must(reg::set_enabled(r0, SSE_ID, false), "disable")
+  let r2 = must(reg::sign_registry_head(seed(1), sub_of(1), r1), "re-sign disabled")
+  ck(save_registry(d, r2) is Ok(_), "save disabled")
+  ck(tools.list_runtime_plugins(WS, pol).length() == 0, "disabled plugin excluded")
+
+  // Non-runtime plugin (credentials provider) -> excluded.
+  let dn = temp_data("sse-list-nonrt")
+  install_tools(dn, cred_manifest(), cred_wasm(), fn(_k) { true })
+  ck(PluginTools::new(dn, SyncBox::new()).list_runtime_plugins(WS, pol).length() == 0, "non-runtime plugin excluded")
+
+  set_station_alpha_for_test(None)
+  remove_tree(d)
+  remove_tree(dn)
+}
+
+test "runtime_http_sse: Local::Install, disable, quarantine flush, and Local::Clear fire overview_dirty" (w : World) {
+  station_sys::set_world(w)
+  let d = temp_data("sse-dirty-paths")
+  ck(station_sys::mkdir_p(d + "/mesh"), "mkdir mesh")
+  let me = rep("a", 64)
+  let cloud = "{\"origin\":\"https://still.fail\",\"station\":\"" + me + "\",\"workspace\":\"" + WS + "\",\"workspace_name\":\"Home\",\"name\":\"here\",\"relay_urls\":[],\"peers\":[{\"id\":\"" + me + "\",\"name\":\"here\"}],\"revocations\":[]}"
+  ck(station_sys::write_file_atomic(d + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "cloud.json")
+
+  let box = SyncBox::new()
+  let marks : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
+  box.mark_overview_with(marks)
+  let plane = host_mesh::PlaneInbox::new()
+  let cache = BlobCache::new()
+  let signals = SignalStore::new()
+  let store = store_of(w, d)
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: sub_of(1), email: "lin@example.com", name: "Lin", role: "owner", workspace: WS, device: "d1", home: true, lock_base: None, lock_proof: None }
+  let mk_ask = fn(method : String, path : String) {
+    host_mesh::MemberAsk::new(viewer, method, path, "{}", "", 1L, plane)
+  }
+  let drain_one = fn(why : String) {
+    ck(marks.try_recv() is Ok(Some(true)), why + ": expected overview_dirty mark")
+    ck(!(marks.try_recv() is Ok(Some(_))), why + ": expected single mark")
+  }
+
+  // 1. Real Local::Install (epoch 0 -> 1).
+  let wasm = sse_wasm()
+  let sha = crypto::sha256_hex(wasm)
+  let card = must(reg::build_approval_request(WS, sse_manifest_text(), wasm), "build_approval_request")
+  let sig = must(reg::sign_install_ed25519(seed(1), sub_of(1), card), "sign_install")
+  let entry = reg::entry_of_request(card, sub_of(1), Some(sig))
+  let r0 = must(load_registry(d, WS), "load r0")
+  let r1 = must(reg::sign_registry_head(seed(1), sub_of(1), must(reg::install_entry(r0, entry), "install_entry")), "sign r1")
+  take_local(w, d, plane, store, cache, box, WS, Local::Install(reg::canonical_json(r1), blobs_of([wasm]), 0L, mk_ask("POST", "/plugins/install")))
+  drain_one("Local::Install")
+
+  // 2. Real Local::Install disabling the plugin (epoch 1 -> 2).
+  let r2 = must(reg::sign_registry_head(seed(1), sub_of(1), must(reg::set_enabled(r1, SSE_ID, false), "set_enabled")), "sign r2")
+  take_local(w, d, plane, store, cache, box, WS, Local::Install(reg::canonical_json(r2), "{}", 1L, mk_ask("POST", "/plugins/install")))
+  drain_one("disable")
+
+  // 3. Real quarantine flush via ran_here (x3) + box.traps_due + flush_traps_once.
+  ck(ran_here(d, WS, SSE_ID, sha, "boom1", false, 1000L), "trap 1")
+  ck(ran_here(d, WS, SSE_ID, sha, "boom2", false, 2000L), "trap 2")
+  ck(ran_here(d, WS, SSE_ID, sha, "boom3", false, 3000L), "trap 3")
+  ck(is_quarantined_here(d, WS, SSE_ID, sha), "trap 3 quarantines")
+  box.traps_due(WS)
+  ck(flush_traps_once(w, d, box, signals, 3000L), "flush_traps_once claimed workspace")
+  drain_one("quarantine")
+
+  // 4. Real Local::Clear lifting quarantine.
+  take_local(w, d, plane, store, cache, box, WS, Local::Clear(SSE_ID, mk_ask("POST", "/plugins/clear-quarantine")))
+  drain_one("Local::Clear")
+
+  remove_tree(d)
+}

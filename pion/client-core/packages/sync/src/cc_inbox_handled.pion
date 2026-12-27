@@ -57,6 +57,7 @@ fn ClientCore::inbox_handled_bind(self : ClientCore) -> Unit {
 pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
   let m = self.inbox_memo
   m.records.clear()
+  m.dismissed_keys.clear()
   m.shown.clear()
   m.marks.clear()
   m.roots.clear()
@@ -77,6 +78,7 @@ pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
 fn ClientCore::inbox_memo_drop_workspace(self : ClientCore, ws : String) -> Unit {
   let m = self.inbox_memo
   m.records.remove(ws)
+  m.dismissed_keys.forget_prefix(inbox_dismissed_ws_prefix(ws))
   m.shown.remove(ws)
   m.kept.remove(ws)
   m.roots.clear()

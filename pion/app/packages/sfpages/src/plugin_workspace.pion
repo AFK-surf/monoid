@@ -465,6 +465,10 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         if settings::field(pv(), "stt") is Some(_) {
           out.push("speech")
         }
+        // (a runtime provider: transports, framing, capabilities, and add-account link, plugin_workspace_runtime.pion)
+        if settings::field(pv(), "runtime") is Some(_) {
+          out.push("runtime")
+        }
         // (the chats it is connected to here: plugin_workspace_chats.pion)
         if plugin_chats_here(core, ws(), station, id).length() > 0 {
           out.push("chats")
@@ -568,6 +572,7 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "speech" => plugin_workspace_speech_node(b, core, here, station, id, pv)
+      "runtime" => plugin_workspace_runtime_node(b, core, here, station, id, pv)
       "chats" => plugin_workspace_chats_node(b, core, here, station, id)
       "grants" => {
         let grants = fn() { settings::items(pv(), "permissions") }

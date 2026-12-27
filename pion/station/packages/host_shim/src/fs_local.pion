@@ -336,6 +336,21 @@ pub fn text_clean_eof_kind_local(id : Int64) -> Option[Bool] {
   res
 }
 
+/// Read-only in-process check of whether reader `id` replaced any ill-formed UTF-8 bytes with U+FFFD.
+/// Returns `None` when `world()` is unset, draining, or the reader is missing/removed; does not increment `LOCAL_TEXT_OPS`.
+pub fn text_had_invalid_utf8_local(id : Int64) -> Option[Bool] {
+  if world().is_none() {
+    return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return None
+  }
+  let res = station_fs_ops::text_had_invalid_utf8(id)
+  settle_local(epoch)
+  res
+}
+
 /// `station_fs_ops::text_handle_stamp` of reader `id`, as `text_stat_stamp_local` gives a path's. `None` when `world()` is
 /// unset or draining too; does not increment `LOCAL_TEXT_OPS`.
 pub fn text_handle_stamp_local(id : Int64) -> Option[(Bool, Int64, Int64, Int64, Int, Int64, Int)] {

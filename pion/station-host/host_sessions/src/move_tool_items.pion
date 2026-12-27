@@ -15,11 +15,7 @@ import "station_sys"
 
 fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, to : String, ws : String, item : String, done : Array[base_codec::Json]) -> base_codec::Json {
   let (_, home) = here_of(plane)
-  let lang = host_upkeep::config_lang(w, data)
-  if !item.starts_with("repo:") || item.length() <= 5 {
-    return failed_item("repos", item, "repository " + item + " is not here")
-  }
-  let url = item.slice(5, item.length())
+  if repo_url(item) == "" { return failed_item("repos", item, "repository " + item + " is not here") }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return failed_item("repos", item, e.message) }
   let wts = host_upkeep::repo_worktree_map(db, home, ws)
   db.close()
@@ -33,6 +29,14 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   if repo_dir == "" {
     return failed_item("repos", item, "repository " + item + " is not here")
   }
+  self.move_repo_at(w, data, plane, to, ws, item, repo_dir, label, done)
+}
+
+// Repository `item` (`repo:<url>`), its clone here at `repo_dir`: a clone of its remote made on `to`, then what no remote
+// has of it sent there.
+fn MoveHandle::move_repo_at(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, to : String, ws : String, item : String, repo_dir : String, label : String, done : Array[base_codec::Json]) -> base_codec::Json {
+  let lang = host_upkeep::config_lang(w, data)
+  let url = repo_url(item)
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("repos")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(label)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
   let stopping = move_words(lang, "station.move.why.stopping", [])
   let made = base_codec::json_obj([
@@ -44,10 +48,12 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   let stop = self.told_to_leave()
   let waiter = repo_made_register(url)
   // (a stop said before it waited here woke nobody)
-  if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
+  if let Err(e) = self.going(lang) { repo_made_unregister(url); return failed_item("repos", item, e) }
   let there = match station_of(plane, ws, to) { Some(p) => p.1; None => to }
   let asks = StepPlane::of(plane)
   let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] {
+    // (one said since, as `to` was looked up or between two asks, lets no more of them go)
+    if let Err(e) = self.going(lang) { return Err((e, false)) }
     asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)] { ask_station_said(lang, plane, ws, to, made, stop=stop) })
   })
   repo_made_unregister(url)
@@ -55,10 +61,10 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   let _ = station_sys::mkdir_p(data + "/move")
   let bundle = data + "/move/" + host_upkeep::random_hex(4) + ".bundle"
   let bundled = host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"], stop=stop)
-  if host_runtime::cancelled(stop) {
+  if let Err(e) = self.going(lang) {
     let _ = station_sys::unlink(bundle)
     let _ = station_sys::unlink(bundle + ".lock")
-    return failed_item("repos", item, stopping)
+    return failed_item("repos", item, e)
   }
   // (none made: nothing there that no remote has)
   let has_bytes = bundled.is_ok() && match station_sys::file_open_ro(bundle) { Ok(f) => { let n = f.size; let _ = f.close(); n > 0L }; Err(_) => false }
@@ -111,7 +117,7 @@ fn MoveHandle::move_single_job_with(
   start_job : (base_codec::Json) -> Unit,
   // (its failure, and whether the job may run there: where it cannot, it goes on here)
   ask_start : (base_codec::Json) -> Result[Unit, (String, Bool)],
-  ensure_vaults : (String) -> Result[Unit, String],
+  ensure_needs : (String) -> Result[Unit, String],
   lend_one : (String) -> Result[host_upkeep::ChatLend, String],
   undo_lend : (String, host_upkeep::ChatLend) -> Unit,
   hand_group : (Array[String], String, Bool) -> Result[Unit, String],
@@ -162,7 +168,7 @@ fn MoveHandle::move_single_job_with(
     let moved_state : Map[String, Bool] = Map::new()
     match self.move_chat_group_with(
       data, home, ws, session, lang, false, "", host_upkeep::HISTORY_ASK_BYTES, true, moved_state, lent,
-      ensure_vaults,
+      ensure_needs,
       lend_one,
       undo_lend,
       fn(_k : String) -> Result[String, String] { Ok("") },
@@ -175,7 +181,7 @@ fn MoveHandle::move_single_job_with(
       },
       fn(ks : Array[String]) -> Unit {
         for sid in kept_job_ids_for_sessions(host_upkeep::move_jobs_load(data), ks, exclude=item) {
-          let f = self.move_single_job_with(data, home, lang, to, ws, sid, false, done, lent, failures, jobs_up_of, stop_job, start_job, ask_start, ensure_vaults, lend_one, undo_lend, hand_group, hand_end_one, on_partial_went, told_unused_one)
+          let f = self.move_single_job_with(data, home, lang, to, ws, sid, false, done, lent, failures, jobs_up_of, stop_job, start_job, ask_start, ensure_needs, lend_one, undo_lend, hand_group, hand_end_one, on_partial_went, told_unused_one)
           if !(f is Null) { failures.push(f) }
         }
       },
@@ -271,7 +277,10 @@ fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plan
         Err(e) => Err(e)
       }
     },
-    fn(k : String) -> Result[Unit, String] { self.ensure_chat_vaults(w, data, plane, to, ws, k, true, done) },
+    fn(k : String) -> Result[Unit, String] {
+      self.ensure_chat_repos(w, data, plane, to, ws, k, true, done)?
+      self.ensure_chat_vaults(w, data, plane, to, ws, k, true, done)
+    },
     fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, to, k) },
     fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
     fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {

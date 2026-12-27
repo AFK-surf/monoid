@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_replica"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -179,39 +180,55 @@ fn worktree_remote(dir : String) -> Option[(String, String)] {
   }
 }
 
-// Linked worktree `(item_id, canonical_repo_dir, label)` entries under workspace `wd` (root + immediate subdirs).
-pub fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
+// Whether workspace `wd` is in a chat's own room (`<data>/sessions/<connect>/<chat>`), which its hand-over carries whole.
+// Any other is a directory of a person's own, maybe their whole home, which none carries.
+fn in_own_room(wd : String) -> Bool {
+  path_base(wd) == "workspace" && path_base(path_parent(path_parent(path_parent(wd)))) == "sessions"
+}
+
+// Linked worktree `(item_id, canonical_repo_dir, label)` entries of the chat whose workspace is `wd`, by name: those its
+// hand-over carries (builders_replica carry.pion). It goes into no link, no `.git`, nothing made again where the chat goes,
+// and below the workspace into no worktree and no repository. It goes two levels below the workspace, as every chat's is
+// looked through (a plan, a whole station's move: thousands of rooms take many seconds to their bottom), or `to_bottom`;
+// in a directory of a person's own, one. Cut short once `cancelled` says so.
+pub fn workspace_repo_entries(wd : String, to_bottom~ : Bool = false, cancelled~ : Option[() -> Bool] = None) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   let seen : Array[String] = []
-  if wd == "" { return out }
-  match station_sys::lstat_raw(wd) {
-    Some(st) if st.starts_with("dir|") => ()
-    _ => return out
-  }
+  if wd == "" || !is_real_dir(wd) { return out }
   let room = room_of_workspace(wd)
   let room_real = station_sys::realpath(room).unwrap_or(room)
-  let add = fn(dir : String) -> Unit {
+  // (whether `dir` is a linked worktree; one of a repository in the room goes with it and needs none there)
+  let add = fn(dir : String) -> Bool {
     match worktree_info(dir) {
       Some((repo, url, real_gitdir, real_common)) => {
-        if strict_within_room(real_gitdir, room_real) && strict_within_room(real_common, room_real) {
-          return
-        }
         let id = "repo:" + url
-        if !seen.contains(id) {
+        let goes_along = strict_within_room(real_gitdir, room_real) && strict_within_room(real_common, room_real)
+        if !goes_along && !seen.contains(id) {
           seen.push(id)
           out.push((id, repo, path_base(repo)))
         }
+        true
       }
-      None => ()
+      None => false
     }
   }
-  add(wd)
-  for e in station_sys::read_dir(wd).unwrap_or([]) {
-    if e == "" || e.starts_with(".") { continue }
-    let sub = path_join_child(wd, e)
-    match station_sys::lstat_raw(sub) {
-      Some(st) if st.starts_with("dir|") => add(sub)
-      _ => ()
+  let own = in_own_room(wd)
+  let most = if !own { 1 } else if to_bottom { 1000000 } else { 2 }
+  // Directories left to look at, the next one last, each with how far below the workspace it is.
+  let left : Array[(String, Int)] = [if own { (room, -1) } else { (wd, 0) }]
+  while true {
+    let (dir, level) = match left.pop() { Some(d) => d; None => break }
+    if let Some(told) = cancelled { if told() { break } }
+    if (add(dir) && level > 0) || level >= most { continue }
+    let entries = station_sys::read_dir_kinds(dir).unwrap_or([])
+    let beside : Map[String, Bool] = Map::new()
+    for e in entries { beside.set(e.0, true) }
+    if level > 0 && beside.contains(".git") && is_real_dir(path_join_child(dir, ".git")) { continue }
+    for i in 0..<entries.length() {
+      let (name, kind) = entries[entries.length() - 1 - i]
+      if name == ".git" || kind > 1 || builders_replica::rebuilt_by_name(name, beside) != 0 { continue }
+      let sub = path_join_child(dir, name)
+      if kind == 1 || is_real_dir(sub) { left.push((sub, level + 1)) }
     }
   }
   out

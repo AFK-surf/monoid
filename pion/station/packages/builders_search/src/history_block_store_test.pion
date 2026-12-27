@@ -273,6 +273,7 @@ fn bf_make_with(dir : String, r : BfReads, wall_ms~ : Int64 = 20000L, free~ : Op
       r.opened[if r.looks < r.opened.length() { r.looks - 1 } else { r.opened.length() - 1 }]
     },
     clean_eof_kind: fn(_id : Int64) -> Option[Bool] { r.kind },
+    had_invalid_utf8: fn(_id : Int64) -> Option[Bool] { None },
     close: fn(_id : Int64) -> Unit { r.closes = r.closes + 1 },
     wall_ms: fn() -> Int64 { wall_ms },
   }

@@ -1,0 +1,93 @@
+// Bounded single-request retry policy for idempotent `S3Client` HTTP requests.
+// Retries only GET, HEAD, LIST (GET), and unconditional PUT (including multipart UploadPart).
+// Never retries POST, DELETE, conditional PUT (`if-match` / `if-none-match`), or cancelled requests.
+
+pub let S3_IDEMPOTENT_RETRIES : Int = 3
+
+pub fn s3_retry_backoff_ms(attempt : Int) -> Int {
+  if attempt <= 0 {
+    100
+  } else if attempt == 1 {
+    250
+  } else {
+    600
+  }
+}
+
+pub fn s3_is_idempotent_request(method_name : String, headers : Map[String, String]) -> Bool {
+  if method_name == "GET" || method_name == "HEAD" {
+    return true
+  }
+  if method_name == "PUT" {
+    return header_get_ci(headers, "if-match").is_none() &&
+    header_get_ci(headers, "if-none-match").is_none()
+  }
+  false
+}
+
+pub fn s3_is_retryable_status(status : Int) -> Bool {
+  status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+}
+
+fn S3Client::can_retry_now(self : S3Client) -> Bool {
+  match self.can_retry {
+    Some(f) => f()
+    None => true
+  }
+}
+
+fn S3Client::sleep_before_retry(self : S3Client, attempt : Int) -> Bool {
+  match self.retry_sleep {
+    Some(f) => f(s3_retry_backoff_ms(attempt))
+    None => true
+  }
+}
+
+fn S3Client::send_with_retry(
+  self : S3Client,
+  method_name : String,
+  key : String,
+  query : Map[String, String],
+  body : Bytes,
+  hdrs : Map[String, String],
+  limit : Int,
+) -> Result[S3HttpResponse, S3ErrorKind] {
+  let max_retries = if self.retry_max > 0 && s3_is_idempotent_request(method_name, hdrs) {
+    self.retry_max
+  } else {
+    0
+  }
+  let mut attempt = 0
+  while true {
+    let signed = sign_s3_request(self.target, method_name, key, query, body, hdrs, (self.now_ms)())
+    // A local transport option. The host takes it out before it builds the HTTP headers.
+    if limit > 0 { signed.headers.set(":response-limit", limit.to_string()) }
+    match (self.send)(method_name, signed.url, signed.headers, body) {
+      Ok(res) => {
+        if attempt < max_retries && s3_is_retryable_status(res.status) && self.can_retry_now() {
+          if !self.sleep_before_retry(attempt) {
+            return Err(S3ErrorKind::Cancelled)
+          }
+          attempt = attempt + 1
+          continue
+        }
+        if res.status >= 200 && res.status < 300 { check_version_headers(res.headers)? }
+        return Ok(res)
+      }
+      Err(msg) => {
+        if msg == "S3 request cancelled" {
+          return Err(S3ErrorKind::Cancelled)
+        }
+        if attempt < max_retries && self.can_retry_now() {
+          if !self.sleep_before_retry(attempt) {
+            return Err(S3ErrorKind::Cancelled)
+          }
+          attempt = attempt + 1
+          continue
+        }
+        return Err(S3ErrorKind::Offline)
+      }
+    }
+  }
+  Err(S3ErrorKind::Offline)
+}

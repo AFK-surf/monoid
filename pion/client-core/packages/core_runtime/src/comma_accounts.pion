@@ -61,7 +61,14 @@ fn comma_drop_kept_k(sess : RuntimeSession, sub : String, sid : String, k : (Res
           })
         }
       })
-      Ok(_) => comma_clear_completed_signout_k(sess, k)
+      Ok(Some(_)) => comma_clear_completed_signout_k(sess, k)
+      Ok(None) => storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, fn(cleared : Result[Unit, String]) -> Unit {
+        if sess.stopped { return }
+        match cleared {
+          Err(e) => k(Err(e))
+          Ok(_) => comma_clear_completed_signout_k(sess, k)
+        }
+      })
     }
   })
 }
@@ -110,7 +117,13 @@ fn comma_drain_signout_k(sess : RuntimeSession, k : (Result[Unit, String]) -> Un
             if sess.stopped { return }
             match read {
               Err(e) => k(Err(e))
-              Ok(None) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, None, k)
+              Ok(None) => storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, fn(cleared : Result[Unit, String]) -> Unit {
+                if sess.stopped { return }
+                match cleared {
+                  Err(e) => k(Err(e))
+                  Ok(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, None, k)
+                }
+              })
               Ok(Some(acct)) => comma_purge_k(sess, acct, k)
             }
           })
@@ -158,7 +171,7 @@ fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result
         if sess.stopped { return }
         match result {
           Ok(Some(acct)) => comma_purge_k(sess, acct, done)
-          Ok(None) => done(Ok(()))
+          Ok(None) => storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, done)
           Err(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, Some(base_codec::json_obj([("kind", base_codec::json_str("unknown"))])), done)
         }
       })
@@ -166,20 +179,45 @@ fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result
   }
 }
 
-fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : AccountInfo, me : sync::CloudMe, done : () -> Unit) -> Unit {
+fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : AccountInfo, me : sync::CloudMe, done : () -> Unit, keep_session_on_fail : Bool = false) -> Unit {
   if comma.identify_again { done(); return }
   let account = account_view_json(acct)
   let sid = if acct.session == "" { None } else { Some(comma_session_doc(acct.sub, acct.session)) }
+  let rollback_session = fn() -> Unit {
+    if !keep_session_on_fail && sid.is_some() {
+      storage_put_json_k(sess.sh, COMMA_SESSION_KEY, None, fn(r : Result[Unit, String]) -> Unit {
+        if sess.stopped { return }
+        comma_log(r)
+        done()
+      })
+    } else {
+      done()
+    }
+  }
+  let rollback_account_then_session = fn() -> Unit {
+    if !keep_session_on_fail {
+      storage_put_json_k(sess.sh, COMMA_ACCOUNT_KEY, None, fn(r : Result[Unit, String]) -> Unit {
+        if sess.stopped { return }
+        match r {
+          Err(e) => { comma_log(Err(e)); done() }
+          Ok(_) => rollback_session()
+        }
+      })
+    } else {
+      done()
+    }
+  }
   storage_put_json_k(sess.sh, COMMA_SESSION_KEY, sid, fn(session_write : Result[Unit, String]) -> Unit {
     if sess.stopped { return }
     match session_write {
       Err(e) => { comma_log(Err(e)); done(); return }
       Ok(_) => ()
     }
+    if comma.identify_again { rollback_session(); return }
     storage_put_json_k(sess.sh, COMMA_ACCOUNT_KEY, Some(account), fn(account_write : Result[Unit, String]) -> Unit {
       if sess.stopped { return }
       match account_write {
-        Err(e) => { comma_log(Err(e)); done(); return }
+        Err(e) => { comma_log(Err(e)); rollback_account_then_session(); return }
         Ok(_) => ()
       }
       if comma.identify_again { done(); return }
@@ -219,6 +257,10 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
       Some(acct) if acct.sub == me.sub => acct.session
       _ => sync::generate_ulid(sess.sh.rt.now(), sess.sh.random(10))
     }
+    let keep_session_on_fail = match before {
+      Some(acct) => acct.sub == me.sub
+      None => false
+    }
     let acct = AccountInfo::{ sub: me.sub, email: me.email, name: me.name, picture: "", session: sid, access: "", refresh: "", access_expires: 0L }
     let former = if before.is_some() { before } else { mounted }
     match former {
@@ -229,7 +271,7 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
           Ok(_) => comma_save_and_mount_k(sess, comma, acct, me, done)
         }
       })
-      _ => comma_save_and_mount_k(sess, comma, acct, me, done)
+      _ => comma_save_and_mount_k(sess, comma, acct, me, done, keep_session_on_fail=keep_session_on_fail)
     }
   })
 }

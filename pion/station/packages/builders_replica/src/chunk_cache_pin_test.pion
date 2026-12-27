@@ -140,3 +140,78 @@ test "ChunkCache: soft trim preserves oldest-first order after unpinning an earl
   debug_assert(hard == 0 && removed.length() == 1 && removed[0] == "A", "soft trim must evict older A, not B")
   debug_assert(cache.sizes.contains("B") && cache.sizes.contains("C"), "newer B and C kept")
 }
+
+test "ChunkCache: soft and hard trim evict rebuildable chunks before mutable chunks" {
+  let cache = ChunkCache::new()
+  let pinned : Map[String, Bool] = Map::new()
+  let hot : Map[String, Bool] = Map::new()
+  hot.set("db-old", true)
+  hot.set("wal-new", true)
+  let removed : Array[String] = []
+  let seq = [("db-old", false), ("zst-1", false), ("jsonl-2", false), ("wal-new", false)]
+  for i in 0..<seq.length() {
+    cache.put(seq[i].0, 1.0, pinned=seq[i].1)
+  }
+  let hard = chunk_cache_trim_with(
+    cache,
+    2.0,
+    10.0,
+    [],
+    fn(n : String) -> Bool { pinned.contains(n) },
+    fn(n : String) -> Bool { removed.push(n); true },
+    is_mutable=fn(n : String) -> Bool { hot.contains(n) },
+  )
+  debug_assert(hard == 0, "soft trim only")
+  debug_assert(removed.length() == 2 && removed[0] == "zst-1" && removed[1] == "jsonl-2", "soft trim evicts cold chunks before older hot db-old")
+  debug_assert(cache.sizes.contains("db-old") && cache.sizes.contains("wal-new"), "mutable chunks kept in soft trim")
+
+  // Now push past hard ceiling with all chunks pinned: cold chunk evicted before older hot chunk.
+  let hcache = ChunkCache::new()
+  let hpinned : Map[String, Bool] = Map::new()
+  let hhot : Map[String, Bool] = Map::new()
+  hhot.set("hot-oldest", true)
+  hhot.set("hot-newest", true)
+  let hremoved : Array[String] = []
+  let hseq = ["hot-oldest", "cold-1", "cold-2", "hot-newest"]
+  for i in 0..<hseq.length() {
+    hpinned.set(hseq[i], true)
+    hcache.put(hseq[i], 1.0, pinned=true)
+  }
+  let he = chunk_cache_trim_with(
+    hcache,
+    1.0,
+    2.0,
+    [],
+    fn(n : String) -> Bool { hpinned.contains(n) },
+    fn(n : String) -> Bool { hremoved.push(n); true },
+    is_mutable=fn(n : String) -> Bool { hhot.contains(n) },
+  )
+  debug_assert(he == 2, "two hard evictions")
+  debug_assert(hremoved.length() == 2 && hremoved[0] == "cold-1" && hremoved[1] == "cold-2", "hard trim evicts cold chunks before hot-oldest")
+  debug_assert(hcache.sizes.contains("hot-oldest") && hcache.sizes.contains("hot-newest"), "mutable chunks survive hard trim ahead of cold chunks")
+
+  // When only mutable chunks remain above hard ceiling, oldest mutable chunk is evicted to enforce the safety ceiling.
+  let he2 = chunk_cache_trim_with(
+    hcache,
+    1.0,
+    1.0,
+    [],
+    fn(n : String) -> Bool { hpinned.contains(n) },
+    fn(n : String) -> Bool { hremoved.push(n); true },
+    is_mutable=fn(n : String) -> Bool { hhot.contains(n) },
+  )
+  debug_assert(he2 == 1 && hremoved[2] == "hot-oldest" && hcache.sizes.contains("hot-newest"), "hard ceiling still holds when only mutable chunks remain")
+}
+
+test "is_mutable_chunk_path classifies mutable and rebuildable transcript sources" {
+  debug_assert(is_mutable_chunk_path("/tmp/data/state.db"), ".db mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/state.sqlite3"), ".sqlite3 mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/state.db-wal"), ".db-wal mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/state.db-shm"), ".db-shm mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/meta.JSON"), ".JSON mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/agent.log"), ".log mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/note.md"), ".md defaults to mutable")
+  debug_assert(is_mutable_chunk_path("/tmp/data/blob.bin"), "unknown extension defaults to mutable")
+  debug_assert(!is_mutable_chunk_path("/tmp/data/session.jsonl"), ".jsonl rebuildable")
+  debug_assert(!is_mutable_chunk_path("/tmp/data/session.zst"), ".zst rebuildable")
+}

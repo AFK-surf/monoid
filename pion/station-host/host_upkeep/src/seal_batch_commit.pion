@@ -435,6 +435,9 @@ fn seal_commit_pass(
     fresh.ensure_warm_loaded_capacity()
     fresh
   } else { plan.cat }
+  cat.last_stats.leaf_gets = 0
+  cat.last_stats.head_gets = 0
+  cat.last_stats.write_puts = 0
   if let Some(slot) = stats_cat { slot[0] = Some(cat) }
   if contended && allow_contended_retry &&
   (stager.prewrite_aborted || catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
@@ -619,25 +622,22 @@ fn CloudArchive::seal_batch_taking(
   let mut retries = 0
   let mut out : Result[(Array[station_store::CloudReceipt], Int, Array[String]), String] = Err("Archive cancelled")
   while true {
-    // Phase 1A: short lock to open catalog snapshot and record per-fence epochs.
+    // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
     let until_1a = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
     let waited_1a = fn() { match until_1a { Some(at) => clock_monotonic_us() >= at; None => false } }
-    let plan_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_1a() }, fn() {
-      let cat = self.catalog(db, t, ws, self.cfg.origin)?
-      cat.loaded_limit = SEAL_LOADED_LIMIT
-      cat.ensure_warm_loaded_capacity()
-      Ok(SealPlan::{
-        cat: cat,
-        mod_seq: catalog_mod_seq(t, ws, self.cfg.origin),
-        sweep_seq: catalog_sweep_seq(t, ws, self.cfg.origin),
-      })
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan")
+    let sink_1a = match self.sink_of(t) { Ok(s) => s; Err(e) => { out = Err(e); break } }
+    let plan_res = catalog_open_plan_unlocked(
+      self.client_of(t), Some(sink_1a), db, t, ws, self.cfg.origin, self.cfg.origin, (self.cfg.formerly)(), self.cfg.backup,
+      fn() { self.is_stopping() }, fn() { self.is_stopping() || waited_1a() },
+      fn() { self.catalog(db, t, ws, self.cfg.origin) },
+      try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan", claim_op="seal_batch_claim",
+      max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
+      stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
+      retries_exhausted_err="S3 catalog changed repeatedly during seal",
+    )
     let plan = match plan_res {
-      Ok(p) => p
-      Err(e) => {
-        out = Err(if e == catalog_wait_cancelled && !self.is_stopping() { catalog_busy } else { e })
-        break
-      }
+      Ok((cat, mod_seq, sweep_seq)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }
+      Err(e) => { out = Err(e); break }
     }
     last_cat[0] = Some(plan.cat)
     // Phase 1B: completely unlocked reads, sealing, bundling, and immutable S3 PUTs.

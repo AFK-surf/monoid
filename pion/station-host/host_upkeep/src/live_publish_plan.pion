@@ -262,10 +262,9 @@ fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, fro
 fn live_inventory_verified(
   snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
   init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
+  step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
-  let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
-  let inv_yield_at_ms = now_mono_ms() + yield_ms
   let mut packs_added = 0
   let objects : Map[String, String] = Map::new()
   let small : Map[String, String] = Map::new()
@@ -331,10 +330,12 @@ fn live_inventory_verified(
       st.inv.broken.set(hash, true)
     }
   }
+  let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
+  let inv_yield_at_ms = now_mono_ms() + yield_ms
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
     if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
-    if packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+    if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() { if let Some(ss) = step_stats { ss.packs_added += packs_added }; return Err(LIVE_STEP_YIELDED) }
     let hashes = groups[locator]
     match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
       Ok(added) => packs_added += added
@@ -353,7 +354,7 @@ fn live_inventory_verified(
     }
   }
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
-  if packs_added > 0 && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+  if allow_inv_yield && packs_added > 0 && has_newer_head() { if let Some(ss) = step_stats { ss.packs_added += packs_added }; return Err(LIVE_STEP_YIELDED) }
   Ok(st)
 }
 
@@ -376,6 +377,7 @@ fn live_build_plan(
   step_ms : Int64,
   has_newer_head : () -> Bool,
   now_mono_ms : () -> Int64,
+  hot_chunks : Option[Map[String, Bool]] = None, step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
 ) -> Result[LivePlanOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -477,7 +479,7 @@ fn live_build_plan(
     }
   }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
-  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms) }) {
+  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms, step_stats=step_stats, allow_inv_yield=allow_inv_yield) }) {
     Ok(s) => s
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
     Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
@@ -500,8 +502,7 @@ fn live_build_plan(
       _ => need.push(hash)
     }
   }
-  let pending : Array[String] = []
-  for hash in tf.keys() { if !head.files.contains(hash) && !inv.present.contains(hash) { pending.push(hash) } }
+  let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
   let attachments = need.length()
   let local : Array[String] = []

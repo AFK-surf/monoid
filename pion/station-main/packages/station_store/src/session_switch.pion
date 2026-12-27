@@ -48,8 +48,8 @@ pub fn set_session_profile(db : sql_db::Db, key : String, profile : String, pinn
 }
 
 // store.ts `setSessionRuntime`: session `key` moved to runtime `runtime` on account `profile`, its model, effort, Fast
-// and context cap as its caller kept them for that runtime, its speed and TUI let go of; its first runtime said once
-// (`original_runtime`).
+// and context cap as its caller kept them for that runtime, its speed and TUI let go of (MAR's Fast stays said as its
+// speed too, which its account is picked by); its first runtime said once (`original_runtime`).
 pub fn set_session_runtime(
   db : sql_db::Db,
   key : String,
@@ -86,7 +86,7 @@ pub fn set_session_runtime(
   ]
   for g in guarded { params.push(g) }
   db.run_opened_view_session(
-    "UPDATE sessions SET original_runtime = COALESCE(original_runtime, " + first + "runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8 WHERE key = ?9" + only_from,
+    "UPDATE sessions SET original_runtime = COALESCE(original_runtime, " + first + "runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = CASE WHEN ?1 = 'mar' AND ?7 = 1 THEN 'fast' END, tui = NULL, context = ?8 WHERE key = ?9" + only_from,
     params,
     key,
     false,

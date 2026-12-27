@@ -198,6 +198,9 @@ fn sched_route_account(entry : base_codec::Json, prof : station_drivers::Profile
   fields_drop(fields,"disabledModels")
   fields_drop(fields,"ultrafastModels")
   if ultrafast.length() > 0 { fields.push(("ultrafastModels",summary_models(ultrafast))) }
+  // (by the account alone: a turn on it here is refused by the MAR it runs in where that is from before, mar.pion)
+  fields_drop(fields,"marFast")
+  if runtime == "mar" { fields.push(("marFast",base_codec::json_bool(account_runs_fast(runtime,prof)))) }
   let health_now = (signals.health_fn)(prof.id)
   let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let pace = station_drivers::urgency(station_drivers::quota_for_model(health_now.quota,eff_model),signals.now_ms)

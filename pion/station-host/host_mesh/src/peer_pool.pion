@@ -959,10 +959,12 @@ fn Plane::pool_check_revocations(self : Plane, revoked : (Exchange) -> Bool, sti
       pc.pending_probe.clear()
       for q in kept_pending { pc.pending_probe.push(q) }
     }
+    // (a station of no standing here keeps it only for what may still be asked of it, all else on it ended by now: of a
+    // rig the lock does not hold, `rig.proof`)
     let ok = if pc.outside {
       self.inbox.reach.has(pc.peer, pc.workspace)
     } else {
-      still_any(pc.peer)
+      still_any(pc.peer) || pc.pending_probe.length() > 0 || self.pool_active_on_conn(pc.conn).length() > 0
     }
     if !ok {
       self.pool_evict_conn(pc.conn, "peer membership changed")

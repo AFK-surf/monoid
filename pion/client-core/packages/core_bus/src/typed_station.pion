@@ -184,6 +184,17 @@ pub struct TypedStationMoveOffer {
 
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
+pub struct TypedOverviewRuntimePlugin {
+  pub id : String
+  pub name : String
+  pub label : Option[String]
+  pub transports : Rows[String]
+  pub framing : String
+  pub capabilities : Rows[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedStationOverview {
   pub scheduling : Option[TypedStationSchedulingOverview]
   pub archiving : Option[TypedArchivingView]
@@ -206,6 +217,7 @@ pub struct TypedStationOverview {
   pub claude_token_sign_in : Option[Bool]
   pub qoder_profiles : Option[Bool]
   pub can_manage_acp : Option[Bool]
+  pub runtime_plugins : Option[Rows[TypedOverviewRuntimePlugin]]
   pub profile_disabled_models : Option[Bool]
   pub profile_withheld : Option[Bool]
   pub profile_mode : Option[String]
@@ -589,6 +601,24 @@ pub fn station_overview_of(
     claude_token_sign_in: tc_opt_bool(v, "claudeTokenSignIn"),
     qoder_profiles: tc_opt_bool(v, "qoderProfiles"),
     can_manage_acp: tc_opt_bool(v, "canManageAcp"),
+    runtime_plugins: match bfield(v, "runtimePlugins") {
+      Some(base_codec::Json::Arr(rows)) => {
+        let out : Array[TypedOverviewRuntimePlugin] = Array::with_capacity(rows.length())
+        for row in rows {
+          let rv = Some(row)
+          out.push(TypedOverviewRuntimePlugin::{
+            id: btext(rv, "id"),
+            name: btext(rv, "name"),
+            label: bopt_text(rv, "label"),
+            transports: Rows::{ items: tc_strings(rv, "transports") },
+            framing: btext(rv, "framing"),
+            capabilities: Rows::{ items: tc_strings(rv, "capabilities") },
+          })
+        }
+        Some(Rows::of(out))
+      }
+      _ => None
+    },
     profile_disabled_models: tc_opt_bool(v, "profileDisabledModels"),
     profile_withheld: tc_opt_bool(v, "profileWithheld"),
     profile_mode: bopt_text(v, "profileMode"),
@@ -631,6 +661,7 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       x.claude_token_sign_in == y.claude_token_sign_in &&
       x.qoder_profiles == y.qoder_profiles &&
       x.can_manage_acp == y.can_manage_acp &&
+      x.runtime_plugins == y.runtime_plugins &&
       x.profile_disabled_models == y.profile_disabled_models &&
       x.profile_withheld == y.profile_withheld &&
       x.profile_mode == y.profile_mode &&

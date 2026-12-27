@@ -422,6 +422,11 @@ fn mv_untold(db : sql_db::Db) -> String {
   }
 }
 
+// Which of the keys a show answers were said to be at another station until now.
+fn mv_back(shown : Result[Array[String], sql_db::SqlError]) -> String {
+  match shown { Ok(keys) => keys.join(","); Err(e) => panic(e.message) }
+}
+
 test "parity(chat-handover): show_chat_in_db tells its agent once where it runs now, said anew when it comes again" {
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -429,7 +434,7 @@ test "parity(chat-handover): show_chat_in_db tells its agent once where it runs 
     db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:mv','chat','mv','claude','cc','/new/sessions/chat/mv/workspace','t',1,1,'coming:w1')", []).is_ok(),
     "seed coming session",
   )
-  debug_assert(show_chat_in_db(db, "w1", "w1", ["chat:mv"], 5000L, "A", "/old", "/new").is_ok(), "show_chat_in_db")
+  debug_assert(mv_back(show_chat_in_db(db, "w1", "w1", ["chat:mv"], 5000L, "A", "/old", "/new")) == "", "a chat never here before was said to be nowhere else")
   // (station/src/replica/handover.ts:2794-2799 `movedHere`, word for word)
   let want = "<chat-moved>This chat was handed here from station A: it goes on on this station.\n" +
   "Its files were under /old and are under /new now: a path you noted under the old one is the same under the new one (your working directory is /new/sessions/chat/mv/workspace).\n" +
@@ -437,8 +442,8 @@ test "parity(chat-handover): show_chat_in_db tells its agent once where it runs 
   debug_assert(mv_untold(db) == want, "moved note written as Node's movedHere: " + mv_untold(db))
   debug_assert(station_store::mark_moved_note_told(db, "chat:mv", 6000L).is_ok(), "told")
   debug_assert(mv_untold(db) == "<none>", "told once")
-  // (the same hand-over shown again, its first show's rows in but its step not kept: said nothing anew)
-  debug_assert(show_chat_in_db(db, "w1", "w1", ["chat:mv"], 6500L, "A", "/old", "/new").is_ok(), "shown again, the same")
+  // (the same hand-over shown again, its first show's rows in but its step not kept: handover_show_again_test.pion)
+  debug_assert(mv_back(show_chat_in_db(db, "w1", "w1", ["chat:mv"], 6500L, "A", "/old", "/new")) == "", "shown again, still never said to be elsewhere")
   debug_assert(mv_untold(db) == "<none>", "a show tried again says nothing anew: " + mv_untold(db))
   // (handed here again: said anew, store.ts:3324)
   debug_assert(db.run("UPDATE sessions SET ws='coming:w1' WHERE key='chat:mv'", []).is_ok(), "coming again")
@@ -584,13 +589,14 @@ test "parity(chat-handover-back): show_chat_in_db clears handed_over when return
   // Chat was handed from A to st-b (handed_over.station='st-b'), then moved B -> C -> A (coming back from origin='st-c').
   debug_assert(
     db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:tri','chat','thread','claude','cc','/w/tri','tok-tri',1000,1000,'coming:w1')", [])?
+      let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:tri','chat','thread','claude','cc','/w/tri','tok-tri',1000,1000,'coming:w1'),('chat:new','chat','thread','claude','cc','/w/new','tok-new',1000,1000,'coming:w1')", [])?
       let _ = tx.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:tri','st-b','w1',1,2,2000)", [])?
       Ok(())
     }).is_ok(),
     "seed triangular return",
   )
-  debug_assert(show_chat_in_db(db, "w1", "w1", ["chat:tri"], 5000L, "A", "", "").is_ok(), "show_chat_in_db triangular return")
+  // (with another that was never here: only the one that comes back is said to have been elsewhere)
+  debug_assert(mv_back(show_chat_in_db(db, "w1", "w1", ["chat:new", "chat:tri"], 5000L, "A", "", "")) == "chat:tri", "show_chat_in_db triangular return")
   match db.first("SELECT ws FROM sessions WHERE key = 'chat:tri'", []) {
     Ok(Some(row)) => debug_assert(sql_db::is_json_null(sql_db::row_val(row, "ws")), "ws activated to NULL")
     _ => panic("missing chat:tri")
@@ -631,7 +637,7 @@ test "parity(hub-inbox R7 P1-1): round-trip A -> B -> A clears came_from/began_o
     }).is_ok(),
     "import round-trip session",
   )
-  debug_assert(show_chat_in_db(db, "w1", "w1", ["chat:rt"], 5000L, "B-display", "/b", "/a", origin="st-b").is_ok(), "show_chat_in_db with origin=st-b")
+  debug_assert(mv_back(show_chat_in_db(db, "w1", "w1", ["chat:rt"], 5000L, "B-display", "/b", "/a", origin="st-b")) == "chat:rt", "show_chat_in_db with origin=st-b: back from there")
   match db.first("SELECT ws, began_on, came_from FROM sessions WHERE key = 'chat:rt'", []) {
     Ok(Some(row)) => {
       debug_assert(sql_db::is_json_null(sql_db::row_val(row, "ws")), "ws cleared to home NULL")

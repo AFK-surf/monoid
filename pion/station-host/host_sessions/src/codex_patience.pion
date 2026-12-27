@@ -107,6 +107,7 @@ fn CodexWaits::new() -> CodexWaits {
 
 // One turn's waits, in its loop's time (`CodexClock`).
 struct CodexWait {
+  mut wakes : Option[CodexWakes]
   // Taken by the loop, its prompt written (-1: not yet), something last heard of it but an error Codex retries.
   mut given : Int64
   mut asked : Int64
@@ -136,7 +137,7 @@ struct CodexWait {
 }
 
 fn CodexWait::new(given~ : Int64 = 0L, unknown~ : Bool = false) -> CodexWait {
-  CodexWait::{ given: given, asked: if unknown { given } else { -1L }, heard: given, open: Map::new(), on_person: false, unknown: unknown, still_asked: -1L, looked: false, over_at: -1L, worked: false, auth_retries: 0, auth_first: -1L, net_first: -1L, gave_up: None, left_at: -1L, strayed: false }
+  CodexWait::{ wakes: None, given: given, asked: if unknown { given } else { -1L }, heard: given, open: Map::new(), on_person: false, unknown: unknown, still_asked: -1L, looked: false, over_at: -1L, worked: false, auth_retries: 0, auth_first: -1L, net_first: -1L, gave_up: None, left_at: -1L, strayed: false }
 }
 
 // What the model's stream told is over: that stream was lost, or another item begun (Codex may leave the one before, its

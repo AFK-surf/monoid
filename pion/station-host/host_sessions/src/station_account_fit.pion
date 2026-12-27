@@ -117,12 +117,29 @@ fn summary_bucket_full(bucket : base_codec::Json) -> Bool {
   cap > 0 && summary_num(bucket, ["activeSessions", "sessions"]).unwrap_or(0) >= cap
 }
 
-/// How a station fits a chat of `(runtime, model)` ("" each: any), by what it `described` of itself.
-fn station_account_fit(described : base_codec::Json, runtime : String, model : String) -> StationAccountFit {
+/// Whether a chat of `runtime` asked to run at `speed` is on none of a bucket's accounts: MAR's Fast runs only on those
+/// said to (`marFast: true`), so on none of a station from before. When `strict_mar_standard` is set (automatic new
+/// chat placement), explicit MAR Standard likewise requires an explicit boolean `marFast` (`true` or `false`) so
+/// legacy stations that reject named MAR speeds are excluded while modern `.16`/API (`false`) and `.17` (`true`) match.
+fn summary_speed_refused(bucket : base_codec::Json, runtime : String, speed : String, strict_mar_standard~ : Bool = false) -> Bool {
+  if runtime != "mar" { return false }
+  if speed == "fast" {
+    return !(field(bucket, "runtime") == "mar" && prop(bucket, "marFast") is Bool(true))
+  }
+  if strict_mar_standard && speed == "standard" {
+    return !(field(bucket, "runtime") == "mar" && prop(bucket, "marFast") is Bool(_))
+  }
+  false
+}
+
+/// How a station fits a chat of `(runtime, model)` ("" each: any) at `speed`, by what it `described` of itself.
+fn station_account_fit(described : base_codec::Json, runtime : String, model : String, speed~ : String = "", strict_mar_standard~ : Bool = false) -> StationAccountFit {
   let buckets = match base_codec::json_get(prop(described, "scheduling"), "accountSummary") {
     Some(Arr(bs)) => bs
     // (a summary that is no list says nothing a chat can be placed by: no match, as the policy's projection reads it)
     Some(Obj(_)) | Some(Str(_)) | Some(Num(_, _)) | Some(Bool(_)) => return StationAccountFit::NoMatch
+    // (one that says no accounts says none that runs MAR's Fast, or explicit MAR Standard when strict)
+    _ if summary_speed_refused(base_codec::json_null(), runtime, speed, strict_mar_standard~) => return StationAccountFit::NoMatch
     _ => {
       match base_codec::json_get(described, "runtimes") {
         Some(Arr(rts)) if runtime != "" => {
@@ -137,7 +154,7 @@ fn station_account_fit(described : base_codec::Json, runtime : String, model : S
   }
   let mut best = StationAccountFit::NoMatch
   for b in buckets {
-    if !is_obj(b) || summary_bucket_empty(b) || !summary_bucket_runs(b, runtime, model) || summary_model_refused(b, model) { continue }
+    if !is_obj(b) || summary_bucket_empty(b) || !summary_bucket_runs(b, runtime, model) || summary_model_refused(b, model) || summary_speed_refused(b, runtime, speed, strict_mar_standard~) { continue }
     if summary_bucket_open(b) {
       if best is NoMatch { best = StationAccountFit::CircuitOpen }
     } else if summary_bucket_full(b) {
@@ -152,4 +169,63 @@ fn station_account_fit(described : base_codec::Json, runtime : String, model : S
 /// Whether a station can run `runtime` at all ("": any), whatever the model (`workspace.ts` `stationSupportsRuntime`).
 fn station_supports_runtime(described : base_codec::Json, runtime : String) -> Bool {
   !(station_account_fit(described, runtime, "") is NoMatch)
+}
+
+/// Merge `extra` target IDs into `request.excludedTargets` (deduplicated, preserving any existing exclusions).
+fn request_with_excluded_targets(request : base_codec::Json, extra : Array[String]) -> base_codec::Json {
+  if extra.length() == 0 { return request }
+  let merged = string_items(prop(request, "excludedTargets"))
+  let mut added = false
+  for id in extra {
+    if id != "" && !merged.contains(id) {
+      merged.push(id)
+      added = true
+    }
+  }
+  if !added { return request }
+  with_key(request, "excludedTargets", strs_json(merged))
+}
+
+/// Target IDs in `input.stations` that cannot accept an explicit MAR `speed` ("fast" or "standard") for `model`.
+/// Active only for automatic chat placement when `runtime == "mar"` and `speed` is `"fast"` or `"standard"`; empty for
+/// unset speed or other runtimes. Mirrors `project_world_json`: `fullAccountStations` are judged strictly by their
+/// explicit `input.accounts`, while remote stations are judged by `station_account_fit(..., strict_mar_standard=true)`.
+fn mar_speed_excluded_targets(input : base_codec::Json, request : base_codec::Json) -> Array[String] {
+  let runtime = field(request, "runtime")
+  let speed = field(request, "speed").trim()
+  if runtime != "mar" || (speed != "fast" && speed != "standard") { return [] }
+  let model = field(request, "model")
+  let full = string_items(prop(input, "fullAccountStations"))
+  let accounts = values(prop(input, "accounts"))
+  let excluded : Array[String] = []
+  for row in values(prop(input, "stations")) {
+    let tid = field(row, "id")
+    if tid == "" || tid.starts_with("sandbox:") { continue }
+    let ok = if full.contains(tid) {
+      let mut matched = false
+      for a in accounts {
+        let borrowed = prop(a, "borrowedCopy") is Bool(true)
+        let on_tid = if borrowed {
+          string_items(prop(prop(a, "shareScope"), "stations")).contains(tid)
+        } else {
+          field(a, "hostStationId") == tid
+        }
+        if !on_tid || field(a, "runtime") != "mar" { continue }
+        if !summary_model_refused(a, model) && !summary_speed_refused(a, "mar", speed, strict_mar_standard=true) {
+          matched = true
+          break
+        }
+      }
+      matched
+    } else {
+      !(station_account_fit(row, "mar", model, speed~, strict_mar_standard=true) is NoMatch)
+    }
+    if !ok && !excluded.contains(tid) { excluded.push(tid) }
+  }
+  excluded
+}
+
+/// Apply the explicit MAR speed target filter to a chat-placement request before policy scoring.
+fn request_with_mar_speed_filter(input : base_codec::Json, request : base_codec::Json) -> base_codec::Json {
+  request_with_excluded_targets(request, mar_speed_excluded_targets(input, request))
 }

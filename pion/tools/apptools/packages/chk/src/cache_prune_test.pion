@@ -728,6 +728,36 @@ test "the client-core test's SQLite, pionc and mold bundle keeps main's newest a
   cache_prune_must(ids_opt(gone) == "Some([prep-1])", ids_opt(gone))
 }
 
+// pion-client-core-test runs on arm64, and on x86_64 every eight hours: main keeps each machine's newest of every cache.
+test "the client-core test's caches of one machine never retire the other's" {
+  let h = 3600.0
+  let now = 1000.0 * h
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let pin = "e6269e50bb276a1090b57cf5a09551f4b50ff346"
+  let sum1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let sum2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 9100000L, created: now - 9.0 * h, accessed: now - 8.0 * h }
+  let check = fn(before : String, after : String, run1 : String, run2 : String) {
+    let key = fn(machine : String, sum : String, run : String) -> String { before + machine + after + sum + run }
+    let x64 = Cache::{ ..c, id: "x64", key: key("x64", sum1, run1) }
+    let arm = Cache::{ ..c, id: "arm", key: key("arm64", sum1, run1), created: now - 5.0 * h, accessed: now - 4.0 * h }
+    let arm_next = Cache::{ ..arm, id: "arm-next", key: key("arm64", sum2, run2), created: now - h, accessed: now - 60.0 }
+    let x64_next = Cache::{ ..x64, id: "x64-next", key: key("x64", sum2, run2), created: now - 60.0, accessed: now - 60.0 }
+    let gone = fn(caches : Array[Cache]) -> String {
+      ids_opt(select_prune_targets(caches, main, heads, now, never_missing))
+    }
+    cache_prune_must(fam_str(family_of(x64.key)) != fam_str(family_of(arm.key)), before + ": " + fam_str(family_of(arm.key)))
+    cache_prune_must(gone([x64, arm]) == "Some([])", before + " apart: " + gone([x64, arm]))
+    cache_prune_must(gone([x64, arm, arm_next]) == "Some([arm])", before + " arm64's: " + gone([x64, arm, arm_next]))
+    cache_prune_must(gone([x64, arm, x64_next]) == "Some([x64])", before + " x86_64's: " + gone([x64, arm, x64_next]))
+  }
+  check("pion-ui-cas-client-core-linux-", "-v2-" + pin + "-", "", "")
+  check("pion-ui-reach-client-core-linux-", "-v1-" + pin + "-", "-51052979470-1", "-51052979471-1")
+  check("pion-ui-core-sqlite-linux-", "-v1-", "", "")
+  check("pion-ui-core-prep-linux-", "-v1-", "", "")
+}
+
 test "main keeps the two newest web Brotli caches" {
   let key = "web-br-q11-v1-f501856fe53df7d8a9a54575e4bce9453eef596a"
   cache_prune_must(kind_str(kind_of(key)) == "Some(web-br-q11-v1)", "web cache kind")

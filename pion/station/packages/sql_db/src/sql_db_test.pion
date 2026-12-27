@@ -961,6 +961,8 @@ test "opened_view_write_gen moves for opened_chats and for the columns of sessio
     "UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7",
     "UPDATE sessions SET ws=?1 WHERE key=?2", "UPDATE sessions SET model=?1, profile=?2, token=?3 WHERE key=?4",
     "UPDATE sessions SET created_by=?1 WHERE key=?2",
+    "UPDATE sessions SET runtime=?1 WHERE key=?2",
+    "UPDATE sessions SET runtime = 'codex' WHERE key = 's1'",
     // not read for certain: taken as touching
     "UPDATE OR REPLACE sessions SET last_active_at=1", "UPDATE sessions AS s SET last_active_at=1", "UPDATE sessions SET \"running\"=1",
     "UPDATE sessions SET last_active_at=1 -- , title=2",
@@ -977,7 +979,7 @@ test "opened_view_write_gen moves for opened_chats and for the columns of sessio
   }
   let stays = [
     "UPDATE sessions SET last_active_at=?1 WHERE key=?2", "UPDATE sessions SET running=1, turns=turns+1 WHERE key=?1",
-    "UPDATE sessions SET runtime=?1 WHERE key=?2", "UPDATE sessions SET original_runtime=?1 WHERE key=?2",
+    "UPDATE sessions SET original_runtime=?1 WHERE key=?2",
     "UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", "INSERT INTO entries(thread) VALUES(1)",
     "INSERT INTO turns(session) VALUES('s')", "UPDATE jobs SET state=1", "DELETE FROM deliveries", "UPDATE threads SET title=?1",
     "INSERT INTO thread_sessions(thread, session) VALUES(1, 's')", "SELECT title FROM sessions", "SELECT * FROM opened_chats",
@@ -2957,7 +2959,7 @@ test "only reserved history snapshots on clean connections bypass write accounti
     expect(!db.note_snapshot_sql("ROLLBACK", true) && !db.note_snapshot_sql(create, false) && !db.note_snapshot_sql(drop, false), "sticky " + sql)
   }
   let exposed = Db::mock_for_test(22L)
-  expect(exposed.id() == 22L && !exposed.note_snapshot_sql(create, false), "raw handle exposed")
+  expect(exposed.handle_id() == 22L && !exposed.note_snapshot_sql(create, false), "raw handle exposed")
   let clean = Db::mock_for_test(21L)
   expect(clean.note_snapshot_sql(create, false) && clean.conn_has_temp && !clean.conn_has_untrusted_temp, "temp tracked")
   expect(clean.note_snapshot_sql(drop, false) && clean.note_file_write_sql("UPDATE t SET n=1"), "later DML conservative")

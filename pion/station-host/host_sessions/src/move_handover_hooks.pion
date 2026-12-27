@@ -13,8 +13,8 @@ import "sql_db"
 // - stale waiter pruning on timeout/cancel (`PruneTurnWaiter`) and atomic `moving.waits = "turn"` updates
 // - `OnceBook` `keptSends` / `keepSends` callbacks across `handover.show`
 // - `moveOn` test hook (matching Node `MoveDeps.moveOn`) gating `move.open`, `POST /move`, `station_move`, `handover.begin`
-// - `Moved(keys)` notifications to `CopiesHandle` so arrived chats export on the next backup pass, and what a connect
-//   moved here kept for them given (`arrived_awaited`).
+// - `Moved(keys, elsewhere)` notifications to `CopiesHandle` so arrived chats export on the next backup pass, what a
+//   connect moved here kept for them given (`arrived_awaited`), and their devices told where they are (`chat_is_at`).
 
 let TURN_WAIT_MS : Int64 = 600000L
 
@@ -149,6 +149,21 @@ fn return_moved_sessions_to_pool(
   switched
 }
 
+// Where chat `key` is now, read of the store as its devices are told it: at the station it went to once shown there, or
+// here. None while it is on its way, and for one no longer here at all (store.ts `shownThere`, `showChat`, `notGone`).
+fn chat_is_at(db : sql_db::Db, key : String) -> Option[base_codec::Json] {
+  let row = match db.first("SELECT s.ws,h.station,h.ws AS went,h.thread,h.there FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let (ws, station) = (text_column(row, "ws"), sql_db::row_val(row, "station"))
+  match station {
+    Str(_) if ws.starts_with("handed:") => Some(moved_row(key, text_column(row, "went"), station=station, thread=sql_db::row_val(row, "thread"), there=sql_db::row_val(row, "there")))
+    Null if !ws.starts_with("handed:") && !ws.starts_with("coming:") && !ws.starts_with("retired:") => Some(moved_row(key, ws))
+    _ => None
+  }
+}
+
 fn handle_moved_keys(
   w : World,
   s : Scope,
@@ -162,7 +177,9 @@ fn handle_moved_keys(
   keys : String,
   take : (host_connects::ConnectInboundEvent) -> Bool,
   devices : Option[host_devices::DevicesService] = None,
+  elsewhere : String = "",
 ) -> Unit {
+  let said_elsewhere = elsewhere.split("\n")
   let mut any = false
   for key in keys.split("\n") {
     if key == "" { continue }
@@ -187,6 +204,8 @@ fn handle_moved_keys(
     if station_store::session_is_live_here(db, key) is Ok(false) {
       revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
     }
+    // (before its row: a device is sent there, or back here, only once it is there to be read)
+    if said_elsewhere.contains(key) { match chat_is_at(db, key) { Some(row) => told_rows(owner, [row]); None => () } }
     told_session(owner, key)
   }
   if any {

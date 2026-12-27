@@ -5,6 +5,7 @@ import "builders_usage"
 import "crypto"
 import "host_http"
 import "host_mesh"
+import "host_native"
 import "host_plugins"
 import "host_runtime"
 import "host_shim"
@@ -232,8 +233,8 @@ fn pace_cache_json(sums : PaceCacheSums) -> base_codec::Json {
 }
 
 fn pace_read_json_file(path : String) -> Option[base_codec::Json] {
-  match station_sys::read_file_strict(path) {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => Some(j); Err(_) => None }
+  match host_native::station_disk_text(path) {
+    Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => None }
     Err(_) => None
   }
 }
@@ -248,9 +249,9 @@ struct PaceAllowed {
 
 /// The home workspace (`cloud.json`'s), "" where none is read.
 fn pace_home_in(data : String) -> String {
-  match pace_read_json_file(data + "/mesh/cloud.json") {
-    Some(j) => field(j, "workspace")
-    None => ""
+  match host_native::cloud_snapshot(data) {
+    Ok(s) => s.workspace
+    Err(_) => ""
   }
 }
 

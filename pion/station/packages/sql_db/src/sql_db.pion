@@ -1730,11 +1730,6 @@ fn Db::stop_said(self : Db) -> Bool {
   match self.stop_word { Some(w) => unsafe { stop_word_said(w) }; None => false }
 }
 
-/// The connection's handle in `sqlite_ffi`'s table: which connection this is, for counting what ran on whose.
-pub fn Db::id(self : Db) -> Int64 {
-  self.handle_id()
-}
-
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
 pub fn table_use() -> (Int64, Int64, Int64, Int64) {
   sqlite_ffi::table_use()

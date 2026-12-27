@@ -186,6 +186,7 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let mode = field(self.kept.policy(),"mode")
   let input = j(self.input)
+  let request = request_with_mar_speed_filter(input, request)
   let key = field(request,"key")
   let makes = !self.ask.viewer.read_only()
   // (with the asker's fair share of the workspace's work where the policy holds people to one: scheduling_fair_share.pion)

@@ -1,0 +1,151 @@
+// Fast on MAR as `present` reads it: only of the accounts whose station says `marFast`, never of the account's own `fast`
+// (what Codex or Claude Code runs it at).
+
+import "base_codec"
+
+/// `plan` runs Fast on MAR, `key` (a Codex API key) does not, `old` is a subscription of a station that says nothing.
+let MFT_OV : String = "{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"plan\",\"name\":\"Plan\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"fast\":true,\"marFast\":true,\"access\":{\"kind\":\"subscription\"}}," +
+"{\"id\":\"key\",\"name\":\"Key\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\",\"gpt-6-luna\"],\"fast\":null,\"access\":{\"kind\":\"env\"}}," +
+"{\"id\":\"old\",\"name\":\"Old\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"fast\":true,\"access\":{\"kind\":\"subscription\"}}]}"
+
+test "mar fast: a choice keeps its speed only where an account it may take runs it" {
+  let options = station_models(cpj(MFT_OV), 0L, "en")
+  let of = fn(model : String, more : String) -> String {
+    let r = resolve_choice(options, cpj("{\"runtime\":\"mar\",\"model\":\"" + model + "\"" + more + "}"), "en")
+    r.speed.unwrap_or("-") + " " + (match r.fast { Some(true) => "fast"; Some(false) => "standard"; None => "-" })
+  }
+  let fast = ",\"speed\":\"fast\",\"fast\":true"
+  cpt_must(of("gpt-6-astra", fast) == "fast fast", "any account: " + of("gpt-6-astra", fast))
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"plan\",\"fast\":true") == "- fast", "as an older choice says it")
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"plan\",\"speed\":\"standard\",\"fast\":false") == "standard standard", "Standard kept")
+  cpt_must(of("gpt-6-astra", ",\"profiles\":[\"key\",\"plan\"]" + fast) == "fast fast", "one of several")
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"key\"" + fast) == "- -", "an API key: " + of("gpt-6-astra", ",\"profile\":\"key\"" + fast))
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"old\"" + fast) == "- -", "a station from before")
+  // Explicit Standard without marFast keeps fast:false without a speed string so upgrading MAR never flips to Fast; unspecified stays unset.
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"old\",\"speed\":\"standard\"") == "- standard", "explicit speed:standard on old keeps fast:false")
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"old\",\"fast\":false") == "- standard", "explicit fast:false on old keeps fast:false")
+  cpt_must(of("gpt-6-astra", ",\"profile\":\"old\"") == "- -", "unspecified speed on old stays unset")
+  cpt_must(of("gpt-6-luna", fast) == "- -", "a model only the API key runs")
+  let codex = resolve_choice(options, cpj("{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"profile\":\"key\",\"speed\":\"fast\"}"), "en")
+  cpt_must(codex.speed == Some("fast") && codex.fast == Some(true), "Codex as before")
+}
+
+test "mar fast: a chat's mark reads the account its session runs on" {
+  let ov = cpj(MFT_OV)
+  let mark = fn(more : String, current : String) -> String {
+    let id = if current == "" { base_codec::Json::Null } else { cpj("{\"id\":\"" + current + "\"}") }
+    speed_mark_text(cpj("{\"model\":\"gpt-6-astra\"" + more + "}"), id, fn(p : String) -> base_codec::Json { overview_profile(ov, p) }).unwrap_or("-")
+  }
+  let mar = ",\"runtime\":\"mar\""
+  cpt_must(mark(mar, "plan") == "Fast", "its account's own")
+  cpt_must(mark(mar + ",\"speed\":\"standard\"", "plan") == "-", "Standard over it")
+  cpt_must(mark(mar + ",\"speed\":\"fast\"", "plan") == "Fast", "as set")
+  cpt_must(mark(mar + ",\"speed\":\"ultrafast\"", "plan") == "-", "never Ultrafast")
+  cpt_must(mark(mar + ",\"speed\":\"fast\"", "key") == "-", "an API key")
+  cpt_must(mark(mar + ",\"speed\":\"fast\"", "old") == "-", "a station from before")
+  cpt_must(mark(mar + ",\"speed\":\"fast\",\"profiles\":[\"key\",\"plan\"]", "key") == "Fast", "one of the accounts it may take")
+  cpt_must(mark(",\"runtime\":\"codex\"", "old") == "Fast" && mark(",\"runtime\":\"codex\",\"speed\":\"fast\"", "plan") == "Fast", "Codex as before")
+}
+
+test "mar fast: a combination remembered with Fast is offered only where it still runs so" {
+  let history = cpj("[{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":null,\"fast\":true,\"speed\":\"fast\",\"count\":3,\"last\":10},{\"model\":\"gpt-6-luna\",\"runtime\":\"mar\",\"effort\":null,\"fast\":true,\"speed\":\"fast\",\"count\":3,\"last\":9}]")
+  let options = station_models(cpj(MFT_OV), 0L, "en")
+  let combos = cpt_combos(cj_arr_of(history), options, "{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\"}")
+  let said = base_codec::json_stringify(base_codec::json_arr(combos))
+  cpt_must(said.contains("gpt-6-astra") && said.contains("\"speed\":\"fast\""), "where it runs: " + said)
+  cpt_must(!said.contains("gpt-6-luna"), "not where it does not: " + said)
+}
+
+test "mar fast: bound preset checks marFast and allowed accounts for both runs and state" {
+  let ov = cpj("{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"c1\",\"name\":\"C1\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"fast\":true,\"marFast\":true,\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":990000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":2100000000000}]}},{\"id\":\"key\",\"name\":\"Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"api-provider\"}}]}")
+  let old_ov = cpj("{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"c1\",\"name\":\"C1\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"fast\":true,\"access\":{\"kind\":\"subscription\"}}]}")
+  let pm_fast = cpj("{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"fast\":true}")
+  let pm_speed = cpj("{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}")
+  let pm_other = cpj("{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"fast\":true,\"profiles\":[\"other\"]}")
+  let pm_list = cpj("{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"speed\":\"fast\",\"profiles\":[\"key\",\"c1\"]}")
+  let pm_std = cpj("{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"speed\":\"standard\",\"fast\":true}")
+  cpt_must(station_runs_bound(ov, pm_fast, "ws-1", false, "en"), "marFast subscription runs fast:true")
+  cpt_must(station_runs_bound(ov, pm_speed, "ws-1", false, "en"), "marFast subscription runs speed:fast")
+  cpt_must(station_runs_bound(ov, pm_list, "ws-1", false, "en"), "list including c1 runs")
+  cpt_must(!station_runs_bound(ov, pm_other, "ws-1", false, "en"), "profiles:[other] rejected")
+  cpt_must(!station_runs_bound(old_ov, pm_fast, "ws-1", false, "en"), "old station without marFast rejected")
+  cpt_must(!station_runs_bound(old_ov, pm_speed, "ws-1", false, "en"), "old station speed:fast rejected")
+  cpt_must(station_runs_bound(old_ov, pm_std, "ws-1", false, "en"), "standard overrides fast:true on old station")
+  let st = station_bound_state(ov, pm_fast, "ws-1", false, 1000000L, "en")
+  cpt_must(st is BoundState::Spent(_), "spent c1 with ready API key is still Spent for MAR Fast")
+}
+
+test "mar fast: omitted runtime bound preset enforces marFast on MAR-only stations and preserves non-MAR" {
+  let mar_api = cpj("{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"k\",\"runtime\":\"codex\",\"runtimes\":[\"mar\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"api-provider\"}}]}")
+  let mar_sub = cpj("{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"a\",\"runtime\":\"codex\",\"runtimes\":[\"mar\"],\"models\":[\"gpt-6-astra\"],\"fast\":true,\"marFast\":true,\"access\":{\"kind\":\"subscription\"}}]}")
+  let codex_ov = cpj("{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"k\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"api-provider\"}}]}")
+  let pm_speed = cpj("{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}")
+  let pm_flag = cpj("{\"model\":\"gpt-6-astra\",\"fast\":true}")
+  let pm_denied = cpj("{\"model\":\"gpt-6-astra\",\"speed\":\"fast\",\"profiles\":[\"k\",\"x\"]}")
+  let pm_pick = cpj("{\"model\":\"gpt-6-astra\",\"speed\":\"fast\",\"profiles\":[\"k\",\"a\"]}")
+  let pm_std = cpj("{\"model\":\"gpt-6-astra\",\"speed\":\"standard\",\"fast\":true}")
+  cpt_must(!station_runs_bound(mar_api, pm_speed, "ws-1", false, "en"), "MAR-only API rejected for speed:fast")
+  cpt_must(!station_runs_bound(mar_api, pm_flag, "ws-1", false, "en"), "MAR-only API rejected for fast:true")
+  cpt_must(station_runs_bound(mar_api, pm_std, "ws-1", false, "en"), "MAR-only API allowed for speed:standard+fast:true")
+  cpt_must(station_runs_bound(mar_sub, pm_speed, "ws-1", false, "en"), "MAR-only sub allowed for speed:fast")
+  cpt_must(station_runs_bound(mar_sub, pm_flag, "ws-1", false, "en"), "MAR-only sub allowed for fast:true")
+  cpt_must(station_runs_bound(mar_sub, pm_pick, "ws-1", false, "en"), "MAR-only sub in profiles list allowed")
+  cpt_must(!station_runs_bound(mar_sub, pm_denied, "ws-1", false, "en"), "MAR-only sub not in profiles list rejected")
+  cpt_must(station_runs_bound(codex_ov, pm_speed, "ws-1", false, "en"), "Codex runtime stays allowed without marFast")
+  // preset_meta on MAR respects speed:standard over fast:true without changing other runtimes.
+  let mar_std = preset_meta(cpj("{\"model\":{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"speed\":\"standard\",\"fast\":true}}"), Map::new(), "en").summary.unwrap_or("")
+  let mar_on = preset_meta(cpj("{\"model\":{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"fast\":true}}"), Map::new(), "en").summary.unwrap_or("")
+  let codex_std = preset_meta(cpj("{\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"speed\":\"standard\",\"fast\":true}}"), Map::new(), "en").summary.unwrap_or("")
+  cpt_must(!mar_std.contains("Fast"), "MAR speed:standard+fast:true omits Fast: " + mar_std)
+  cpt_must(mar_on.contains("Fast"), "MAR fast:true shows Fast: " + mar_on)
+  cpt_must(codex_std.contains("Fast"), "Codex keeps prior preset_meta behavior: " + codex_std)
+}
+
+test "mar fast: option_takes_context uses backend MAR floor (32K or w/4 below 128K) and keeps non-MAR unchanged" {
+  let ov_whole = cpj("{\"modelSpeeds\":true,\"contextCaps\":{\"runtimes\":[\"mar\",\"claude\"],\"least\":100000,\"windows\":{\"gpt-6-astra\":1000000,\"gpt-6-mini\":64000,\"claude-opus-5-5\":1000000}},\"profiles\":[{\"id\":\"a\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\",\"gpt-6-mini\"],\"marFast\":true,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}")
+  let opts = station_models(ov_whole, 0L, "en")
+  let mar_opt = option_of(opts, Some("gpt-6-astra"), "en").unwrap_or(base_codec::Json::Null)
+  let mini_opt = option_of(opts, Some("gpt-6-mini"), "en").unwrap_or(base_codec::Json::Null)
+  let claude_opt = option_of(opts, Some("claude-opus-5-5"), "en").unwrap_or(base_codec::Json::Null)
+  // 1M window: backend MAR floor is 32,000 (not the 100K menu least).
+  cpt_must(!option_takes_context(mar_opt, "mar", 31999.0), "MAR 1M below 32000 rejected")
+  cpt_must(option_takes_context(mar_opt, "mar", 32000.0), "MAR 1M floor 32000 valid")
+  cpt_must(option_takes_context(mar_opt, "mar", 64000.0), "MAR 1M 64000 valid")
+  cpt_must(option_takes_context(mar_opt, "mar", 99999.0), "MAR 1M 99999 valid")
+  cpt_must(option_takes_context(mar_opt, "mar", 100000.0), "MAR 1M 100000 valid")
+  cpt_must(option_takes_context(mar_opt, "mar", 350000.0), "MAR 1M custom 350000 valid")
+  cpt_must(option_takes_context(mar_opt, "mar", 1000000.0), "MAR 1M whole-window valid")
+  cpt_must(!option_takes_context(mar_opt, "mar", 1000001.0), "MAR 1M above window rejected")
+  cpt_must(!option_takes_context(mar_opt, "mar", 350000.5), "MAR non-integer rejected")
+  // 64K window (< 128K): backend MAR floor is floor(64000 / 4) = 16,000.
+  cpt_must(!option_takes_context(mini_opt, "mar", 15999.0), "MAR 64K below 16000 rejected")
+  cpt_must(option_takes_context(mini_opt, "mar", 16000.0), "MAR 64K floor 16000 valid")
+  cpt_must(option_takes_context(mini_opt, "mar", 31999.0), "MAR 64K 31999 valid")
+  cpt_must(option_takes_context(mini_opt, "mar", 64000.0), "MAR 64K whole-window valid")
+  cpt_must(!option_takes_context(mini_opt, "mar", 64001.0), "MAR 64K above window rejected")
+  // Other runtimes keep step-membership semantics unchanged.
+  cpt_must(option_takes_context(claude_opt, "claude", 500000.0), "Claude menu step valid")
+  cpt_must(!option_takes_context(claude_opt, "claude", 350000.0), "Claude non-step still rejected")
+  // Disabled runtime in contextCaps rejects MAR caps.
+  let ov_dis = cpj("{\"modelSpeeds\":true,\"contextCaps\":{\"runtimes\":[\"codex\"],\"least\":100000,\"windows\":{\"gpt-6-astra\":1000000}},\"profiles\":[{\"id\":\"a\",\"runtime\":\"codex\",\"runtimes\":[\"mar\"],\"models\":[\"gpt-6-astra\"],\"marFast\":true,\"access\":{\"kind\":\"subscription\"}}]}")
+  let dis_opt = option_of(station_models(ov_dis, 0L, "en"), Some("gpt-6-astra"), "en").unwrap_or(base_codec::Json::Null)
+  cpt_must(!option_takes_context(dis_opt, "mar", 400000.0), "MAR disabled in contextCaps rejected")
+}
+
+test "mar fast: split-login bound preset filters candidate accounts before resolving omitted runtime" {
+  let split_ov = cpj("{\"modelSpeeds\":true,\"profiles\":[{\"id\":\"c1\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"}},{\"id\":\"c2\",\"runtime\":\"codex\",\"runtimes\":[\"mar\"],\"models\":[\"gpt-6-astra\"],\"marFast\":true,\"access\":{\"kind\":\"subscription\"}}]}")
+  let opts = station_models(split_ov, 0L, "en", include_accounts=true)
+  let opt = option_of(opts, Some("gpt-6-astra"), "en").unwrap_or(base_codec::Json::Null)
+  let pm_c2 = cpj("{\"model\":\"gpt-6-astra\",\"fast\":true,\"profile\":\"c2\"}")
+  let pm_c1 = cpj("{\"model\":\"gpt-6-astra\",\"fast\":true,\"profile\":\"c1\"}")
+  let pm_both = cpj("{\"model\":\"gpt-6-astra\",\"fast\":true,\"profiles\":[\"c1\",\"c2\"]}")
+  let pm_miss = cpj("{\"model\":\"gpt-6-astra\",\"fast\":true,\"profile\":\"missing\"}")
+  cpt_must(bound_resolved_runtime(opt, pm_c2, cpj("{\"runtime\":\"codex\"}")) == Some("mar"), "c2 resolves to MAR even with Codex history")
+  cpt_must(bound_resolved_runtime(opt, pm_c1, cpj("{\"runtime\":\"mar\"}")) == Some("codex"), "c1 resolves to Codex even with MAR history")
+  cpt_must(bound_resolved_runtime(opt, pm_both, cpj("{\"runtime\":\"mar\"}")) == Some("mar"), "both respects MAR history")
+  cpt_must(bound_resolved_runtime(opt, pm_both, cpj("{\"runtime\":\"codex\"}")) == Some("codex"), "both respects Codex history")
+  cpt_must(bound_resolved_runtime(opt, pm_miss, cpj("{\"runtime\":\"codex\"}")) == None, "missing has no eligible runtime")
+  cpt_must(station_runs_bound(split_ov, pm_c2, "ws-1", false, "en"), "c2 runs on split station")
+  cpt_must(station_runs_bound(split_ov, pm_c1, "ws-1", false, "en"), "c1 runs on split station")
+  cpt_must(!station_runs_bound(split_ov, pm_miss, "ws-1", false, "en"), "missing rejected on split station")
+}

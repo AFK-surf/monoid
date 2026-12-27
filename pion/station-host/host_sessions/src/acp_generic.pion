@@ -1,6 +1,7 @@
 import "host_upkeep"
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_shim"
 import "js_json"
 import "locate"
@@ -131,9 +132,9 @@ fn plugin_runtime_workspace(w : Option[World], data : String, raw_ws : String) -
   match w {
     Some(ww) => home_workspace(ww, data).unwrap_or("")
     None =>
-    match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-      Ok(b) =>
-      match base_codec::json_parse(b.to_string()) {
+    match host_native::cloud_snapshot(data) {
+      Ok(s) =>
+      match base_codec::json_parse(s.raw) {
         Ok(cloud) if matches_null(prop(cloud, "removed_at")) => field(cloud, "workspace")
         _ => ""
       }

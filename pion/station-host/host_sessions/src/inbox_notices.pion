@@ -31,12 +31,15 @@ struct InboxNotices {
   mut look : Bool
   // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat.
   unread : Map[String, Bool]
+  // The sessions a turn of failed with something owed unread that is told anew: held with what it failed
+  // (owed_written.pion `owed_look`).
+  failed : Map[String, Bool]
   // The sessions whose agent went, till what it kept was looked in for what it had read (written_held.pion).
   looked_in : Map[String, HeldRunner]
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),looked_in}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),looked_in}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.

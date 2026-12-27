@@ -78,13 +78,59 @@ fn s3_missing_chunk_unit(
   Err("Missing local transcript chunk")
 }
 
+struct S3StepStats {
+  mut uploaded_chunks : Int
+  mut uploaded_bytes : Int64
+  mut remaining_chunks : Int
+  mut remaining_bytes : Int64
+  mut uploaded_logs : Int
+  mut packs_added : Int
+  mut hard_evicts : Int
+  mut rolled_back : Bool
+}
+
+fn S3StepStats::new() -> S3StepStats {
+  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, rolled_back: false }
+}
+
+fn S3StepStats::made_progress(self : S3StepStats) -> Bool {
+  !self.rolled_back && (self.uploaded_chunks > 0 || self.uploaded_bytes > 0L || self.uploaded_logs > 0)
+}
+
+fn s3_oversized_attachment_line(target_id : String, hash : String) -> String {
+  "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " size=>256MiB reason=oversized"
+}
+
+fn s3_hard_evicts_line(target_id : String, delta : Int) -> String {
+  "copies: S3 target=" + s3_target_tag(target_id) + " chunk_cache_hard_evicts=" + delta.to_string()
+}
+
+fn s3_note_hard_evicts(state : S3Keeping, log_err : (String) -> Unit, target_id : String, total : Int, stats : Option[S3StepStats] = None) -> Unit {
+  if total <= 0 {
+    state.hard_evicts_seen = 0
+    return
+  }
+  let delta = if total < state.hard_evicts_seen {
+    total
+  } else if total == state.hard_evicts_seen {
+    return
+  } else {
+    total - state.hard_evicts_seen
+  }
+  state.hard_evicts_seen = total
+  if let Some(ss) = stats { ss.hard_evicts += delta }
+  log_err(s3_hard_evicts_line(target_id, delta))
+}
+
 fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
   match read_verified_own(path, hash, PLACE_MOST) {
     Ok(Some(bytes)) => Ok((Some(bytes), ""))
     Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e == "too large" => Ok((None, "oversized"))
     Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
     Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))
-    Err(_) => Err(s3_failed("Cannot read a file from the local copy"))
+    Err(e) if e.starts_with("unreadable:") => Err(s3_failed("Cannot read a file from the local copy (reason=unreadable)"))
+    Err(_) => Err(s3_failed("Cannot read a file from the local copy (reason=read_error)"))
   }
 }
 
@@ -110,6 +156,46 @@ fn s3_try_send_unpin(exports : host_runtime::BoundedChan[ExportAsk], pin_scope :
   ])
   let msg = ExportAsk::{ line: base_codec::json_stringify(ask), reply: reply }
   exports.try_send(move msg)
+}
+
+fn s3_try_send_unpin_hashes(exports : host_runtime::BoundedChan[ExportAsk], pin_scope : String, hashes : Array[String]) -> Bool {
+  if pin_scope == "" || hashes.length() == 0 { return true }
+  let arr : Array[base_codec::Json] = []
+  for h in hashes { arr.push(base_codec::json_str(h)) }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let ask = base_codec::json_obj([
+    ("type", base_codec::json_str("unpinChunkHashes")),
+    ("scope", base_codec::json_str(pin_scope)),
+    ("hashes", base_codec::json_arr(arr)),
+  ])
+  let msg = ExportAsk::{ line: base_codec::json_stringify(ask), reply: reply }
+  exports.try_send(move msg)
+}
+
+fn s3_unpin_chunk_hashes(
+  exports : host_runtime::BoundedChan[ExportAsk],
+  closed : AtomicInt,
+  ticket : S3PinTicket,
+  hashes : Array[String],
+) -> Unit {
+  if closed.load() != 0 || hashes.length() == 0 { return }
+  let pin_scope = s3_pin_scope_of(ticket)
+  if pin_scope == "" { return }
+  let _ = s3_try_send_unpin_hashes(exports, pin_scope, hashes)
+}
+
+fn s3_parse_pin_reply(raw : String, out_hot : Option[Map[String, Bool]], on_hard_evicts : (Int) -> Unit) -> Unit {
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return }
+  match out_hot {
+    Some(hot) => {
+      for h in json_strings(jget(j, "hot")) {
+        if h != "" { hot.set(h, true) }
+      }
+    }
+    None => ()
+  }
+  let he = match jget(j, "hardEvicts") { Num(n, _) => n.to_int(); _ => 0 }
+  if he > 0 { on_hard_evicts(he) }
 }
 
 fn s3_pin_scope_of(ticket : S3PinTicket) -> String {
@@ -175,13 +261,24 @@ fn s3_pin_head_chunks(
   head : station_replica::Head,
   target : station_replica::NormalizedS3Target,
   prior_ticket : S3PinTicket = S3PinTicket::NotSent,
+  exclude : Option[Map[String, Bool]] = None,
+  out_hot : Option[Map[String, Bool]] = None,
+  on_hard_evicts : (Int) -> Unit = fn(_) {},
 ) -> S3PinTicket {
   // Drain deferred unpins ahead of any new pin to preserve FIFO ordering.
   s3_flush_pending_unpins(exports, closed, pending_unpins)
   if host_runtime::cancelled(stop) || closed.load() != 0 { return prior_ticket }
-  let hashes = match s3_collect_pin_hashes(real, head, target, stop) {
+  let all_hashes = match s3_collect_pin_hashes(real, head, target, stop) {
     Ok(hs) => hs
     Err(_) => return prior_ticket
+  }
+  let hashes : Array[String] = match exclude {
+    Some(done) => {
+      let left : Array[String] = []
+      for h in all_hashes { if !done.contains(h) { left.push(h) } }
+      left
+    }
+    None => all_hashes
   }
   if host_runtime::cancelled(stop) || closed.load() != 0 { return prior_ticket }
   if hashes.length() == 0 {
@@ -215,7 +312,10 @@ fn s3_pin_head_chunks(
     if left_ms <= 0L { return S3PinTicket::InFlight(pin_scope) }
     let wait_ms = if left_ms < S3_PIN_WAIT_SLICE_MS { left_ms } else { S3_PIN_WAIT_SLICE_MS }
     match reply.recv_timeout(wait_ms) {
-      Ok(Some(Ok(_))) => return S3PinTicket::Pinned(pin_scope)
+      Ok(Some(Ok(raw))) => {
+        s3_parse_pin_reply(raw, out_hot, on_hard_evicts)
+        return S3PinTicket::Pinned(pin_scope)
+      }
       Ok(Some(Err(e))) if e.contains("no such ask") => return prior_ticket
       Ok(Some(Err(_))) => return S3PinTicket::InFlight(pin_scope)
       Ok(None) => return prior_ticket
@@ -304,11 +404,51 @@ fn s3_refresh_reason_tag(why : String) -> String {
   else { "other" }
 }
 
-fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64) -> Unit {
-  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT {
+fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64, stats : Option[S3StepStats] = None) -> Unit {
+  let he = match stats { Some(ss) => ss.hard_evicts; None => 0 }
+  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 {
     let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
-    log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string())
+    let tail = match stats {
+      Some(ss) => " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
+      " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
+      " remaining_chunks=" + ss.remaining_chunks.to_string() +
+      " remaining_bytes=" + ss.remaining_bytes.to_string() +
+      (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" })
+      None => ""
+    }
+    log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string() + tail)
   }
+}
+
+fn s3_finish_stepped(
+  self : S3Backup,
+  state : S3Keeping,
+  log_err : (String) -> Unit,
+  target_id : String,
+  elapsed_ms : Int64,
+  stats : S3StepStats,
+  on_yield : () -> Unit,
+  now_mono_ms : Int64 = -1L,
+) -> Unit {
+  if state.step_window_start_mono_ms < 0L && now_mono_ms >= 0L { state.step_window_start_mono_ms = now_mono_ms }
+  state.step_yields += 1
+  if stats.made_progress() { state.zero_progress_yields = 0 } else { state.zero_progress_yields += 1 }
+  s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats))
+  state.live = None
+  state.known = None
+  state.done = ""
+  state.tries = 0
+  state.again = -1L
+  on_yield()
+  if self.closed.load() == 0 && self.has_pending() { self.notify() }
+}
+
+fn s3_reset_step_state(state : S3Keeping, reset_window~ : Bool = true) -> Unit {
+  state.step_yields = 0
+  state.zero_progress_yields = 0
+  if reset_window { state.step_window_start_mono_ms = -1L }
+  state.landed_chunks.clear()
+  state.landed_gen = ""
 }
 
 fn s3_log_refresh(
@@ -360,13 +500,35 @@ fn s3_run_live_sync_pinned(
   log_err : (String) -> Unit,
   prior_ticket : S3PinTicket = S3PinTicket::NotSent,
   keep_ticket : (S3PinTicket) -> Unit = fn(_) {},
+  landed_chunks : Option[Map[String, Bool]] = None,
+  step_stats : Option[S3StepStats] = None,
+  on_hard_evicts : (Int) -> Unit = fn(_) {},
+  published_partial : Option[(Int64) -> Unit] = None,
+  allow_inv_yield : Bool = true,
 ) -> Result[Int, S3Failure] {
-  let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target, prior_ticket=prior_ticket)
+  let hot_chunks : Map[String, Bool] = Map::new()
+  let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target, prior_ticket=prior_ticket, exclude=landed_chunks, out_hot=Some(hot_chunks), on_hard_evicts=on_hard_evicts)
+  let on_landed = fn(hashes : Array[String]) -> Unit {
+    if hashes.length() == 0 { return }
+    let release : Array[String] = []
+    match landed_chunks {
+      Some(seen) => {
+        for h in hashes {
+          if !seen.contains(h) {
+            seen.set(h, true)
+            release.push(h)
+          }
+        }
+      }
+      None => { for h in hashes { release.push(h) } }
+    }
+    s3_unpin_chunk_hashes(exports, closed, ticket, release)
+  }
   // Cold close sets `closed = 1` before the final publish while `stop` remains uncancelled; only `stop` aborts here.
   let r = if host_runtime::cancelled(level.stop) {
     Err(s3_failed(S3_STOPPED))
   } else {
-    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err))
+    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
   }
   let keep = match r {
     Err(e) => e.reason == "stepped" && !host_runtime::cancelled(level.stop) && closed.load() == 0

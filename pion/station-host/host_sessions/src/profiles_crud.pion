@@ -226,7 +226,19 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       self.maybe_recheck_after_edit(db, id, body_keys, next_prof)
       retire_withdrawn_profiles_from_disk(w, db, owner)
     }),
+    on_login_invalidated=Some(fn() -> Unit {
+      self.settle_invalidated_check(db, id, owner.wall_ms(w))
+    }),
   )
+}
+
+// When deleting or editing a profile invalidates its active check generation without dispatching a
+// successor check, clear any stale local_recheck/outside-verify tracking and settle parked lent-health
+// waiters immediately so later full-pool rejections of stale queued checks cannot strand them.
+fn ProfileDoor::settle_invalidated_check(self : ProfileDoor, db : sql_db::Db, id : String, now_ms : Int64) -> Unit {
+  let _ = self.tokens.borrowed.local_recheck.remove(id)
+  let _ = self.tokens.borrowed.lent_gate.pending_outside_verify.remove(id)
+  self.settle_lent_health_for(db, id, true, now_ms)
 }
 
 fn ProfileDoor::maybe_recheck_after_edit(self : ProfileDoor, db : sql_db::Db, id : String, body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
@@ -245,6 +257,7 @@ fn ProfileDoor::edit_profile_with(
   overview : () -> OverviewBuild,
   check~ : base_codec::Json = base_codec::json_null(),
   on_updated~ : Option[(Array[String], base_codec::Json) -> Unit] = None,
+  on_login_invalidated~ : Option[() -> Unit] = None,
 ) -> Option[host_http::Reply] {
   // (accounts/index.ts `putProfile`: one config.json does not have yet is made, its home `homes/<id>` unless given)
   let creating = existing_opt is None
@@ -656,6 +669,12 @@ fn ProfileDoor::edit_profile_with(
         (Some(cb), Some(np)) => cb(body_keys, np)
         _ => ()
       }
+      if login_changed && self.tokens.checks.get(id).is_none() {
+        match on_login_invalidated {
+          Some(cb) => cb()
+          None => ()
+        }
+      }
       self.logins.dirty = true
       self.answer_overview(ask, Direct, overview())
       None
@@ -723,6 +742,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
         pace_read_note_quota_delete(self.data, id)
       }
       let _ = self.tokens.bump_login_generation(id)
+      self.settle_invalidated_check(db, id, owner.wall_ms(w))
       // (its account's marks go with it where no profile left is of that account: `accounts.ts` `forgetProfileSpent`)
       if gone_account != id {
         let cfg = match disk_json(w, self.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }

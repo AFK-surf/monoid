@@ -136,6 +136,58 @@ fn live_stage_missing_attachment(
   Ok(())
 }
 
+/// Orders pending non-attachment transcript chunks so mutable/hot chunks upload ahead of rebuildable/cold chunks.
+fn live_order_pending(
+  tf : Map[String, Int64],
+  files : Map[String, Int64],
+  present : Map[String, Bool],
+  hot : Option[Map[String, Bool]],
+) -> Array[String] {
+  let pending : Array[String] = []
+  let cold : Array[String] = []
+  for hash in tf.keys() {
+    if files.contains(hash) || present.contains(hash) { continue }
+    match hot {
+      Some(m) if m.contains(hash) => pending.push(hash)
+      Some(_) => cold.push(hash)
+      None => pending.push(hash)
+    }
+  }
+  for hash in cold { pending.push(hash) }
+  pending
+}
+
+fn live_note_step_remaining(
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  head : station_replica::Head,
+  tf : Map[String, Int64],
+  stats : Option[S3StepStats],
+) -> Unit {
+  let ss = match stats { Some(s) => s; None => return }
+  let mut rem_n = 0
+  let mut rem_b = 0L
+  for h in plan.need {
+    if stager.present.contains(h) || stager.newly_written.contains(h) { continue }
+    rem_n += 1
+    rem_b += tf.get(h).unwrap_or(head.files.get(h).unwrap_or(0L))
+  }
+  ss.remaining_chunks = rem_n
+  ss.remaining_bytes = rem_b
+}
+
+fn live_step_landed_chunks(
+  tf : Map[String, Int64],
+  present : Map[String, Bool],
+  newly : Map[String, Bool],
+) -> Array[String] {
+  let out : Array[String] = []
+  for h in tf.keys() {
+    if present.contains(h) || newly.contains(h) { out.push(h) }
+  }
+  out
+}
+
 fn live_legacy_read_row(snap : LiveSnapshot, seq_before : Int, key : String) -> Result[Option[String], String] {
   match snap.cat.get(key) {
     Ok(v) => Ok(v)

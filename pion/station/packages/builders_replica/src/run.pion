@@ -334,14 +334,25 @@ pub fn dispatch_export_ask(exporter : Exporter, ask : js_json::JValue) -> Result
     }
     let hashes = strings_of(jval_get(ask, "hashes"))
     let count = exporter.pin_chunks(pin_scope, hashes)
-    Ok(jval_obj([("pinned", jval_num(count.to_double()))]))
+    let hot_arr : Array[js_json::JValue] = []
+    let hot = exporter.hot_chunk_hashes(hashes)
+    for i in 0..<hot.length() { hot_arr.push(jval_str(hot[i])) }
+    Ok(jval_obj([("pinned", jval_num(count.to_double())), ("hot", js_json::JValue::Arr(hot_arr)), ("hardEvicts", jval_num(exporter.chunk_cache_hard_evicts().to_double()))]))
+  } else if kind == "unpinChunkHashes" {
+    let pin_scope = text_or(jval_get(ask, "scope"), "")
+    if pin_scope == "" {
+      return Err("scope is required")
+    }
+    let hashes = strings_of(jval_get(ask, "hashes"))
+    let count = exporter.unpin_chunk_hashes(pin_scope, hashes)
+    Ok(jval_obj([("pinned", jval_num(count.to_double())), ("hardEvicts", jval_num(exporter.chunk_cache_hard_evicts().to_double()))]))
   } else if kind == "unpinChunks" {
     let pin_scope = text_or(jval_get(ask, "scope"), "")
     if pin_scope == "" {
       return Err("scope is required")
     }
     let (released, count) = exporter.unpin_chunks(pin_scope)
-    Ok(jval_obj([("unpinned", js_json::JValue::Bool(released)), ("pinned", jval_num(count.to_double()))]))
+    Ok(jval_obj([("unpinned", js_json::JValue::Bool(released)), ("pinned", jval_num(count.to_double())), ("hardEvicts", jval_num(exporter.chunk_cache_hard_evicts().to_double()))]))
   } else {
     Err("no such ask: " + kind)
   }
@@ -469,7 +480,7 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
         let diag = if kind == "pass" {
           Some(js_json::stringify(exporter.last_diag().json()))
         } else if kind == "sources" {
-          let base = "{\"steps\":" + exporter.last_sources_steps().to_string()
+          let base = "{\"steps\":" + exporter.last_sources_steps().to_string() + ",\"hardEvicts\":" + exporter.chunk_cache_hard_evicts().to_string()
           match exporter.sources_misses_json() {
             Some(m) => Some(base + ",\"misses\":" + m + "}")
             None => Some(base + "}")

@@ -136,9 +136,9 @@ fn TokenQuotas::check_followers(self : TokenQuotas, token : Int64) -> Array[host
 
 // A check of profile `id` begun: its ticket, the latest, and the one it went in place of (to put back when the pool
 // does not take it, so the check taken before still counts).
-fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host_shim::wall_ms()) -> (Int64,Option[(Int64,Int64)]) {
+fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host_shim::wall_ms()) -> (Int64,Option[(Int64,Int64,Option[String])]) {
   let before = match self.checks.get(id) {
-    Some(t) => Some((t,self.check_dispatched_at.get(id).unwrap_or(now)))
+    Some(t) => Some((t,self.check_dispatched_at.get(id).unwrap_or(now),self.plan_at_start.get(id)))
     None => None
   }
   let t = self.ticket()
@@ -149,10 +149,17 @@ fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host
   (t,before)
 }
 
-fn TokenQuotas::undo_check(self : TokenQuotas, id : String, before : Option[(Int64,Int64)]) -> Unit {
+fn TokenQuotas::undo_check(self : TokenQuotas, id : String, before : Option[(Int64,Int64,Option[String])]) -> Unit {
   match before {
-    Some((t,at)) => { self.checks.set(id,t); self.check_dispatched_at.set(id,at) }
-    None => { let _ = self.checks.remove(id); let _ = self.check_dispatched_at.remove(id) }
+    Some((t,at,plan)) => {
+      self.checks.set(id,t)
+      self.check_dispatched_at.set(id,at)
+      match plan {
+        Some(p) => self.plan_at_start.set(id,p)
+        None => { let _ = self.plan_at_start.remove(id) }
+      }
+    }
+    None => { let _ = self.checks.remove(id); let _ = self.check_dispatched_at.remove(id); let _ = self.plan_at_start.remove(id) }
   }
 }
 

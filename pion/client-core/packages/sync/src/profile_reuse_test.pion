@@ -36,9 +36,12 @@ fn reuse_snapshot(core : ClientCore) -> String {
   sab_read_profiles(core)
   let rows : Array[String] = []
   for table in ["station", "station_part", "station_part_profiles", "station_fit", "profile_row"] {
-    match core.db.all("SELECT * FROM " + table) {
-      sql::SqlResult::Ok(rs) if rs.length() == 1 => rows.push(base_codec::json_stringify(base_codec::json_arr(rs[0])))
-      _ => panic("missing row in " + table)
+    let q = if table == "station_fit" { "SELECT * FROM station_fit ORDER BY shapes" } else { "SELECT * FROM " + table }
+    match core.db.all(q) {
+      sql::SqlResult::Ok(rs) if (if table == "station_fit" { rs.length() == 2 } else { rs.length() == 1 }) => {
+        for r in rs { rows.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+      }
+      _ => panic("unexpected row count in " + table)
     }
   }
   let events = core.outbox.take()

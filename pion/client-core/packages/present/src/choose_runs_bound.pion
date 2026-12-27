@@ -150,6 +150,53 @@ fn bound_option_of(options : Array[BoundOption], id : String) -> Option[BoundOpt
   None
 }
 
+/// Runtimes of `option` that have at least one account matching `pm`'s bound account list (`profile`/`profiles`).
+/// When `pm` names no bound accounts, returns all runtimes of `option`.
+pub fn bound_eligible_runtimes(option : base_codec::Json, pm : base_codec::Json) -> Array[String] {
+  let rts = ch_strings(cj_arr(option, "runtimes"))
+  let (asked, _) = choice_accounts(pm)
+  if asked.length() == 0 {
+    return rts
+  }
+  let out : Array[String] = []
+  let accts_by_rt = cj_at(option, "accounts")
+  for rt in rts {
+    let accts = cj_arr(accts_by_rt, rt)
+    for a in accts {
+      if cj_string(a, "id") is Some(id) && ch_has(asked, id) {
+        if !ch_has(out, rt) { out.push(rt) }
+        break
+      }
+    }
+  }
+  out
+}
+
+/// Resolve the runtime for a bound preset `pm` on `option` given preference `base`, filtering candidate runtimes by
+/// `pm`'s bound account restriction first whenever `pm` omits `runtime` and names accounts. Ineligible prior history
+/// cannot participate, and an empty intersection returns `None`.
+pub fn bound_resolved_runtime(option : base_codec::Json, pm : base_codec::Json, base : base_codec::Json) -> Option[String] {
+  match cj_text(pm, "runtime") {
+    Some(r) => Some(r)
+    None => {
+      let rts = ch_strings(cj_arr(option, "runtimes"))
+      let (asked, _) = choice_accounts(pm)
+      let eligible = if asked.length() > 0 {
+        bound_eligible_runtimes(option, pm)
+      } else {
+        rts
+      }
+      if eligible.length() == 0 {
+        return None
+      }
+      match cj_text(base, "runtime") {
+        Some(br) if ch_has(eligible, br) => Some(br)
+        _ => Some(eligible[0])
+      }
+    }
+  }
+}
+
 /// `#runsBound`: whether a station whose model overview is `overview` runs `pm` (a preset's bound model: its `model`,
 /// and its `runtime`, `tui`, `speed`, `profile` and `profiles` where it says them) for the chats of `workspace`, the
 /// station joined as `joined` says (`servingIn`). As `option_of(station_models(serving_in(overview, workspace,
@@ -160,19 +207,39 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
     Some(x) if x.length() > 0 => x
     _ => return false
   }
+  let rt = cj_text(pm, "runtime")
+  let wants_fast = chosen_speed(pm) == Some("fast")
+  let is_mar = rt == Some("mar")
+  let needs_mar_fast = is_mar && wants_fast
+  let (asked_bound, _) = if is_mar || rt.is_none() { choice_accounts(pm) } else { ([], false) }
+  let want_ctx = if is_mar { context_of(cj_get(pm, "context")) } else { None }
+  let want_eff = if is_mar { cj_text(pm, "effort") } else { None }
   let served : Array[base_codec::Json] = []
   let all = cj_arr(overview, "profiles")
   for i in 0..<all.length() {
-    if profile_available(all[i]) && profile_serves(all[i], workspace, joined) {
-      served.push(all[i])
+    let p = all[i]
+    if !profile_available(p) || !profile_serves(p, workspace, joined) { continue }
+    if asked_bound.length() > 0 && !ch_has(asked_bound, cj_string(p, "id").unwrap_or("")) { continue }
+    if is_mar && needs_mar_fast && !cj_true(p, "marFast") { continue }
+    served.push(p)
+  }
+  let mar_caps_ok = fn() -> Bool {
+    if !is_mar || (want_ctx.is_none() && want_eff.is_none()) { return true }
+    let opts = station_models(cj_with(overview, "profiles", base_codec::json_arr(served)), 0L, lang, include_accounts=true)
+    match option_of(opts, Some(id), lang, runtime=Some("mar")) {
+      Some(o) => {
+        if want_ctx is Some(c) && !option_takes_context(o, "mar", c) { return false }
+        if want_eff is Some(e) && !ch_has(ch_strings(cj_arr(cj_at(o, "efforts"), "mar")), e) { return false }
+        true
+      }
+      None => false
     }
   }
   // An exact spelling on the requested runtime proves membership in the ordinary bucket.
   // Only an ACP-only profile can put the same spelling in a second bucket. In that case
-  // let option_of's ordering decide. Speed and terminal checks need the complete option.
-  let rt = cj_text(pm, "runtime")
+  // let option_of's ordering decide. Speed, context, effort and terminal checks need the complete option.
   match rt {
-    Some(wanted) if wanted != "acp" && !cj_true(pm, "tui") && cj_string(pm, "speed") != Some("ultrafast") => {
+    Some(wanted) if wanted != "acp" && !cj_true(pm, "tui") && cj_string(pm, "speed") != Some("ultrafast") && want_ctx.is_none() && want_eff.is_none() => {
       let mut exact = false
       let mut ambiguous = false
       for p in served {
@@ -208,10 +275,19 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
     }
   }
   match rt {
-    Some(r) => ch_has(runtimes, r) && runtime_installed(overview, Some(r))
+    Some(r) => ch_has(runtimes, r) && runtime_installed(overview, Some(r)) && mar_caps_ok()
     None => {
       if runtimes.length() == 0 {
         return true
+      }
+      if runtimes.length() == 1 && runtimes[0] == "mar" {
+        return station_runs_bound(overview, cj_with(pm, "runtime", base_codec::json_str("mar")), workspace, joined, lang)
+      }
+      if ch_has(runtimes, "mar") && (asked_bound.length() > 0 || wants_fast || context_of(cj_get(pm, "context")).is_some() || cj_text(pm, "effort").is_some()) {
+        let resolved = resolve_choice(station_models(cj_with(overview, "profiles", base_codec::json_arr(served)), 0L, lang, include_accounts=true), pm, lang)
+        if resolved.runtime == Some("mar") {
+          return station_runs_bound(overview, cj_with(pm, "runtime", base_codec::json_str("mar")), workspace, joined, lang)
+        }
       }
       for i in 0..<runtimes.length() {
         if runtime_installed(overview, Some(runtimes[i])) {
@@ -240,10 +316,12 @@ pub enum BoundState {
 pub fn station_bound_state(overview : base_codec::Json, pm : base_codec::Json, workspace : String, joined : Bool, now : Int64, lang : String) -> BoundState {
   let model = cj_text(pm, "model")
   let (asked, _) = choice_accounts(pm)
+  let needs_mar_std = cj_text(pm, "runtime") == Some("mar") && chosen_speed(pm) == Some("standard")
   let mut back : Option[Double] = None
   let mut away = false
   for p in cj_arr(overview, "profiles") {
     if asked.length() > 0 && !ch_has(asked, cj_string(p, "id").unwrap_or("")) { continue }
+    if needs_mar_std && cj_bool(p, "marFast").is_none() { continue }
     if !station_runs_bound(cj_with(overview, "profiles", base_codec::json_arr([p])), pm, workspace, joined, lang) { continue }
     match spent_until(quota_for(profile_quota(p), model), now) {
       Some(at) => back = match back { Some(b) if b <= at => back; _ => Some(at) }
@@ -262,4 +340,66 @@ pub fn station_bound_state(overview : base_codec::Json, pm : base_codec::Json, w
 /// When an allowance used up `until` then is back, in words (none where no one knows).
 pub fn spent_back(until : Double, now : Int64, lang : String) -> Option[String] {
   spent_view_typed(until, now, lang).back
+}
+
+/// Record the station's declared `contextCaps.runtimes` on an option when its window is known,
+/// so `option_takes_context` can validate MAR caps against the station's real bounds instead of menu steps.
+fn push_context_bounds(fields : Array[(String, base_codec::Json)], overview : base_codec::Json, rts : Array[String], window : Option[Double]) -> Unit {
+  guard window is Some(_) else { return }
+  let caps = cj_at(overview, "contextCaps")
+  let cap_rts = ch_strings(cj_arr(caps, "runtimes"))
+  let matched : Array[String] = []
+  for r in rts {
+    if ch_has(cap_rts, r) && !ch_has(matched, r) { matched.push(r) }
+  }
+  if matched.length() == 0 { return }
+  fields.push(("contextRuntimes", ch_str_arr(matched)))
+}
+
+/// Backend MAR context floor matching `host_sessions/src/context_cap.pion::context_min_for`:
+/// 32,000 for windows >= 128,000; otherwise max(1, floor(window / 4)).
+fn mar_context_floor(window : Double) -> Double {
+  if window < 128000.0 {
+    if window < 4.0 { 1.0 } else { (window / 4.0).floor() }
+  } else {
+    32000.0
+  }
+}
+
+/// Whether `option` on `runtime` supports explicit context cap `c`:
+/// on MAR, validates a positive integer against the station's declared `contextCaps.runtimes`, backend floor
+/// (`32000` or `window / 4` below `128000`), and `contextWindow` (preserving custom integers and whole-window caps
+/// omitted from `context_steps`); on other runtimes, preserves the existing menu-step membership rule unchanged.
+pub fn option_takes_context(option : base_codec::Json, runtime : String, c : Double) -> Bool {
+  let contexts = ch_numbers(cj_arr(cj_at(option, "contexts"), runtime))
+  if runtime != "mar" {
+    return ch_has_num(contexts, c)
+  }
+  if c < 1.0 || c.floor() != c {
+    return false
+  }
+  let cap_rts = ch_strings(cj_arr(option, "contextRuntimes"))
+  let has_cap_support = if cap_rts.length() > 0 {
+    ch_has(cap_rts, runtime)
+  } else {
+    contexts.length() > 0
+  }
+  if !has_cap_support {
+    return false
+  }
+  match cj_num(option, "contextWindow") {
+    Some(w) if w > 0.0 => c >= mar_context_floor(w) && c <= w
+    _ => ch_has_num(contexts, c)
+  }
+}
+
+/// A profile of a station's overview by its id (null where none).
+pub fn overview_profile(overview : base_codec::Json, id : String) -> base_codec::Json {
+  let ps = cj_arr(overview, "profiles")
+  for i in 0..<ps.length() {
+    if cj_string(ps[i], "id") == Some(id) {
+      return ps[i]
+    }
+  }
+  base_codec::Json::Null
 }

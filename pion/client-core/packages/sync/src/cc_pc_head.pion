@@ -7,7 +7,7 @@ import "present"
 /// flags, the labels and egress group a selector matches), and whether it was up as it was read; of no language or clock.
 fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("online", base_codec::json_bool(online))]
-  for k in ["sharing", "shareAllowAuto", "shareSelector", "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileModelDelta"] {
+  for k in ["sharing", "shareAllowAuto", "shareSelector", "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "runtimePlugins", "profileDisabledModels", "profileModelDelta"] {
     match present::cj_get(ov, k) {
       Some(v) => fs.push((k, v))
       None => ()

@@ -1,0 +1,347 @@
+// Deterministic cooperative tests for `chat.publishPreview` Stage 3 (3a direct JSON + drawn_md,
+// 3b cooperative `answer.entries` scan), batching limits, last-wins/provisional semantics, and aborts.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ps3_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("publish_preview_stage3: " + msg)
+  }
+}
+
+fn ps3_new_going(core : ClientCore, id : Int64) -> PublishPreviewGoing {
+  let max_n = match store::log_max_n(core.db, "entry", CO_ST, 7) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("max_n: " + e.to_string())
+  }
+  let req = PublishPreviewReq::{
+    id,
+    epoch: core.account_epoch,
+    auth_gen: core.auth.workspace_auth_gen(present::choose_scope_of(CO_ST)),
+    station: CO_ST,
+    thread: 7,
+    turn: None,
+    max_n,
+    use_range: false,
+  }
+  PublishPreviewGoing::new(req, core.station_clock(), core.cloud_origin, core.lang)
+}
+
+test "publish_preview_stage3: always-yield steps 1 item per call in 3a and 3b and matches oracle sha256" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let rows = ppy_rows_realistic(420)
+  let core = ppy_setup_core(rt, shell, "acct-ps3-yield", rows, false, false)
+  let oracle = pv_call(core, 0)
+  let oracle_sha = crypto::sha256_hex(sp_s(oracle).to_bytes())
+
+  let going = ps3_new_going(core, 1L)
+  let always_yield = fn() -> Bool { true }
+  let mut s3a_steps = 0
+  let mut s3b_steps = 0
+  let mut total_msgs = -1
+  let mut entries_len = -1
+  let mut cache_cleared_after_3a = false
+  let mut seen_cleared_after_3b = false
+  let mut got = base_codec::Json::Null
+  let mut done = false
+  let mut guard_steps = 0
+
+  while !done && guard_steps < 10000 {
+    guard_steps += 1
+    let sb = going.stage
+    let scanning_before = going.stage3_scan
+    if sb == 3 && !scanning_before && total_msgs < 0 {
+      total_msgs = match going.drawn_view { Some(v) => v.messages.items.length(); None => 0 }
+    }
+    if sb == 3 && scanning_before && entries_len < 0 {
+      entries_len = match going.answer {
+        Some(a) => match base_codec::json_get(a, "entries") { Some(base_codec::Json::Arr(es)) => es.length(); _ => 0 }
+        None => 0
+      }
+    }
+    match core.publish_preview_step_once(going, always_yield) {
+      Err(e) => panic("step err: " + e.message)
+      Ok(Some(res)) => {
+        got = res
+        done = true
+      }
+      Ok(None) => ()
+    }
+    if sb == 3 {
+      if !scanning_before {
+        s3a_steps += 1
+        if going.stage3_scan {
+          cache_cleared_after_3a = going.drawn_view.is_none() && going.md_json_cache.length() == 0
+        }
+      } else {
+        s3b_steps += 1
+        if going.stage == 4 {
+          seen_cleared_after_3b = going.missing_seen.length() == 0
+        }
+      }
+    }
+  }
+  ps3_must(done, "must complete without livelock")
+  ps3_must(total_msgs == 420 && entries_len == 420, "expected 420 msgs/entries, got " + total_msgs.to_string() + "/" + entries_len.to_string())
+  ps3_must(s3a_steps == total_msgs, "expected 3a always-yield steps == total (" + total_msgs.to_string() + "), got " + s3a_steps.to_string())
+  ps3_must(s3b_steps > 1 && s3b_steps == entries_len, "expected 3b always-yield steps == entries_len (" + entries_len.to_string() + "), got " + s3b_steps.to_string())
+  ps3_must(cache_cleared_after_3a, "md_json_cache must clear immediately when 3a ends")
+  ps3_must(seen_cleared_after_3b, "missing_seen must clear immediately when 3b ends")
+  let got_sha = crypto::sha256_hex(sp_s(got).to_bytes())
+  ps3_must(got_sha == oracle_sha, "output sha256 mismatch: got=" + got_sha + " oracle=" + oracle_sha)
+}
+
+test "publish_preview_stage3: default batches respect PUBLISH_JSON_BATCH and PUBLISH_PARSE_BATCH" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let rows = ppy_rows_realistic(420)
+  let core = ppy_setup_core(rt, shell, "acct-ps3-batch", rows, false, false)
+  let oracle = pv_call(core, 0)
+  let going = ps3_new_going(core, 2L)
+  let never = fn() -> Bool { false }
+  let mut s3a_steps = 0
+  let mut s3b_steps = 0
+  let mut got = base_codec::Json::Null
+  let mut done = false
+  let mut guard_steps = 0
+  while !done && guard_steps < 1000 {
+    guard_steps += 1
+    let sb = going.stage
+    let scanning_before = going.stage3_scan
+    match core.publish_preview_step_once(going, never) {
+      Err(e) => panic("step err: " + e.message)
+      Ok(Some(res)) => {
+        got = res
+        done = true
+      }
+      Ok(None) => ()
+    }
+    if sb == 3 {
+      if !scanning_before { s3a_steps += 1 } else { s3b_steps += 1 }
+    }
+  }
+  let want_3a = (420 + PUBLISH_JSON_BATCH - 1) / PUBLISH_JSON_BATCH
+  let want_3b = (420 + PUBLISH_PARSE_BATCH - 1) / PUBLISH_PARSE_BATCH
+  ps3_must(done, "must complete")
+  ps3_must(s3a_steps == want_3a, "expected 3a batch steps=" + want_3a.to_string() + ", got " + s3a_steps.to_string())
+  ps3_must(s3b_steps == want_3b, "expected 3b batch steps=" + want_3b.to_string() + ", got " + s3b_steps.to_string())
+  ps3_must(crypto::sha256_hex(sp_s(got).to_bytes()) == crypto::sha256_hex(sp_s(oracle).to_bytes()), "batch sha256 mismatch")
+}
+
+test "publish_preview_stage3: duplicate agent text last-wins and provisional texts always enter missing_md_texts" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let rows : Array[base_codec::Json] = []
+  let dup_text = "**repeated agent text**"
+  let prov_text = "**provisional agent text**"
+  for n in 1..=280 {
+    if n == 10 || n == 200 {
+      rows.push(ms_entry(n, dup_text, true, n.to_int64() * 1000L))
+    } else if n == 50 || n == 220 {
+      rows.push(ms_entry(n, prov_text, true, n.to_int64() * 1000L))
+    } else {
+      rows.push(ms_entry(n, "msg " + n.to_string(), n % 2 == 0, n.to_int64() * 1000L))
+    }
+  }
+  let core = ppy_setup_core(rt, shell, "acct-ps3-dup", rows, true, true)
+  let oracle = pv_call(core, 0)
+  let going = ps3_new_going(core, 3L)
+  let never = fn() -> Bool { false }
+  let mut checked_stage4 = false
+  let mut got = base_codec::Json::Null
+  let mut done = false
+  while !done {
+    match core.publish_preview_step_once(going, never) {
+      Err(e) => panic("step err: " + e.message)
+      Ok(Some(res)) => {
+        got = res
+        done = true
+      }
+      Ok(None) => {
+        if going.stage == 4 && !checked_stage4 {
+          checked_stage4 = true
+          // Find the last index of `dup_text` in `going.list` and confirm `drawn_md` holds its exact `md` node.
+          let mut last_dup_md : Option[base_codec::Json] = None
+          for m in going.list {
+            if present::cj_string(m, "authorKind") == Some("agent") && present::cj_string(m, "text") == Some(dup_text) {
+              last_dup_md = base_codec::json_get(m, "md")
+            }
+          }
+          // `prov_text` is provisional (stale md_kept), so it must appear exactly once in `missing_md_texts`.
+          let mut prov_hits = 0
+          for t in going.missing_md_texts {
+            if t == prov_text { prov_hits += 1 }
+          }
+          ps3_must(prov_hits == 1, "provisional text must appear once in missing_md_texts, got " + prov_hits.to_string())
+          ps3_must(!going.drawn_md.contains(prov_text), "provisional text must not enter drawn_md")
+          ps3_must(last_dup_md.is_none() || !going.drawn_md.contains(dup_text), "stale dup_text excluded from drawn_md")
+        }
+      }
+    }
+  }
+  ps3_must(checked_stage4, "must inspect stage 4")
+  ps3_must(sp_s(got) == sp_s(oracle), "stale dup/prov output matches oracle byte-for-byte")
+
+  // Also check last-wins `drawn_md` directly on a warm chat with duplicate agent text.
+  let warm_core = ppy_setup_core(rt, shell, "acct-ps3-dup-warm", rows, true, false)
+  let warm_going = ps3_new_going(warm_core, 4L)
+  let mut checked_warm = false
+  let mut warm_done = false
+  while !warm_done {
+    match warm_core.publish_preview_step_once(warm_going, never) {
+      Err(e) => panic("warm step err: " + e.message)
+      Ok(Some(_)) => warm_done = true
+      Ok(None) => {
+        if warm_going.stage == 4 && !checked_warm {
+          checked_warm = true
+          let mut last_md : Option[base_codec::Json] = None
+          for m in warm_going.list {
+            if present::cj_string(m, "authorKind") == Some("agent") && present::cj_string(m, "text") == Some(dup_text) {
+              last_md = base_codec::json_get(m, "md")
+            }
+          }
+          match (last_md, warm_going.drawn_md.get(dup_text)) {
+            (Some(want_md), Some(got_md)) => ps3_must(physical_equal(want_md, got_md), "drawn_md must keep last dup_text entry")
+            _ => panic("expected warm dup_text in list and drawn_md")
+          }
+        }
+      }
+    }
+  }
+  ps3_must(checked_warm, "must inspect warm stage 4")
+}
+
+test "publish_preview_stage3: abort and cache.clear mid-3a and mid-3b clean up without truncated Ok" {
+  let rows = ppy_rows_realistic(300)
+  let always_yield = fn() -> Bool { true }
+  // 1. Mid-3a cache.clear
+  {
+    let rt = effect::Runtime::new()
+    let shell = sqlite_shell::SqliteShell::new(rt)
+    let core = ppy_setup_core(rt, shell, "acct-ps3-abort-3a", rows, false, false)
+    ps3_must(ppy_call_async(core, 100L, "{\"station\":\"" + CO_ST + "\",\"thread\":7}").is_none(), "queued 100")
+    let mut steps = 0
+    while steps < 5000 {
+      steps += 1
+      let _ = core.publish_preview_turn(yield_now=always_yield)
+      match core.publish_preview.going {
+        Some(g) if g.stage == 3 && !g.stage3_scan && g.drawn_view.is_some() && g.msg_json_idx >= 2 => break
+        _ => ()
+      }
+    }
+    match core.publish_preview.going {
+      Some(g) => ps3_must(g.stage == 3 && !g.stage3_scan && g.drawn_view.is_some() && g.msg_json_idx >= 2, "paused mid-3a")
+      None => panic("expected active going mid-3a")
+    }
+    let _ = core.handle_wire("{\"id\":101,\"call\":\"cache.clear\",\"params\":{\"station\":\"" + CO_ST + "\",\"thread\":7}}")
+    let (ans, _) = dl_answer(core, 100)
+    ps3_must(ans.contains("\"code\":\"cache_cleared\""), "mid-3a must return cache_cleared, got: " + ans)
+    ps3_must(core.publish_preview.going.is_none() && core.publish_preview.pending() == 0, "mid-3a cleared cleanly")
+  }
+  // 2. Mid-3b abort_publish_preview_for(None, None)
+  {
+    let rt = effect::Runtime::new()
+    let shell = sqlite_shell::SqliteShell::new(rt)
+    let core = ppy_setup_core(rt, shell, "acct-ps3-abort-3b", rows, false, false)
+    ps3_must(ppy_call_async(core, 110L, "{\"station\":\"" + CO_ST + "\",\"thread\":7}").is_none(), "queued 110")
+    let mut steps = 0
+    while steps < 5000 {
+      steps += 1
+      let _ = core.publish_preview_turn(yield_now=always_yield)
+      match core.publish_preview.going {
+        Some(g) if g.stage == 3 && g.stage3_scan && g.drawn_view.is_none() && g.missing_scan_idx >= 2 => break
+        _ => ()
+      }
+    }
+    match core.publish_preview.going {
+      Some(g) => ps3_must(g.stage == 3 && g.stage3_scan && g.drawn_view.is_none() && g.missing_scan_idx >= 2, "paused mid-3b")
+      None => panic("expected active going mid-3b")
+    }
+    core.abort_publish_preview_for(None, None)
+    let (ans, _) = dl_answer(core, 110)
+    ps3_must(ans.contains("\"code\":\"cache_cleared\""), "mid-3b must return cache_cleared, got: " + ans)
+    ps3_must(core.publish_preview.going.is_none() && core.publish_preview.pending() == 0, "mid-3b cleared cleanly")
+  }
+}
+
+fn ps3_members(core : ClientCore) -> Int {
+  match core.lock_workspace_view(CO_WS) {
+    Some(v) => present::cj_arr(v, "members").length()
+    None => -1
+  }
+}
+
+test "publish_preview_stage3: a preview let go of midway leaves the workspace's shared members as they were" {
+  let rows = ppy_rows_realistic(300)
+  let always_yield = fn() -> Bool { true }
+  for stage in [2, 3, 4] {
+    let rt = effect::Runtime::new()
+    let shell = sqlite_shell::SqliteShell::new(rt)
+    let core = ppy_setup_core(rt, shell, "acct-ps3-members-" + stage.to_string(), rows, false, false)
+    let before = ps3_members(core)
+    ps3_must(before == 20, "the workspace lists 20 members, got " + before.to_string())
+    ps3_must(ppy_call_async(core, 120L, "{\"station\":\"" + CO_ST + "\",\"thread\":7}").is_none(), "queued 120")
+    let mut there = false
+    let mut steps = 0
+    while !there && steps < 5000 {
+      steps += 1
+      let _ = core.publish_preview_turn(yield_now=always_yield)
+      there = match core.publish_preview.going { Some(g) => g.stage == stage; None => false }
+    }
+    ps3_must(there, "paused at stage " + stage.to_string())
+    core.abort_publish_preview_for(None, None)
+    let after = ps3_members(core)
+    ps3_must(after == before, "stage " + stage.to_string() + ": members " + before.to_string() + " -> " + after.to_string())
+  }
+}
+
+test "publish_preview_stage3: messages of the same words share one Markdown node" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let dup_text = "**repeated agent text**"
+  let rows : Array[base_codec::Json] = []
+  for n in 1..=280 {
+    rows.push(ms_entry(n, if n == 10 || n == 200 { dup_text } else { "msg " + n.to_string() }, n % 2 == 0, n.to_int64() * 1000L))
+  }
+  let core = ppy_setup_core(rt, shell, "acct-ps3-one-node", rows, true, false)
+  let going = ps3_new_going(core, 5L)
+  let mut steps = 0
+  while going.stage < 4 && steps < 5000 {
+    steps += 1
+    match core.publish_preview_step_once(going, fn() -> Bool { false }) {
+      Err(e) => panic("step err: " + e.message)
+      Ok(_) => ()
+    }
+  }
+  let nodes : Array[base_codec::Json] = []
+  for m in going.list {
+    if present::cj_string(m, "text") == Some(dup_text) {
+      if base_codec::json_get(m, "md") is Some(md) { nodes.push(md) }
+    }
+  }
+  // (a round trip through text parses each message anew, so its nodes are never the same one)
+  ps3_must(nodes.length() == 2 && physical_equal(nodes[0], nodes[1]), "expected one shared md node")
+}
+
+test "publish_preview_stage3: missing drawn view before scan fails with internal error" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let core = ppy_setup_core(rt, shell, "acct-ps3-missing-view", ppy_rows_realistic(10), false, false)
+  let going = ps3_new_going(core, 6L)
+  going.stage = 3
+  going.stage3_scan = false
+  going.drawn_view = None
+  match core.publish_preview_step_once(going, fn() -> Bool { false }) {
+    Err(e) => {
+      ps3_must(e.code == "internal" && e.message == "missing drawn view", "expected internal missing drawn view, got " + e.code + ": " + e.message)
+    }
+    Ok(_) => panic("expected error when stage 3 starts without drawn_view")
+  }
+}

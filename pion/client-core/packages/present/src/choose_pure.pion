@@ -276,9 +276,15 @@ pub fn preset_meta(p : base_codec::Json, station_names : Map[String, String], la
         None => ()
       }
       let speed = model_speed_of(cj_get(pm, "speed"))
+      let rt = cj_text(pm, "runtime")
+      let is_fast = if rt == Some("mar") || (rt.is_none() && speed.is_some()) {
+        chosen_speed(pm) == Some("fast")
+      } else {
+        speed == Some("fast") || cj_true(pm, "fast")
+      }
       if speed == Some("ultrafast") {
         m_parts.push("Ultrafast")
-      } else if speed == Some("fast") || cj_true(pm, "fast") {
+      } else if is_fast {
         m_parts.push("Fast")
       }
       parts.push(mn_join(m_parts, " "))
@@ -664,9 +670,9 @@ pub fn normalize_tiered_value(options : Array[base_codec::Json], value : base_co
   }
 }
 
-/// `fastRuntime`: the runtimes a chat can be set to Fast on.
+/// `fastRuntime`: the runtimes a chat can be set to Fast on (on MAR, only where an account takes it: `option_mar_fast`).
 pub fn fast_runtime(runtime : Option[String]) -> Bool {
-  runtime == Some("codex") || runtime == Some("claude")
+  runtime == Some("codex") || runtime == Some("claude") || runtime == Some("mar")
 }
 
 /// `choiceAccounts`: the accounts a choice asks for, and whether as several.
@@ -822,14 +828,21 @@ pub fn resolve_choice_entry(
     Some(x) => if ch_has(efforts, x) { Some(x) } else { None }
     None => None
   }
-  let speed = if fast_runtime(runtime) { model_speed_of(cj_get(choice, "speed")) } else { None }
+  // (what MAR cannot run here is let go of, as a level or a window is: kept, a chat could not start for it;
+  // an explicit Standard choice still keeps `fast: false` without a `speed` string so upgrading MAR never flips it to Fast)
+  let takes_speed = fast_runtime(runtime) && (runtime != Some("mar") || match entry { Some(o) => option_mar_fast(o, profile, profiles); None => false })
+  let speed = if takes_speed { model_speed_of(cj_get(choice, "speed")) } else { None }
+  let explicit_mar_standard = runtime == Some("mar") && !takes_speed && (model_speed_of(cj_get(choice, "speed")) == Some("standard") || cj_bool(choice, "fast") == Some(false))
   let fast = match speed {
     Some(s) => Some(s != "standard")
-    None => if fast_runtime(runtime) { cj_bool(choice, "fast") } else { None }
+    None => if explicit_mar_standard { Some(false) } else if takes_speed { cj_bool(choice, "fast") } else { None }
   }
   let contexts = ch_numbers(at("contexts"))
   let context = match context_of(cj_get(choice, "context")) {
-    Some(c) => if ch_has_num(contexts, c) { Some(c) } else { None }
+    Some(c) => match (entry, runtime) {
+      (Some(e), Some(r)) if option_takes_context(e, r, c) => Some(c)
+      _ => None
+    }
     None => None
   }
   Resolved::{
@@ -1068,7 +1081,8 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
       Some(f) => f
       None => return None
     }
-    if cj_string(profile, "runtime") != runtime {
+    // (an account's own runtime is Codex where MAR runs on it too)
+    if !(if runtime == Some("mar") { cj_true(profile, "marFast") } else { cj_string(profile, "runtime") == runtime }) {
       return None
     }
     if speed == Some("ultrafast") {
@@ -1084,19 +1098,13 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
       None
     }
   }
-  // An explicit speed can use any eligible account in the chosen subset; an inherited one uses one account only.
+  // An explicit speed can use any eligible account in the chosen subset; an inherited one reflects the pinned/current
+  // account, or an unanimous candidate pool (never promising Fast when candidates disagree).
   let only = match pinned {
     Some(p) => Some(p)
     None =>
     if speed.is_none() || v_profiles.is_none() {
-      match v_current {
-        Some(c) => Some(c)
-        None =>
-        match v_profiles {
-          Some(ps) => if ps.length() > 0 { Some(ps[0]) } else { None }
-          None => None
-        }
-      }
+      v_current
     } else {
       None
     }
@@ -1104,9 +1112,6 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
   match only {
     Some(id) => return mark(profile_by_id(id))
     None => ()
-  }
-  if speed.is_none() {
-    return None
   }
   let ids = match v_profiles {
     Some(ps) => ps
@@ -1117,6 +1122,19 @@ pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, pro
       }
       xs
     }
+  }
+  if speed.is_none() {
+    if runtime != Some("mar") || ids.length() == 0 {
+      return None
+    }
+    let mut unanimous : Option[String] = None
+    for i in 0..<ids.length() {
+      match mark(profile_by_id(ids[i])) {
+        Some(s) => unanimous = Some(s)
+        None => return None
+      }
+    }
+    return unanimous
   }
   for i in 0..<ids.length() {
     match mark(profile_by_id(ids[i])) {
@@ -1328,7 +1346,7 @@ pub fn frequent_combos(
     probe.push(("profile", cj_opt_str(current.profile)))
     probe.push(("profiles", match current.profiles { Some(ps) => ch_str_arr(ps); None => base_codec::Json::Null }))
     let r = resolve_choice(options, base_codec::json_obj(probe), lang)
-    if r.effort != effort || r.context != context {
+    if r.effort != effort || r.context != context || (runtime == "mar" && fast == Some(true) && r.fast != fast) {
       continue
     }
     let key = m + "\u{1}" + runtime + "\u{1}" + (match effort { Some(e) => e; None => "\u{2}" }) + "\u{1}" + (match chosen_speed(v) { Some(s) => s; None => "\u{2}" }) + "\u{1}" + (if cj_true(v, "tui") { "t" } else { "f" }) + "\u{1}" + (match context { Some(c) => ch_num_text(c); None => "\u{2}" })
@@ -1470,15 +1488,4 @@ pub fn busy_of(s : base_codec::Json) -> (Double, Option[Double]) {
     }
   }
   (running, cpu)
-}
-
-/// A profile of a station's overview by its id (null where none).
-pub fn overview_profile(overview : base_codec::Json, id : String) -> base_codec::Json {
-  let ps = cj_arr(overview, "profiles")
-  for i in 0..<ps.length() {
-    if cj_string(ps[i], "id") == Some(id) {
-      return ps[i]
-    }
-  }
-  base_codec::Json::Null
 }

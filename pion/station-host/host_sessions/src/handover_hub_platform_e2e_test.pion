@@ -124,7 +124,7 @@ test "hub_handover_in_with -> HandIns::answer_from -> handover_routes_with e2e f
     here: "st-b",
     home: "w1",
     lang: hhp_words(),
-    shown: fn(_ : Array[String]) -> Unit { () },
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit { () },
     hold: fn(_ : String) -> Bool { true },
     release: fn(_ : String) -> Unit { () },
     machines: fn() -> Map[String, Bool] { Map::new() },

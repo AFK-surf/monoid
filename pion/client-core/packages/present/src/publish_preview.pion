@@ -508,13 +508,17 @@ fn pp_member_pictures(members : Array[base_codec::Json]) -> Map[String, String] 
 }
 
 /// Convert a bounded slice of `view.messages` to JSON without serializing the rest of `TypedChatView`.
-pub fn typed_chat_messages_json_range(view : core_bus::TypedChatView, from : Int, limit : Int) -> Array[base_codec::Json] {
+pub fn typed_chat_messages_json_range(
+  view : core_bus::TypedChatView,
+  from : Int,
+  limit : Int,
+) -> Array[base_codec::Json] {
   let items = view.messages.items
   let start = if from < 0 { 0 } else { from }
   let end = if start + limit < items.length() { start + limit } else { items.length() }
   let out : Array[base_codec::Json] = Array::with_capacity(if end > start { end - start } else { 0 })
   for i in start..<end {
-    out.push(typed_to_json(items[i]))
+    out.push(typed_chat_message_to_json(items[i]))
   }
   out
 }

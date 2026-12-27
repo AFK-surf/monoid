@@ -44,8 +44,8 @@
   one on. Its coming through, or the person's next message, ends the chats' lists of what refused them. Every step
   asks for such a mark first: no other account's limit, recovery or pick goes through it.
 - Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
-  out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
-  `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
+  out only a station with no account for the chat's runtime and model, and for MAR's Fast where asked
+  (`station_account_fit.pion`, read of its `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
   others, and the station handed the chat refuses it only with no usable account for it (`connect_peer_admit.pion`).
   There the chat waits in its account's queue, where a person may let it start (`cap_queue.pion`). The summary counts
   an account's sessions with those about to start and those queued for it, and says the queue as `queuedSessions`.

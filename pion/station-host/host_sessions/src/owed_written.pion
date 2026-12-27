@@ -1,0 +1,155 @@
+// What a leader is owed (opener_owed.pion) and is written into a turn of its under way, whose agent has yet to say that it
+// read it: `written` in the row says so till that does, noted before it is written, so the station that wrote it and one
+// that takes the turn up do the same with it. It is struck off only for its agent having said so, or its file having it
+// (written_ids.pion):
+// - the turn goes on after an update: the station that takes it up waits for each name again (`owed_unread_names`), but
+//   one its runner never took, which waits to be written anew (`owed_not_taken`);
+// - the turn ended with it unread after it waited for it (`CARRIED_STEER_MS`): it waits as before;
+// - a person stopped the turn or it failed, which ends a Claude Code with it, or its agent went: what that kept says it,
+//   where it is looked in. Else it is told again as one that may have been read, whatever its agent said since: that may
+//   be of anything else it was at.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+
+// The turn `owed` was written into and is unread in, "" none. (One handed to a turn since, by a station from before, is that
+// turn's.)
+fn owed_written_in(owed : base_codec::Json) -> String { if prop(owed, "given") is Obj(_) { "" } else { field(prop(owed, "written"), "turn") } }
+
+// The rows that owe leader `parent` something it was written and has not said it read: (station, child, owed).
+fn owed_unread_of(db : sql_db::Db, parent : String) -> Result[Array[(String, String, base_codec::Json)], sql_db::SqlError] {
+  let out : Array[(String, String, base_codec::Json)] = []
+  if !db.has_column("opened_chats", "owed")? { return Ok(out) }
+  for r in db.all("SELECT child_station,child,owed FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL", [base_codec::json_str(parent)])? {
+    for o in job_runs::opener_owed_list(sql_db::row_val(r, "owed")) { if owed_written_in(o) != "" { out.push((text_column(r, "child_station"), text_column(r, "child"), o)) } }
+  }
+  Ok(out)
+}
+
+/// The notices of `key` past `after`, through `upto`, are written into `turn` under `name` ("": not known).
+fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String, upto : Int64, after : Int64, turn : String, name : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let owes = owes_through(self.snapshot_through(key, upto, after~))
+  if owes.length() == 0 { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for o in owes { let _ = job_runs::opener_owed_written(owed_rows(t, o.child), o.station_now(t)?, o.child, o.id(), turn, name, at)? }
+    Ok(())
+  })
+}
+
+/// The names under which `key`'s agent holds some unread of `turn`, as they were written.
+fn owed_unread_names(db : sql_db::Db, key : String, turn : String) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  let ats : Array[Double] = []
+  for r in owed_unread_of(db, key)? {
+    let written = prop(r.2, "written")
+    let name = field(written, "name")
+    if owed_written_in(r.2) != turn || name == "" || out.contains(name) { continue }
+    let at = match prop(written, "at") { Num(n, _) => n; _ => 0.0 }
+    let mut i = 0
+    while i < out.length() && ats[i] <= at { i += 1 }
+    out.insert(i, name)
+    ats.insert(i, at)
+  }
+  Ok(out)
+}
+
+/// `key`'s agent said in `turn` that it read what it was written under `name`: that turn's, as if handed to it.
+fn owed_read_named(db : sql_db::Db, key : String, turn : String, name : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  if name == "" { return Ok(()) }
+  for r in owed_unread_of(db, key)? {
+    if field(prop(r.2, "written"), "name") != name { continue }
+    let _ = job_runs::opener_owed_given(owed_rows(db, r.1), r.0, r.1, job_runs::opener_owed_id_of(r.2), turn, name, at)?
+  }
+  Ok(())
+}
+
+// How a turn with some unread ended.
+enum UnreadTurn {
+  // (its reply was over, and the agent had been waited for)
+  UnreadEnded
+  // (a person stopped it)
+  UnreadStopped
+  UnreadFailed
+  // (its agent went: what its file said)
+  UnreadGone(Map[String, Bool])
+  // (it goes on: what its runner never took of what was noted as written, the station gone in between)
+  UnreadNotTaken(Array[String])
+}
+
+/// `turn` of `key` is over (or, `UnreadNotTaken`, taken up): what it was written and never said that it read.
+fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, how : UnreadTurn) -> Result[Unit, sql_db::SqlError] {
+  for r in owed_unread_of(db, key)? {
+    // (looked at again whatever comes of it, a write that fails too)
+    self.look = true
+    let (station, child, owed) = r
+    if owed_written_in(owed) != turn { continue }
+    let id = job_runs::opener_owed_id_of(owed)
+    let again = match how {
+      UnreadEnded => !self.holds(key, id)
+      UnreadStopped | UnreadFailed => true
+      UnreadNotTaken(names) => if names.contains(field(prop(owed, "written"), "name")) { false } else { continue }
+      UnreadGone(found) => match found.get(field(prop(owed, "written"), "name")) {
+        Some(true) => { let _ = job_runs::opener_owed_strike(owed_rows(db, child), station, child, id)?; self.drop_owed(key, id); continue }
+        Some(false) => false
+        None => true
+      }
+    }
+    let _ = job_runs::opener_owed_unread(owed_rows(db, child), station, child, id, again)?
+    if !again { self.unread.set(id, true) }
+    if self.holds(key, id) { if again { self.mark_again(key, id) } } else if how is UnreadFailed || how is UnreadGone(_) { self.failed.set(key, true) }
+  }
+  Ok(())
+}
+
+// The one waiting says that it may have been read, in its place: what is held with it stays so.
+fn InboxNotices::mark_again(self : InboxNotices, key : String, id : String) -> Unit {
+  let words = owed_again_words(opener_owed_number(id))
+  let notes = self.pending.get(key).unwrap_or([])
+  for i in 0..<notes.length() {
+    if notes[i].owes is Some(o) && o.id() == id && !notes[i].text.starts_with(words) { notes[i] = InboxNotice::{ ..notes[i], text: words + notes[i].text } }
+  }
+}
+
+/// What leaders are owed looked through again (`tell_owed`). One whose reader's turn failed waits as it would have on the
+/// station that wrote it: with what that turn failed, till the next message or retry, and starts none by itself.
+fn owed_look(remoting : Remoting, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let held : Array[String] = []
+  for key in owner.notices.failed.keys() {
+    // (something came since it failed: that starts the next turn, with all that waits)
+    if !owner.active.contains(key) && !owner.failover.given_up.contains(key) && (pending_newest_for(db, owner, key) is Ok(newest) && newest == owner.failed_input.get(key)) { held.push(key) }
+  }
+  owner.notices.failed.clear()
+  remoting.tell_owed()
+  for key in held {
+    if pending_newest_for(db, owner, key) is Ok(Some(newest)) && owner.failed_input.get(key) != Some(newest) { fail_input(owner, key, newest) }
+  }
+}
+
+fn InboxNotices::drop_owed(self : InboxNotices, key : String, id : String) -> Unit {
+  let left : Array[InboxNotice] = []
+  for note in self.pending.get(key).unwrap_or([]) { if !(note.owes is Some(o) && o.id() == id) { left.push(note) } }
+  if left.length() == 0 { self.clear(key) } else { self.pending.set(key, left) }
+}
+
+/// Of the names `key`'s agent is noted to hold unread of `run`'s turn, those its runner (`marks`) never took: said to the
+/// turn again, and nothing waits for them. A runner lets go of its oldest marks first, so only one that still has what the
+/// turn began with says so.
+fn owed_not_taken(db : sql_db::Db, notices : InboxNotices, key : String, run : Running, marks : String) -> Result[Array[MarkTaken], sql_db::SqlError] {
+  let out : Array[MarkTaken] = []
+  let mut whole = false
+  let had : Array[String] = []
+  for mark in marks_of(marks, run.turn) {
+    if prop(mark, "first") is Bool(true) { whole = true }
+    had.push(field(mark, "uuid"))
+  }
+  if !whole { return Ok(out) }
+  let names : Array[String] = []
+  for name in owed_unread_names(db, key, run.turn)? { if !had.contains(name) { names.push(name) } }
+  if names.length() == 0 { return Ok(out) }
+  notices.unread_over(db, key, run.turn, UnreadNotTaken(names))?
+  let left : Array[WrittenInput] = []
+  for b in run.queue.written { if !names.contains(b.id) { left.push(b) } }
+  run.queue.written = left
+  for name in names { out.push(MarkTaken::{ seq: 0, first: false, id: name, text: "" }) }
+  Ok(out)
+}

@@ -266,6 +266,48 @@ test "W9A: exporter actor keeps child alive during Trim while pin_scopes active 
   })
   debug_assert(rep_ok == Ok(()) && replayed.length() == 1 && replayed[0] == "s3-2:2", "only active scope replayed")
 
+  // Incremental unpinChunkHashes removes only landed hashes; removing the last hash deletes the scope.
+  handle_exporter_pin_state(pin_scopes, "unpinChunkHashes", obj([
+    json::field("type", json::JsonValue::JStr("unpinChunkHashes")),
+    json::field("scope", json::JsonValue::JStr("s3-2")),
+    json::field("hashes", json::JsonValue::JArr([json::JsonValue::JStr("bbbb"), json::JsonValue::JStr("missing")])),
+  ]))
+  let replayed_partial : Array[String] = []
+  let rep_partial = replay_exporter_pins(pin_scopes, fn(msg : json::JsonValue) -> Result[String, String] {
+    let sc = string_field(msg, "scope")
+    let hs = rows(msg, "hashes")
+    let first = match hs[0] { json::JsonValue::JStr(v) => v; _ => "" }
+    replayed_partial.push(sc + ":" + hs.length().to_string() + ":" + first)
+    Ok("{}")
+  })
+  debug_assert(rep_partial == Ok(()) && replayed_partial.length() == 1 && replayed_partial[0] == "s3-2:1:cccc", "only unlanded hash stays pinned for replay")
+  handle_exporter_pin_state(pin_scopes, "unpinChunkHashes", obj([
+    json::field("type", json::JsonValue::JStr("unpinChunkHashes")),
+    json::field("scope", json::JsonValue::JStr("unknown")),
+    json::field("hashes", json::JsonValue::JArr([json::JsonValue::JStr("cccc")])),
+  ]))
+  debug_assert(pin_scopes.length() == 1, "unknown scope ignored")
+  handle_exporter_pin_state(pin_scopes, "unpinChunkHashes", obj([
+    json::field("type", json::JsonValue::JStr("unpinChunkHashes")),
+    json::field("scope", json::JsonValue::JStr("s3-2")),
+    json::field("hashes", json::JsonValue::JArr([json::JsonValue::JStr("cccc")])),
+  ]))
+  debug_assert(pin_scopes.length() == 0, "dropping last hash removes scope")
+  // Re-add s3-2 so the unsupported-pin replay check below exercises a non-empty scope.
+  handle_exporter_pin_state(pin_scopes, "pinChunks", pin_b)
+
+  // R2-P2-4: unsupported unpinChunkHashes ("no such ask") does not restart child and KEEPS the scope;
+  // unsupported pinChunks drops the scope.
+  let unpin_msg = obj([
+    json::field("type", json::JsonValue::JStr("unpinChunkHashes")),
+    json::field("scope", json::JsonValue::JStr("s3-2")),
+    json::field("hashes", json::JsonValue::JArr([json::JsonValue::JStr("bbbb")])),
+  ])
+  debug_assert(exporter_unsupported_pin(pin_scopes, "unpinChunkHashes", unpin_msg, Err("no such ask: unpinChunkHashes")) && pin_scopes.contains("s3-2"), "unsupported unpinChunkHashes keeps scope")
+  debug_assert(!exporter_unsupported_pin(pin_scopes, "unpinChunkHashes", unpin_msg, Err("worker crashed")) && pin_scopes.contains("s3-2"), "non-unsupported error returns false")
+  debug_assert(exporter_unsupported_pin(pin_scopes, "pinChunks", pin_b, Err("no such ask: pinChunks")) && !pin_scopes.contains("s3-2"), "unsupported pinChunks drops scope")
+  handle_exporter_pin_state(pin_scopes, "pinChunks", pin_b)
+
   // Unsupported pinChunks ("no such ask") drops the scope without failing respawn.
   let rep_unsup = replay_exporter_pins(pin_scopes, fn(_msg : json::JsonValue) -> Result[String, String] {
     Err("replica exporter refused pinChunks: no such ask: pinChunks")

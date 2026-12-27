@@ -588,7 +588,7 @@ fn suite_wave8_chat_handover_cards(w : World) -> Unit {
       rig_assert(match ready.recv_timeout(10000L) { Ok(Some(true)) => true; _ => false }, "actor ready")
 
       // Send Request::Moved("s_moved") before Serving so only s_moved is settled!
-      rig_assert(box.send(host_sessions::Request::Moved("s_moved")), "send Moved")
+      rig_assert(box.send(host_sessions::Request::Moved("s_moved", "")), "send Moved")
       host_sessions::wake()
 
       let check_db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }

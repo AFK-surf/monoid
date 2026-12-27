@@ -153,17 +153,38 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       if self.choose_model_overview(station).is_none() {
         return Ok(None)
       }
-      Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
+      let mut value = present::picked_value(r)
+      if r.runtime == Some("mar") && r.profile.is_none() && r.profiles.is_none() && r.entry.is_some() {
+        if self.choose_choice_of(station, "new") is Ok(raw) {
+          let (asked_ids, _) = present::choice_accounts(raw)
+          if asked_ids.length() > 0 {
+            let (bp, bps) = kept_accounts_in(asked_ids, r.accounts)
+            value = with_kept_accounts(value, bp, bps)
+          }
+        }
+      }
+      Ok(Some(ChooseNow::{ options, value, current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
     }
     present::ChooseOf::Board(id) => {
-      let (options, r) = match self.choose_on_station_for(station, "board:" + id) {
+      let of_name = "board:" + id
+      let (options, r) = match self.choose_on_station_for(station, of_name) {
         Ok(x) => x
         Err(e) => return Err(choose_invalid(e))
       }
       if self.choose_model_overview(station).is_none() {
         return Ok(None)
       }
-      Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
+      let mut value = present::picked_value(r)
+      if r.runtime == Some("mar") && r.profile.is_none() && r.profiles.is_none() && r.entry.is_some() {
+        if self.choose_choice_of(station, of_name) is Ok(raw) {
+          let (asked_ids, _) = present::choice_accounts(raw)
+          if asked_ids.length() > 0 {
+            let (bp, bps) = kept_accounts_in(asked_ids, r.accounts)
+            value = with_kept_accounts(value, bp, bps)
+          }
+        }
+      }
+      Ok(Some(ChooseNow::{ options, value, current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
     }
     present::ChooseOf::ConnectNew(form) => {
       let saved = match self.choose.adding.get(choose_adding_key(station, form)) {

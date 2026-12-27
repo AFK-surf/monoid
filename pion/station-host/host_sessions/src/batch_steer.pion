@@ -7,7 +7,8 @@ struct WrittenInput {
   // Its own notices are those after this one: those before were given with a write before it, or had been.
   notices_after : Int64
   text : String
-  // What its agent knows it by, where only that tells which one it says it read (Codex, MAR: written_marks.pion).
+  // What its agent knows it by, "" not known: a Claude Code the name it went under (written_ids.pion), and what a leader is
+  // owed in it is known by that (owed_written.pion); a Codex or MAR the number it took it under (written_marks.pion).
   id : String
 }
 
@@ -32,6 +33,8 @@ struct SteerQueue {
   echoes : Map[Int, Bool]
   mut untold : Bool
   mut text : String
+  // What the turn's `pending` was written under, as `WrittenInput::id`: the turn's beginning too.
+  mut id : String
   mut notices_after : Int64
   mut written : Array[WrittenInput]
   // The tool calls the turn waits on, which a new message moves to the background (message_first.pion).
@@ -44,8 +47,11 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, text: "", notices_after: 0L, written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
 }
+
+// The name what a leader is owed in `b` went under. (A number of a Codex or MAR is given again by its next process.)
+fn SteerQueue::owed_name(self : SteerQueue, b : WrittenInput) -> String { if self.exact { b.id } else { "" } }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
 
@@ -75,7 +81,8 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~) {
+    if let Err(e) = owed_read_named(db, key, r.turn, q.owed_name(b), at) { failure = Some(e); rest.push(b); continue }
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=q.owed_name(b)) {
       Ok(v) => v
       Err(e) => {
         failure = Some(e)
@@ -157,7 +164,7 @@ fn steer_mark(raw : String) -> String {
   if raw.starts_with("seq:") && gap > 4 && gap < end { raw.slice(gap + 1, end) } else { "" }
 }
 
-fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "") -> Bool {
+fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "", id~ : String = "") -> Bool {
   let q = self.queue
   if !q.numbered { return self.steer(prompt, now) }
   let line = inbound_timed_line(prompt, now)
@@ -169,6 +176,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : Str
   if !self.input.send("seq:" + seq.to_string() + (if mark == "" { "" } else { " " + mark }) + "\n" + line) { return false }
   q.seq = seq
   q.text = text
+  q.id = id
   q.notices_after = q.notices_given()
   true
 }
@@ -200,11 +208,13 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       if seq != q.seq { return Ok(false) }
       if let Some(p) = r.pending {
         let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
-        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text, id: match receipt { Took(id) => id; _ => "" } })
+        let noted = owner.notices.written_into(db, key, p.notices_upto, q.notices_after, turn, q.id, at)
+        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text, id: match receipt { Took(id) => id; _ => q.id } })
         r.pending = None
         q.text = ""
         q.message_given()
         kept?
+        noted?
       }
     }
     Rejected => {

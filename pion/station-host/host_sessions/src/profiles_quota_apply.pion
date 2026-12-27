@@ -53,6 +53,8 @@ fn session_goes_on_with(
   let cfg = match cfg_opt { Some(c) => c; None => return false }
   let model = optional(text_column(srow, "model"))
   let ws = optional(text_column(srow, "ws"))
+  let speed = kept_speed(srow)
+  let need_uf = speed == "ultrafast"
   let listed = parse_session_profiles(srow)
   let disabled = string_items(prop(cfg, "disabledRuntimes"))
   let console_only = is_console_only_mode(owner.borrow.share)
@@ -66,6 +68,7 @@ fn session_goes_on_with(
     }
     if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) { continue }
     if !copy_serves(entry, ws, home) { continue }
+    if need_uf && !supports_reported_ultrafast(snap.status(cid).ultrafast, prof_raw, model) { continue }
     if !same_account(cid, Some(prof_raw)) { continue }
     let rts = effective_profile_runtimes(entry)
     let live = snap.live_catalog(prof_raw)
@@ -88,13 +91,8 @@ fn session_goes_on_with(
       }
     }
     if kept_rts.length() == 0 { continue }
-    if has_name(kept_rts, own_runtime) {
-      return true
-    } else if listed.length() == 0 && own_runtime != "acp" && model.is_some() && text_column(srow, "speed") != "ultrafast" {
-      for r in kept_rts {
-        if r != own_runtime && r != "acp" && !has_name(disabled, r) { return true }
-      }
-    }
+    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model)
+    if own_ok || across_rts.length() > 0 { return true }
   }
   false
 }
@@ -193,7 +191,7 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
   for item in waits {
     let (key, ended_at) = item
     if read_at <= ended_at { continue }
-    let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed, fast FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => r
       _ => continue
     }
@@ -235,7 +233,7 @@ fn allowance_reset_wake_waiting(
     let now_mono = owner.mono_ms()
     for key in owner.waiting.keys() {
       let k = base_codec::json_str(key)
-      let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+      let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed, fast FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
         Ok(Some(r)) => r
         _ => continue
       }

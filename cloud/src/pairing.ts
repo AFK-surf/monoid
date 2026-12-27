@@ -94,8 +94,16 @@ export class Pairing extends DurableObject<Env> {
     await this.tell(kept.sub, this.#record(kept, event));
   }
 
-  #installs(): Install[] {
-    return (this.ctx.storage.kv.get<Install[]>("installs") ?? []).filter((i) => i.expires > nowSec());
+  #allInstalls(): Install[] {
+    return this.ctx.storage.kv.get<Install[]>("installs") ?? [];
+  }
+
+  #installs(now = nowSec()): Install[] {
+    return this.#allInstalls().filter((i) => i.expires > now);
+  }
+
+  #pendingOverInstalls(all: Install[], now: number): Install[] {
+    return all.filter((i) => i.expires <= now && !over(i) && !all.some((j) => j.pairing === i.pairing && j.run > i.run));
   }
 
   #keepInstalls(installs: Install[]): void {
@@ -116,27 +124,31 @@ export class Pairing extends DurableObject<Env> {
 
   /** A run of the installer that says how it gets on: its key; null once the pairing had its share of them. */
   #begin(kept: Kept, os: string): Install | null {
-    const installs = this.#installs();
-    const run = Math.max(0, ...installs.filter((i) => i.pairing === kept.id).map((i) => i.run)) + 1;
+    const now = nowSec();
+    const all = this.#allInstalls();
+    const live = all.filter((i) => i.expires > now);
+    const run = Math.max(0, ...live.filter((i) => i.pairing === kept.id).map((i) => i.run)) + 1;
     if (run > INSTALLS) return null;
     const key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const install: Install = { key, pairing: kept.id, sub: kept.sub, workspace: kept.workspace, run, os: systemOf(os), made: nowSec(), expires: kept.expires, k: 0, said: 0, step: "installing" };
-    this.#keepInstalls([...installs, install]);
+    const install: Install = { key, pairing: kept.id, sub: kept.sub, workspace: kept.workspace, run, os: systemOf(os), made: now, expires: kept.expires, k: 0, said: 0, step: "installing" };
+    this.#keepInstalls([...this.#pendingOverInstalls(all, now).slice(-KEPT), ...live, install]);
     return install;
   }
 
   /** An installer's word of itself, by its key. One that came late (`k`), or after its end, is passed over. */
   async installSaid(key: string, k: number, step: InstallStep, reason: InstallReason | undefined): Promise<boolean> {
-    const installs = this.#installs();
-    const install = installs.find((i) => i.key === key);
+    const now = nowSec();
+    const all = this.#allInstalls();
+    const live = all.filter((i) => i.expires > now);
+    const install = live.find((i) => i.key === key);
     if (!install) return false;
     if (over(install) || k <= install.k || (install.said >= INSTALL_SAYS && step !== "failed" && step !== "done")) return true;
     install.k = k;
     install.said++;
     install.step = step;
     if (step === "failed") install.reason = reason ?? "other";
-    this.#keepInstalls(installs);
-    await this.#tellInstall(install, !installs.some((i) => i.pairing === install.pairing && i.run > install.run));
+    this.#keepInstalls([...this.#pendingOverInstalls(all, now).slice(-KEPT), ...live]);
+    await this.#tellInstall(install, !live.some((i) => i.pairing === install.pairing && i.run > install.run));
     return true;
   }
 
@@ -159,9 +171,11 @@ export class Pairing extends DurableObject<Env> {
 
   /** The slot taken for a new pairing; false while another holds it. */
   async open(id: string, sub: string, workspace: string, rig: boolean): Promise<{ expires_at: number } | null> {
-    if (this.#kept() !== null) return null;
-    this.#clear("over");
     const made = nowSec();
+    const prev = this.ctx.storage.kv.get<Kept>("pairing") ?? null;
+    if (prev !== null && prev.expires > made) return null;
+    if (prev !== null) this.#expireKept(made);
+    else this.#clear("over");
     const kept: Kept = { id, sub, workspace, rig, made, expires: made + PAIRING_TTL_SEC, conns: 0, n: 0, arrived: false, events: [] };
     this.ctx.storage.kv.put("pairing", kept);
     await this.#wake(kept.expires);

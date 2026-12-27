@@ -67,6 +67,18 @@ pub struct MaintTask {
   mut stuck_outs : Int
 }
 
+/// Defer bulk non-whole write maintenance once owed WAL frames reach the worker wake threshold (about 8 MiB).
+let MAINT_WAL_BACKPRESSURE_FRAMES : Int = 2000
+let MAINT_WAL_BACKPRESSURE_DELAY_MS : Int64 = 200L
+
+fn ClientCore::maint_wal_backpressured(self : ClientCore, job : MaintJob) -> Bool {
+  match job {
+    MaintJob::LetterLayout | MaintJob::OpenedLayout | MaintJob::Trim | MaintJob::Prune | MaintJob::Keep | MaintJob::MdCopy => true
+    MaintJob::ChatFind => !self.station_searches.find_owed
+    _ => false
+  }
+}
+
 /// A task of steps out of its budget at its least waits this long before it is tried again (`maint_stuck_backoff_ms`),
 /// twice as long each time, at most `MAINT_STUCK_MAX_MS`: one item larger than any step's budget, or a device whose
 /// CPU is held back, would otherwise roll the same step back at once again and again, each rollback letting go of every
@@ -680,6 +692,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     self.maint_clear_pending()
     return None
   }
+  self.db.set_wal_fg(self.attend_shown())
   // (a database within its room runs no `room.keep`: the chats' messages an older core let go of are kept again here,
   // once an account, after the first views, whatever is pending)
   self.transcript_room_clear_legacy_entries_once()
@@ -694,6 +707,8 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   let mut at : Option[Int64] = None
   let mut force = false
   let mut pick : Option[MaintTask] = None
+  let mut wal_owed = -1
+  let mut wal_kicked = false
   while true {
     let i = store::maint_next_of(names, skip)
     if i < 0 {
@@ -736,6 +751,21 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
           continue
         }
         _ => ()
+      }
+      if self.maint_wal_backpressured(t.job) {
+        if wal_owed < 0 {
+          wal_owed = self.db.wal_owed_frames()
+        }
+        if wal_owed >= MAINT_WAL_BACKPRESSURE_FRAMES {
+          if !wal_kicked {
+            wal_kicked = true
+            self.db.wal_kick()
+          }
+          let when = now + MAINT_WAL_BACKPRESSURE_DELAY_MS
+          skip.set(t.name, true)
+          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          continue
+        }
       }
       pick = Some(t)
       break

@@ -72,7 +72,7 @@ test "a large log's index is never forced however often interrupted or left, and
     }
   }
   maint_must(maint_is_small_index(THREAD_UNREAD_NAME) && maint_is_small_index(THREAD_LISTED_ID_NAME) && maint_is_small_index(SESSION_LISTED_KEY_NAME), "the small tables' indexes")
-  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user"] {
+  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user", "file_kept_used", FILE_KEPT_SIZE_INDEX_NAME] {
     maint_must(!maint_is_small_index(name), "a large log's: " + name)
   }
 }
@@ -110,6 +110,12 @@ test "a task runs once those it runs after are done" {
   small.set("log.index:entry_edit", true)
   small.set("index:thread_unread", true)
   maint_must(maint_next_of(["log.index:entry_edit", "index:thread_unread", "chat.derive"], small) == -1, "a small index holds them back")
+  let fk_skip : Map[String, Bool] = Map::new()
+  fk_skip.set("log.index:file_kept_size", true)
+  maint_must(maint_next_of(["log.index:file_kept_size", "entry.span"], fk_skip) == 1, "entry.span does not wait on file_kept_size")
+  let en_skip : Map[String, Bool] = Map::new()
+  en_skip.set("log.index:entry_n", true)
+  maint_must(maint_next_of(["log.index:entry_n", "entry.span"], en_skip) == -1, "entry.span still waits on entry_n")
 }
 
 test "the register is maintenance.json's and its kept counts read back" {

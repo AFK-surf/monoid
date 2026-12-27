@@ -129,10 +129,7 @@ fn LiveStagedPass::upload_tracked(self : LiveStagedPass, path : String, body : B
 fn LiveStagedPass::put_log_bytes(self : LiveStagedPass, key : String, logical : String, bytes : Bytes) -> Result[Unit, String] {
   let body = station_replica::sfb1_seal(self.key, self.ctx(logical), bytes, ca_nonce()?)?
   let res = match self.sink.kind {
-    station_replica::ReplicaSinkKind::CloudBroker => match (self.sink.put_immutable)(key, body) {
-      Ok(_) => Ok(Bytes::new(0))
-      Err(e) => Err(e)
-    }
+    station_replica::ReplicaSinkKind::CloudBroker => match (self.sink.put_immutable)(key, body) { Ok(_) => Ok(Bytes::new(0)); Err(e) => Err(e) }
     station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("PUT", key, Map::new(), body)
   }
   match res {
@@ -277,7 +274,8 @@ fn LiveStagedPass::verify_log_keys(self : LiveStagedPass, check : Map[String, Bo
 
 fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
   head : station_replica::Head, plan : LivePlan, carry : LiveCarry,
-  step_at : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None) -> Result[Unit, String] {
+  step_at : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None,
+  step_stats : Option[S3StepStats] = None) -> Result[Unit, String] {
   let available = if plan.base.is_none() {
     self.verify_log_keys(plan.log_check, plan.log_required)?
   } else {
@@ -322,6 +320,7 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
     carry.logs.set(batch, staged)
     logs_sent += 1
     log_bytes += bytes.length().to_int64()
+    if let Some(ss) = step_stats { ss.uploaded_logs += 1; ss.uploaded_bytes += bytes.length().to_int64() }
   }
   Ok(())
 }
@@ -363,7 +362,10 @@ struct LivePlan {
 
 fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   tf : Map[String, Int64], plan : LivePlan, sources : (Array[String]) -> Result[Map[String, String], String],
-  carry : LiveCarry, step_ms : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None, on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {}) -> Result[LiveStagedPass, String] {
+  carry : LiveCarry, step_ms : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None,
+  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
+  step_stats : Option[S3StepStats] = None,
+  on_oversized : (String) -> Unit = fn(_) {}) -> Result[LiveStagedPass, String] {
   let stager = LiveStagedPass::new(plan.view)?
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
   let paths : Map[String, String] = Map::new()
@@ -377,8 +379,8 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   let mut shared_at = 0
   let mut small = 0
   let step_at = clock_monotonic_us() + step_ms * 1000L
-  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged, prefetched_logs=prefetched_logs)?
-  if stager.logs_left { return Ok(stager) }
+  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged, prefetched_logs=prefetched_logs, step_stats=step_stats)?
+  if stager.logs_left { live_note_step_remaining(plan, stager, head, tf, step_stats); return Ok(stager) }
   for i in 0..<plan.need.length() {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
     if i == plan.attachments {
@@ -424,6 +426,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       ask(batch)?
     }
     if !attachment && stager.present.contains(hash) { continue }
+    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])?; continue }
     let path = paths.get(hash).unwrap_or("")
     let mut used = path
     let mut miss_r = ""
@@ -442,11 +445,13 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         let again = fn() -> Result[Option[String], String] { Ok(sources([hash])?.get(hash)) }
         let m = s3_step("pack", fn() { stager.send_file(carry, path, hash, b, attachment, small >= 2, if chunk { Some(again) } else { None }, on_chunk_miss=on_chunk_miss) })?
         if attachment { stager.meta.set(hash, m) }
+        if let Some(ss) = step_stats { ss.uploaded_chunks += 1; ss.uploaded_bytes += b.length().to_int64() }
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
-      None => live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])?
+      None => { if miss_r == "oversized" { on_oversized(hash) }; live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])? }
     }
   }
+  live_note_step_remaining(plan, stager, head, tf, step_stats)
   if plan.hot && stager.missing > 0 { return Ok(stager) }
   s3_step("pack", fn() { stager.pack_bundles(carry) })?
   if plan.base.is_none() && plan.retire_planned && !plan.partial && (stager.stepped || stager.missing > 0) {
@@ -503,7 +508,7 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
 fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, contended : Bool,
   swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
   checked_broken : Option[Map[String, Bool]] = None,
-  adopted_new : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
+  adopted_new : Option[Map[String, Bool]] = None, adopted_bundles : Option[Array[(LiveStagedBundle, Array[String])]] = None) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
     live_drop_carry_bundle(carry, b)
     return Ok(false)
@@ -541,6 +546,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
       if let Some(m) = adopted_new { m.set(stored, true) }
       inv.present.set(stored, true)
     }
+    if let Some(ab) = adopted_bundles { ab.push((b, adopt)) }
   }
   Ok(true)
 }
@@ -562,7 +568,9 @@ fn live_commit_pass(
   retained_logs : Option[Map[String, LiveStagedLog]] = None,
   prewrite : Option[LivePrewrite] = None,
   allow_contended_retry : Bool = false,
-  legacy_reuse_check : Option[LegacyReuseCheck] = None,
+  legacy_reuse_check : Option[LegacyReuseCheck] = None, step_stats : Option[S3StepStats] = None,
+  on_landed : (Array[String]) -> Unit = fn(_) {}, verified_packs : Option[LiveVerifiedPacks] = None,
+  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
 ) -> Result[LiveCommitOutcome, String] {
   let t_enter = clock_monotonic_us() / 1000L
   let mut t_seg = t_enter
@@ -612,6 +620,7 @@ fn live_commit_pass(
     }
     seg_kind = 2
     if plan.hot && stager.missing > 0 {
+      if let Some(ss) = step_stats { ss.rolled_back = true }
       if stager.uploaded_paths.length() > 0 {
         // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
         // so a partial delete or lost response can never leave deleted objects cached for reuse.
@@ -619,23 +628,20 @@ fn live_commit_pass(
         if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
         match cat.state {
           Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
-          None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 {
-            ca_delete_objects_strict(cat.client, stager.uploaded_paths)?
-          } else {
-            return Err("Missing fence state for broker delete")
-          }
+          None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 { ca_delete_objects_strict(cat.client, stager.uploaded_paths)? } else { return Err("Missing fence state for broker delete") }
         }
       }
       return Ok(Stepped)
     }
     let now_ms = cat.client.catalog_time()
     let adopted_new : Map[String, Bool] = Map::new()
+    let adopted_bundles : Array[(LiveStagedBundle, Array[String])] = []
     for c in stager.cas_order {
       if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new))? { return Ok(Retry(false)) }
     }
     let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set)?
     for b in stager.bundles {
-      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new))? { return Ok(Retry(false)) }
+      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles))? { return Ok(Retry(false)) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
@@ -682,8 +688,10 @@ fn live_commit_pass(
           if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
           cat.unpublished = None
           pub_res?
+          live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
         }
         for hash in inv.present.keys() { proven.set(hash, true) }
+        on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
         carry.cas.clear()
         carry.bundle_entries.clear()
         carry.bundles.clear()
@@ -772,7 +780,11 @@ fn live_commit_pass(
     if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
     cat.unpublished = None
     pub_res?
+    live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
     for hash in inv.present.keys() { proven.set(hash, true) }
+    if stager.files_left || plan.partial || stager.stepped || wire.partial {
+      on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
+    }
     if stager.files_left {
       carry.clear()
       return Ok(Stepped)

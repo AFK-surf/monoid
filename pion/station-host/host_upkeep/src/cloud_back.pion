@@ -615,7 +615,7 @@ fn cloud_source(
     for r in receipts {
       for t in targets {
         if !station_replica::reads_ws(t, r.ws) || station_replica::takes_ws(t, r.ws) != own || !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
-        let client = station_replica::S3Client::new(t, fn() -> Int64 { now }, send)
+        let client = station_replica::S3Client::new(t, fn() -> Int64 { now }, send, retry_max=0)
         let sink = station_replica::sink_for_target(t, client, fn() -> Int64 { now }, send)?
         if r.evicted_at.is_none() { continue }
         assert_receipt_target(db,r,t,origin)?

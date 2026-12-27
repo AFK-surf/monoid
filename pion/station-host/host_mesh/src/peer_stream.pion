@@ -703,31 +703,9 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
 // exchange whose peer was revoked or whose workspace was left, releasing temp files, fds, gate watches, and budgets.
 fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   let store = self.client.store
-  let still_any = fn(peer : String) -> Bool {
-    if store.removed() { return false }
-    if !store.peers_current { return true }
-    for m in store.full_memberships(secs.to_double()) {
-      if eligible(store, m.workspace, peer, secs).is_some() { return true }
-    }
-    for m in store.memberships(secs.to_double()) {
-      if eligible_rig_peer(store, m.workspace, peer, secs).is_some() || waiting_rig_peer(store, m.workspace, peer, secs).is_some() { return true }
-    }
-    match store.state {
-      Some(st) => {
-        if off_eligible(store, self.client.key.id, st.workspace, peer).is_some() { return true }
-        for j in st.joined {
-          if off_eligible(store, self.client.key.id, j.workspace, peer).is_some() { return true }
-        }
-      }
-      None => ()
-    }
-    match store.home() {
-      Some(h) if inbound_controller_peer(store, h, peer, secs).is_some() => return true
-      _ => ()
-    }
-    if controlled_target_peer(store, None, peer, secs).is_some() { return true }
-    bootstrap_peer_any(store, self.client.key.id, peer, secs)
-  }
+  // (kept by the very rule its connections are let in by: a second list of it here missed the admitted rigs, and each
+  // change of the members cut them)
+  let still_any = fn(peer : String) -> Bool { !store.removed() && (!store.peers_current || self.peer_known(peer, secs)) }
   let revoked = fn(q : Exchange) -> Bool {
     // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
     if q.outside { return !outside_still(store, self.inbox.reach, q, secs) }

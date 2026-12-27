@@ -512,6 +512,8 @@ pub struct Account {
   ///| model but these.
   disabled_models : Array[String]
   ultrafast_models : Array[String]
+  ///| Whether MAR runs Fast on it (`marFast`), which its runtime alone does not say.
+  mar_fast : Bool
   billing : String
   priority : Double
   host : String
@@ -557,6 +559,7 @@ pub fn account_of(v : form::Json) -> Account {
     models: jstrs(v, "models"),
     disabled_models: jstrs(v, "disabledModels"),
     ultrafast_models: jstrs(v, "ultrafastModels"),
+    mar_fast: jbool(v, "marFast", false),
     billing: billing,
     priority: if priority >= 0.0 { priority } else { -1.0 },
     host: jstr(v, "hostStationId", ""),
@@ -1011,6 +1014,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         models: a.models,
         disabled_models: a.disabled_models,
         ultrafast_models: a.ultrafast_models,
+        mar_fast: a.mar_fast,
         billing: billing,
         priority: priority,
         host: a.host,

@@ -388,6 +388,8 @@ test "Live v1 keeps its head if reading or importing the old attachment fails" (
     debug_assert(attempted.is_err(),"abort import: "+failure)
     if failure == "transcript" {
       debug_assert(attempted == Err("Missing local transcript chunk") && rig.file_gets.length() == 0,"do not import a transcript hash")
+    } else if failure == "offline" {
+      debug_assert(rig.file_gets.length() == 1 + station_replica::S3_IDEMPOTENT_RETRIES,"retry persistent 503 on old attachment: "+failure)
     } else {
       debug_assert(rig.file_gets.length() == 1,"attempt the old attachment: "+failure)
     }

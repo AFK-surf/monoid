@@ -35,6 +35,8 @@ extern "C" fn sqn_wal_detach(h : Int64) -> Int
 extern "C" fn sqn_wal_pause(h : Int64) -> Int
 extern "C" fn sqn_wal_resume(h : Int64, whole : Int) -> Int
 extern "C" fn sqn_wal_kick(h : Int64, out_frames : Ptr, out_done : Ptr) -> Int
+extern "C" fn sqn_wal_set_fg(h : Int64, fg : Int) -> Unit
+extern "C" fn sqn_wal_owed_frames(h : Int64) -> Int
 extern "C" fn sqn_wal_stats(h : Int64, out : Ptr) -> Int
 extern "C" fn sqn_wal_shutdown() -> Unit
 
@@ -359,7 +361,14 @@ fn open_db(dir : String, name : String) -> Result[Int, shell::ShellError] {
     Err(e) => Err(e)
   }
   match made {
-    Ok(h) => Ok(keep_conn(db, path, h, win_lock))
+    Ok(h) => {
+      let id = keep_conn(db, path, h, win_lock)
+      // Wake the worker right away if an inherited WAL is already at or above the 8 MiB threshold (2000 * 4 KiB).
+      if h > 0L && open_wal_bytes(id) >= 2000L * 4096L {
+        let _ = kicked(h)
+      }
+      Ok(id)
+    }
     Err(e) => {
       let _ = db.close()
       if win_lock > 0L { unsafe { sqn_win_lock_close(win_lock) } }
@@ -1351,38 +1360,6 @@ fn turn_top(ms : Int64) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// What a turn's slowest commit says of its connection's WAL worker: whether it has one; its counts where it does
-/// (`sqn_wal_stats`: runs, whole checkpoints, the commit hook's own, fallen back, partial ones, waits at the high
-/// water), else the SQLite linked and whether a worker could be (`wal_worker_usable`), so a device without one says why.
-fn wal_worker_said(h : Int64, wal : Array[(String, base_codec::Json)]) -> Unit {
-  wal.push(("walWorker", base_codec::json_int(if h > 0L { 1 } else { 0 })))
-  if h <= 0L {
-    wal.push(("walSqliteVer", base_codec::json_int(sqlite_ffi::libversion_number())))
-    wal.push(("walWorkerCan", base_codec::json_int(if wal_worker_usable() { 1 } else { 0 })))
-    return
-  }
-  match wal_worker_stats(h) {
-    Some(st) => {
-      for pair in [("walWorkerRuns", 4), ("walWorkerWholes", 5), ("walWorkerHookCkpts", 6), ("walWorkerFallback", 7), ("walWorkerPartials", 8), ("walWorkerHwWaits", 10)] {
-        wal.push((pair.0, base_codec::json_int64(st[pair.1])))
-      }
-    }
-    None => ()
-  }
-}
-
-/// The worker's 12 counts of slot `h` (`sqn_wal_stats`), none where it holds no such slot.
-fn wal_worker_stats(h : Int64) -> Option[Array[Int64]] {
-  let out = unsafe { ptr_alloc(96L) }
-  let got = unsafe { sqn_wal_stats(h, out) } == 0
-  let counts : Array[Int64] = []
-  if got {
-    for i in 0..<12 { counts.push(unsafe { ptr_read_i64(out, i.to_int64() * 8L) }) }
-  }
-  unsafe { ptr_free(out) }
-  if got { Some(counts) } else { None }
-}
-
 // ── installing it ──
 
 /// The driver `sql` answers every statement of a native host's shell with.
@@ -1404,14 +1381,9 @@ pub fn driver() -> sql::SqlDriver {
     cache_misses: cache_misses,
     turn_top: turn_top,
     open_wal_bytes: open_wal_bytes,
-  }
-}
-
-/// `sql`'s `open_wal_bytes`: connection `id`'s WAL file as it opened (0: none, or no such connection).
-fn open_wal_bytes(id : Int) -> Int64 {
-  match state().conns.get(id) {
-    Some(c) => c.open_wal_bytes
-    None => 0L
+    set_wal_fg: set_wal_fg,
+    wal_owed_frames: wal_owed_frames,
+    wal_kick: wal_kick,
   }
 }
 
@@ -1459,14 +1431,6 @@ pub fn kept_count(id : Int) -> Int {
   match state().conns.get(id) {
     Some(c) => c.kept.live
     None => -1
-  }
-}
-
-/// Connection `id`'s slot with the WAL's worker (0: none), for a test.
-pub fn wal_worker_of(id : Int) -> Int64 {
-  match state().conns.get(id) {
-    Some(c) => c.wal_worker
-    None => 0L
   }
 }
 

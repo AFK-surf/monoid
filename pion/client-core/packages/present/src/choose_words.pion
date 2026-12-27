@@ -643,7 +643,7 @@ pub fn model_speed_of(v : Option[base_codec::Json]) -> Option[String] {
 }
 
 /// `model-speed.ts` `chosenSpeed`: an explicit speed, else what the Fast switch says.
-fn chosen_speed(v : base_codec::Json) -> Option[String] {
+pub fn chosen_speed(v : base_codec::Json) -> Option[String] {
   match model_speed_of(cj_get(v, "speed")) {
     Some(s) => Some(s)
     None =>

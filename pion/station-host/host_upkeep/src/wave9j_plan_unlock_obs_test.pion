@@ -1,0 +1,588 @@
+// Wave 9J regression tests:
+// 1. Real `live_sync_with` entry point runs `live_publish_plan` fence.read + C1 GET outside
+//    `with_catalog_write_lock` (survives simulated 15s stall without blocking writers, handles
+//    concurrent C1 404, post-GET mod_seq bump, pending_compaction reservation safety, remote
+//    replay routing to `live_publish_claim`, offline timeout with 0 locks, and N=4 rounds).
+// 2. Real `CloudArchive::seal_batch_taking` entry point runs `seal_batch_plan` fence.read + C1 GET
+//    outside `with_catalog_write_lock` (stall isolation, C1 404 retry, post-GET mod_seq retry,
+//    offline timeout with 0 locks, N=4 rounds with full restore verification).
+// 3. `seal_commit_pass` resets `cat.last_stats.{leaf_gets,head_gets,write_puts}` on lock entry.
+// 4. `>=5s` catalog lock slow-detail logs are rate-limited per `op` with `suppressed=N` while
+//    `>=30s` WARNs remain unsuppressed and stats window flushes preserve the rate-limit clock.
+// 5. `Catalog::write_page` counts exact `write_puts` and `ArchiveMarkStats` avoids key collisions.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "sql_db"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn w9j_is_root_get(method : String, url : String, root_id : String) -> Bool {
+  method == "GET" && root_id != "" && ca_unquote(url.split("?")[0]).ends_with("/idx/" + root_id + ".enc")
+}
+
+fn w9j_is_fence_get(method : String, url : String) -> Bool {
+  method == "GET" && ca_unquote(url.split("?")[0]).ends_with("/fence.enc")
+}
+
+fn w9j_side_commit_live(rig : W8hRig, marker : String, v : String, ts : Int64) -> Result[String, String] {
+  with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() -> Result[String, String] {
+    let access = catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))?
+    let c = Catalog::open(rig.client, "w1", ORIGIN, Some(access))?
+    c.set("x:" + marker, Some(v))?
+    c.commit([], ts)?
+    Ok(match c.state { Some(s) => s.root.unwrap_or(""); None => "" })
+  }, try_only=true, op="w9j_side_live")
+}
+
+test "wave9j: live_sync_with plan open runs fence.read and C1 GET unlocked with stall, retry, replay, and 4 rounds" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w9j-live-plan")
+  let b0 = rig.write_batch(0L, 1L, "b0", 128)
+  let b1 = rig.write_batch(1L, 2L, "b1", 128)
+  let b2 = rig.write_batch(2L, 3L, "b2", 128)
+  let b3 = rig.write_batch(3L, 4L, "b3", 128)
+  let b4 = rig.write_batch(4L, 5L, "b4", 128)
+  let b5 = rig.write_batch(5L, 6L, "b5", 128)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let backup = w8h_backup_fn(rig.target)
+
+  // Seed initial fence + head 1.
+  let seed_stamp = rig.stamp()
+  match live_sync_with(rig.db, rig.root, rig.level, test_head(1L, [b0], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(_) => ()
+    Err(f) => panic("seed live_sync_with failed: " + f.why)
+  }
+
+  let make_level = fn(send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]) -> S3Level {
+    let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+    S3Level::{ ..rig.level, client: client }
+  }
+  let current_root = fn() -> String {
+    let ro = live_ok(Catalog::open(rig.client, "w1", ORIGIN, None))
+    match ro.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  }
+
+  // (a) Block inside fence.enc GET (simulates 15s connect_timeout without wall-clock sleep):
+  //     lock must NOT be held, concurrent try_only acquires immediately, and pending_compaction=1 stays intact.
+  let entered_f : Channel[Bool] = Channel::new(1)
+  let release_f : Channel[Bool] = Channel::new(1)
+  let blocked_f = AtomicInt::new(0)
+  let held_f = AtomicInt::new(-1)
+  let try_ok_f = AtomicInt::new(0)
+  let level_f = make_level(fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) && blocked_f.fetch_add(1) == 0 {
+      let _ = entered_f.send(true)
+      let _ = release_f.recv()
+    }
+    base_send(method, url, headers, body)
+  })
+  let target = rig.target
+  let db_path = rig.root + "/stillfail.db"
+  let mut res_f : Result[Int, S3Failure] = Ok(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered_f.recv()
+      held_f.store(catalog_write_locks_held())
+      let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+        // Reserve pending_compaction=1 on a separate DB conn while plan open is stalled before acquiring the lock.
+        let sdb = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+        let acc = catalog_access(sdb, target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(target))?
+        let p = match acc.pin { Some(v) => v; None => { sdb.close(); return Err("missing pin") } }
+        let rep = (acc.replay)(target, "w1", ORIGIN)
+        let sync_res = (rep.sync)(p, CatalogPending::{ legacy: false, compaction: true }, true)
+        let kept = match sdb.first("SELECT pending_compaction FROM cloud_catalog_upkeep WHERE ws='w1' AND origin=?1", [base_codec::json_str(ORIGIN)]) {
+          Ok(Some(row)) => row_i64_opt_j(row, "pending_compaction") == Some(1L)
+          _ => false
+        }
+        sdb.close()
+        sync_res?
+        if !kept { return Err("pending_compaction not set") }
+        Ok(42)
+      }, try_only=true, op="w9j_concurrent_reserve")
+      if r == Ok(42) { try_ok_f.store(1) }
+      let _ = release_f.send(true)
+    })
+    res_f = live_sync_with(rig.db, rig.root, level_f, test_head(2L, [b0, b1], Map::new()), seed_stamp,
+      backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {})
+  })
+  debug_assert(held_f.load() == 0 && try_ok_f.load() == 1, "fence.read must not hold write lock")
+  debug_assert(match res_f { Ok(0) => true; _ => false }, "round after fence unblock succeeds")
+
+  // (b) Block inside C1 GET -> concurrent writer acquires try_only and rotates/deletes old C1 -> real HTTP 404 -> retry commits!
+  let root_b = current_root()
+  let marker_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let val_b = crypto::sha256_hex("w9j-c1-404".to_bytes())
+  let entered_c : Channel[Bool] = Channel::new(1)
+  let release_c : Channel[Bool] = Channel::new(1)
+  let blocked_c = AtomicInt::new(0)
+  let held_c = AtomicInt::new(-1)
+  let try_ok_c = AtomicInt::new(0)
+  let mut side_ok_b = false
+  let mut saw_404_b = false
+  let level_b = make_level(fn(method, url, headers, body) {
+    if w9j_is_root_get(method, url, root_b) && blocked_c.fetch_add(1) == 0 {
+      let _ = entered_c.send(true)
+      let _ = release_c.recv()
+      side_ok_b = w9j_side_commit_live(rig, marker_b, val_b, 1700000001000L).is_ok()
+    }
+    let resp = base_send(method, url, headers, body)
+    if w9j_is_root_get(method, url, root_b) {
+      match resp { Ok(r) if r.status == 404 => saw_404_b = true; _ => () }
+    }
+    resp
+  })
+  let mut res_b : Result[Int, S3Failure] = Ok(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered_c.recv()
+      held_c.store(catalog_write_locks_held())
+      if with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() { Ok(42) }, try_only=true, op="w9j_c1_probe") == Ok(42) {
+        try_ok_c.store(1)
+      }
+      let _ = release_c.send(true)
+    })
+    res_b = live_sync_with(rig.db, rig.root, level_b, test_head(3L, [b0, b1, b2], Map::new()), seed_stamp,
+      backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {})
+  })
+  debug_assert(held_c.load() == 0 && try_ok_c.load() == 1 && side_ok_b && saw_404_b, "C1 404 occurred unlocked during side commit")
+  debug_assert(match res_b { Ok(0) => true; _ => false }, "C1 404 retried cleanly")
+  debug_assert(live_ok(Catalog::open(rig.client, "w1", ORIGIN, None)).get("x:" + marker_b) == Ok(Some(val_b)), "marker_b preserved")
+
+  // (c) Post-GET mod_seq advance (after C1 returned 200, before short lock): Phase 1A detects mismatch and retries.
+  let root_c = current_root()
+  let marker_c = "cccccccccccccccccccccccccccccccc"
+  let val_c = crypto::sha256_hex("w9j-post-c1-mod".to_bytes())
+  let mut committed_c = false
+  let level_c = make_level(fn(method, url, headers, body) {
+    let resp = base_send(method, url, headers, body)
+    if !committed_c && w9j_is_root_get(method, url, root_c) {
+      committed_c = true
+      debug_assert(catalog_write_locks_held() == 0, "C1 GET unlocked in subcase c")
+      debug_assert(w9j_side_commit_live(rig, marker_c, val_c, 1700000002000L).is_ok(), "post-GET side commit")
+    }
+    resp
+  })
+  match live_sync_with(rig.db, rig.root, level_c, test_head(4L, [b0, b1, b2, b3], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(0) => ()
+    Ok(n) => panic("expected 0 missing, got " + n.to_string())
+    Err(f) => panic("subcase c failed: " + f.why)
+  }
+  debug_assert(committed_c && live_ok(Catalog::open(rig.client, "w1", ORIGIN, None)).get("x:" + marker_c) == Ok(Some(val_c)), "marker_c preserved")
+
+  // (d) N=4 steady-state check: head 5 completes with 0 fence.enc GETs inside lock.
+  let mut locked_fence_d = 0
+  let mut unlocked_fence_d = 0
+  let level_d = make_level(fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) {
+      if catalog_write_locks_held() > 0 { locked_fence_d += 1 } else { unlocked_fence_d += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+  match live_sync_with(rig.db, rig.root, level_d, test_head(5L, [b0, b1, b2, b3, b4], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(0) => ()
+    Ok(n) => panic("round 4 missing=" + n.to_string())
+    Err(f) => panic("round 4 failed: " + f.why)
+  }
+  debug_assert(locked_fence_d == 0 && unlocked_fence_d == 1,
+    "steady live_sync_with: locked_fence=" + locked_fence_d.to_string() + " unlocked=" + unlocked_fence_d.to_string())
+
+  // (d2) Concurrent local commit between `catalog_read` and unlocked `fence.enc` GET (`check_read` pin mismatch):
+  //      must retry unlocked without entering `live_publish_claim` and with 0 locked GETs.
+  let marker_g = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let val_g = crypto::sha256_hex("w9j-pre-fence-commit".to_bytes())
+  let claim_before_g = CATALOG_LOCK_STATS.with_lock(fn(m) {
+    match m.get("live_publish_claim") { Some(s) => s.count; None => 0 }
+  })
+  let mut fired_g = false
+  let mut in_side_g = false
+  let mut side_ok_g = false
+  let mut unlocked_fence_g = 0
+  let mut locked_fence_g = 0
+  let mut locked_idx_gets_g = 0
+  let level_g = make_level(fn(method, url, headers, body) {
+    if !in_side_g && w9j_is_fence_get(method, url) {
+      if catalog_write_locks_held() > 0 { locked_fence_g += 1 } else { unlocked_fence_g += 1 }
+      if !fired_g {
+        fired_g = true
+        debug_assert(catalog_write_locks_held() == 0, "first fence.enc GET must be unlocked in (d2)")
+        in_side_g = true
+        side_ok_g = w9j_side_commit_live(rig, marker_g, val_g, 1700000002500L).is_ok()
+        in_side_g = false
+      }
+    }
+    if !in_side_g && method == "GET" && url.contains("/idx/") && catalog_write_locks_held() > 0 {
+      locked_idx_gets_g += 1
+    }
+    base_send(method, url, headers, body)
+  })
+  match live_sync_with(rig.db, rig.root, level_g, test_head(6L, [b0, b1, b2, b3, b4, b5], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(0) => ()
+    Ok(n) => panic("subcase d2 missing=" + n.to_string())
+    Err(f) => panic("subcase d2 failed: " + f.why)
+  }
+  let claim_after_g = CATALOG_LOCK_STATS.with_lock(fn(m) {
+    match m.get("live_publish_claim") { Some(s) => s.count; None => 0 }
+  })
+  debug_assert(fired_g && side_ok_g && unlocked_fence_g == 2 && locked_fence_g == 0 && locked_idx_gets_g == 0 && claim_after_g == claim_before_g,
+    "d2 must retry unlocked without claim_op: fired=" + fired_g.to_string() + " side=" + side_ok_g.to_string() +
+    " uf=" + unlocked_fence_g.to_string() + " lf=" + locked_fence_g.to_string() +
+    " li=" + locked_idx_gets_g.to_string() + " claim=" + (claim_after_g - claim_before_g).to_string())
+  debug_assert(live_ok(Catalog::open(rig.client, "w1", ORIGIN, None)).get("x:" + marker_g) == Ok(Some(val_g)), "marker_g preserved")
+
+  // (e) Offline timeout on fence.enc GET returns reason="offline" with 0 lock acquisitions.
+  let timeout_level = make_level(fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) { return Err("S3 request failed or timed out") }
+    base_send(method, url, headers, body)
+  })
+  match live_sync_with(rig.db, rig.root, timeout_level, test_head(5L, [b0, b1, b2, b3, b4], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Err(f) => debug_assert(f.why == s3_error_text(station_replica::S3ErrorKind::Offline), "expected offline error text, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected offline error")
+  }
+  debug_assert(catalog_write_locks_held() == 0, "no lock held or leaked after offline fence timeout")
+
+  // (f) Remote replay (local DB pin lags remote fence) routes through `live_publish_claim` and returns Err(live_stale).
+  let prev_pin = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin
+  let remote_cat = live_ok(Catalog::open(rig.client, "w1", ORIGIN, Some(live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)))))
+  live_ok(remote_cat.set("x:dddddddddddddddddddddddddddddddd", Some(crypto::sha256_hex("remote".to_bytes()))))
+  live_ok(remote_cat.commit([], 1700000003000L))
+  // Roll local SQLite pin back to simulate a remote revision this station hasn't replayed yet.
+  match prev_pin {
+    Some(p) => {
+      let _ = rig.db.run(
+        "UPDATE cloud_fence_pins SET epoch=?1, revision=?2, hash=?3, ledger=?4 WHERE ws='w1' AND origin=?5",
+        [sql_db::int64_to_json(p.epoch), sql_db::int64_to_json(p.revision), base_codec::json_str(p.hash),
+          match p.ledger { Some(l) => base_codec::json_str(l); None => base_codec::json_null() }, base_codec::json_str(ORIGIN)],
+      )
+    }
+    None => panic("expected pin before remote advance")
+  }
+  let mut saw_unlocked_replay_fence = false
+  let replay_level = make_level(fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) && catalog_write_locks_held() == 0 { saw_unlocked_replay_fence = true }
+    base_send(method, url, headers, body)
+  })
+  let replay_stamp = live_ok(live_stamp(rig.db, "w1", rig.target, ORIGIN, backup))
+  match live_sync_with(rig.db, rig.root, replay_level, test_head(5L, [b0, b1, b2, b3, b4], Map::new()), replay_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "expected live_stale refresh, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected live_stale on remote replay")
+  }
+  debug_assert(saw_unlocked_replay_fence, "remote replay still inspected fence.enc unlocked first")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
+}
+
+test "wave9j: seal_batch_taking plan open runs fence.read and C1 GET unlocked across 4 rounds" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let f1 = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  let f2 = rig.add_archived("s2", 3L, 1000L, "rt-2")
+  let f3 = rig.add_archived("s3", 4L, 1000L, "rt-3")
+  let f4 = rig.add_archived("s4", 5L, 1000L, "rt-4")
+  let b1 = match station_sys::read_file_strict(f1.0) { Ok(b) => b; Err(_) => panic("read tr1") }
+  let b2 = match station_sys::read_file_strict(f2.0) { Ok(b) => b; Err(_) => panic("read tr2") }
+  let b3 = match station_sys::read_file_strict(f3.0) { Ok(b) => b; Err(_) => panic("read tr3") }
+  let b4 = match station_sys::read_file_strict(f4.0) { Ok(b) => b; Err(_) => panic("read tr4") }
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let plain = rig.cloud()
+  let t = plain.targets(true)[0]
+  let base_send = rig.bucket.send("kept")
+  debug_assert(match plain.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+
+  let current_root = fn() -> String {
+    match live_ok(plain.catalog(rig.db, t, "ws", CA_ORIGIN)).state { Some(s) => s.root.unwrap_or(""); None => "" }
+  }
+  let side_commit = fn(marker : String, v : String, ts : Int64) -> Bool {
+    with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let c = plain.catalog(rig.db, t, "ws", CA_ORIGIN)?
+      c.set("x:" + marker, Some(v))?
+      c.commit([], ts)
+    }, try_only=true, op="w9j_side_seal").is_ok()
+  }
+
+  // Round 1 (s1): block inside fence.enc GET -> try_only acquires immediately.
+  let entered_f : Channel[Bool] = Channel::new(1)
+  let release_f : Channel[Bool] = Channel::new(1)
+  let blocked_f = AtomicInt::new(0)
+  let held_f = AtomicInt::new(-1)
+  let try_ok_f = AtomicInt::new(0)
+  let cloud1 = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) && blocked_f.fetch_add(1) == 0 {
+      let _ = entered_f.send(true)
+      let _ = release_f.recv()
+    }
+    base_send(method, url, headers, body)
+  })
+  let mut r1 : Result[(Array[station_store::CloudReceipt], Int), String] = Err("unset")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered_f.recv()
+      held_f.store(catalog_write_locks_held())
+      if with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() { Ok(42) }, try_only=true, op="w9j_probe") == Ok(42) {
+        try_ok_f.store(1)
+      }
+      let _ = release_f.send(true)
+    })
+    r1 = cloud1.seal_batch_taking(rig.db, t, "ws", ["s1"])
+  })
+  debug_assert(held_f.load() == 0 && try_ok_f.load() == 1, "seal_batch_plan fence.read must run unlocked")
+  debug_assert(match r1 { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "s1 sealed")
+
+  // Round 2 (s2): concurrent commit deletes old C1 while C1 GET is blocked -> real HTTP 404 -> retry seals s2.
+  let root_2 = current_root()
+  let marker_2 = "22222222222222222222222222222222"
+  let val_2 = crypto::sha256_hex("w9j-seal-404".to_bytes())
+  let entered_c : Channel[Bool] = Channel::new(1)
+  let release_c : Channel[Bool] = Channel::new(1)
+  let blocked_c = AtomicInt::new(0)
+  let held_c2 = AtomicInt::new(-1)
+  let try_ok_c2 = AtomicInt::new(0)
+  let mut side_ok_2 = false
+  let mut saw_404_2 = false
+  let cloud2 = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    if w9j_is_root_get(method, url, root_2) && blocked_c.fetch_add(1) == 0 {
+      let _ = entered_c.send(true)
+      let _ = release_c.recv()
+      side_ok_2 = side_commit(marker_2, val_2, rig.now_ref[0] + 1000L)
+    }
+    let resp = base_send(method, url, headers, body)
+    if w9j_is_root_get(method, url, root_2) {
+      match resp { Ok(r) if r.status == 404 => saw_404_2 = true; _ => () }
+    }
+    resp
+  })
+  let mut r2 : Result[(Array[station_store::CloudReceipt], Int), String] = Err("unset")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered_c.recv()
+      held_c2.store(catalog_write_locks_held())
+      if with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() { Ok(42) }, try_only=true, op="w9j_seal_c1_probe") == Ok(42) {
+        try_ok_c2.store(1)
+      }
+      let _ = release_c.send(true)
+    })
+    r2 = cloud2.seal_batch_taking(rig.db, t, "ws", ["s2"])
+  })
+  debug_assert(held_c2.load() == 0 && try_ok_c2.load() == 1 && side_ok_2 && saw_404_2, "seal C1 404 occurred unlocked")
+  debug_assert(match r2 { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "s2 sealed after retry")
+
+  // Round 3 (s3): concurrent commit advances mod_seq after C1 GET returned 200 -> Phase 1A retries cleanly.
+  let root_3 = current_root()
+  let marker_3 = "33333333333333333333333333333333"
+  let val_3 = crypto::sha256_hex("w9j-seal-post-mod".to_bytes())
+  let mut fired_3 = false
+  let cloud3 = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let resp = base_send(method, url, headers, body)
+    if !fired_3 && w9j_is_root_get(method, url, root_3) {
+      fired_3 = true
+      debug_assert(catalog_write_locks_held() == 0, "seal C1 GET unlocked")
+      debug_assert(side_commit(marker_3, val_3, rig.now_ref[0] + 2000L), "seal post-GET side commit")
+    }
+    resp
+  })
+  debug_assert(match cloud3.seal_batch_taking(rig.db, t, "ws", ["s3"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "s3 sealed")
+
+  // Round 4 (s4): uncontended round performs exactly 1 unlocked fence.enc GET and 0 locked fence.enc GETs.
+  let mut locked_fence_4 = 0
+  let mut unlocked_fence_4 = 0
+  let cloud4 = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) {
+      if catalog_write_locks_held() > 0 { locked_fence_4 += 1 } else { unlocked_fence_4 += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+  debug_assert(match cloud4.seal_batch_taking(rig.db, t, "ws", ["s4"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "s4 sealed")
+  debug_assert(locked_fence_4 == 0 && unlocked_fence_4 == 1,
+    "seal s4 fence GETs: locked=" + locked_fence_4.to_string() + " unlocked=" + unlocked_fence_4.to_string())
+
+  // Timeout on fence.enc GET returns Err with 0 locks acquired.
+  let timeout_cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    if w9j_is_fence_get(method, url) { return Err("S3 request failed or timed out") }
+    base_send(method, url, headers, body)
+  })
+  debug_assert(timeout_cloud.seal_batch_taking(rig.db, t, "ws", ["s4"]).is_err(), "offline fence returns Err")
+
+  let final_cat = live_ok(plain.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(final_cat.get("x:" + marker_2)) == Some(val_2), "marker_2 preserved")
+  debug_assert(live_ok(final_cat.get("x:" + marker_3)) == Some(val_3), "marker_3 preserved")
+  sbu_verify_restore(rig, "s1", [(f1.0, b1)], 2)
+  sbu_verify_restore(rig, "s2", [(f2.0, b2)], 2)
+  sbu_verify_restore(rig, "s3", [(f3.0, b3)], 2)
+  sbu_verify_restore(rig, "s4", [(f4.0, b4)], 2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave9j: seal_commit_pass resets last_stats counters and write_page counts write_puts" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let _ = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  debug_assert(match cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+
+  // 1) Verify Catalog::write_page exact write_puts count (single leaf + C1 root = 2).
+  let c1 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(c1.set("x:11111111111111111111111111111111", Some(crypto::sha256_hex("wp".to_bytes()))))
+  live_ok(c1.commit([], rig.now_ref[0] + 100L))
+  debug_assert(c1.last_stats.write_puts == 2, "expected 1 leaf + 1 root write_puts=2, got " + c1.commit_detail())
+  debug_assert(c1.commit_detail().contains("write_puts=2") && c1.commit_detail().contains("cat_pages=" + c1.pages.length().to_string()),
+    "commit_detail missing write_puts/cat_pages: " + c1.commit_detail())
+
+  // 2) Seed nonzero Phase 1B counters on plan.cat and confirm seal_commit_pass clears them before committing.
+  let plan_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: plan_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [None]
+  let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["s1"], carry, None, last_cat))
+  plan.cat.last_stats.leaf_gets = 7
+  plan.cat.last_stats.head_gets = 5
+  plan.cat.last_stats.write_puts = 3
+  let stats_cat : Array[Option[Catalog]] = [None]
+  match live_ok(seal_commit_pass(cloud, rig.db, t, "ws", plan, stager, carry, stats_cat=Some(stats_cat))) {
+    SealCommitOutcome::SealCommitted(rs, _, _) => debug_assert(rs.length() == 1, "sealed s1")
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry")
+  }
+  let used_cat = match stats_cat[0] { Some(c) => c; None => panic("missing stats_cat") }
+  debug_assert(used_cat.last_stats.leaf_gets == 0 && used_cat.last_stats.head_gets == 0,
+    "seal_commit_pass must reset unlocked leaf_gets/head_gets, got " + used_cat.commit_detail())
+  debug_assert(used_cat.last_stats.write_puts == 1 && used_cat.last_stats.pw_hit == 1 && used_cat.last_stats.pw_root == "none",
+    "seal_commit_pass must reset write_puts (3->0) and count only 1 C1 root PUT, got " + used_cat.commit_detail())
+
+  // 3) ArchiveMarkStats uses mark_scan_a_ms / mark_head_gets without colliding with CatalogCommitStats keys.
+  let ms = ArchiveMarkStats::new()
+  ms.mark_scan_a_ms = 12L
+  ms.mark_head_gets = 3
+  let md = ms.detail()
+  debug_assert(md.contains("mark_scan_a_ms=12") && md.contains("mark_head_gets=3"), "mark keys: " + md)
+  debug_assert(!md.contains(" scan_a_ms=") && !md.contains(" head_gets="), "no colliding keys: " + md)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave9j: >=5s catalog lock slow detail is rate-limited per op while >=30s WARN stays unsuppressed" {
+  let t = cwl_target()
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
+  let clock : Array[Int64] = [0L]
+  let logs : Array[String] = []
+  let now = fn() -> Int64 { clock[0] }
+  let log_fn = fn(line : String) { logs.push(line) }
+  let detail_calls : Array[Int] = [0]
+  let run_hold = fn(op : String, dur : Int64, detail : String) -> Unit {
+    let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+      clock[0] = clock[0] + dur
+      Ok(0)
+    }, op=op, now_ms=now, log=log_fn, slow_detail=fn() -> String {
+      detail_calls[0] = detail_calls[0] + 1
+      detail
+    }, stats_window_ms=1000000L)
+  }
+
+  run_hold("w9j_a", 4999L, "phase=fast")
+  debug_assert(logs.length() == 0 && detail_calls[0] == 0, "4999ms must stay silent")
+
+  run_hold("w9j_a", 5000L, "phase=a1")
+  debug_assert(logs.length() == 1 && detail_calls[0] == 1, "5000ms emits INFO")
+  debug_assert(logs[0] == "INFO: catalog lock slow op=w9j_a held_ms=5000 phase=a1", "got: " + logs[0])
+
+  run_hold("w9j_a", 6000L, "phase=sup1")
+  run_hold("w9j_a", 7000L, "phase=sup2")
+  debug_assert(logs.length() == 1 && detail_calls[0] == 1, "repeat <60s for same op suppressed lazily")
+
+  run_hold("w9j_b", 8000L, "phase=b1")
+  debug_assert(logs.length() == 2 && detail_calls[0] == 2, "different op logs independently")
+  debug_assert(logs[1] == "INFO: catalog lock slow op=w9j_b held_ms=8000 phase=b1", "got: " + logs[1])
+
+  // >=30s WARN must NOT be suppressed inside w9j_a's 60s INFO rate-limit window.
+  run_hold("w9j_a", 30000L, "phase=warn")
+  debug_assert(logs.length() == 3 && detail_calls[0] == 3, "30s WARN bypasses INFO rate limit")
+  debug_assert(logs[2] == "WARN: catalog lock held long op=w9j_a held_ms=30000 phase=warn", "got: " + logs[2])
+
+  // Flushing stats window must NOT reset the 60s rate limit.
+  flush_catalog_lock_stats(now_ms=now, log=log_fn)
+  run_hold("w9j_a", 6500L, "phase=sup3")
+  debug_assert(detail_calls[0] == 3, "rate limit persists across stats drain")
+
+  // Advance past 60s since w9j_a's first INFO (9999L -> need >= 69999L; currently 62499L).
+  clock[0] = 69999L
+  run_hold("w9j_a", 9000L, "phase=a2")
+  debug_assert(detail_calls[0] == 4, "after 60s emits INFO again")
+  let last = logs[logs.length() - 1]
+  debug_assert(last == "INFO: catalog lock slow op=w9j_a held_ms=9000 suppressed=3 phase=a2", "got: " + last)
+  for line in logs {
+    debug_assert(!line.contains(t.bucket) && !line.contains(t.endpoint) && !line.contains(t.encryption_key) &&
+      !line.contains(t.prefix) && !line.contains(CA_ORIGIN), "no PII in: " + line)
+  }
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+}
+
+test "wave9j: catalog_open_plan_unlocked retries unlocked on !can_upgrade when mod_seq advances after check_read" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w9j-can-upgrade-race")
+  let b0 = rig.write_batch(0L, 1L, "b0", 128)
+  let backup = w8h_backup_fn(rig.target)
+  let seed_stamp = rig.stamp()
+  match live_sync_with(rig.db, rig.root, rig.level, test_head(1L, [b0], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(_) => ()
+    Err(f) => panic("seed failed: " + f.why)
+  }
+  let write_pin = fn(p : station_replica::FencePin) {
+    let _ = rig.db.run(
+      "UPDATE cloud_fence_pins SET epoch=?1, revision=?2, hash=?3, ledger=?4 WHERE ws='w1' AND origin=?5",
+      [sql_db::int64_to_json(p.epoch), sql_db::int64_to_json(p.revision), base_codec::json_str(p.hash),
+        match p.ledger { Some(l) => base_codec::json_str(l); None => base_codec::json_null() }, base_codec::json_str(ORIGIN)],
+    )
+  }
+  let prev_pin = match live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin {
+    Some(p) => p; None => panic("missing prev_pin")
+  }
+  // Advance S3 fence + DB pin, then roll DB pin back so open() sees new fence while check_read() still sees prev_pin.
+  let _ = live_ok(w9j_side_commit_live(rig, "ffffffffffffffffffffffffffffffff", crypto::sha256_hex("race".to_bytes()), 1700000005000L))
+  let new_pin = match live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin {
+    Some(p) => p; None => panic("missing new_pin")
+  }
+  write_pin(prev_pin)
+  let mut step_opens = 0
+  let mut claim_calls = 0
+  let mut locked_gets = 0
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let race_client = station_replica::S3Client::new(rig.target, fn() { 1700000005000L }, fn(method, url, headers, body) {
+    if method == "GET" && catalog_write_locks_held() > 0 { locked_gets += 1 }
+    base_send(method, url, headers, body)
+  })
+  let res = catalog_open_plan_unlocked(
+    race_client, None, rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup,
+    fn() { false }, fn() { false },
+    fn() { claim_calls += 1; Err("must not enter claim_op") },
+    op="w9j_plan_race", claim_op="w9j_claim_race",
+    step_open=fn(open) {
+      step_opens += 1
+      let r = open()
+      if step_opens == 1 {
+        // Simulate concurrent local writer finishing save_catalog_pin + catalog_note_mod after check_read returned Ok.
+        write_pin(new_pin)
+        catalog_note_mod(rig.target, "w1", ORIGIN)
+      }
+      r
+    },
+  )
+  debug_assert(res.is_ok(), "expected unlocked retry to succeed, got: " + match res { Err(e) => e; Ok(_) => "" })
+  debug_assert(step_opens == 2 && claim_calls == 0 && locked_gets == 0,
+    "must retry unlocked without claim_op: opens=" + step_opens.to_string() +
+    " claims=" + claim_calls.to_string() + " locked_gets=" + locked_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
+}

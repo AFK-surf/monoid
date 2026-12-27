@@ -1,0 +1,34 @@
+import "base_codec"
+import "station_sys"
+
+// What an agent has yet to read as its station is updated, where the store refused one of the writes that keep that: its
+// runner still says what it took.
+
+test "unread refused: a message whose keeping the store refused once is not written again over an update, and is read or given again once" (w : World) {
+  station_sys::set_world(w)
+  for c in [("claude", "written_steers"), ("claude", "written_ids"), ("codex", "handed_unread"), ("mar", "handed_unread")] {
+    let (runtime, table) = c
+    for read in [true, false] {
+      let what = runtime + " without " + table + ", read " + read.to_string() + ": "
+      let (dir, db, owner, mark) = hu_written(w, "refused", runtime)
+      if runtime == "claude" { debug_assert(db.run("DELETE FROM " + table, []) is Ok(1), what + "never kept") } else {
+        debug_assert(db.exec(HANDED_UNREAD_DDL + "; CREATE TEMP TRIGGER refused BEFORE INSERT ON handed_unread BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+      }
+      let over = hu_over(w, dir, db, owner, runtime)
+      if runtime != "claude" { debug_assert(hu_named(db) == "" && db.exec("DROP TRIGGER refused").is_ok(), what + "not kept") }
+      let (next, run, _) = hu_next(w, dir, db, runtime, over)
+      let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark]), 2350L, wm_log)
+      debug_assert(!wm_taken(run).contains("unread words") && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && !wm_taken(run).contains("unread words"), what + "not written again")
+      debug_assert(hu_stamp(db) == -1L && run.queue.written.length() == 1, what + "in flight, and waits")
+      if read {
+        debug_assert(batch_receipt(db, next, WS_KEY, "t", run.queue.seq, hu_read(runtime), 2400L).is_ok() && hu_stamp(db) == 2400L, what + "delivered as it is read")
+        debug_assert(ws_ends(w, dir, db, next).length() == 0, what + "never given again")
+      } else {
+        debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
+        let started = ws_ends(w, dir, db, next)
+        debug_assert(started.length() == 1 && started[0].contains("unread words"), what + "given to the next turn: " + started.length().to_string())
+      }
+      ws_close(dir, db)
+    }
+  }
+}

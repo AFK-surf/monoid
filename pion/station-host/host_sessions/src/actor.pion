@@ -597,7 +597,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (first: it runs the `PeerForwards` both share, and does what there is more to do with their answers)
       connect_pool.start(w,s,runs,with_forwards=true,spawner=Some((sessions_spawner,slot_connect)))
       waits.start(w,s,runs,devices=devices,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)))
-      match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box) }; None => () }
+      match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box); match m.plugins { Some(t) => t.mark_overview_with(overview_dirty); None => () } }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
       // (at most 8 replays are under way at once: host_upkeep cloud_replay.pion)
@@ -975,7 +975,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
-        remoting.tell_owed()
+        owed_look(remoting, db, owner)
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if look_asked() {
@@ -1351,7 +1351,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             watch.at_sub(SUB_BORROW_WAKE)
             // (what waits for a loan and was stopped meanwhile let go of first, as a local login's arrival does: a
             // loan coming never asks it again)
-            drain_waiting_login_starts(w, s, owner, settle_ended)
+            drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             if drain_borrow_wake(w, s, engine, db, owner, profiles, publish, phase~) {
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
@@ -1551,9 +1551,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldAllOrWait(keys,ch)) => handle_hold_all_or_wait(db,jobs,owner,keys.split("\n"),ch)
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
-              Some(Moved(keys)) => {
+              Some(Moved(keys,elsewhere)) => {
                 garden_mark_moved_keys(garden_chat, keys)
-                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices)
+                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices,elsewhere=elsewhere)
               }
               Some(MoveShown) => {
                 let keys = actor_handle_move_shown(match owner.moves { Some(m) => Some(m.shown); None => None }, remoting.events, publish)
@@ -1764,7 +1764,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 generation,
                 got,
                 clock_now_ms(w),
-                fn(s : Scope) { drain_waiting_login_starts(w, s, owner, settle_ended) },
+                fn(s : Scope) { drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db)) },
                 fn(s : Scope) {
                   resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended)
                   settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
@@ -1777,11 +1777,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 fn(s : Scope) { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
               ); warm_signed_in(w, s, db, owner, profile) }
               Some(KimiHanded(profile)) => { kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended); warm_signed_in(w, s, db, owner, profile) }
-              Some(LaunchDirLooked(key, profile, why)) => launch_dir_looked(
-                s, owner, key, why,
-                fn(s : Scope) { resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended) },
-                fn(s : Scope) { replay_parked(w, s, engine, db, owner, profile) },
-              )
+              Some(LaunchDirLooked(key, profile, why)) => {
+                drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
+                launch_dir_looked(
+                  s, owner, key, why,
+                  fn(s : Scope) { resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended) },
+                  fn(s : Scope) { replay_parked(w, s, engine, db, owner, profile) },
+                )
+              }
               Some(CommitShared(req)) => {
                 if req.claimed.fetch_add(1) == 0 {
                   let job = req.job
@@ -2395,7 +2398,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               None => ()
             }
             drain_cancelled_deferred_launches(w, s, owner, settle_ended)
-            drain_waiting_login_starts(w, s, owner, settle_ended)
+            drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             drain_link_starts(s)
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
@@ -2819,7 +2822,7 @@ fn actor_handle_ended_with(
     let _ = owner.nudging.remove(key)
     clear_said_turn(owner, key)
     ledger_clear(owner, key, turn=turn)
-    owed_read_by(w_opt, db, owner, key, turn)
+    owed_read_by(w_opt, db, owner, key, turn, UnreadStopped)
     owner.failover.tools.reset_restarts(key)
     // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
     // chat's, told as it was archived)
@@ -2876,6 +2879,7 @@ fn actor_handle_ended_with(
     refused_over(owner, key)
     team_recovered(w_opt, db, owner)
   } else if !is_compact && !owner.failover.held_runners.contains(key) && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && !error.unwrap_or("").starts_with("limit:") && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
+    owner.notices.look = true
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()
       owner.active[key].thread_id = run.thread_id
@@ -2904,8 +2908,8 @@ fn actor_handle_ended_with(
     if error is Some(e) && agent_gone(e, fail_kind) {
       match w_opt { Some(w) => written_gone(w, db, owner, key, turn); None => () }
       // (none to look in: what the turn did says it)
-      if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, gone=true) }
-    } else { owed_read_by(w_opt, db, owner, key, turn) }
+      if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
+    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }) }
   }
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)

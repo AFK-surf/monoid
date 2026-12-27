@@ -140,6 +140,32 @@ fn fx_profile_flow(mode : String) -> core_bus::TypedProfileFlow {
     "settings-new-profile-hermes" => fx_flow_pick(own=("自定义变量", profile_flow_tile("env-hermes", "Hermes Agent", "hermes", "", kind="env")))
     "settings-new-profile-colab" => fx_flow_pick(lab=fx_flow_google())
     "settings-new-profile-acp-pick" => fx_flow_pick(own=("本地", acp))
+    "settings-new-profile-runtime-pick" => {
+      let rt_tile = profile_flow_tile("runtime-plugin:dev.example.http-runtime", "Example SSE", "acp", "plug", kind="env")
+      let base = fx_flow_pick()
+      let gs = base.groups.items.to_array()
+      gs.push(core_bus::TypedProviderGroup::{ id: "plugins", title: "Runtime 插件", providers: core_bus::Rows::of([rt_tile]) })
+      gs.push(core_bus::TypedProviderGroup::{ id: "local", title: "本地", providers: core_bus::Rows::of([acp]) })
+      { ..base, groups: core_bus::Rows::of(gs) }
+    }
+    "settings-new-profile-runtime-sse" => {
+      let rt_tile = profile_flow_tile("runtime-plugin:dev.example.http-runtime", "Example SSE", "acp", "plug", kind="env")
+      {
+        ..profile_flow_connect(rt_tile, "key"),
+        show_acp: true,
+        acp_plugin: Some("dev.example.http-runtime"),
+        acp_show_command: false,
+        acp_need_command: false,
+        acp_show_config: true,
+        acp_name: "Example Cloud",
+        acp_config: "endpoint=https://runtime.example.com/v1/stream\nsecretRef=my_api_key\nretries=2",
+        acp_hint: Some("插件 dev.example.http-runtime，使用 HTTP + SSE。"),
+        acp_config_hint: Some("可选，按插件文档填写，每行写 key=value，支持字符串、整数、布尔值或 null（例如 secretRef=my_api_key）。"),
+        can_submit: true,
+        submit_label: "验证并添加",
+        uses_line: "添加后可用于：ACP",
+      }
+    }
     _ => fx_flow_pick()
   }
 }

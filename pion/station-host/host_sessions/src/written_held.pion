@@ -273,6 +273,7 @@ fn written_given(db : sql_db::Db, owner : TurnOwner, key : String, found~ : Map[
   // (something came since it failed: that starts the next turn, with all that waits)
   let newer = gone && (match pending_newest_for(db, owner, key) { Ok(Some(cur)) => owner.failed_input.get(key) != Some(cur); _ => false })
   written_ids_settle(db, key, now, looked, found, host_shim::wall_ms())?
+  if looked != "" { owner.notices.unread_over(db, key, looked, UnreadGone(found))? }
   owed_turn_over(db, owner.notices, key, looked, gone=true, found~)?
   if written_steers_kept(db)? {
     for r in db.all("SELECT DISTINCT turn FROM written_steers WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(now)])? { written_steers_back(db, key, text_column(r, "turn"))? }

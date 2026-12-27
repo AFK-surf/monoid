@@ -1,4 +1,5 @@
-// Pin/unpin protection and non-PII miss diagnostics for `chunks/` (`chunk_cache.pion`).
+// Pin/unpin protection, mutability classification, and non-PII miss diagnostics for `chunks/` (`chunk_cache.pion`).
+import "sql_db"
 
 /// Hard safety ceiling for `chunks/` when pinned chunks prevent trimming to `chunk_cache_bytes`.
 pub let CHUNK_CACHE_HARD_MAX_BYTES : Double = 268435456.0
@@ -40,6 +41,55 @@ pub fn chunk_ext_class(path : String) -> String {
   } else {
     "other"
   }
+}
+
+/// True when `ext` (from `chunk_ext_class`) should be protected as potentially mutable.
+/// Only `.jsonl` and `.zst` are allowlisted as rebuildable cold chunks; everything else defaults to mutable.
+pub fn is_mutable_chunk_ext(ext : String) -> Bool {
+  ext != ".jsonl" && ext != ".zst"
+}
+
+/// True when `path` is treated as mutable/high-risk (only `.jsonl` and `.zst` are allowlisted as rebuildable).
+pub fn is_mutable_chunk_path(path : String) -> Bool {
+  is_mutable_chunk_ext(chunk_ext_class(path))
+}
+
+fn Exporter::note_chunk_class(self : Exporter, h : String, path : String) -> Unit {
+  if h != "" && is_mutable_chunk_path(path) {
+    self.mutable_chunks.set(h, true)
+  }
+}
+
+fn Exporter::chunk_cache_ensure_mutable(self : Exporter) -> Unit {
+  if self.mutable_chunks_loaded {
+    return
+  }
+  match self.state.each_row("SELECT path, chunks_json FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
+    if is_mutable_chunk_path(c.str(0)) {
+      let chs = chunks_of_json(c.str(1))
+      for i in 0..<chs.length() {
+        self.mutable_chunks.set(chs[i], true)
+      }
+    }
+  }) {
+    Ok(()) => self.mutable_chunks_loaded = true
+    Err(_) => ()
+  }
+}
+
+/// Returns the non-PII subset of `hashes` whose transcript origin includes any mutable source file.
+pub fn Exporter::hot_chunk_hashes(self : Exporter, hashes : Array[String]) -> Array[String] {
+  self.chunk_cache_ensure_mutable()
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<hashes.length() {
+    let h = hashes[i]
+    if h != "" && !seen.contains(h) && self.mutable_chunks.contains(h) {
+      seen.set(h, true)
+      out.push(h)
+    }
+  }
+  out
 }
 
 fn chunk_miss_rank(reason : String) -> Int {
@@ -88,20 +138,52 @@ pub fn Exporter::unpin_chunks(self : Exporter, pin_scope : String) -> (Bool, Int
   (released, self.pinned_counts.length())
 }
 
+/// Incrementally releases confirmed-uploaded `hashes` from `pin_scope` and trims immediately if any were released.
+pub fn Exporter::unpin_chunk_hashes(self : Exporter, pin_scope : String, hashes : Array[String]) -> Int {
+  if pin_scope == "" || hashes.length() == 0 {
+    return self.pinned_counts.length()
+  }
+  let mut released = false
+  match self.pinned_chunks.get(pin_scope) {
+    Some(prev) => {
+      for i in 0..<hashes.length() {
+        let h = hashes[i]
+        if prev.contains(h) {
+          let _ = prev.remove(h)
+          self.decrement_pin_count(h)
+          released = true
+        }
+      }
+      if prev.length() == 0 {
+        let _ = self.pinned_chunks.remove(pin_scope)
+      }
+    }
+    None => ()
+  }
+  if released {
+    self.chunk_cache_trim([])
+  }
+  self.pinned_counts.length()
+}
+
+fn Exporter::decrement_pin_count(self : Exporter, h : String) -> Unit {
+  let cur = self.pinned_counts.get(h).unwrap_or(0)
+  if cur <= 1 {
+    let _ = self.pinned_counts.remove(h)
+    match self.chunk_cache {
+      Some(cache) => cache.note_unpinned(h)
+      None => ()
+    }
+  } else {
+    self.pinned_counts.set(h, cur - 1)
+  }
+}
+
 fn Exporter::release_pin_scope(self : Exporter, pin_scope : String) -> Bool {
   match self.pinned_chunks.get(pin_scope) {
     Some(prev) => {
       for h in prev.keys() {
-        let cur = self.pinned_counts.get(h).unwrap_or(0)
-        if cur <= 1 {
-          let _ = self.pinned_counts.remove(h)
-          match self.chunk_cache {
-            Some(cache) => cache.note_unpinned(h)
-            None => ()
-          }
-        } else {
-          self.pinned_counts.set(h, cur - 1)
-        }
+        self.decrement_pin_count(h)
       }
       let _ = self.pinned_chunks.remove(pin_scope)
       true

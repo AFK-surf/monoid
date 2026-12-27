@@ -23,16 +23,19 @@ fn unread_left(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   let q = run.queue
   // (of a runtime whose reads the next station does not hear, all is taken for read)
   if !q.apart { q.read = q.seq }
-  commit_read_steers(db, owner, key, run, at)?
+  // (one it read that the store refuses to note is in flight as well: its runner says to the next station that it was read)
+  let mut done = commit_read_steers(db, owner, key, run, at)
   for b in q.written {
     let own = PendingInput::{ ..b.pending, deliveries: [], choices: [] }
-    let _ = commit_pending_input(db, owner.notices, key, own, at, turn=run.turn, after=b.notices_after, read=false)?
+    if commit_pending_input(db, owner.notices, key, own, at, turn=run.turn, after=b.notices_after, read=false) is Err(e) { done = Err(e) }
   }
-  Ok(())
+  done
 }
 
 fn unread_marks(run : Running) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  // (Claude Code's are kept from when they were written)
+  if run.queue.exact { return out }
   for b in run.queue.written {
     let mark = written_mark(run.turn, Some(b.pending))
     if mark != "" && b.id != "" { out.push(base_codec::json_str(mark_known(mark, b.id, text=codex_text_named(b.text)))) }

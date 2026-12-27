@@ -175,7 +175,7 @@ test "written marks others: Codex's writes are named by the request and the word
 
 fn wo_mar(io : AgentIo, mark : (String) -> Unit) -> MarLink {
   MarLink::{ p: BridgeProcess::new(io, true), parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test",
-    revision: 1L, last: 0L, read: 0L, lease: station_drivers::external_credential_lease("p"), settings: "", background: fn() -> Bool { false }, mark }
+    revision: 1L, last: 0L, read: 0L, lease: station_drivers::external_credential_lease("p"), settings: "", mark }
 }
 
 test "written marks others: MAR's status tells how far it read of what was written before, its turn over or not" {

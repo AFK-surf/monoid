@@ -109,7 +109,7 @@ test "handover.begin refuses missing account when stoppedFor is module=connects"
   let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let ins = HandIns::{
     data: dir, here: "st-src", home: "ws1", lang,
-    shown: fn(_ : Array[String]) -> Unit {},
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit {},
     hold: fn(_ : String) -> Bool { true },
     release: fn(_ : String) -> Unit {},
     machines: fn() -> Map[String, Bool] { Map::new() },
@@ -293,7 +293,7 @@ test "Astra P1/P2 fixes: thread_sessions/bindings, plugin/stillfail, multi-accou
   let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let ins = HandIns::{
     data: dir, here: "st-src", home: "ws1", lang,
-    shown: fn(_ : Array[String]) -> Unit {},
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit {},
     hold: fn(_ : String) -> Bool { true },
     release: fn(_ : String) -> Unit {},
     machines: fn() -> Map[String, Bool] { Map::new() },

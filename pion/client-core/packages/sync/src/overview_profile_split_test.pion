@@ -588,7 +588,7 @@ test "overview profile split part b: transient station_fit SQL error never bypas
   let (o, _) = ops_open_borrow_two("acct-ops-borrow-fit-err", fail_reads, fail_fit)
   let st1 = och_st()
   ops_must(o.core.db.verified_tables.contains("station_fit"), "fit err: station_fit verified")
-  let upd = match o.core.db.run("UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(st1)]) {
+  let upd = match o.core.db.run("UPDATE station_fit SET readable = 0 WHERE address = ? AND shapes = ?", params=[base_codec::json_str(st1), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
     sql::SqlResult::Ok(n) => n
     sql::SqlResult::Err(e) => panic("overview profile split: update station_fit: " + e.message)
   }

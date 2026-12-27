@@ -114,7 +114,7 @@ test "speed failover: chat_configure respects Ultrafast on repick, pin and speed
     }
   }
   match configure_chat("{\"runtime\":\"agy\",\"speed\":\"fast\"}") {
-    Err(e) => sched_must(e.message.contains("only supported on claude and codex"), e.message)
+    Err(e) => sched_must(e.message.contains("only supported on claude, codex and mar"), e.message)
     Ok(_) => panic("accepted fast on agy")
   }
   jno_must_run(db, "UPDATE sessions SET profile='plain',profiles=NULL,speed=NULL WHERE key='chat'", [])
@@ -204,7 +204,7 @@ test "local and peer chat creation check speed against the selected runtime" (w 
   }
   let preset = fn(_n : String, _ws : Option[String]) -> Option[base_codec::Json] { None }
   for item in [
-    ("claude", "ultrafast", "only supported on codex"), ("agy", "fast", "only supported on claude and codex"),
+    ("claude", "ultrafast", "only supported on codex"), ("agy", "fast", "only supported on claude, codex and mar"),
     ("codex", "ultrafast", ""), ("claude", "fast", ""),
   ] {
     let (rt, speed, refusal) = item

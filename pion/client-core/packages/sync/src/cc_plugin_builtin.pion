@@ -55,6 +55,7 @@ fn ClientCore::plugin_builtin(self : ClientCore, id : String) -> Option[PlBuilti
     head_ok: true,
     states: Map([(id, ("ready", ""))]),
     quarantines: Map::new(),
+    api_issues: Map::new(),
   }
   let b = PlBuiltin::{ read, entry, module }
   self.plugins.builtin.set(id, b)

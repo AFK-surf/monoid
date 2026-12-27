@@ -348,20 +348,38 @@ export class Station extends DurableObject<Env> {
       if (before === this.#letGo) await this.#reconcileAbortedOpening(station, saidGen);
       return abortResponse;
     }
-    await this.#member(server!, initialState!);
+    let postError: unknown;
+    let postThrew = false;
+    try {
+      await this.#member(server!, initialState!);
+      if (isSocketOpen(server!)) {
+        for (const frame of frames!) this.#send(frame);
+        if (told!) await this.#sendState(station);
+      }
+      if (isSocketOpen(server!) && (await this.ctx.storage.getAlarm()) === null) {
+        await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
+      }
+    } catch (error) {
+      postError = error;
+      postThrew = true;
+    }
+    if (postThrew) {
+      const current = server!.deserializeAttachment() as Attachment;
+      if (isSocketOpen(server!)) this.#drop(server!, 1011, "handshake_failed");
+      if (before === this.#letGo) {
+        try {
+          await this.#reconcileAbortedOpening(station, Math.max(saidGen, current.gen));
+        } catch {
+          // Keep the original opening error visible.
+        }
+      }
+      throw postError;
+    }
     if (!isSocketOpen(server!)) {
       const current = server!.deserializeAttachment() as Attachment;
       if (current.dropped && before === this.#letGo) await this.#reconcileAbortedOpening(station, Math.max(saidGen, current.gen));
       return Response.json({ error: "station_disconnected" }, { status: 503 });
     }
-    for (const frame of frames!) this.#send(frame);
-    if (told!) await this.#sendState(station);
-    if (!isSocketOpen(server!)) {
-      const current = server!.deserializeAttachment() as Attachment;
-      if (current.dropped && before === this.#letGo) await this.#reconcileAbortedOpening(station, Math.max(saidGen, current.gen));
-      return Response.json({ error: "station_disconnected" }, { status: 503 });
-    }
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
     return new Response(null, { status: 101, webSocket: client! });
   }
 

@@ -456,7 +456,7 @@ fn try_switch_missing_profile_locally(
   let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
   let home = failover_home_ws(w_opt, owner.data)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
-  let speed = text_column(row, "speed")
+  let speed = kept_speed(row)
   let sub_first = allow_cross_station && !skip_preturn && handoff_auto_eligible(db, owner, row, key, false, now_ms) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_id, rt)
   // Prefer a healthy local subscription (free headroom first, then `uncapped=true` so callers queue
   // cleanly on `cap_queue` instead of spending a billed key or surfacing `noProfile`). When
@@ -693,7 +693,7 @@ fn switch_unlent_profile(
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
   let listed = parse_session_profiles(row)
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=text_column(row, "speed"), refused=refused_for(owner, key, now_ms)) {
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return None
   }

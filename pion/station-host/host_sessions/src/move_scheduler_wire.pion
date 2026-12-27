@@ -148,7 +148,7 @@ fn undo_lends_reverse(lends : Array[(String, host_upkeep::ChatLend)], undo_lend 
 }
 
 // Executes one scheduled chat/conversation group move with a single `together_keys` snapshot
-// across movable checks, history_asked gating, vault/account prechecks, handover, moved_state marking,
+// across movable checks, history_asked gating, accounts lent, other needs, handover, moved_state marking,
 // unused-share notification, and group-wide job follow-up (`follow_jobs_out`).
 fn MoveHandle::move_chat_group_with(
   self : MoveHandle,
@@ -163,7 +163,7 @@ fn MoveHandle::move_chat_group_with(
   eff_with_needs : Bool,
   moved_state : Map[String, Bool],
   lent : Array[String],
-  ensure_vaults : (String) -> Result[Unit, String],
+  ensure_needs : (String) -> Result[Unit, String],
   lend_one : (String) -> Result[host_upkeep::ChatLend, String],
   undo_lend : (String, host_upkeep::ChatLend) -> Unit,
   waits_one : (String) -> Result[String, String],
@@ -230,7 +230,7 @@ fn MoveHandle::move_chat_group_with(
     }
   }
   for k in keys {
-    match ensure_vaults(k) {
+    match ensure_needs(k) {
       Ok(_) => ()
       Err(e) => {
         undo_lends_reverse(lends, undo_lend)
@@ -583,31 +583,12 @@ fn query_repo_have_map(
   let entries = host_upkeep::repo_worktree_map(db, home, ws)
   db.close()
   let list = entries?
-  let have_map : Map[String, Bool] = Map::new()
-  if list.length() == 0 { return Ok((list, have_map, false)) }
   let urls : Array[String] = []
   for entry in list {
-    let (id, _, _) = entry
-    if id.starts_with("repo:") && id.length() > 5 {
-      urls.push(id.slice(5, id.length()))
-    }
+    let url = repo_url(entry.0)
+    if url != "" { urls.push(url) }
   }
-  let mut failed = false
-  let mut i = 0
-  while i < urls.length() {
-    let end = if i + 500 < urls.length() { i + 500 } else { urls.length() }
-    let chunk : Array[String] = []
-    for j in i..<end { chunk.push(urls[j]) }
-    match ask_have(chunk) {
-      Ok(ans) => match prop(ans, "have") {
-        Obj(fs) => { for kv in fs { if kv.1 is Bool(true) { have_map.set(kv.0, true) } } }
-        _ => ()
-      }
-      Err(_) => { failed = true; break }
-    }
-    i = end
-  }
-  Ok((list, have_map, failed))
+  match repos_there(urls, ask_have) { Ok(there) => Ok((list, there, false)); Err(_) => Ok((list, Map::new(), true)) }
 }
 
 fn build_whole_repos_items(
@@ -1006,7 +987,10 @@ fn MoveHandle::build_scheduled_move_modules(
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         self.move_chat_group_with(
           data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs && !skip_accounts, moved_state, lent,
-          fn(k : String) -> Result[Unit, String] { self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs && !skip_vault, extra_done) },
+          fn(k : String) -> Result[Unit, String] {
+            if !whole { self.ensure_chat_repos(w, data, plane, dst, ws, k, eff_with_needs, extra_done)? }
+            self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs && !skip_vault, extra_done)
+          },
           fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k, defer_unshared=whole && !skip_accounts) },
           fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
           fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped || whole) },
@@ -1186,17 +1170,9 @@ fn MoveHandle::run_scheduled_go(
   }
 
   let moved_state : Map[String, Bool] = Map::new()
-  let ask_repo_have = fn(urls : Array[String]) -> Result[base_codec::Json, String] {
-    let url_jsons : Array[base_codec::Json] = []
-    for u in urls { url_jsons.push(base_codec::json_str(u)) }
-    ask_station(lang, plane, ws, to, base_codec::json_obj([
-      ("method", base_codec::json_str("move.repo.have")),
-      ("workspace", base_codec::json_str(ws)),
-      ("urls", base_codec::json_arr(url_jsons)),
-    ]), None)
-  }
+  let ask_have = fn(urls : Array[String]) -> Result[base_codec::Json, String] { ask_repo_have(lang, plane, ws, to, urls, stop=self.told_to_leave()) }
   let whole_repos : Array[station_replica::MoveItem] = if whole && !skip_repos && !self.stopping() {
-    match build_whole_repos_items(data, home, ws, lang, ask_repo_have, moved_state) {
+    match build_whole_repos_items(data, home, ws, lang, ask_have, moved_state) {
       Ok(xs) => xs
       Err(e) => {
         if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
@@ -1206,7 +1182,7 @@ fn MoveHandle::run_scheduled_go(
     }
   } else { [] }
   let repo_have_map : Option[Map[String, Bool]] = if whole && skip_repos && !skip_chats && !self.stopping() {
-    match query_repo_have_map(data, home, ws, ask_repo_have) {
+    match query_repo_have_map(data, home, ws, ask_have) {
       Ok((_, hm, false)) => Some(hm)
       Ok((_, _, true)) => {
         if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }

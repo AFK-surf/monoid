@@ -66,6 +66,15 @@ test "runtime: large chat.publishPreview yields across wake_upkeep turns and let
   let out = emitted_text()
   ppr_must(out.contains("\"upto\":320,") && !out.contains("sk-ant-a") && out.contains("\"hidden\":320,"), "complete redacted preview emitted")
   ppr_must(sess.core.publish_preview.pending() == 0, "queue drained after reply")
+  let mut saw_call = false
+  let mut saw_maint = false
+  for i in 0..<sess.telemetry.steps.count {
+    if sess.telemetry.steps.names[i] == "publish_preview" {
+      if sess.telemetry.steps.kinds[i] == "call" { saw_call = true }
+      if sess.telemetry.steps.kinds[i] == "maintenance" { saw_maint = true }
+    }
+  }
+  ppr_must(saw_call && !saw_maint, "publish_preview must be recorded as ('call', 'publish_preview'), not 'maintenance'")
   stop_runtime_session(sess)
   set_current_session(None)
   sqlite.dispose()

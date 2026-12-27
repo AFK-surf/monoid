@@ -1,0 +1,473 @@
+// `file_kept_size` narrow covering index on real SQLite:
+// - historical `file_kept_used (used)` stays untouched so `FILE_KEPT_OLDEST` stays O(LIMIT) with no `TEMP B-TREE`;
+// - `file_kept_size (size)` covers `FILE_KEPT_TOTAL` off the inline blob pages;
+// - existing populated DBs open and accept foreground `keep_file` without synchronously creating/dropping indexes;
+// - `maint_open` registers `log.index:file_kept_size` (and `log.index:file_kept_used` only when missing), never forced;
+// - mid-DDL `give_way` preemption (both create and replacement after `DROP INDEX`) and budgeted `COMMIT` failure roll
+//   back atomically while preserving every row's full `bytes` and `used, rowid` tie order;
+// - `entry.span` waits on `log.index:entry_n` without being starved by a waiting/cooling `log.index:file_kept_size`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let FKC_ST : String = "ws-fkc/st1"
+let FKC_USED_DDL : String = "CREATE INDEX file_kept_used ON file_kept (used)"
+
+fn fkc_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("file_kept covering: " + msg) }
+}
+
+fn fkc_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Unit {
+  match db.run(q, params=params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("file_kept covering: " + q + ": " + e.message)
+  }
+}
+
+fn fkc_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("file_kept covering: " + q + ": " + e.message)
+  }
+}
+
+fn fkc_flush(db : sql::Sql) -> Unit {
+  match db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("file_kept covering: flush_soon: " + e.message)
+  }
+}
+
+fn fkc_rows(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Array[Array[base_codec::Json]] {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("file_kept covering: " + q + ": " + e.message)
+  }
+}
+
+fn fkc_index_sql(db : sql::Sql, name : String) -> String {
+  let rows = fkc_rows(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)])
+  if rows.length() == 1 { sql::col_text(rows[0], 0) } else { "" }
+}
+
+fn fkc_plan_lines(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Array[String] {
+  let rows = fkc_rows(db, "EXPLAIN QUERY PLAN " + q, params=params)
+  let out : Array[String] = []
+  for r in rows { out.push(sql::col_text(r, 3)) }
+  out
+}
+
+fn fkc_is_covering_plan(lines : Array[String], idx : String) -> Bool {
+  let needle = "USING COVERING INDEX " + idx
+  let mut saw_covering = false
+  for l in lines {
+    if l.contains(needle) { saw_covering = true }
+    if l.contains("SCAN file_kept") && !l.contains(needle) { return false }
+  }
+  saw_covering
+}
+
+fn fkc_is_oldest_plan(lines : Array[String]) -> Bool {
+  let mut saw_index = false
+  for l in lines {
+    if l.contains("TEMP B-TREE") { return false }
+    if l.contains("SCAN file_kept USING INDEX file_kept_used") { saw_index = true }
+  }
+  saw_index
+}
+
+fn fkc_ran(s : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn fkc_dump_rows(db : sql::Sql) -> String {
+  let rows = fkc_rows(db, "SELECT rowid, station, session, name, kind, type, size, used, bytes FROM file_kept ORDER BY station, session, name, kind")
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(sql::col_int64(r, 0).to_string() + "|" + sql::col_text(r, 1) + "|" + sql::col_text(r, 2) + "|" + sql::col_text(r, 3) + "|" + sql::col_text(r, 4) + "|" + sql::col_text(r, 5) + "|" + sql::col_int64(r, 6).to_string() + "|" + sql::col_int64(r, 7).to_string() + "|" + sql::col_text(r, 8) + ";")
+  }
+  sb.to_string()
+}
+
+fn fkc_oldest(db : sql::Sql, limit : Int) -> String {
+  let rows = fkc_rows(db, FILE_KEPT_OLDEST, params=[kj_int(limit.to_int64())])
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(sql::col_int64(r, 0).to_string() + ":" + sql::col_text(r, 1) + "/" + sql::col_text(r, 2) + "/" + sql::col_text(r, 3) + "=" + sql::col_int64(r, 4).to_string() + ";")
+  }
+  sb.to_string()
+}
+
+fn fkc_row_count(db : sql::Sql) -> Int {
+  sql::col_int(fkc_rows(db, "SELECT count(*) FROM file_kept")[0], 0)
+}
+
+fn fkc_seed(db : sql::Sql, count : Int) -> Unit {
+  let pad = StringBuilder::new()
+  for _ in 0..<2048 { pad.write_string("A") }
+  let body = pad.to_string()
+  fkc_run(
+    db,
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?1 - 1) INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) SELECT ?2, 's' || (i % 5), 'f-' || i || '.png', 'thumb', 'image/png', 10000 - (i % 37) * 100, 1000 + i / 8, 'row-' || i || '-' || ?3 FROM n",
+    params=[kj_int(count.to_int64()), kj_str(FKC_ST), kj_str(body)],
+  )
+}
+
+fn fkc_seed_tied_reverse(db : sql::Sql, count : Int) -> Int64 {
+  let pad = StringBuilder::new()
+  for _ in 0..<512 { pad.write_string("B") }
+  let body = pad.to_string()
+  fkc_run(
+    db,
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?1 - 1) INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) SELECT ?2, 's' || (i % 4), 't-' || i || '.png', 'thumb', 'image/png', 100000 - i, 1000, 'tied-' || i || '-' || ?3 FROM n",
+    params=[kj_int(count.to_int64()), kj_str(FKC_ST), kj_str(body)],
+  )
+  let c = count.to_int64()
+  c * 100000L - (c * (c - 1L)) / 2L
+}
+
+fn fkc_clear_observer(db : sql::Sql) -> Unit {
+  db.observe_writes(fn(_ : String) -> Unit {})
+}
+
+test "file_kept covering: new DDL keeps file_kept_used for O(LIMIT) eviction and adds file_kept_size for sum(size)" {
+  fkc_must(FILE_KEPT_DDL == FILE_KEPT_TABLE_DDL + "; " + FILE_KEPT_USED_DDL + "; " + FILE_KEPT_SIZE_DDL, "FILE_KEPT_DDL matches split constants")
+  let parts = FILE_KEPT_DDL.split("; ")
+  fkc_must(parts.length() == 3, "FILE_KEPT_DDL keeps '; ' separator: " + parts.length().to_string())
+  fkc_must(FILE_KEPT_USED_DDL.replace(" IF NOT EXISTS", "") == FKC_USED_DDL, "file_kept_used stays on (used)")
+  fkc_must(
+    store::spaced(FILE_KEPT_SIZE_DDL.replace(" IF NOT EXISTS", "")) == store::FILE_KEPT_SIZE_INDEX_DDL,
+    "FILE_KEPT_SIZE_DDL matches store::FILE_KEPT_SIZE_INDEX_DDL: " + FILE_KEPT_SIZE_DDL,
+  )
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "fkc-new")
+  fkc_exec(core.db, FILE_KEPT_DDL)
+  fkc_seed(core.db, 64)
+  let total_plan = fkc_plan_lines(core.db, FILE_KEPT_TOTAL)
+  fkc_must(fkc_is_covering_plan(total_plan, store::FILE_KEPT_SIZE_INDEX_NAME), "FILE_KEPT_TOTAL plan: " + total_plan.join(" | "))
+  let oldest_plan = fkc_plan_lines(core.db, FILE_KEPT_OLDEST, params=[kj_int(FILE_KEPT_EVICT_SLICE.to_int64())])
+  fkc_must(fkc_is_oldest_plan(oldest_plan), "FILE_KEPT_OLDEST plan: " + oldest_plan.join(" | "))
+  let left = store::maint_log_indexes_left(core.db)
+  fkc_must(!left.contains(store::FILE_KEPT_SIZE_INDEX_NAME) && !left.contains("file_kept_used"), "fresh table leaves no file_kept index task")
+  core.maint_open()
+  let names = core.maint_names()
+  fkc_must(
+    !names.contains("log.index:file_kept_size") && !names.contains("index:file_kept_size") && !names.contains("log.index:file_kept_used") && !names.contains("index:file_kept_used"),
+    "maint_open registers no file_kept index task: " + names.join(","),
+  )
+  s.dispose()
+}
+
+test "file_kept covering: legacy populated DB opens and writes without rebuild, preempts mid-DDL, rolls back on budgeted commit failure, and upgrades cleanly" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let first = cf_core(rt, s, "fkc-legacy")
+  fkc_exec(first.db, FILE_KEPT_TABLE_DDL)
+  fkc_exec(first.db, FKC_USED_DDL)
+  fkc_seed(first.db, 400)
+  fkc_flush(first.db)
+  let before_plan = fkc_plan_lines(first.db, FILE_KEPT_TOTAL)
+  fkc_must(!fkc_is_covering_plan(before_plan, store::FILE_KEPT_SIZE_INDEX_NAME), "legacy plan scans table: " + before_plan.join(" | "))
+  let before_oldest_plan = fkc_plan_lines(first.db, FILE_KEPT_OLDEST, params=[kj_int(FILE_KEPT_EVICT_SLICE.to_int64())])
+  fkc_must(fkc_is_oldest_plan(before_oldest_plan), "legacy oldest plan uses file_kept_used without temp b-tree: " + before_oldest_plan.join(" | "))
+  let before_rows = fkc_dump_rows(first.db)
+  let before_oldest = fkc_oldest(first.db, 32)
+  fkc_must(fkc_row_count(first.db) == 400 && before_oldest != "", "legacy seed has 400 rows")
+  first.db.close()
+
+  // Cold open must neither create/drop file_kept indexes nor delete rows.
+  let open_from = s.ran.length()
+  let core = cf_core(rt, s, "fkc-legacy")
+  fkc_must(
+    fkc_ran(s, open_from, "DROP INDEX") == 0 && fkc_ran(s, open_from, "file_kept_size") == 0 && fkc_ran(s, open_from, "file_kept_used") == 0,
+    "open_account_db does not touch file_kept indexes",
+  )
+  fkc_must(fkc_ran(s, open_from, "DELETE FROM file_kept") == 0, "open_account_db deletes no rows")
+  fkc_must(fkc_dump_rows(core.db) == before_rows, "reopen preserves full row bytes")
+  fkc_must(fkc_oldest(core.db, 32) == before_oldest, "reopen preserves oldest order")
+  let left = store::maint_log_indexes_left(core.db)
+  fkc_must(left.contains(store::FILE_KEPT_SIZE_INDEX_NAME) && !left.contains("file_kept_used"), "maint_log_indexes_left reports only file_kept_size")
+  core.maint_open()
+  let names = core.maint_names()
+  fkc_must(
+    names.contains("log.index:file_kept_size") && !names.contains("index:file_kept_size") && !names.contains("log.index:file_kept_used"),
+    "registered as log.index:file_kept_size: " + names.join(","),
+  )
+
+  // Foreground `keep_file` on a populated table never creates indexes synchronously.
+  let keep_from = s.ran.length()
+  core.keep_file(FKC_ST, "s9", "new.png", "thumb", "image/png", "YWJj")
+  fkc_flush(core.db)
+  fkc_must(fkc_ran(s, keep_from, "CREATE INDEX") == 0 && fkc_ran(s, keep_from, "DROP INDEX") == 0, "keep_file does not build indexes on populated table")
+  fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == "", "file_kept_size still absent after keep_file")
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "file_kept_used untouched after keep_file")
+  fkc_must(fkc_row_count(core.db) == 401, "row count grew 400 -> 401")
+  fkc_must(core.kept_file(FKC_ST, "s9", "new.png", "thumb") == Some(("image/png", "YWJj")), "new row readable with exact bytes")
+  let expected_rows = fkc_dump_rows(core.db)
+  let expected_oldest = fkc_oldest(core.db, 32)
+
+  // Real mid-DDL `give_way=true` preemption inside `CREATE INDEX file_kept_size`.
+  let saw_create = [false]
+  core.db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == store::FILE_KEPT_SIZE_INDEX_DDL {
+      saw_create[0] = true
+      s.set_waiting(true)
+    }
+  })
+  let preempted = store::maint_log_index(core.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME)
+  fkc_clear_observer(core.db)
+  s.set_waiting(false)
+  fkc_must(saw_create[0], "preemption actually entered CREATE INDEX file_kept_size")
+  fkc_must(preempted is store::MaintStepped::Out, "mid-DDL give_way=true preempts create")
+  fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == "", "preemption rolls back file_kept_size")
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "preemption keeps file_kept_used intact")
+  fkc_must(store::maint_log_indexes_left(core.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "still pending after preemption")
+  fkc_must(fkc_dump_rows(core.db) == expected_rows, "full row bytes intact after preemption")
+
+  // Budgeted `COMMIT` failure (`Some(sql::budget(give_way=true))`, exercising `sql.end`) rolls back atomically.
+  s.fail_commits = 1
+  let failed = store::maint_log_index(core.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME)
+  fkc_must(s.fail_commits == 0, "budgeted commit failure consumed fail_commits")
+  fkc_must(!(failed is store::MaintStepped::More(_)) && !(failed is store::MaintStepped::Out), "budgeted commit failure is not reported done")
+  fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == "", "budgeted commit failure rolls back file_kept_size")
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "budgeted commit failure keeps file_kept_used intact")
+  fkc_must(store::maint_log_indexes_left(core.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "still pending after budgeted commit failure")
+  fkc_must(fkc_dump_rows(core.db) == expected_rows, "full row bytes intact after budgeted commit failure")
+
+  // Full background create switches `FILE_KEPT_TOTAL` without touching `file_kept_used`.
+  let create_from = s.ran.length()
+  fkc_must(
+    store::maint_log_index(core.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME) is store::MaintStepped::More(false),
+    "background create succeeds",
+  )
+  fkc_must(fkc_ran(s, create_from, "DROP INDEX") == 0, "creating missing file_kept_size skips DROP INDEX")
+  let after_left = store::maint_log_indexes_left(core.db)
+  fkc_must(!after_left.contains(store::FILE_KEPT_SIZE_INDEX_NAME) && !after_left.contains("file_kept_used"), "cleared from maint_log_indexes_left")
+  fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == store::FILE_KEPT_SIZE_INDEX_DDL, "created DDL matches constant")
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "file_kept_used remains untouched")
+  fkc_must(fkc_dump_rows(core.db) == expected_rows, "all rows and full bytes preserved")
+  let after_total = fkc_plan_lines(core.db, FILE_KEPT_TOTAL)
+  fkc_must(fkc_is_covering_plan(after_total, store::FILE_KEPT_SIZE_INDEX_NAME), "upgraded FILE_KEPT_TOTAL plan: " + after_total.join(" | "))
+  let after_oldest_plan = fkc_plan_lines(core.db, FILE_KEPT_OLDEST, params=[kj_int(FILE_KEPT_EVICT_SLICE.to_int64())])
+  fkc_must(fkc_is_oldest_plan(after_oldest_plan), "upgraded FILE_KEPT_OLDEST plan: " + after_oldest_plan.join(" | "))
+  fkc_must(fkc_oldest(core.db, 32) == expected_oldest, "ORDER BY used, rowid tie order unchanged")
+
+  // Re-running when already current is an exact no-op (no DROP/CREATE).
+  let noop_from = s.ran.length()
+  fkc_must(
+    store::maint_log_index(core.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME) is store::MaintStepped::More(false),
+    "idempotent re-run succeeds",
+  )
+  fkc_must(fkc_ran(s, noop_from, "DROP INDEX") == 0 && fkc_ran(s, noop_from, "CREATE INDEX") == 0, "idempotent re-run skips DROP and CREATE")
+  core.db.close()
+
+  // Steady reopen neither touches file_kept indexes nor queues a rebuild.
+  let steady_from = s.ran.length()
+  let steady = cf_core(rt, s, "fkc-legacy")
+  fkc_must(fkc_ran(s, steady_from, "file_kept_size") == 0 && fkc_ran(s, steady_from, "file_kept_used") == 0, "steady open touches no file_kept index")
+  let steady_left = store::maint_log_indexes_left(steady.db)
+  fkc_must(!steady_left.contains(store::FILE_KEPT_SIZE_INDEX_NAME) && !steady_left.contains("file_kept_used"), "steady open leaves no file_kept task")
+  s.dispose()
+}
+
+test "file_kept covering: outdated replacement preempts after DROP INDEX, missing both indexes defer on reopen, and DROP TABLE rebuilds both" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let first = cf_core(rt, s, "fkc-repair")
+  fkc_exec(first.db, FILE_KEPT_TABLE_DDL)
+  fkc_seed(first.db, 400)
+  let outdated_ddl = "CREATE INDEX file_kept_size ON file_kept (size, session)"
+  fkc_exec(first.db, outdated_ddl)
+  fkc_exec(first.db, FKC_USED_DDL)
+  fkc_flush(first.db)
+  let want_rows = fkc_dump_rows(first.db)
+
+  // Outdated replacement executes DROP INDEX, then preempts inside CREATE INDEX and rolls both back atomically.
+  fkc_must(store::maint_log_indexes_left(first.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "outdated file_kept_size detected")
+  let saw_drop = [false]
+  let saw_create = [false]
+  first.db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "DROP INDEX file_kept_size" {
+      saw_drop[0] = true
+    } else if stmt == store::FILE_KEPT_SIZE_INDEX_DDL {
+      saw_create[0] = true
+      s.set_waiting(true)
+    }
+  })
+  let preempted = store::maint_log_index(first.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME)
+  fkc_clear_observer(first.db)
+  s.set_waiting(false)
+  fkc_must(saw_drop[0] && saw_create[0], "replacement preemption executed DROP INDEX and entered CREATE INDEX")
+  fkc_must(preempted is store::MaintStepped::Out, "replacement preemption returns Out")
+  fkc_must(fkc_index_sql(first.db, store::FILE_KEPT_SIZE_INDEX_NAME) == outdated_ddl, "outdated index restored after preemption rollback")
+  fkc_must(fkc_dump_rows(first.db) == want_rows, "full bytes intact after replacement preemption")
+
+  // Budgeted commit failure during replacement restores the outdated index too.
+  s.fail_commits = 1
+  let failed = store::maint_log_index(first.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME)
+  fkc_must(s.fail_commits == 0, "replacement budgeted commit failure consumed fail_commits")
+  fkc_must(!(failed is store::MaintStepped::More(_)) && !(failed is store::MaintStepped::Out), "replacement budgeted commit failure not done")
+  fkc_must(store::maint_log_indexes_left(first.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "outdated index remains pending after commit failure")
+  fkc_must(fkc_index_sql(first.db, store::FILE_KEPT_SIZE_INDEX_NAME) == outdated_ddl, "outdated index restored after commit failure")
+  fkc_must(store::maint_log_index(first.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME) is store::MaintStepped::More(false), "outdated replaced")
+  fkc_must(fkc_index_sql(first.db, store::FILE_KEPT_SIZE_INDEX_NAME) == store::FILE_KEPT_SIZE_INDEX_DDL, "replaced index exact DDL")
+  fkc_must(fkc_dump_rows(first.db) == want_rows, "full bytes intact after replacement")
+
+  // Whitespace-only difference is accepted as current.
+  fkc_exec(first.db, "DROP INDEX file_kept_size")
+  fkc_exec(first.db, "CREATE INDEX file_kept_size\n  ON file_kept (size)")
+  fkc_must(!store::maint_log_indexes_left(first.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "whitespace-only difference is current")
+
+  // Populated table missing BOTH indexes defers both on reopen and foreground keep_file until idle maintenance.
+  fkc_exec(first.db, "DROP INDEX file_kept_size")
+  fkc_exec(first.db, "DROP INDEX file_kept_used")
+  fkc_flush(first.db)
+  first.db.close()
+
+  let core = cf_core(rt, s, "fkc-repair")
+  let both_left = store::maint_log_indexes_left(core.db)
+  fkc_must(both_left.contains("file_kept_used") && both_left.contains(store::FILE_KEPT_SIZE_INDEX_NAME), "both missing indexes detected")
+  core.maint_open()
+  let names = core.maint_names()
+  fkc_must(names.contains("log.index:file_kept_used") && names.contains("log.index:file_kept_size"), "both queued as log.index: " + names.join(","))
+  let keep_from = s.ran.length()
+  core.keep_file(FKC_ST, "s9", "defer.png", "thumb", "image/png", "ZGVmZXI=")
+  fkc_flush(core.db)
+  fkc_must(fkc_ran(s, keep_from, "CREATE INDEX") == 0, "keep_file defers both missing indexes on populated table")
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == "" && fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == "", "both still absent before idle maint")
+  let want_after_keep = fkc_dump_rows(core.db)
+  fkc_must(store::maint_log_index(core.db, Some(sql::budget(give_way=true)), "file_kept_used") is store::MaintStepped::More(false), "file_kept_used rebuilt")
+  fkc_must(store::maint_log_index(core.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME) is store::MaintStepped::More(false), "file_kept_size rebuilt")
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "file_kept_used exact DDL")
+  fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == store::FILE_KEPT_SIZE_INDEX_DDL, "file_kept_size exact DDL")
+  fkc_must(fkc_dump_rows(core.db) == want_after_keep, "full bytes intact after rebuilding both")
+  fkc_must(fkc_is_covering_plan(fkc_plan_lines(core.db, FILE_KEPT_TOTAL), store::FILE_KEPT_SIZE_INDEX_NAME), "covering plan after rebuild")
+  fkc_must(fkc_is_oldest_plan(fkc_plan_lines(core.db, FILE_KEPT_OLDEST, params=[kj_int(FILE_KEPT_EVICT_SLICE.to_int64())])), "oldest plan after rebuild")
+
+  // DROP TABLE recovery on an empty recreated table builds both indexes immediately.
+  fkc_exec(core.db, "DROP TABLE file_kept")
+  core.keep_file(FKC_ST, "s1", "rebuilt.png", "thumb", "image/png", "cmVidWlsdA==")
+  fkc_flush(core.db)
+  fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "DROP TABLE recovery builds file_kept_used")
+  fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == store::FILE_KEPT_SIZE_INDEX_DDL, "DROP TABLE recovery builds file_kept_size")
+  fkc_must(core.kept_file(FKC_ST, "s1", "rebuilt.png", "thumb") == Some(("image/png", "cmVidWlsdA==")), "recovered row readable")
+  let rec_left = store::maint_log_indexes_left(core.db)
+  fkc_must(!rec_left.contains("file_kept_used") && !rec_left.contains(store::FILE_KEPT_SIZE_INDEX_NAME), "recovered table leaves no index task")
+
+  // An empty TS-migrated table (file_kept_used present, file_kept_size missing) creates only file_kept_size.
+  let ts_empty = cf_core(rt, s, "fkc-empty-ts")
+  fkc_exec(ts_empty.db, FILE_KEPT_TABLE_DDL)
+  fkc_exec(ts_empty.db, FKC_USED_DDL)
+  ts_empty.db.verified_tables.remove("file_kept")
+  let empty_from = s.ran.length()
+  ts_empty.keep_file(FKC_ST, "s1", "first.png", "thumb", "image/png", "Zmlyc3Q=")
+  fkc_flush(ts_empty.db)
+  fkc_must(fkc_ran(s, empty_from, "CREATE TABLE") == 0, "empty TS table skips CREATE TABLE")
+  fkc_must(fkc_ran(s, empty_from, "CREATE INDEX IF NOT EXISTS file_kept_used") == 0, "empty TS table skips existing file_kept_used")
+  fkc_must(fkc_ran(s, empty_from, "CREATE INDEX IF NOT EXISTS file_kept_size") == 1, "empty TS table creates file_kept_size once")
+  fkc_must(fkc_is_covering_plan(fkc_plan_lines(ts_empty.db, FILE_KEPT_TOTAL), store::FILE_KEPT_SIZE_INDEX_NAME), "empty TS table gets covering plan")
+  ts_empty.db.close()
+  s.dispose()
+}
+
+test "file_kept covering: all-tied used with reverse size stays O(LIMIT) with no TEMP B-TREE" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let mut steps_100 = 0L
+  let mut steps_500 = 0L
+  for count in [100, 500] {
+    let core = cf_core(rt, s, "fkc-tied-" + count.to_string())
+    fkc_exec(core.db, FILE_KEPT_DDL)
+    let want_sum = fkc_seed_tied_reverse(core.db, count)
+    let total_plan = fkc_plan_lines(core.db, FILE_KEPT_TOTAL)
+    fkc_must(fkc_is_covering_plan(total_plan, store::FILE_KEPT_SIZE_INDEX_NAME), "total plan for " + count.to_string() + ": " + total_plan.join(" | "))
+    let got_sum = sql::col_int64(fkc_rows(core.db, FILE_KEPT_TOTAL)[0], 0)
+    fkc_must(got_sum == want_sum, "exact sum for " + count.to_string())
+    let oldest_plan = fkc_plan_lines(core.db, FILE_KEPT_OLDEST, params=[kj_int(16L)])
+    fkc_must(fkc_is_oldest_plan(oldest_plan), "no TEMP B-TREE for " + count.to_string() + ": " + oldest_plan.join(" | "))
+    let step_idx = s.ran_steps.length()
+    let rows = fkc_rows(core.db, FILE_KEPT_OLDEST, params=[kj_int(16L)])
+    let vm_steps = s.ran_steps[step_idx]
+    fkc_must(rows.length() == 16, "limit 16 returned")
+    for i in 0..<16 {
+      fkc_must(sql::col_int64(rows[i], 0) == (i + 1).to_int64(), "exact rowid order at " + i.to_string())
+    }
+    if count == 100 { steps_100 = vm_steps } else { steps_500 = vm_steps }
+    core.db.close()
+  }
+  fkc_must(steps_100 > 0L && steps_500 == steps_100, "O(LIMIT) VM steps across 5x tied rows: 100=" + steps_100.to_string() + " 500=" + steps_500.to_string())
+  s.dispose()
+}
+
+test "file_kept covering: entry.span is not starved by waiting or cooling log.index:file_kept_size, and still waits on log.index:entry_n" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+
+  // Case A: `file_kept_size` missing (queued before `entry.span`), `entry_n` present.
+  let a = cf_core(rt, s, "fkc-sched-a")
+  fkc_exec(a.db, FILE_KEPT_TABLE_DDL)
+  fkc_exec(a.db, FKC_USED_DDL)
+  fkc_seed(a.db, 400)
+  fkc_run(a.db, "INSERT INTO entry (station, thread, n, json) VALUES ('w/a', 1, 1, '{}'), ('w/a', 1, 2, '{}')")
+  fkc_exec(a.db, "DROP TABLE entry_span")
+  fkc_flush(a.db)
+  a.db.close()
+
+  let core_a = cf_core(rt, s, "fkc-sched-a")
+  core_a.maint_open()
+  core_a.maint_begin()
+  fkc_must(core_a.maint_has("log.index:file_kept_size") && core_a.maint_has("entry.span") && !core_a.maint_has("log.index:entry_n"), "case A pending: " + core_a.maint_names().join(","))
+  // Trigger cooling on `log.index:file_kept_size` inside a quiet window with `waiting=true`.
+  let now_a = core_a.rt.now() + store::MAINT_IDLE_MS
+  let q_a = maint_quiet_of(core_a.rt.now(), false, false)
+  let mut saw_preempt = false
+  let mut saw_span = false
+  core_a.db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == store::FILE_KEPT_SIZE_INDEX_DDL { s.set_waiting(true) }
+  })
+  for _ in 0..<24 {
+    let _ = core_a.maint_turn(now_a, Some(q_a), false)
+    if core_a.maint.last_stepped_name == "log.index:file_kept_size" {
+      saw_preempt = true
+      fkc_clear_observer(core_a.db)
+      s.set_waiting(false)
+    }
+    if core_a.maint.last_stepped_name == "entry.span" {
+      saw_span = true
+      break
+    }
+  }
+  fkc_clear_observer(core_a.db)
+  s.set_waiting(false)
+  fkc_must(saw_preempt, "case A preempted log.index:file_kept_size into cooling")
+  fkc_must(saw_span && !core_a.maint_has("entry.span") && core_a.maint_has("log.index:file_kept_size"), "entry.span ran while log.index:file_kept_size stayed cooling")
+  core_a.db.close()
+
+  // Case B: `entry_n` missing and waiting/not quiet still blocks `entry.span`.
+  let b = cf_core(rt, s, "fkc-sched-b")
+  fkc_run(b.db, "INSERT INTO entry (station, thread, n, json) VALUES ('w/a', 1, 1, '{}'), ('w/a', 1, 2, '{}')")
+  fkc_exec(b.db, "DROP INDEX entry_n")
+  fkc_exec(b.db, "DROP TABLE entry_span")
+  fkc_flush(b.db)
+  b.db.close()
+
+  let core_b = cf_core(rt, s, "fkc-sched-b")
+  core_b.maint_open()
+  core_b.maint_begin()
+  fkc_must(core_b.maint_has("log.index:entry_n") && core_b.maint_has("entry.span"), "case B pending: " + core_b.maint_names().join(","))
+  let q_b = maint_quiet_of(core_b.rt.now(), false, false)
+  for _ in 0..<24 {
+    let _ = core_b.maint_turn(core_b.rt.now(), Some(q_b), false)
+    fkc_must(core_b.maint.last_stepped_name != "entry.span", "entry.span must wait on log.index:entry_n")
+  }
+  fkc_must(core_b.maint_has("entry.span") && store::maint_entry_span_pending(core_b.db), "entry.span stays pending while entry_n waits")
+  s.dispose()
+}

@@ -530,3 +530,135 @@ test "plugins: monoid.link's page says what its switch does where it is offered,
     if said.contains("目前只在测试版的手机和电脑应用里提供。") != web { panic("where it is offered on platform \{platform}: " + said) }
   }
 }
+
+///|
+test "plugins: a provider.runtime plugin page shows transports, framing, capabilities, and links to add account" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugin-runtime", calls, h=2400.0)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  for w in ["Runtime 能力", "传输方式", "HTTP + SSE", "帧格式", "SSE", "支持能力", "取消、用量统计、工具调用", "添加账号"] {
+    if t.find(w) is Option::None { panic("missing runtime word " + w + ", got: " + said()) }
+  }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.contains("·") || w.0.starts_with("web-pages.") }) {
+    panic("unexpected middle dot or bare key: " + said())
+  }
+  t.tap_text("添加账号")
+  t.run_for(ui::move_most_ms)
+  let asked = collections::arr_map(calls, fn(c) { c.0 + ":" + c.1.stringify() }).join(" | ")
+  if !asked.contains("runtime-plugin:dev.example.http-runtime") {
+    panic("expected preselected runtime-plugin:dev.example.http-runtime on add-account flow, calls: " + asked)
+  }
+  if !(t.audit() == []) { panic("runtime plugin audit: " + said()) }
+}
+
+///|
+test "plugins: runtime plugin add-account row gates on apiIssue, admin rights, and overview availability" {
+  let run_case = fn(api_issue : String, can_manage : Bool, listed : Bool, has_overview : Bool, want_note : String) {
+    let base = sffixture::fixture("settings-plugin-runtime")
+    let calls : Array[(String, codec::Json)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let got = (base.topic_read)(name, params)
+      if name == "plugin" && api_issue != "" {
+        match got.value {
+          Some(codec::Json::Object(m)) => {
+            let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+            let it = collections::ordered_map_iter_lazy(m)
+            while true {
+              match (it.next)() {
+                Some((k, v)) =>
+                if k == "runtime" {
+                  match v {
+                    codec::Json::Object(rm) => {
+                      let rnext : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+                      let rit = collections::ordered_map_iter_lazy(rm)
+                      while true {
+                        match (rit.next)() {
+                          Some((rk, rv)) => rnext.set(rk, rv)
+                          None => break
+                        }
+                      }
+                      rnext.set("apiIssue", codec::Json::String(api_issue))
+                      next.set(k, codec::Json::Object(rnext))
+                    }
+                    _ => next.set(k, v)
+                  }
+                } else {
+                  next.set(k, v)
+                }
+                None => break
+              }
+            }
+            sfbase::Topic::{ ..got, value: Some(codec::Json::Object(next)) }
+          }
+          _ => got
+        }
+      } else if name == "station" {
+        match got.value {
+          Some(codec::Json::Object(m)) => {
+            let next : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+            let it = collections::ordered_map_iter_lazy(m)
+            while true {
+              match (it.next)() {
+                Some((k, v)) =>
+                if k == "overview" {
+                  if !has_overview {
+                    next.set(k, codec::Json::Null)
+                  } else {
+                    match v {
+                      codec::Json::Object(om) => {
+                        let onext : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+                        let oit = collections::ordered_map_iter_lazy(om)
+                        while true {
+                          match (oit.next)() {
+                            Some((ok, ov)) => onext.set(ok, ov)
+                            None => break
+                          }
+                        }
+                        onext.set("canManageAcp", if can_manage { codec::Json::True } else { codec::Json::False })
+                        if !listed {
+                          onext.set("runtimePlugins", codec::Json::Array([]))
+                        }
+                        next.set(k, codec::Json::Object(onext))
+                      }
+                      _ => next.set(k, v)
+                    }
+                  }
+                } else {
+                  next.set(k, v)
+                }
+                None => break
+              }
+            }
+            sfbase::Topic::{ ..got, value: Some(codec::Json::Object(next)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    }, call: fn(name, params, reply) {
+      calls.push((name, params))
+      (base.call)(name, params, reply)
+    } }
+    sfapp::new_run()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:560@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("settings-plugin-runtime", src)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+    if t.find(want_note) is Option::None {
+      panic("missing gate note `" + want_note + "`, got: " + said)
+    }
+    t.tap_text("添加账号")
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(calls).any(fn(c) { c.0.starts_with("profile.flow.") }) {
+      panic("gated row must not open profile flow for `" + want_note + "`")
+    }
+  }
+  run_case("api_alpha_disabled", true, true, true, "此 station 尚未开启实验性插件开关（STILLFAIL_PLUGIN_ALPHA=1）。")
+  run_case("api_host_too_old", true, true, true, "此 station 暂不支持该插件声明的 Runtime API 版本。")
+  run_case("", false, true, true, "仅本站主工作区管理员可添加 Runtime 插件账号。")
+  run_case("", true, false, true, "这台 station 暂未列出该插件，可能是没开实验开关或版本较旧，请开启开关或更新 station。")
+  run_case("", true, true, false, "正在读取这台 station…")
+}

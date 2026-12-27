@@ -360,7 +360,10 @@ fn handoff_handle_prepare(
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let refused = refused_of_json(prop(request, "refused"), now_ms)
-  let (admit_rt, admit_prof) = match handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~) {
+  let admit = fn(speed : String) -> Result[(String, station_drivers::Profile), String] {
+    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed~, subscription_only~, exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~)
+  }
+  let (admit_rt, admit_prof, speed) = match handoff_at_speed(rt_in, sess, field(request, "reason"), data, admit) {
     Ok(v) => v
     Err(e) => {
       if w_opt.is_some() {
@@ -445,7 +448,6 @@ fn handoff_handle_prepare(
   let title = field(sess, "title")
   let created_by = field(sess, "createdBy")
   let effort = field(sess, "effort")
-  let speed = if admit_rt == rt_in { field(sess, "speed") } else { "" }
   let context_opt : Option[Int64] = match prop(sess, "context") {
     Num(n, _) => Some(n.to_int64())
     Str(s) if s != "" => match base_codec::json_parse(s) { Ok(Num(n, _)) => Some(n.to_int64()); _ => None }
@@ -495,7 +497,9 @@ fn handoff_handle_prepare(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    if reason == "model_change" { handoff_prepare_flags(t,session_key,admit_rt,sess)? }
+    if reason == "model_change" || admit_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
+      handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
+    }
     for th in threads {
       let ch = field(th, "channel")
       let tts = field(th, "threadTs")

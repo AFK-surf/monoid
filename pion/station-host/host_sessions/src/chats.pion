@@ -81,18 +81,39 @@ fn pick_new_chat_profile(
   let sp = speed.trim()
   let want_uf = sp == "ultrafast" && runtime == "codex"
   // Leave non-codex ultrafast and unsupported speeds to `set_created_chat_options` so it reports the runtime-specific refusal.
-  let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
+  let route_speed = policy_speed(runtime,sp)
   let ws_opt = optional(ws)
   let home_opt = optional(home)
   match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,new_chat=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
     Ok(p) => Ok(p)
     Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
       Ok(p) => Ok(p)
-      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,failed_too=true,serving_first=true) {
-        Ok(p) => Ok(p)
-        Err(e) => Err(reject(e))
+      Err(_) => {
+        let last = fn(speed : String) -> Result[station_drivers::Profile, String] {
+          select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed~,failed_too=true,serving_first=true)
+        }
+        match last(route_speed) {
+          Ok(p) => Ok(p)
+          Err(e) => Err(reject(if fast_alone_refused(runtime,sp,last) { fast_refusal_words() } else { e }))
+        }
       }
     }
+  }
+}
+
+let PRESET_MODEL_CONFLICT : String = "preset already names its model: leave runtime, model, effort, fast, speed and context out"
+
+fn preset_model_override_refusal(model : base_codec::Json, args : base_codec::Json) -> Option[String] {
+  match model {
+    Obj(_) => {
+      for k in ["profile", "runtime", "model", "effort", "fast", "speed", "context"] {
+        if base_codec::json_get(args, k).is_some() && !(prop(args, k) is Null) {
+          return Some(PRESET_MODEL_CONFLICT)
+        }
+      }
+      None
+    }
+    _ => None
   }
 }
 
@@ -104,7 +125,6 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   match owner { Some(o) => o.borrow.drain_placed_statuses(w, db, owner=Some(o)); None => () }
   let cfg = cfg_res.unwrap_or(base_codec::json_null())
   let statuses = statuses_kept(db)
-  let speed = field(args,"speed")
   let eff_console_only = match owner { Some(o) => Some(effective_console_only(o.borrow.share, data)); None => None }
   let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String, among : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
     match (owner, rt != "acp") {
@@ -118,7 +138,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
     fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
-      pick_with_speed(ws,home,rt,mod,speed,[])
+      pick_with_speed(ws,home,rt,mod,created_speed(rt,args,base_codec::json_null()),[])
     },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
@@ -211,12 +231,10 @@ fn create_chat_in_db(
         match base_codec::json_get(p, "model") {
           Some(Obj(mfs)) => {
             preset_has_model = true
-            for k in ["profile", "runtime", "model", "effort", "fast", "speed", "context"] {
-              if base_codec::json_get(args, k).is_some() && !(prop(args, k) is Null) {
-                return Err(reject("preset already names its model: leave runtime, model, effort, fast, speed and context out"))
-              }
-            }
             preset_model = base_codec::json_obj(mfs)
+            if preset_model_override_refusal(preset_model, args) is Some(why) {
+              return Err(reject(why))
+            }
           }
           _ => ()
         }
@@ -233,8 +251,8 @@ fn create_chat_in_db(
       let pmod = field(preset_model, "model").trim()
       let peff = field(preset_model, "effort").trim()
       let pprof = field(preset_model, "profile").trim()
-      let pspeed = optional(field(preset_model, "speed")).unwrap_or(field(args, "speed"))
-      let rt = if prt != "" { prt } else { preset_model_runtime(cfg,statuses,preset_name,pmod,ws,field(cloud,"workspace"),caller_runtime)? }
+      let rt = if prt != "" { prt } else { preset_model_runtime(cfg,statuses,preset_name,pmod,ws,field(cloud,"workspace"),caller_runtime,accounts=preset_accounts(preset_model))? }
+      let pspeed = created_speed(rt, args, preset_model)
       if pmod != "" {
         use_model = base_codec::json_str(pmod)
       } else if rt != caller_runtime {
@@ -244,7 +262,7 @@ fn create_chat_in_db(
       let profile = if rt == "acp" || pprof != "" {
         let p = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod_opt,pprof,console_only=console_only)?
         // Leave non-Codex ultrafast to `set_created_chat_options` so it keeps the runtime-specific refusal text.
-        if pprof != "" && rt == "codex" && pspeed.trim() == "ultrafast" {
+        if pprof != "" && rt == "codex" && pspeed == "ultrafast" {
           validate_pinned_profile_speed(t,rt,p,mod_opt,pspeed)?
         }
         p
@@ -291,6 +309,7 @@ fn create_chat_in_db(
           None => {
             let mut inferred = caller_runtime
             let want_speed = field(args,"speed").trim()
+            let want_fast_bool = prop(args,"fast") is Bool(true)
             if selected != "" {
               match config_profile_named(cfg, selected) {
                 Ok(pid) => {
@@ -299,7 +318,7 @@ fn create_chat_in_db(
                     if field(raw_p, "id") != pid { continue }
                     let prof_rts : Array[String] = []
                     for r in effective_profile_runtimes(raw_p) {
-                      if !disabled.contains(r) && runtime_fits_speed(r, want_speed) && !prof_rts.contains(r) { prof_rts.push(r) }
+                      if !disabled.contains(r) && profile_runtime_fits_speed(raw_p, r, want_speed, fast_bool=want_fast_bool, data=data) && !prof_rts.contains(r) { prof_rts.push(r) }
                     }
                     let has_order = string_items(prop(raw_p,"runtimeOrder")).length() > 0
                     if prof_rts.length() > 0 && (has_order || !prof_rts.contains(caller_runtime)) {
@@ -314,7 +333,7 @@ fn create_chat_in_db(
               match optional(field(args, "model")) {
                 Some(mod_name) => {
                   let ws_str = optional(text_column(src,"ws")).unwrap_or(field(cloud,"workspace"))
-                  match preferred_model_runtime_at(None, t, data, ws_str, field(cloud,"workspace"), mod_name, speed=want_speed, fallback_rt=caller_runtime) {
+                  match preferred_model_runtime_at(None, t, data, ws_str, field(cloud,"workspace"), mod_name, speed=want_speed, fast_bool=want_fast_bool, fallback_rt=caller_runtime) {
                     Some(pref) => inferred = pref
                     None => ()
                   }
@@ -360,6 +379,7 @@ fn create_chat_in_db(
     let asked_effort = optional(field(preset_model,"effort").trim()).unwrap_or(field(args,"effort"))
     let among = if preset_model is Obj(_) { preset_accounts(preset_model) } else { match field(args,"profile").trim() { "" => []; _ => [jtext(use_prof)] } }
     if new_effort_refusal(t,cfg,jtext(use_rt),optional(jtext(use_model)),asked_effort,among,ws,field(cloud,"workspace")) is Some(why) { return Err(reject(why)) }
+    if new_fast_refusal(data,jtext(use_rt),created_speed(jtext(use_rt),args,preset_model),config_runs_fast(cfg,jtext(use_rt),jtext(use_prof))) is Some(why) { return Err(reject(why)) }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
     let effective_model = context_model(cfg,jtext(use_prof),optional(jtext(use_model)).unwrap_or(default_model))

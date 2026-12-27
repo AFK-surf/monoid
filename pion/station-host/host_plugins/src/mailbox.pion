@@ -13,6 +13,7 @@
 // written beside the thread that holds it.
 
 import "host_mesh"
+import "host_runtime"
 import "plugin_registry" as reg
 
 pub let MAX_PENDING_WORKSPACES : Int = 64
@@ -124,6 +125,8 @@ pub struct SyncBox {
   settled_wake : host_mesh::RosterLatch
   // How many were let go past `MAX_SETTLED` since last taken.
   settled_lost : AtomicInt
+  // Optional non-blocking overview dirty channel signaled after plugin registry/quarantine updates.
+  overview_marks : Mutex[Option[host_runtime::BoundedChan[Bool]]]
 }
 
 /// Asks settled waiting to be told their chats.
@@ -138,6 +141,23 @@ pub fn SyncBox::new() -> SyncBox {
     settled_q: Mutex::new([]),
     settled_wake: host_mesh::RosterLatch::new(),
     settled_lost: AtomicInt::new(0),
+    overview_marks: Mutex::new(None),
+  }
+}
+
+/// Connects a non-blocking overview-dirty signal channel fired when plugins change on this station.
+pub fn SyncBox::mark_overview_with(self : SyncBox, marks : host_runtime::BoundedChan[Bool]) -> Unit {
+  let _ = self.overview_marks.lock()
+  self.overview_marks.set(Some(marks))
+  self.overview_marks.unlock()
+}
+
+/// Signals the overview-dirty channel without blocking.
+pub fn SyncBox::notify_overview_dirty(self : SyncBox) -> Unit {
+  let marks = self.overview_marks.lock()
+  self.overview_marks.unlock()
+  if let Some(ch) = marks {
+    let _ = ch.try_send(true)
   }
 }
 

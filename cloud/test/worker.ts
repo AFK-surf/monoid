@@ -499,6 +499,18 @@ export class Directory extends ProductionDirectory {
     this.#losing.call();
     return super.isStation(station);
   }
+  #stationStateFails = 0;
+  /** The next `times` calls of `stationState` throw a non-retryable error. */
+  failStationState(times: number) {
+    this.#stationStateFails = times;
+  }
+  override stationState(station: string): string | null {
+    if (this.#stationStateFails > 0) {
+      this.#stationStateFails--;
+      throw new Error("stationState failed (test)");
+    }
+    return super.stationState(station);
+  }
   #readLosing = new Losing();
   /** The next calls of `workspace`, `credentialDevice` and `me` fail. */
   loseRead(times: number, overloaded?: boolean) {
@@ -1439,8 +1451,46 @@ function socketsAt(where: "objects" | "primary") {
 }
 
 export class Station extends ProductionStation {
+  #alarmGate: Promise<void> | null = null;
+  #letAlarm: (() => void) | null = null;
+  #alarmHeld: Promise<void> | null = null;
+  #markAlarmHeld: (() => void) | null = null;
+  #failAlarm = false;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
+    const origSetAlarm = ctx.storage.setAlarm.bind(ctx.storage);
+    ctx.storage.setAlarm = (async (scheduledTime: number | Date, options?: DurableObjectSetAlarmOptions) => {
+      const gate = this.#alarmGate;
+      if (gate !== null) {
+        this.#alarmGate = null;
+        this.#markAlarmHeld?.();
+        await gate;
+        if (this.#failAlarm) {
+          this.#failAlarm = false;
+          throw new Error("station setAlarm failed (test)");
+        }
+      }
+      return origSetAlarm(scheduledTime, options);
+    }) as DurableObjectStorage["setAlarm"];
+  }
+  holdNextAlarm() {
+    this.#failAlarm = false;
+    this.#alarmGate = new Promise<void>((resolve) => (this.#letAlarm = resolve));
+    this.#alarmHeld = new Promise<void>((resolve) => (this.#markAlarmHeld = resolve));
+  }
+  alarmHeld() {
+    return this.#alarmHeld ?? Promise.resolve();
+  }
+  letAlarm(fail = false) {
+    this.#failAlarm = fail;
+    this.#letAlarm?.();
+    this.#letAlarm = null;
+  }
+  getAlarm() {
+    return this.ctx.storage.getAlarm();
+  }
+  deleteAlarm() {
+    return this.ctx.storage.deleteAlarm();
   }
   #losing = new Losing();
   /** The next calls of `isStation` fail. */

@@ -161,6 +161,15 @@ fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt, grace_
   }
 }
 
+fn exporter_unsupported_pin(pin_scopes : Map[String, json::JsonValue], kind : String, message : json::JsonValue, answer : Result[String, String]) -> Bool {
+  let unsupported = (kind == "pinChunks" || kind == "unpinChunkHashes") && match answer { Err(e) => e.contains("no such ask"); Ok(_) => false }
+  if unsupported && kind == "pinChunks" {
+    let pin_scope = string_field(message, "scope")
+    if pin_scope != "" { let _ = pin_scopes.remove(pin_scope) }
+  }
+  unsupported
+}
+
 fn handle_exporter_pin_state(pin_scopes : Map[String, json::JsonValue], kind : String, message : json::JsonValue) -> Unit {
   if kind == "pinChunks" {
     let pin_scope = string_field(message, "scope")
@@ -175,6 +184,33 @@ fn handle_exporter_pin_state(pin_scopes : Map[String, json::JsonValue], kind : S
   } else if kind == "unpinChunks" {
     let pin_scope = string_field(message, "scope")
     if pin_scope != "" { let _ = pin_scopes.remove(pin_scope) }
+  } else if kind == "unpinChunkHashes" {
+    let pin_scope = string_field(message, "scope")
+    if pin_scope == "" { return }
+    let drop_set : Map[String, Bool] = Map::new()
+    match field_value(message, "hashes") {
+      json::JsonValue::JArr(drops) => {
+        for item in drops {
+          match item { json::JsonValue::JStr(h) => drop_set.set(h, true); _ => () }
+        }
+      }
+      _ => return
+    }
+    if drop_set.length() == 0 { return }
+    match pin_scopes.get(pin_scope) {
+      Some(json::JsonValue::JArr(existing)) => {
+        let kept : Array[json::JsonValue] = []
+        for item in existing {
+          match item {
+            json::JsonValue::JStr(h) if drop_set.contains(h) => ()
+            other => kept.push(other)
+          }
+        }
+        if kept.length() == 0 { let _ = pin_scopes.remove(pin_scope) }
+        else { pin_scopes.set(pin_scope, json::JsonValue::JArr(kept)) }
+      }
+      _ => ()
+    }
   }
 }
 
@@ -355,7 +391,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
           }
         }
         match alive { Some(ch) => match proc::child_try_wait(w, ch) { Ok(None) => (); _ => { let _ = close_exporter_child(w, ch, pid); alive = None } }; None => () }
-        if kind == "unpinChunks" {
+        if kind == "unpinChunks" || kind == "unpinChunkHashes" {
           handle_exporter_pin_state(pin_scopes, kind, message)
           if alive.is_none() {
             let _ = reply.send(Ok("{\"unpinned\":false,\"pinned\":0}"))
@@ -378,11 +414,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
         }
         next += 1L
         let answer = exporter_ask(w, worker, message, next, stopping=Some(stopping))
-        let unsupported_pin = kind == "pinChunks" && match answer { Err(e) => e.contains("no such ask"); Ok(_) => false }
-        if unsupported_pin {
-          let pin_scope = string_field(message, "scope")
-          if pin_scope != "" { let _ = pin_scopes.remove(pin_scope) }
-        }
+        let unsupported_pin = exporter_unsupported_pin(pin_scopes, kind, message, answer)
         // (one that failed is started again at the next ask, as runner.ts `ProgramRunner` does)
         if answer.is_err() && !unsupported_pin {
           let close_grace = if stopping.load() != 0 { close_grace_ms.load().to_int64() } else { 2000L }

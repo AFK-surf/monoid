@@ -40,8 +40,9 @@ fn handoff_request(key : String, here : String, reason : String, runtime : Strin
     ("connectId",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),
     ("runtime",base_codec::json_str(runtime)),("model",base_codec::json_str(model)),("session",session),
   ]
-  let sp = speed.trim()
-  let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
+  // (MAR's Fast is no condition of a person's move: the station it goes to lets go of what it cannot run there,
+  // `handoff_at_speed`)
+  let route_speed = if reason == "manual" && runtime == "mar" { "" } else { policy_speed(runtime,speed) }
   if route_speed != "" { fields.push(("speed",base_codec::json_str(route_speed))) }
   if account != "" { fields.push(("currentAccountId",base_codec::json_str(account))) }
   base_codec::json_obj(fields)

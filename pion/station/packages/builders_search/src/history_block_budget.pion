@@ -1,4 +1,4 @@
-// Which filter a search asks of a transcript, and how much time it gives to reading format-v2 blocks and
+// Which filter a search asks of a transcript, and how much time it gives to reading format-v3 blocks and
 // on-demand chunk tables (`history_block_store.pion`).
 //
 // The time decides only whether a block (or Level 1 chunk table) is read. Anything not read fails open to
@@ -81,7 +81,7 @@ fn BlockFilterBudget::spent(self : BlockFilterBudget, answer : FilterAnswer, may
   }
 }
 
-/// Asks the format-v2 filter of 1 MiB and more of text and returns full chunk-mask metadata for optional
+/// Asks the format-v3 filter of 1 MiB and more of text and returns full chunk-mask metadata for optional
 /// Level 2 direct reverse collection. Pass `allow_level1_absent=false` on multi-path sessions so a single
 /// non-co-occurring path cannot suppress another path's escaped or synthesized match.
 fn BlockFilterBudget::ask_v2(

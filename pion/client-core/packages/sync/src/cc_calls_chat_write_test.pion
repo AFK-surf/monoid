@@ -447,6 +447,46 @@ fn cw_shown(core : ClientCore, id : Int) -> String {
   }
 }
 
+test "chat pages: the view says how many more messages its window takes once a page whole is over it, those shown alone counted" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  core.set_online(true)
+  let st = core.station
+  cw_seed(db, st, 7, 1, 400)
+  // (20 of the entries before the first page are no messages of their own)
+  for n in 331..=350 {
+    db.put_entry_row(st, 7, n, "{\"thread\":7,\"n\":" + n.to_string() + ",\"kind\":\"edit\",\"target\":1,\"text\":\"e\"}")
+  }
+  let stands = fn(id : Int, first : Int, last : Int, room : String) -> Unit {
+    let view = cw_shown(core, id)
+    let said = view.contains("\"firstEntry\":" + first.to_string() + ",") && view.contains("\"lastEntry\":" + last.to_string() + ",")
+    let takes = if room == "" { !view.contains("\"room\":") } else { view.contains("\"room\":" + room + ",") }
+    cc_calls_chat_write_must(said && takes, "a window of " + first.to_string() + " to " + last.to_string() + ", room " + room + ": " + view.slice(0, 600))
+  }
+  let older = fn(id : Int, rows : Int) -> Unit {
+    cc_calls_chat_write_must(cw_now(core, id, "chat.older", "{\"thread\":7,\"rows\":" + rows.to_string() + "}").contains("\"more\":true"), "a page before, held")
+  }
+  stands(1, 351, 400, "")
+  older(2, 50)
+  stands(3, 281, 400, "")
+  older(4, 20)
+  stands(5, 261, 400, "30")
+  // (as many as it takes: nothing let go of)
+  older(6, 30)
+  stands(7, 231, 400, "0")
+  // (a full one lets go of as many at its other end)
+  older(8, 20)
+  stands(9, 211, 380, "0")
+  cc_calls_chat_write_must(cw_now(core, 10, "chat.newer", "{\"thread\":7}").contains("\"ok\""), "the page after, held")
+  stands(11, 231, 400, "0")
+  // (those that come at its end go in past a full one, and with the next page before they are let go of too)
+  let _ = core.events.apply_thread_entries(7, shape_parse(cw_entries(st, 7, 401, 440)))
+  stands(12, 231, 440, "-40")
+  older(13, 20)
+  stands(14, 211, 380, "0")
+}
+
 test "chat gaps: the latest page remains reachable after a disjoint append" {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
