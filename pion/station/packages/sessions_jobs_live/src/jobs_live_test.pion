@@ -1846,3 +1846,63 @@ test "sessions_jobs_live: a small task past its slot takes a task CPU slot, and 
   // (what an ordinary task holds is)
   assert(chosen([slots_row("build", false, now - 600000.0, 1), due, plain], 2) == "wait cpu_slots")
 }
+
+test "sessions_jobs_live: late non-stopped exit after job is already stopped does not overwrite stopped or notify" {
+  let n = FakeNode::new()
+  let jstate = JobsState::new()
+  let jctx = JobsCtx::new(n.host, n.gen, jstate, n.dispatch())
+  let stopped_job = base_codec::json_obj([
+    ("id", sessions_core::jstr("remote_stopped_1")),
+    ("sessionKey", sessions_core::jstr("remote:ws1/stA/c1")),
+    ("name", sessions_core::jstr("task")),
+    ("state", sessions_core::jstr("stopped")),
+    ("queued", sessions_core::jbool(false)),
+    ("log", sessions_core::jstr("/tmp/remote_stopped_1.log")),
+    ("restarts", sessions_core::jint(0)),
+  ])
+  jstate.running.set("remote_stopped_1", Run::{ pgid: 777, stopping: false })
+
+  let mut saw_get_job = false
+  let mut saw_job_ended = false
+  let mut saw_tail = false
+  let mut saw_notify = false
+  jctx.handle_call(20.0, "exited", [
+    sessions_core::jstr("remote_stopped_1"),
+    sessions_core::jint(777),
+    sessions_core::jint(-1),
+    sessions_core::jnum(500.0),
+  ])
+  n.drive_rpcs(fn(_actor : String, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+    if f == "store.forgetProcess" || f == "node.signal" || f == "store.addJobNotice" {
+      return Ok(base_codec::json_null())
+    }
+    if f == "store.getJob" {
+      saw_get_job = true
+      return Ok(stopped_job)
+    }
+    if f == "store.jobEnded" {
+      saw_job_ended = true
+      return Ok(base_codec::json_null())
+    }
+    if f == "node.tail" {
+      saw_tail = true
+      return Ok(sessions_core::jstr("tail"))
+    }
+    if f == "node.lost" { return Ok(sessions_core::jbool(false)) }
+    if f == "node.notify" {
+      saw_notify = true
+      return Ok(base_codec::json_null())
+    }
+    if f == "store.remoteQueueJobs" { return Ok(base_codec::json_arr([])) }
+    if f == "store.now" { return Ok(sessions_core::jnum(20000.0)) }
+    if f == "node.pressure" { return Ok(base_codec::json_null()) }
+    Err("unexpected rpc: " + f + " args=" + args.length().to_string())
+  })
+  assert(saw_get_job)
+  assert(n.returned.length() == 1 && sessions_core::text_of(n.returned[0], "error") == "")
+  assert(!jstate.running.contains("remote_stopped_1"))
+  assert(!saw_job_ended)
+  assert(!saw_tail)
+  assert(!saw_notify)
+  assert(n.gen.counters.active == 0)
+}

@@ -2177,3 +2177,44 @@ test "cache roots without mbc share pressure, respect producer contracts and yie
   expect(!(fs.exists)(target + "/debug"), "remove incremental locks with the build")
   expect(before >= 0L && lock_inode() == before && (fs.exists)(target + "/CACHEDIR.TAG"), "keep lock inode and tag")
 }
+
+test "JobManager::stop clears queued flag on non-live queued job" {
+  let mfs = MemFs::new(1000L)
+  let fs = mfs.to_port()
+  let (backend, _, _, _, _) = make_test_backend_with_starts()
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rec = JobRecord::{
+    id: "remote_queued_stop_1",
+    session: "remote:ws1/stA/sess1",
+    name: "queued-task",
+    command: "echo hi",
+    cwd: "/data",
+    port: None,
+    token: "tok1",
+    state: JobState::Running,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "/data/jobs/logs/remote_queued_stop_1.log",
+    watch: false,
+    queued: true,
+    screen: false,
+    small: false,
+    ran_at: None,
+    next_restart_at: None,
+    stop_deadline_at: None,
+    notices: [],
+  }
+  let _ = jm.load_from_store(rec)
+  match jm.stop("remote_queued_stop_1", 2000L, true) {
+    Ok(j) => {
+      expect(j.state is JobState::Stopped, "state must be Stopped")
+      expect(!j.queued, "queued flag must be cleared on stop")
+      expect(j.ended_at == Some(2000L), "ended_at set")
+    }
+    Err(e) => panic("stop failed: " + e)
+  }
+}

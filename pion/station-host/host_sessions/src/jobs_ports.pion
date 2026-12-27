@@ -205,7 +205,7 @@ fn jobs_store_dispatch_op(
       let ended_at = remote_now()
       match jobs.get(id) {
         Some(j) => {
-          if j.state is Stopped && next_state == "failed" {
+          if j.state is Stopped && next_state != "stopped" {
             return Some(Ok(base_codec::json_null()))
           }
           jobs.set_state(j, state_of(next_state))
@@ -217,7 +217,11 @@ fn jobs_store_dispatch_op(
           Some(Ok(base_codec::json_null()))
         }
         None => {
-          let was_running = job_store_state(db, id) == "running"
+          let cur_state = job_store_state(db, id)
+          if cur_state == "stopped" && next_state != "stopped" {
+            return Some(Ok(base_codec::json_null()))
+          }
+          let was_running = cur_state == "running"
           match station_store::update_job_state(
             db,
             id,
@@ -357,6 +361,7 @@ fn start_end_left_behind_job(
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
   on_done : () -> Unit,
+  job_still_ours~ : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
 ) -> Bool {
   if pgid <= 0 {
     on_done()
@@ -368,16 +373,16 @@ fn start_end_left_behind_job(
       return false
     }
   }
-  let rec = match station_store::process_by_group(db, pgid.to_int64()) {
-    Ok(Some(p)) if p.runtime == "job" => p
-    _ => {
+  let ours = match station_store::process_by_group(db, pgid.to_int64()) {
+    Ok(Some(p)) if p.runtime == "job" => match proc_start_ms(pgid) {
+      Some(actual_ms) => abs_i64(actual_ms - p.started_at) < 5000L
+      None => group_outlives_leader && group_alive(pgid)
+    }
+    Ok(Some(_)) => {
       on_done()
       return false
     }
-  }
-  let ours = match proc_start_ms(pgid) {
-    Some(actual_ms) => abs_i64(actual_ms - rec.started_at) < 5000L
-    None => group_outlives_leader && group_alive(pgid)
+    _ => job_still_ours(id, pgid)
   }
   if ours && group_alive(pgid) {
     unfollow(id)
@@ -502,6 +507,7 @@ fn make_end_left_behind_port(
   proc_start_ms : (Int) -> Option[Int64],
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
+  job_still_ours~ : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
 ) -> (Int, String, Array[station_sessions_host::RunningJob], (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
   fn(
     pgid : Int,
@@ -523,6 +529,7 @@ fn make_end_left_behind_port(
       group_alive,
       signal_group,
       fn() { reply(Ok(base_codec::json_null())) },
+      job_still_ours=job_still_ours,
     )
   }
 }
@@ -543,6 +550,12 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       station_sys::proc_start_time_ms,
       fn(g : Int) -> Bool { alive(g, true) },
       fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+      job_still_ours=fn(jid : String, g : Int) -> Bool {
+        match self.jobs.get(jid) {
+          Some(j) => self.jobs.still_ours(j, g)
+          None => false
+        }
+      },
     ),
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))
@@ -719,6 +732,37 @@ fn Remoting::cancel_immediate_pending_job_spawns(self : Remoting) -> Unit {
   let queued = self.pending_job_spawns
   self.pending_job_spawns = []
   self.pending_job_spawns = cancel_immediate_pending_spawns(self.jobs, queued)
+}
+
+fn Remoting::has_live_proc(self : Remoting, id : String) -> Bool {
+  for ev in self.procs.keys() {
+    if self.procs[ev].id == id {
+      return true
+    }
+  }
+  false
+}
+
+fn Remoting::cancel_pending_job_spawn(self : Remoting, id : String) -> Bool {
+  if self.pending_job_spawns.length() == 0 {
+    return false
+  }
+  let queued = self.pending_job_spawns
+  self.pending_job_spawns = []
+  let kept : Array[PendingJobSpawn] = []
+  let cancelled : Array[PendingJobSpawn] = []
+  for q in queued {
+    if q.id == id {
+      cancelled.push(q)
+    } else {
+      kept.push(q)
+    }
+  }
+  self.pending_job_spawns = kept
+  for q in cancelled {
+    (q.reply)(Err(rpc_err("job is no longer runnable: " + id)))
+  }
+  cancelled.length() > 0
 }
 
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes

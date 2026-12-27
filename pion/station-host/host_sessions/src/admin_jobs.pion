@@ -265,6 +265,20 @@ fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, wait
   Some(reply(503, "{\"error\":\"station is busy\"}"))
 }
 
+fn is_remote_job(id : String, j : station_jobs::JobRecord) -> Bool {
+  j.session.starts_with("remote:") || id.starts_with("remote_")
+}
+
+fn job_has_live_process(jobs : station_jobs::JobManager, remoting : Remoting, id : String, j : station_jobs::JobRecord) -> Bool {
+  if remoting.has_live_proc(id) {
+    return true
+  }
+  match j.pgid {
+    Some(pg) if pg > 0 => jobs.still_ours(j, pg) && !host_upkeep::process_over(pg, group=true)
+    _ => false
+  }
+}
+
 // `POST /admin-api/jobs/:id/stop` on the station's own door.
 fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> host_http::Reply {
   if id == "" { return reply(400,"{\"error\":\"missing job id\"}") }
@@ -279,10 +293,10 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
   }
   match jobs.stop(id,clock_now_ms(w),true) {
     Ok(j) => {
-      if !job_stop_already_persisted(db, j) {
+      if (j.state is Stopped || j.state is Stopping) && !job_stop_already_persisted(db, j) {
         let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
         let was_running = job_store_state(db, j.id) == "running"
-        match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+        match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token), queued=Some(0L)) {
           Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
           _ => ()
         }
@@ -291,6 +305,60 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
     }
     Err(e) => reply(400,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
   }
+}
+
+// Asynchronous `Command::StopJob(id)` entrypoint: routes any remote job with a verified live process group
+// (in-process `Remoting.procs` or restart-adopted via `still_ours`) through `#jobs` stop so `SIGTERM` + grace
+// waits for actual exit before replying `200`, persisting `stopped`, and notifying peers. Remote jobs without a
+// live process (queued behind startup fence, head parked in `pending_job_spawns`, vanished, or already ended)
+// cancel any pending spawn, persist `stopped` + `queued=0` only if still up, and notify peers immediately.
+fn admin_stop_job_async(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  remoting : Remoting,
+  id : String,
+  done : host_http::Pending,
+) -> Option[host_http::Reply] {
+  let job = match jobs.get(id) {
+    Some(j) => j
+    None => return Some(admin_stop_job(w, db, jobs, id))
+  }
+  if !is_remote_job(id, job) {
+    return Some(admin_stop_job(w, db, jobs, id))
+  }
+  if job_has_live_process(jobs, remoting, id, job) {
+    match remoting.hosts {
+      Some(hosts) => {
+        let _ = hosts.jobs.stop(id, fn(res : Result[base_codec::Json, String]) -> Unit {
+          let rep = match res {
+            Ok(Obj(_)) => reply(200, "{\"ok\":true}")
+            Ok(_) => reply(503, "{\"error\":\"job host unavailable\"}")
+            Err(e) => {
+              if e.contains("shutting down") || e.contains("closed") || e.contains("unavailable") {
+                reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+              } else {
+                reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+              }
+            }
+          }
+          let _ = done.send(rep)
+        })
+        return None
+      }
+      None => return Some(reply(503, "{\"error\":\"job host unavailable\"}"))
+    }
+  }
+  let was_up = station_jobs::job_state_is_up(job.state) || job.next_restart_at.is_some()
+  let _ = remoting.cancel_pending_job_spawn(id)
+  if !was_up {
+    return Some(reply(200, "{\"ok\":true}"))
+  }
+  let rep = admin_stop_job(w, db, jobs, id)
+  if rep.status == 200 {
+    (jobs.on_remote_changed)(job)
+  }
+  Some(rep)
 }
 
 // `POST /admin-api/jobs/:id/{pause,resume,trigger}` (and the members' `/jobs/:id/…`): a schedule paused, resumed or
@@ -327,10 +395,10 @@ fn stop_job_under_pressure_with(
   }
   match jobs.stop(id, now_ms, true) {
     Ok(j) => {
-      if !job_stop_already_persisted(db, j) {
+      if (j.state is Stopped || j.state is Stopping) && !job_stop_already_persisted(db, j) {
         let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
         let was_running = job_store_state(db, j.id) == "running"
-        match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now_ms), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+        match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now_ms), j.ran_at, Some(j.restarts.to_int64()), Some(j.token), queued=Some(0L)) {
           Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
           Ok(false) => ()
           Err(e) => on_warn("memory: failed to persist stopped job " + j.id + ": " + e.message)

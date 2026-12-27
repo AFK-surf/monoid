@@ -1,0 +1,601 @@
+// Regression tests for unified remote job stop lifecycle (ref #17826):
+// - terminal Stopped state rejects late non-stopped jobEnded writes (in-memory and store-only)
+// - endLeftBehind verifies restart-adopted live jobs via JobManager::still_ours when processes table lacks a row
+// - live in-process & restart-adopted remote jobs route through #jobs stop, send SIGTERM, wait for exit before 200
+// - queued remote jobs behind startup-fence barrier stop immediately, clear queued=0, cancel pending spawn, notify peer
+// - already-exited remote jobs are not rewritten to stopped
+// - stop_all_live_jobs verifies ownership via still_ours (5s tolerance), ignores recycled PIDs, waits for exit before
+//   persisting stopped, never steals station_sys waitpid / ProcExit, and keeps terminal stopped after late exit.
+
+import "base_codec"
+import "effect"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "js_json"
+import "sessions_actors"
+import "sessions_core"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+fn jsu_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("job_stop_remote_unified failed: " + msg)
+  }
+}
+
+fn jsu_wait_file(path : String, timeout_ms : Int64) -> Bool {
+  let deadline = host_shim::now_ms() + timeout_ms
+  while host_shim::now_ms() < deadline {
+    if (station_jobs::sys_fs().exists)(path) {
+      return true
+    }
+    let _ = host_shim::wait(10L)
+  }
+  (station_jobs::sys_fs().exists)(path)
+}
+
+fn jsu_open_rig(
+  w : World,
+  tag : String,
+) -> (String, SessionEngine, sql_db::Db, station_jobs::JobManager, Remoting, host_mesh::PlaneInbox, Array[String]) {
+  host_shim::set_world(w)
+  if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
+  while host_shim::wait(0L).is_some() {}
+  let root = ds_tmp("jsu-" + tag)
+  let data = root + "/b"
+  let _ = station_sys::mkdir_p(data + "/mesh")
+  let _ = station_sys::mkdir_p(data + "/jobs/logs")
+  let init_db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = init_db.exec("PRAGMA synchronous=OFF")
+  jsu_must(station_store::init_schema(init_db).is_ok(), "init_schema")
+  init_db.close()
+
+  let cloud_json = base_codec::json_obj([
+    ("station", base_codec::json_str("station-B")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("station-A")), ("name", base_codec::json_str("station-A"))]),
+      base_codec::json_obj([("id", base_codec::json_str("station-B")), ("name", base_codec::json_str("station-B"))]),
+    ])),
+  ])
+  ds_write(data + "/mesh/cloud.json", base_codec::json_stringify(cloud_json))
+
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic("admin mailbox: " + e) }
+  let requests_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let requests = match requests_r { Ok(m) => m; Err(e) => panic("requests mailbox: " + e) }
+
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let clock_ref = clock
+  let live = sessions_core::HostTransport::live()
+  let base = sessions_core::HostTransport::{
+    ..live,
+    now_ms: fn() -> Int64 { clock_ref[0] },
+    attach_db: fn(path : String, _ : Int) -> Result[sql_db::Db, sql_db::SqlError] { attach_host_db(path) },
+    exit_process: fn(_ : Int) -> Unit { () },
+    shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
+      host_shim::shell_call(id, op, json, bytes)
+    },
+  }
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(
+    effect::Runtime::live(base.now_ms),
+    base,
+    "/",
+    sessions_actors::default_sql_store_db,
+    js_json::num_text,
+  )
+  tr.start()
+  let app = tr.app
+  app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
+  tr.drain()
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
+  let db = match engine.app.gen().resources.db {
+    Some(d) => d
+    None => panic("db missing")
+  }
+  let _ = db.exec("PRAGMA synchronous=OFF")
+  let schedule = JobSchedule::new()
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(
+    data,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    jobs_tell(db, notices, fn(_ : String) -> Unit {}),
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit { let _ = persist_job_state(db, schedule, j) }
+  let plane = host_mesh::PlaneInbox::new()
+  let disk_fn = fn() -> Option[station_ops::DiskSpace] {
+    Some(station_ops::DiskSpace::{ free: 200L * 1073741824L, total: 500L * 1073741824L })
+  }
+  let remoting = open_remoting_opt(
+    None, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
+    rig_only=false,
+    now_fn=fn() -> Int64 { clock_ref[0] },
+    disk_fn=Some(disk_fn),
+  )
+  let remote_changed : Array[String] = []
+  let orig_rc = jobs.on_remote_changed
+  jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    remote_changed.push(j.id + ":" + station_jobs::job_state_to_str(j.state))
+    orig_rc(j)
+  }
+  (root, engine, db, jobs, remoting, plane, remote_changed)
+}
+
+fn jsu_pump(engine : SessionEngine, remoting : Remoting, done : () -> Bool, timeout_ms : Int64) -> Bool {
+  let deadline = host_shim::now_ms() + timeout_ms
+  if done() { return true }
+  while host_shim::now_ms() < deadline {
+    engine.tr.drain()
+    tick_left_behind_jobs(
+      remoting.db,
+      remoting.left_behind,
+      remote_now(),
+      fn(g : Int) -> Bool { alive(g, true) },
+      fn(g : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(g, sig, true) },
+    )
+    engine.tr.drain()
+    if done() { return true }
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 10L { left } else { 10L }) {
+      Some(host_shim::HostEvent::ShellDone(d)) => {
+        engine.tr.on_shell_done(d)
+        engine.tr.drain()
+      }
+      Some(host_shim::HostEvent::Sys(ev_id, bytes)) => {
+        let _ = remoting.on_sys(ev_id, bytes)
+        engine.tr.drain()
+      }
+      _ => ()
+    }
+    if done() { return true }
+  }
+  done()
+}
+
+fn jsu_db_state_queued(db : sql_db::Db, id : String) -> (String, Int64) {
+  match station_store::get_job(db, id) {
+    Ok(Some(r)) => (r.state, r.queued.unwrap_or(0L))
+    _ => ("", -1L)
+  }
+}
+
+fn jsu_insert_remote_job(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  data : String,
+  id : String,
+  state : station_jobs::JobState,
+  pgid : Option[Int],
+  start_time_ms : Option[Int64],
+  queued : Bool,
+  exit_code : Option[Int] = None,
+  command : String = "sleep 60",
+) -> station_jobs::JobRecord {
+  let now = host_shim::wall_ms()
+  let j = station_jobs::JobRecord::{
+    id: id,
+    session: "remote:ws1/station-A/sess1",
+    name: id,
+    command: command,
+    cwd: data,
+    port: None,
+    token: "tok-" + id,
+    state: state,
+    pgid: pgid,
+    start_time_ms: start_time_ms,
+    exit_code: exit_code,
+    started_at: match start_time_ms { Some(t) => t; None => now },
+    ended_at: if station_jobs::job_state_is_up(state) { None } else { Some(now) },
+    restarts: 0,
+    log_path: data + "/jobs/logs/" + id + ".log",
+    watch: false,
+    queued: queued,
+    screen: false,
+    small: false,
+    ran_at: start_time_ms,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  jsu_must(station_store::insert_job(db, saved_job(j)).is_ok(), "insert " + id)
+  let _ = jobs.load_from_store(j)
+  j
+}
+
+fn jsu_spawn_detached(ev : Int64, cwd : String, script : String) -> station_sys::ChildProcess {
+  let backend = station_jobs::real_proc_backend()
+  match (backend.spawn_proc)(ev, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", script],
+    env: None,
+    cwd: cwd,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("spawn detached failed: " + e)
+  }
+}
+
+test "job_stop_unified 1: jobEnded rejects late exited and failed once job is terminal Stopped (in memory and store-only)" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("jsu-job-ended")
+  let st = jno_open_mem()
+  let db = st.db
+  let jobs = abp_jobs(dir)
+  let sandboxes : Map[String, base_codec::Json] = Map::new()
+
+  // Case A: in-memory Stopped job must ignore both late "exited" and late "failed".
+  let j_mem = jsu_insert_remote_job(db, jobs, dir, "remote_mem_stopped", station_jobs::JobState::Stopped, None, None, false)
+  let _ = j_mem
+  for late_state in ["exited", "failed"] {
+    let r = jobs_store_dispatch_op("jobEnded", db, jobs, sandboxes, [
+      base_codec::json_str("remote_mem_stopped"),
+      base_codec::json_str(late_state),
+      base_codec::json_int(-1),
+    ])
+    jsu_must(r is Some(Ok(_)), "jobEnded mem ok for " + late_state)
+    match jobs.get("remote_mem_stopped") {
+      Some(j) => jsu_must(j.state is station_jobs::JobState::Stopped, "in-memory job must stay Stopped after late " + late_state)
+      None => panic("missing remote_mem_stopped")
+    }
+  }
+
+  // Case B: store-only Stopped job (forgotten from memory) must ignore late "exited" and "failed".
+  let store_only = station_store::JobRecord::{
+    id: "remote_db_stopped",
+    session_key: "remote:ws1/station-A/s1",
+    name: "db-stopped",
+    command: "true",
+    cwd: dir,
+    port: None,
+    token: "tok-db",
+    state: "stopped",
+    pgid: None,
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: Some(2000L),
+    restarts: 0L,
+    log: dir + "/db.log",
+    watch: false,
+    queued: Some(0L),
+    screen: Some(0L),
+    size: None,
+    small: Some(0L),
+    ran_at: Some(1000L),
+  }
+  jsu_must(station_store::insert_job(db, store_only).is_ok(), "insert store_only")
+  for late_state in ["exited", "failed"] {
+    let r = jobs_store_dispatch_op("jobEnded", db, jobs, sandboxes, [
+      base_codec::json_str("remote_db_stopped"),
+      base_codec::json_str(late_state),
+      base_codec::json_int(-1),
+    ])
+    jsu_must(r is Some(Ok(_)), "jobEnded store-only ok for " + late_state)
+    let (s, _) = jsu_db_state_queued(db, "remote_db_stopped")
+    jsu_must(s == "stopped", "store-only job must stay stopped after late " + late_state + ", got " + s)
+  }
+
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "job_stop_unified 2: endLeftBehind kills restart-adopted live job without processes row and waits for SIGTERM exit" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, _rc) = jsu_open_rig(w, "elb-adopted")
+  let data = root + "/b"
+  let ready = data + "/adopted.ready"
+  let term_mark = data + "/adopted.term"
+  let script = "trap 'echo term > \"" + term_mark + "\"; sleep 0.2; exit 0' TERM; echo ok > \"" + ready + "\"; while :; do sleep 0.05; done"
+  let child = jsu_spawn_detached(88001L, data, script)
+  jsu_must(jsu_wait_file(ready, 5000L), "adopted process ready")
+  let actual_start = station_sys::proc_start_time_ms(child.pid).unwrap_or(host_shim::wall_ms())
+  // Insert ONLY in jobs table (explicitly remove processes row to mirror restart-adopted job without processes row),
+  // with start_time_ms 1s skewed (within 5s still_ours tolerance).
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_adopted_elb", station_jobs::JobState::Running, Some(child.pid), Some(actual_start - 1000L), false)
+  let _ = station_store::forget_process(db, child.pid)
+
+  let ports = remoting.jobs_ports()
+  let mut done = false
+  (ports.end_left_behind)(child.pid, "remote_adopted_elb", [], fn(res) {
+    jsu_must(res.is_ok(), "end_left_behind ok")
+    done = true
+  })
+  // Must NOT finish immediately while child is still alive in its 0.2s SIGTERM handler!
+  jsu_must(!done, "end_left_behind must wait for live restart-adopted process exit instead of returning immediately")
+  jsu_must(jsu_pump(engine, remoting, fn() { done }, 5000L), "end_left_behind completed after exit")
+  jsu_must((station_jobs::sys_fs().exists)(term_mark), "restart-adopted job must receive graceful SIGTERM")
+  jsu_must(host_upkeep::process_over(child.pid, group=true), "process group must be dead before end_left_behind replies")
+
+  let _ = child.close()
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  ds_rm_rf(root)
+}
+
+test "job_stop_unified 3: live in-process remote job stops via #jobs, receives SIGTERM, waits for exit before 200, and leaves Remoting.procs clean" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, _rc) = jsu_open_rig(w, "live-inproc")
+  let data = root + "/b"
+  let ready = data + "/live.ready"
+  let term_mark = data + "/live.term"
+  let script = "trap 'echo term > \"" + term_mark + "\"; sleep 0.2; exit 0' TERM; echo ok > \"" + ready + "\"; while :; do sleep 0.05; done"
+  let hosts = match remoting.hosts { Some(h) => h; None => panic("hosts missing") }
+
+  let mut started = false
+  let _ = hosts.jobs.start_id(
+    "remote:ws1/station-A/s1", "live-task", script, data, None, false,
+    Some("remote_live_1"), false, None, None,
+    fn(res) {
+      jsu_must(res.is_ok(), "hosts.jobs.start_id ok")
+      started = true
+    },
+  )
+  jsu_must(jsu_pump(engine, remoting, fn() { started }, 5000L), "live remote job started")
+  jsu_must(jsu_wait_file(ready, 5000L), "live remote process ready")
+  let pgid = match jobs.get("remote_live_1") { Some(j) => j.pgid.unwrap_or(-1); None => -1 }
+  jsu_must(pgid > 0 && !host_upkeep::process_over(pgid, group=true), "live remote process running")
+
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let imm = admin_stop_job_async(w, db, jobs, remoting, "remote_live_1", host_http::Pending::waiting(ch))
+  jsu_must(imm is None, "live in-process remote job stop must defer until process exits")
+  jsu_must(ch.try_recv() is Err(_), "stop must not reply 200 while process is still alive in SIGTERM handler")
+  let mut got : Option[host_http::Reply] = None
+  jsu_must(jsu_pump(engine, remoting, fn() {
+    if got.is_some() { return true }
+    match ch.try_recv() {
+      Ok(Some(r)) => { got = Some(r); true }
+      _ => false
+    }
+  }, 5000L), "live remote stop replied after exit")
+  match got {
+    Some(rep) => jsu_must(rep.status == 200, "stop returned 200, got " + rep.status.to_string())
+    None => panic("missing stop reply")
+  }
+  jsu_must(host_upkeep::process_over(pgid, group=true), "live remote process must be dead when stop replies 200")
+  jsu_must((station_jobs::sys_fs().exists)(term_mark), "live remote job must receive graceful SIGTERM")
+  let (st, q) = jsu_db_state_queued(db, "remote_live_1")
+  jsu_must(st == "stopped" && q == 0L, "db must be stopped with queued=0")
+  jsu_must(jsu_pump(engine, remoting, fn() { remoting.procs.length() == 0 }, 3000L), "Remoting.procs emptied after exit")
+
+  let _ = station_sys::proc_kill(pgid, station_sys::SIG_KILL, true)
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  ds_rm_rf(root)
+}
+
+test "job_stop_unified 4: restart-adopted live remote job waits for SIGTERM exit before 200 and notifies peer" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, _rc) = jsu_open_rig(w, "live-adopted")
+  let data = root + "/b"
+  let ready = data + "/ad2.ready"
+  let term_mark = data + "/ad2.term"
+  let script = "trap 'echo term > \"" + term_mark + "\"; sleep 0.25; exit 0' TERM; echo ok > \"" + ready + "\"; while :; do sleep 0.05; done"
+  let child = jsu_spawn_detached(88002L, data, script)
+  jsu_must(jsu_wait_file(ready, 5000L), "adopted2 ready")
+  let actual_start = station_sys::proc_start_time_ms(child.pid).unwrap_or(host_shim::wall_ms())
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_adopted_live", station_jobs::JobState::Running, Some(child.pid), Some(actual_start), false)
+  let _ = station_store::forget_process(db, child.pid)
+
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let imm = admin_stop_job_async(w, db, jobs, remoting, "remote_adopted_live", host_http::Pending::waiting(ch))
+  jsu_must(imm is None, "restart-adopted live remote job stop must defer until process exits (not reply in 6ms)")
+  // Drain immediate #jobs RPCs without waiting 250ms: process is still alive in trap, so reply must still be pending!
+  let _ = jsu_pump(engine, remoting, fn() { false }, 40L)
+  jsu_must(ch.try_recv() is Err(_), "restart-adopted stop must not reply 200 while process is still alive")
+  let mut got : Option[host_http::Reply] = None
+  jsu_must(jsu_pump(engine, remoting, fn() {
+    if got.is_some() { return true }
+    match ch.try_recv() {
+      Ok(Some(r)) => { got = Some(r); true }
+      _ => false
+    }
+  }, 5000L), "restart-adopted stop replied after exit")
+  match got {
+    Some(rep) => jsu_must(rep.status == 200, "stop returned 200, got " + rep.status.to_string())
+    None => panic("missing adopted stop reply")
+  }
+  jsu_must(host_upkeep::process_over(child.pid, group=true), "restart-adopted live remote process must be dead when stop replies 200")
+  jsu_must((station_jobs::sys_fs().exists)(term_mark), "restart-adopted live remote process must receive SIGTERM")
+  let (st, q) = jsu_db_state_queued(db, "remote_adopted_live")
+  jsu_must(st == "stopped" && q == 0L, "db must be stopped with queued=0")
+
+  let _ = station_sys::proc_kill(child.pid, station_sys::SIG_KILL, true)
+  let _ = child.close()
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  ds_rm_rf(root)
+}
+
+test "job_stop_unified 5: queued remote jobs behind startup-fence head stop immediately, clear queued=0, and never spawn after fence resolves" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, remote_changed) = jsu_open_rig(w, "fence-queued")
+  let data = root + "/b"
+  let mark1 = data + "/q1.ran"
+  let mark2 = data + "/q2.ran"
+  jobs.fence_pending = true
+  jobs.fence_resolved = false
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_fence_1", station_jobs::JobState::Running, None, None, true, command="echo 1 > \"" + mark1 + "\"")
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_fence_2", station_jobs::JobState::Running, None, None, true, command="echo 2 > \"" + mark2 + "\"")
+
+  let mut head_err = false
+  remoting.spawn_job("remote_fence_1", false, base_codec::json_null(), fn(res) {
+    if res.is_err() { head_err = true }
+  })
+  jsu_must(remoting.pending_job_spawns.length() == 1, "head parked in pending_job_spawns")
+
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+  match admin_stop_job_async(w, db, jobs, remoting, "remote_fence_2", host_http::Pending::waiting(ch2)) {
+    Some(r2) => jsu_must(r2.status == 200, "second queued stop immediate 200")
+    None => panic("second queued stop must not block behind startup-fence head")
+  }
+  let (s2, q2) = jsu_db_state_queued(db, "remote_fence_2")
+  jsu_must(s2 == "stopped" && q2 == 0L, "second queued job must persist stopped with queued=0, got state=" + s2 + " queued=" + q2.to_string())
+  jsu_must(remote_changed.contains("remote_fence_2:stopped"), "peer must be notified when queued remote job is stopped")
+
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  match admin_stop_job_async(w, db, jobs, remoting, "remote_fence_1", host_http::Pending::waiting(ch1)) {
+    Some(r1) => jsu_must(r1.status == 200, "head queued stop immediate 200")
+    None => panic("head queued stop must not block on startup fence")
+  }
+  jsu_must(head_err, "stopping head parked in pending_job_spawns must cancel its pending spawn reply")
+
+  remoting.set_job_fence(None)
+  let _ = jsu_pump(engine, remoting, fn() { false }, 150L)
+  jsu_must(!(station_jobs::sys_fs().exists)(mark1) && !(station_jobs::sys_fs().exists)(mark2), "stopped queued jobs must never spawn after fence resolves")
+
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  ds_rm_rf(root)
+}
+
+test "job_stop_unified 6: stopping an already-exited remote job does not overwrite exited to stopped" (w : World) {
+  let (root, engine, db, jobs, remoting, plane, remote_changed) = jsu_open_rig(w, "already-exited")
+  let data = root + "/b"
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_done_1", station_jobs::JobState::Exited, None, None, false, exit_code=Some(0))
+
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  match admin_stop_job_async(w, db, jobs, remoting, "remote_done_1", host_http::Pending::waiting(ch)) {
+    Some(rep) => jsu_must(rep.status == 200, "stop already-exited returns 200")
+    None => panic("already-exited stop must return immediately")
+  }
+  let (st, _) = jsu_db_state_queued(db, "remote_done_1")
+  jsu_must(st == "exited", "already-exited job must stay exited in DB, got: " + st)
+  jsu_must(remote_changed.length() == 0, "already-exited job must not emit spurious peer stop")
+
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  ds_rm_rf(root)
+}
+
+test "job_stop_unified 7: stop_all_live_jobs verifies still_ours (1s skew ok, recycled PID untouched), keeps stopped after late ProcExit, and empties Remoting.procs" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (root, engine, db, jobs, remoting, plane, remote_changed) = jsu_open_rig(w, "stop-all-unified")
+  let data = root + "/b"
+  let hosts = match remoting.hosts { Some(h) => h; None => panic("hosts missing") }
+
+  // (a) Live in-process #jobs remote job in Remoting.procs.
+  let ready_a = data + "/a.ready"
+  let script_a = "echo ok > \"" + ready_a + "\"; while :; do sleep 0.05; done"
+  let mut started_a = false
+  let _ = hosts.jobs.start_id(
+    "remote:ws1/station-A/sa", "inproc-a", script_a, data, None, false,
+    Some("remote_all_a"), false, None, None,
+    fn(res) { jsu_must(res.is_ok(), "start a"); started_a = true },
+  )
+  jsu_must(jsu_pump(engine, remoting, fn() { started_a }, 5000L), "a started")
+  jsu_must(jsu_wait_file(ready_a, 5000L), "a ready")
+  let pg_a = match jobs.get("remote_all_a") { Some(j) => j.pgid.unwrap_or(-1); None => -1 }
+  jsu_must(pg_a > 0 && remoting.procs.length() == 1, "a live in Remoting.procs")
+
+  // (b) Restart-adopted live remote job with 1s clock skew (within 5s still_ours tolerance).
+  let ready_b = data + "/b.ready"
+  let script_b = "echo ok > \"" + ready_b + "\"; while :; do sleep 0.05; done"
+  let child_b = jsu_spawn_detached(88003L, data, script_b)
+  jsu_must(jsu_wait_file(ready_b, 5000L), "b ready")
+  let start_b = station_sys::proc_start_time_ms(child_b.pid).unwrap_or(host_shim::wall_ms())
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_all_b", station_jobs::JobState::Running, Some(child_b.pid), Some(start_b - 1000L), false)
+
+  // (c) Recycled PID simulation: unrelated live process whose start_time_ms is 60s off (> 5s tolerance).
+  let ready_c = data + "/c.ready"
+  let script_c = "echo ok > \"" + ready_c + "\"; while :; do sleep 0.05; done"
+  let child_c = jsu_spawn_detached(88004L, data, script_c)
+  jsu_must(jsu_wait_file(ready_c, 5000L), "c ready")
+  let start_c = station_sys::proc_start_time_ms(child_c.pid).unwrap_or(host_shim::wall_ms())
+  let _ = jsu_insert_remote_job(db, jobs, data, "remote_all_c", station_jobs::JobState::Running, Some(child_c.pid), Some(start_c - 60000L), false)
+
+  match stop_all_live_jobs(db, jobs, "downgrade", remoting=Some(remoting)) {
+    Ok(ids) => jsu_must(ids.length() == 3, "stopped 3 jobs")
+    Err(e) => panic("stop_all_live_jobs failed: " + e)
+  }
+
+  // (a) and (b) must be dead, (c) must still be alive (recycled PID never signalled!).
+  jsu_must(host_upkeep::process_over(pg_a, group=true), "a dead after stop_all_live_jobs")
+  jsu_must(host_upkeep::process_over(child_b.pid, group=true), "b (1s skew) dead after stop_all_live_jobs")
+  jsu_must(!host_upkeep::process_over(child_c.pid, group=true), "unrelated recycled PID c must NEVER be killed")
+  jsu_must(remote_changed.contains("remote_all_a:stopped") && remote_changed.contains("remote_all_b:stopped"), "peer notified for stopped remote jobs")
+
+  // Pump late ProcExit for (a): Remoting.procs must become empty AND DB/memory must stay "stopped" (not "exited -1")!
+  jsu_must(jsu_pump(engine, remoting, fn() { remoting.procs.length() == 0 }, 5000L), "ProcExit delivered and Remoting.procs emptied")
+  let _ = jsu_pump(engine, remoting, fn() { false }, 150L)
+  let (sa, qa) = jsu_db_state_queued(db, "remote_all_a")
+  let (sb, qb) = jsu_db_state_queued(db, "remote_all_b")
+  jsu_must(sa == "stopped" && qa == 0L, "a must stay stopped after late ProcExit, got " + sa)
+  jsu_must(sb == "stopped" && qb == 0L, "b must stay stopped in DB, got " + sb)
+  match jobs.get("remote_all_a") { Some(j) => jsu_must(j.state is station_jobs::JobState::Stopped, "a mem Stopped"); None => panic("missing a") }
+  match jobs.get("remote_all_b") { Some(j) => jsu_must(j.state is station_jobs::JobState::Stopped, "b mem Stopped"); None => panic("missing b") }
+
+  // Clean up test child processes.
+  let _ = station_sys::proc_kill(pg_a, station_sys::SIG_KILL, true)
+  let _ = station_sys::proc_kill(child_b.pid, station_sys::SIG_KILL, true)
+  let _ = station_sys::proc_kill(child_c.pid, station_sys::SIG_KILL, true)
+  let _ = child_b.close()
+  let _ = child_c.close()
+  remoting.close()
+  plane.stop(100L)
+  engine.close()
+  while host_shim::wait(0L).is_some() {}
+  ds_rm_rf(root)
+}
+
+test "job_stop_unified 8: start_end_left_behind_job refuses non-job runtime even when job_still_ours returns true" (w : World) {
+  station_sys::set_world(w)
+  let st = jno_open_mem()
+  let db = st.db
+  jsu_must(
+    db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(7654321,1000,'codex','runner')", []).is_ok(),
+    "insert codex process",
+  )
+  let pending : Array[PendingLeftBehind] = []
+  let mut signalled = false
+  let mut done = false
+  let queued = start_end_left_behind_job(
+    db,
+    pending,
+    7654321,
+    "remote_x",
+    [],
+    2000L,
+    true,
+    5000L,
+    fn(_) { () },
+    fn(_) { Some(1000L) },
+    fn(_) { true },
+    fn(_, _) { signalled = true },
+    fn() { done = true },
+    job_still_ours=fn(_, _) { true },
+  )
+  jsu_must(!queued && !signalled && done, "non-job runtime must never be signalled even if job_still_ours is true")
+  match station_store::process_by_group(db, 7654321L) {
+    Ok(Some(p)) => jsu_must(p.runtime == "codex", "codex process row preserved")
+    _ => panic("codex process row must not be deleted")
+  }
+  st.close()
+}

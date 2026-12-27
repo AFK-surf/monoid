@@ -1401,11 +1401,31 @@ pub fn JobManager::stop(
   if job_state_is_up(job.state) {
     self.set_state(job, JobState::Stopped)
     job.pgid = None
+    job.queued = false
     job.ended_at = Some(now_ms)
     self.set_stop_deadline(job, None)
     self.persist_job(job)
   }
   Ok(job)
+}
+
+pub fn JobManager::has_active_proc(self : JobManager, id : String) -> Bool {
+  self.active_by_job.contains(id)
+}
+
+/// Finalizes a job as terminal `Stopped` after its process group has exited (or when it had no live process),
+/// clearing queued/restart/deadline state and persisting through `on_job_changed`.
+pub fn JobManager::mark_stopped_after_exit(self : JobManager, job : JobRecord, now_ms : Int64) -> Unit {
+  self.set_restart(job, None)
+  let _ = self.followed_jobs.remove(job.id)
+  if !(job.state is JobState::Stopped) {
+    self.set_state(job, JobState::Stopped)
+  }
+  job.pgid = None
+  job.queued = false
+  job.ended_at = Some(now_ms)
+  self.set_stop_deadline(job, None)
+  self.persist_job(job)
 }
 
 pub fn JobManager::get(self : JobManager, id : String) -> Option[JobRecord] {

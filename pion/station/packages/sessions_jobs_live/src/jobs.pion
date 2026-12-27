@@ -2138,6 +2138,11 @@ fn JobsCtx::ended_record_k(
             k(effect::Exit::Succeeded(()))
             return
           }
+          let already_stopped = opt_str_is(sessions_core::str_of(sessions_core::jget(job, "state")), "stopped")
+          if already_stopped && !stopped {
+            k(effect::Exit::Succeeded(()))
+            return
+          }
           let code_json = match code {
             Some(c) => sessions_core::jnum(c.to_double())
             None => base_codec::json_null()
@@ -2464,7 +2469,7 @@ fn JobsCtx::job_stop_k(
             }
             None => {
               let state = sessions_core::str_of(sessions_core::jget(job, "state"))
-              if opt_str_is(state, "running") || opt_str_is(state, "exited") {
+              if opt_str_is(state, "running") || opt_str_is(state, "stopping") || opt_str_is(state, "queued") || opt_str_is(state, "exited") {
                 let mark_stopped = fn() -> Unit {
                   self.locked_k(
                     fn(lk2 : (effect::Exit[Unit]) -> Unit) -> Unit {
