@@ -143,3 +143,82 @@ test "handover recovery rolls the row undo back if SQLite refuses its marker" (w
   hsa_ask(w, ins, "handover.drop")
   hsa_cleanup(dir)
 }
+
+fn hdr_live(dir : String) -> Unit {
+  let db = htr_db(dir)
+  htr_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','chat:c1','claude','cc',?1,'live',3,4,NULL)", [dir + "/sessions/chat/c1/workspace"])
+  db.close()
+}
+
+// The chat came back without a file transfer between the row undo and the file undo.
+fn hdr_back(w : World, startup : Bool) -> Unit {
+  station_sys::set_world(w)
+  let dir = hsa_station("drop-back")
+  let ins = hsa_ins(dir, [])
+  hdr_start(w, ins)
+  hdr_not_held(w, ins)
+  let inbox = handover_dir(dir) + "/in/h-1"
+  let file = dir + "/sessions/chat/c1/workspace/placed.txt"
+  htr_write(inbox + "/made.txt", "{\"path\":" + rrs_q(file) + "}\n")
+  htr_write(inbox + "/aside/list.txt", "{\"path\":" + rrs_q(file) + ",\"name\":\"original\"}\n")
+  htr_write(inbox + "/aside/original", "before")
+  hdr_live(dir)
+  htr_write(file, "in use")
+  let next = if startup { hsa_ins(dir, []) } else { ins }
+  if startup { next.settle(w) } else { hsa_ask(w, next, "handover.drop") }
+  let current = htr_read(file)
+  hsa_check(current == "in use", "the old drop replaced the live file with " + current)
+  hsa_check(htr_read(inbox + "/aside/original") == "before", "kept the original aside")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null", "chat still live")
+  hsa_check(jstr(hsa_meta(w, dir), "step") == "dropped" && hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "0", "drop completed")
+  hsa_check(next.taking_snapshot().length() == 0 && next.in_index.with_lock(fn(idx) { !idx.is_coming("chat:c1") && !idx.shown_by_key.contains("chat:c1") }), "old key released")
+  hsa_ask(w, next, "handover.drop")
+  hsa_check(htr_read(file) == "in use" && htr_read(inbox + "/aside/original") == "before", "retry left both files alone")
+  hsa_cleanup(dir)
+}
+
+test "handover drop retry keeps the files of a chat that came back" (w : World) {
+  hdr_back(w, false)
+}
+
+test "handover drop at startup keeps the files of a chat that came back" (w : World) {
+  hdr_back(w, true)
+}
+
+test "handover drop after held false retries until the receiver releases the key" (w : World) {
+  station_sys::set_world(w)
+  let a = hsa_station("drop-sender")
+  let b = hsa_station("drop-receiver")
+  let ins = hsa_ins(b, [])
+  hdr_start(w, ins)
+  hdr_live(a)
+  hsa_sql(a, "INSERT INTO handed_over(session,station,ws,at) VALUES('chat:c1','st-here','w1',5)")
+  let path = out_meta(a, "h-1")
+  htr_write(path, "{\"v\":1,\"id\":\"h-1\",\"to\":\"st-here\",\"ws\":\"w1\",\"keys\":[\"chat:c1\"],\"step\":\"gone\"}")
+  let record = fn() -> base_codec::Json { match base_codec::json_parse(htr_read(path)) { Ok(m) => m; Err(e) => panic(e) } }
+  let asked : Array[String] = []
+  let hooks = HandoverHooks::{
+    hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () },
+  }
+  let settle = fn() -> Unit {
+    settle_outs(w, a, "st-a", "st-here", hooks, fn(_, _) {
+      fn(req, bytes) {
+        asked.push(jstr(req, "method"))
+        ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes)
+      }
+    })
+  }
+  settle()
+  hsa_check(asked == ["handover.held"] && hsa_one(a, "SELECT COUNT(*) AS v FROM handed_over") == "0", "chat reclaimed")
+  hsa_check(jstr(record(), "step") == "failed" && jtrue(record(), "dropOwed"), "file cleanup still owed after held false")
+  settle()
+  hsa_check(jtrue(record(), "dropOwed") && ins.taking_snapshot().length() == 1, "file undo failed again")
+  htr_write(handover_dir(b) + "/in/h-1/made.txt", "")
+  settle()
+  hsa_check(!jtrue(record(), "dropOwed") && jstr(hsa_meta(w, b), "step") == "dropped", "drop acknowledged")
+  hsa_check(ins.taking_snapshot().length() == 0 && !fs_exists(w, handover_dir(b) + "/in/h-1"), "receiver released the key and files")
+  settle()
+  hsa_check(asked == ["handover.held", "handover.drop", "handover.drop"], "stopped after the first successful drop")
+  hsa_cleanup(a)
+  hsa_cleanup(b)
+}

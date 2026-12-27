@@ -759,8 +759,12 @@ fn HandIns::try_drop(self : HandIns, w : World, id : String, meta : base_codec::
     let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
     let r = drop_unshown(db,id,keys)
     db.close()
-    match r { Err(e) => return Err(e.message); Ok(false) => return Ok(false); Ok(true) => () }
-    unplace_carried(w,self.data,id,stop=Some(self.stop))?
+    match r {
+      Err(e) => return Err(e.message)
+      Ok(KeepShown) => return Ok(false)
+      Ok(Unplace) => unplace_carried(w,self.data,id,stop=Some(self.stop))?
+      Ok(SkipFiles) => () // Keep both the live files and the originals set aside.
+    }
     save_meta(self.data,id,with_step(meta,"dropped"))?
     self.note_ended(id,jstr(meta,"origin"),jstr(meta,"ws"),keys.to_imm())
     self.forget_ended(w,id)

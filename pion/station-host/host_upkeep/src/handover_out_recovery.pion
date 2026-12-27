@@ -122,7 +122,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
             for k in o.keys { let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? }
             Ok(())
           }) {
-            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o)))]); (hooks.changed)(o.keys); settled() }
+            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))]); (hooks.changed)(o.keys); settled() }
             Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
           }
         }

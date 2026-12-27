@@ -233,20 +233,26 @@ fn HandIns::forget_ended(self : HandIns, w : World, id : String) -> Unit {
   if let Err(e) = r { io_eprintln(w,"handover: " + id + " could not remove the import record: " + e.message) }
 }
 
-// Check the marker under the same write lock as the undo. False means the chat was shown, so keep its files too.
-fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[Bool,sql_db::SqlError] {
+enum DropPlan { Unplace, SkipFiles, KeepShown }
+
+// Check the marker and the live keys under the same write lock as the undo.
+fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[DropPlan,sql_db::SqlError] {
   // A power loss after file removal must not bring the imported rows back.
   db.set_synchronous_full()?
-  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[DropPlan,sql_db::SqlError] {
     let note = import_note(t,id)?
-    if jtrue(note,"dropped") { return Ok(true) }
-    if jtrue(note,"shown") { return Ok(false) }
+    let live = match live_of(t,keys) { Ok(here) => here; Err(e) => return Err(sql_db::sql_error(1,e)) }
+    if jtrue(note,"dropped") {
+      // The chat can return without its files after the row undo. Its workspace now belongs to that chat.
+      if live.length() > 0 { return Ok(SkipFiles) }
+      return Ok(Unplace)
+    }
+    if jtrue(note,"shown") { return Ok(KeepShown) }
     // Older hosts could commit the show without a marker. Begin refused every live key.
     // Record that proof now in case the file write fails again and the chat moves on.
-    let live = match live_of(t,keys) { Ok(here) => here; Err(e) => return Err(sql_db::sql_error(1,e)) }
     if live.length() > 0 {
       mark_shown(t,id,strs(jget(note,"back")))?
-      return Ok(false)
+      return Ok(KeepShown)
     }
     if note is Obj(_) {
       // A station can still have an incomplete import from the Node host.
@@ -258,6 +264,6 @@ fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[Bo
     }
     // Keep the decision until the file undo and the dropped step both reach disk.
     station_store::save_handover_in(t,id,"{\"dropped\":true}")?
-    Ok(true)
+    Ok(Unplace)
   })
 }
