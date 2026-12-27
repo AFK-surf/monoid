@@ -1,0 +1,144 @@
+// Kept `MODEL_OVERVIEW_FIELDS` slice per station (`station_model_row`, normal rowid table) and batch/single reads
+// with deferred single-transaction backfill guarded against writes to `station`, `station_profile` and
+// `station_overview_field`.
+import "base_codec"
+import "sql"
+
+/// `get_station_model_overview`'s statement: materialize `station.json` once as JSONB, cut the model fields into a tiny
+/// JSON object, and apply any `updates` overlay to that cut alone. A row naming one of the fields twice reads `''`:
+/// `->` takes the first of them, a parse the last (so the caller falls back to a whole read).
+fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false, batch : Bool = false) -> String {
+  let value = if split {
+    "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("raw", legacy, col="jb", binary=true) + ",raw.jb -> o.fullkey)) ELSE raw.jb -> o.fullkey END"
+  } else { "raw.jb -> o.fullkey" }
+  let raw_cols = if split { "address, kind, made, " } else { "address, " }
+  let raw_jb = if fields {
+    let f_addr = if batch { "station.address" } else { "?1" }
+    let ov_expr = "coalesce((SELECT CASE WHEN f.present=0 THEN jsonb_remove(station.json,'$.updates') WHEN f.present=1 AND json_valid(f.json) THEN jsonb_set(station.json,'$.updates',jsonb(f.json)) END FROM station_overview_field AS f WHERE f.address=" + f_addr + " AND f.field='updates'),jsonb(station.json))"
+    if batch { ov_expr } else { "CASE WHEN ?2='overview' THEN " + ov_expr + " ELSE jsonb(station.json) END" }
+  } else { "jsonb(json)" }
+  let from_where = if batch { "FROM station WHERE address IN (SELECT value FROM json_each(?1)) AND kind = 'overview'" } else { "FROM station WHERE address = ?1 AND kind = ?2" }
+  let cut = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + raw_jb + " END AS jb " + from_where + "), " +
+  "base AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
+  "(SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 " +
+  "THEN json_group_object(o.key, " + value +
+  ") ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END AS cut FROM raw) "
+  if batch { cut + "SELECT base.address, base.cut FROM base" } else { cut + "SELECT base.cut FROM base" }
+}
+
+pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)
+pub let STATION_MODEL_OVERVIEW_BATCH_SQL : String = model_overview_sql(true, fields=true, batch=true)
+pub let STATION_MODEL_ROW_ONE_SQL : String = "SELECT json FROM station_model_row WHERE address = ?1"
+pub let STATION_MODEL_ROW_BATCH_SQL : String = "SELECT address, json FROM station_model_row WHERE address IN (SELECT value FROM json_each(?1))"
+let MODEL_INLINE_SQL : String = model_overview_sql(false)
+let MODEL_INLINE_BATCH_SQL : String = model_overview_sql(false, batch=true)
+
+fn can_use_model_row(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("station_model_row") && db.verified_tables.contains("station_profile") &&
+  db.verified_tables.contains("station_overview_field") && !db.verified_tables.contains("station_overview_profiles")
+}
+
+/// Deferred backfill buffer for `station_model_row`: staged on cold reads and flushed after the first view in one tx.
+pub struct ModelRowFills { rows : DbKeyedCache[String] }
+
+pub fn ModelRowFills::new() -> ModelRowFills { ModelRowFills::{ rows: DbKeyedCache::new(["station", "station_profile", "station_overview_field"], require_trusted=false) } }
+pub fn ModelRowFills::held(self : ModelRowFills) -> Bool { self.rows.length() > 0 }
+pub fn ModelRowFills::clear(self : ModelRowFills) -> Unit { self.rows.clear() }
+
+fn model_row_stage(db : sql::Sql, fills : Option[ModelRowFills], gen : Int64, address : String, text : String) -> Unit {
+  if fills is Some(f) && !db.is_read_only() && db.write_generation() == gen && can_use_model_row(db) &&
+  text.length() > 0 && text.starts_with("{") && f.rows.settle(db) { f.rows.put(address, text) }
+}
+
+pub fn ModelRowFills::flush_turn(self : ModelRowFills, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> Bool {
+  let rows = self.rows
+  if rows.length() == 0 { return false }
+  if !can_use_model_row(db) || db.is_read_only() || !rows.is_current(db) { rows.clear(); return false }
+  let args : Array[sql::SqlParam] = []
+  for st in rows.entries.keys() {
+    if args.length() >= 2 * sql::chunk_most() { break }
+    if rows.get(st) is Some(text) { args.push(sql::SqlParam::Text(st)); args.push(sql::SqlParam::Text(text)); rows.remove(st) }
+  }
+  let snap = DbGuard::new(["station", "station_profile", "station_overview_field"], require_trusted=false)
+  let _ = snap.settle(db)
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    if !snap.is_current(b.db) { return sql::SqlResult::Ok(0) }
+    b.run_typed(sql_guarded_upsert("station_model_row", ["address"], ["json"], rows=args.length() / 2), params=args)
+  }
+  let _ = match in_soon { Some(defer_write) => defer_write(write); None => sql::Burst::new(db).in_tx(write) }
+  rows.length() > 0
+}
+
+fn model_overview_stmt(db : sql::Sql, batch : Bool) -> String {
+  let fields = has_overview_fields(db)
+  if fields && db.verified_tables.contains("station_profile") && !db.verified_tables.contains("station_overview_profiles") {
+    if batch { STATION_MODEL_OVERVIEW_BATCH_SQL } else { STATION_MODEL_OVERVIEW_SQL }
+  } else if fields || has_overview_profiles(db) {
+    model_overview_sql(has_overview_profiles(db), legacy=db.verified_tables.contains("station_overview_profiles"), fields~, batch~)
+  } else if batch { MODEL_INLINE_BATCH_SQL } else { MODEL_INLINE_SQL }
+}
+
+/// What a model's choice reads of a station's overview (`MODEL_OVERVIEW_FIELDS` alone), reading `station_model_row`
+/// first when verified and falling back to SQLite's JSON1 slice with deferred backfill.
+pub fn get_station_model_overview(db : sql::Sql, address : String, fills : Option[ModelRowFills] = None) -> sql::SqlResult[Option[String]] {
+  let gen = db.write_generation()
+  if can_use_model_row(db) {
+    match row_typed(db, STATION_MODEL_ROW_ONE_SQL, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(text)) => return sql::SqlResult::Ok(Some(text))
+      sql::SqlResult::Ok(None) => ()
+    }
+  }
+  match row_typed(db, model_overview_stmt(db, false), [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      let res = found.unwrap_or(None)
+      if res is Some(text) { model_row_stage(db, fills, gen, address, text) }
+      sql::SqlResult::Ok(res)
+    }
+  }
+}
+
+/// Batch version of `get_station_model_overview`: reads kept rows in one statement, then slices any missing stations
+/// in one batch statement and stages valid non-empty objects for deferred backfill.
+pub fn get_station_model_overviews_batch(db : sql::Sql, addresses : Array[String], fills : Option[ModelRowFills] = None) -> sql::SqlResult[Map[String, Option[String]]] {
+  let out : Map[String, Option[String]] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  for a in addresses { seen.set(a, true) }
+  let uniq = seen.keys()
+  if uniq.length() == 0 { return sql::SqlResult::Ok(out) }
+  let gen = db.write_generation()
+  let missing : Array[String] = []
+  if can_use_model_row(db) {
+    match db.query_each(STATION_MODEL_ROW_BATCH_SQL, [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool { out.set(r.col_text(0), Some(r.col_text(1))); true }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    for a in uniq { if !out.contains(a) { missing.push(a) } }
+  } else {
+    for a in uniq { missing.push(a) }
+  }
+  if missing.length() == 0 { return sql::SqlResult::Ok(out) }
+  if missing.length() == 1 {
+    let a = missing[0]
+    return match row_typed(db, model_overview_stmt(db, false), [sql::SqlParam::Text(a), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(found) => {
+        let res = found.unwrap_or(None)
+        if res is Some(text) { model_row_stage(db, fills, gen, a, text) }
+        out.set(a, res); sql::SqlResult::Ok(out)
+      }
+    }
+  }
+  match db.query_each(model_overview_stmt(db, true), [sql::SqlParam::Text(json_str_array(missing))], fn(r : sql::SqlRow) -> Bool {
+    let a = r.col_text(0)
+    let res = r.col_opt_text(1)
+    if res is Some(text) { model_row_stage(db, fills, gen, a, text) }
+    out.set(a, res); true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for a in missing { if !out.contains(a) { out.set(a, None) } }
+  sql::SqlResult::Ok(out)
+}

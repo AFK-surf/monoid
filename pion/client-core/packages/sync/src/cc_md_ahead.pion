@@ -171,6 +171,7 @@ pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
 /// every table's generation and discard work made since the last change to the source.
 pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = true) -> Unit {
   while self.chat_gpus_kept.fills.flush_turn(self.db) {}
+  while self.overview_cache.model_row_fills.flush_turn(self.db) {}
   let _ = self.opened_meta.flush(self.db)
   self.opened_pack.flush(self.db, ws_ok=Some(fn(e : OpenedKeptEntry) -> Bool { self.opened_places_still_match(e) }))
   let _ = self.workspace_marks.flush_marks_rows(self.db)
@@ -201,6 +202,8 @@ pub fn ClientCore::flush_md_stores_turn(self : ClientCore, allow_evict : Bool = 
   }
   let fills = self.chat_gpus_kept.fills
   if fills.held() && (fills.flush_turn(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) || yield_now()) { return true }
+  let model_fills = self.overview_cache.model_row_fills
+  if model_fills.held() && (model_fills.flush_turn(self.db, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) })) || yield_now()) { return true }
   if self.opened_meta.held() > 0 {
     let _ = self.opened_meta.flush_turn(self.db, limit=store::OPENED_META_FLUSH_BATCH, in_soon=Some(fn(f) { self.cache_step_in_soon_tx(f) }))
     return true

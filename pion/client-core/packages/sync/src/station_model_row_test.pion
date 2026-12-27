@@ -1,0 +1,229 @@
+// Kept `station_model_row` table: byte equivalence, three-source trigger invalidation (zero heartbeat churn),
+// zero-write first view + single-tx deferred backfill + stale-fill guard, and 20-station cold subscribe:newChat.
+import "base_codec"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn smr_row(db : sql::Sql, address : String) -> Option[String] {
+  let rows = mt_rows_p(db, "SELECT json FROM station_model_row WHERE address = ?", [base_codec::json_str(address)])
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn smr_count(core : ClientCore) -> Int {
+  pcs_int(core, "SELECT count(*) FROM station_model_row")
+}
+
+fn smr_compare(db : sql::Sql, addrs : Array[String], label : String) -> Unit {
+  let batch_hit = pcb_ok(store::get_station_model_overviews_batch(db, addrs))
+  let singles_hit : Array[Option[String]] = []
+  for a in addrs { singles_hit.push(pcb_ok(store::get_station_model_overview(db, a))) }
+  db.verified_tables.remove("station_model_row")
+  let batch_miss = pcb_ok(store::get_station_model_overviews_batch(db, addrs))
+  for i in 0..<addrs.length() {
+    let a = addrs[i]
+    let one_miss = pcb_ok(store::get_station_model_overview(db, a))
+    ch_must(batch_hit.get(a) == batch_miss.get(a), label + " batch hit vs miss at " + a)
+    ch_must(singles_hit[i] == one_miss, label + " single hit vs miss at " + a)
+    ch_must(batch_hit.get(a) == Some(one_miss), label + " batch vs single at " + a)
+  }
+  db.verified_tables.set("station_model_row", true)
+}
+
+test "station_model_row: byte equivalence, sentinels/malformed never persist, and kept hits skip source tables" {
+  let (core, dbs, _) = ns_open(5)
+  let db = core.db
+  let s1 = pcs_address(1)
+  let s2 = pcs_address(2)
+  let s3 = pcs_address(3)
+  let s4 = pcs_address(4)
+  let s5 = pcs_address(5)
+  // s1: normal 15-profile split overview with updates; s2: empty object {}; s3: updates overlay (present=1);
+  // s4: updates tombstone (present=0); s5: duplicate-key sentinel "" (must never persist).
+  mc_set_row(core, s2, "{\"notes\":\"only-non-model\"}")
+  mt_run(db, "DELETE FROM station_profile WHERE address = ?", params=[base_codec::json_str(s2)])
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[{\"id\":\"ov-1\"}]')", params=[base_codec::json_str(s3)])
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 0, '')", params=[base_codec::json_str(s4)])
+  mc_set_row(core, s5, "{\"sharing\":false,\"sharing\":true,\"profiles\":[]}")
+  mt_run(db, "DELETE FROM station_profile WHERE address = ?", params=[base_codec::json_str(s5)])
+  // Also seed invalid JSON and non-object JSON on extra addresses.
+  let s_bad = "ws:bad/st"
+  let s_arr = "ws:arr/st"
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":[', 0)", params=[base_codec::json_str(s_bad)])
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '[1,2,3]', 0)", params=[base_codec::json_str(s_arr)])
+  let addrs = [s1, s2, s3, s4, s5, s_bad, s_arr]
+  let fills = Some(core.overview_cache.model_row_fills)
+  let gen0 = db.write_generation()
+  let res = pcb_ok(store::get_station_model_overviews_batch(db, addrs, fills~))
+  ch_must(db.write_generation() == gen0 && smr_count(core) == 0, "batch read stages without writing SQL")
+  ch_must(res.get(s2) == Some(Some("{}")), "empty object sliced to {}")
+  ch_must(res.get(s3).unwrap_or(None).unwrap_or("").contains("ov-1"), "updates present=1 overlay applied")
+  ch_must(!res.get(s4).unwrap_or(None).unwrap_or("").contains("\"updates\""), "updates present=0 tombstone removed")
+  ch_must(res.get(s5) == Some(Some("")), "duplicate key returns empty sentinel")
+  ch_must(res.get(s_bad) == Some(None) && res.get(s_arr) == Some(None), "invalid/non-object returns None")
+  // Flush staged fills: only valid non-empty objects s1..s4 persist; s5 (""), s_bad, s_arr must NOT persist.
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  ch_must(smr_count(core) == 4, "only 4 valid objects persisted: " + smr_count(core).to_string())
+  ch_must(smr_row(db, s2) == Some("{}"), "empty object persisted as {}")
+  ch_must(smr_row(db, s5).is_none() && smr_row(db, s_bad).is_none() && smr_row(db, s_arr).is_none(), "sentinel and malformed rows never persisted")
+  smr_compare(db, addrs, "mixed hit/miss")
+  // Verify primary-key index plan on batch hit and trap source tables to prove zero source reads on full hit.
+  let kept_addrs = [s1, s2, s3, s4]
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::STATION_MODEL_ROW_BATCH_SQL, [base_codec::json_str(w186_addrs_json(kept_addrs))])
+  let mut by_pk = false
+  for r in plan {
+    let d = sql::col_text(r, 3)
+    if d.contains("SEARCH station_model_row USING INDEX sqlite_autoindex_station_model_row_1 (address=?)") { by_pk = true }
+    ch_must(!d.contains("TEMP B-TREE"), "no temp b-tree: " + d)
+  }
+  ch_must(by_pk, "batch read uses station_model_row primary key")
+  let at = dbs.ran.length()
+  let hit_batch = pcb_ok(store::get_station_model_overviews_batch(db, kept_addrs))
+  ch_must(dbs.ran.length() == at + 1 && hit_batch.length() == 4, "full hit executes exactly 1 SQL statement")
+  // Legacy / missing table guards: station_model_row is bypassed cleanly when unverified or legacy table exists.
+  db.verified_tables.remove("station_model_row")
+  let s_unv = dbs.ran.length()
+  let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+  ch_must(pcs_asked(dbs, s_unv, dbs.ran.length(), store::STATION_MODEL_ROW_ONE_SQL) == 0, "unverified station_model_row bypasses kept table")
+  db.verified_tables.set("station_model_row", true)
+  mt_run(db, "CREATE TABLE station_overview_profiles(address TEXT PRIMARY KEY, json TEXT NOT NULL)")
+  db.verified_tables.set("station_overview_profiles", true)
+  let s_legacy = dbs.ran.length()
+  let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+  ch_must(pcs_asked(dbs, s_legacy, dbs.ran.length(), store::STATION_MODEL_ROW_ONE_SQL) == 0, "legacy table bypasses station_model_row")
+  db.verified_tables.remove("station_overview_profiles")
+  mt_run(db, "DROP TABLE station_overview_profiles")
+  dbs.dispose()
+}
+
+test "station_model_row: three-source triggers invalidate target only; confirmed and non-updates fields cause 0 invalidation" {
+  let (core, dbs, _) = ns_open(3)
+  let db = core.db
+  let s1 = pcs_address(1)
+  let s2 = pcs_address(2)
+  let s3 = pcs_address(3)
+  let addrs = [s1, s2, s3]
+  let fills = Some(core.overview_cache.model_row_fills)
+  let _ = pcb_ok(store::get_station_model_overviews_batch(db, addrs, fills~))
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  ch_must(smr_count(core) == 3, "all 3 seeded")
+  let saved1 = smr_row(db, s1)
+  let saved2 = smr_row(db, s2)
+  // 1) Heartbeat confirmed update + non-updates station_overview_field mutations: 0 invalidation.
+  mt_run(db, "UPDATE station SET confirmed = 999999 WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'disk', 1, '{\"free\":42}')", params=[base_codec::json_str(s1)])
+  mt_run(db, "UPDATE station_overview_field SET json = '{\"free\":99}' WHERE address = ? AND field = 'disk'", params=[base_codec::json_str(s1)])
+  mt_run(db, "DELETE FROM station_overview_field WHERE address = ? AND field = 'disk'", params=[base_codec::json_str(s1)])
+  ch_must(smr_row(db, s1) == saved1 && smr_count(core) == 3, "confirmed and non-updates fields cause 0 invalidation")
+  // 2) Direct SQL mutations on all 3 source tables invalidate s1 ONLY (s2 stays intact).
+  let muts : Array[String] = [
+    "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "UPDATE station SET made = 0 WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "UPDATE station SET kind = 'other' WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "DELETE FROM station WHERE address = '" + s1 + "' AND kind = 'overview'",
+    "INSERT INTO station_profile(address, ord, pid, json) VALUES('" + s1 + "', 99, 'px', '{\"id\":\"px\"}')",
+    "UPDATE station_profile SET json = '{\"id\":\"p0\"}' WHERE address = '" + s1 + "' AND ord = 0",
+    "DELETE FROM station_profile WHERE address = '" + s1 + "' AND ord = 0",
+    "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES('" + s1 + "', 'updates', 1, '[]')",
+    "UPDATE station_overview_field SET present = 0 WHERE address = '" + s1 + "' AND field = 'updates'",
+    "DELETE FROM station_overview_field WHERE address = '" + s1 + "' AND field = 'updates'",
+  ]
+  for stmt in muts {
+    // Seed an updates row before testing UPDATE/DELETE on station_overview_field.
+    if stmt.starts_with("UPDATE station_overview_field") || stmt.starts_with("DELETE FROM station_overview_field") {
+      mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[]')", params=[base_codec::json_str(s1)])
+      let _ = pcb_ok(store::get_station_model_overview(db, s1, fills~))
+      let _ = core.overview_cache.model_row_fills.flush_turn(db)
+      ch_must(smr_row(db, s1).is_some(), "re-seeded before " + stmt)
+    }
+    let _ = pcb_ok(db.exec("BEGIN"))
+    mt_run(db, stmt)
+    ch_must(smr_row(db, s1).is_none(), "trigger invalidated s1 for: " + stmt)
+    ch_must(smr_row(db, s2) == saved2, "s2 untouched by: " + stmt)
+    let _ = pcb_ok(db.exec("ROLLBACK"))
+    ch_must(smr_row(db, s1) == saved1 || stmt.starts_with("UPDATE station_overview_field") || stmt.starts_with("DELETE FROM station_overview_field"), "rollback restored s1")
+  }
+  dbs.dispose()
+}
+
+test "station_model_row: zero writes before first view, single-tx deferred backfill, stale-fill discard, and no cache eviction" {
+  let (core, dbs, topic) = ns_open(5)
+  let db = core.db
+  let _ = pcb_ok(db.flush_soon())
+  ns_true_cold(core)
+  let gen0 = db.write_generation()
+  let _ = ce_page(core, topic)
+  ch_must(db.write_generation() == gen0 && smr_count(core) == 0, "zero SQL writes during first view")
+  ch_must(core.overview_cache.model_row_fills.held(), "fills staged in memory")
+  // Deferred backfill runs in one soon transaction and follows rollback_soon.
+  let _ = core.flush_md_stores_turn()
+  ch_must(db.has_soon_open() && smr_count(core) == 5, "5 stations filled in deferred soon tx")
+  db.rollback_soon()
+  ch_must(smr_count(core) == 0, "rollback_soon restores empty station_model_row")
+  // Stale-fill guard: if a source table changes before flush_md_stores_turn, staged fills are discarded (never write dirty).
+  ns_true_cold(core)
+  let _ = ce_page(core, topic)
+  ch_must(core.overview_cache.model_row_fills.held(), "re-staged after cold view")
+  let s1 = pcs_address(1)
+  mt_run(db, "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(s1)])
+  let _ = core.flush_md_stores_turn()
+  let _ = pcb_ok(db.flush_soon())
+  ch_must(smr_count(core) == 0, "stale staged fills discarded after station write")
+  // Clean fill + verify flushing station_model_row does NOT evict model_overviews or sync_borrow_cache.
+  ns_true_cold(core)
+  let _ = ce_page(core, topic)
+  ch_must(present::cj_false(core.choose_model_overview_or_null(s1), "sharing"), "fresh sharing=false read after stale fill discarded")
+  let _ = core.flush_md_stores_turn()
+  let _ = pcb_ok(db.flush_soon())
+  ch_must(smr_count(core) == 5 && smr_row(db, s1).unwrap_or("").contains("\"sharing\":false"), "clean flush persisted fresh sharing=false")
+  let s_after = dbs.ran.length()
+  let _ = core.choose_model_overview_or_null(s1)
+  ch_must(ns_station_reads(dbs, s_after) == 0 && pcs_asked(dbs, s_after, dbs.ran.length(), store::STATION_MODEL_ROW_ONE_SQL) == 0, "flushing station_model_row did not evict model_overviews")
+  // Read-only DB never stages or flushes.
+  mt_run(db, "DELETE FROM station_model_row")
+  ns_true_cold(core)
+  db.set_read_only(true)
+  let ro_gen = db.write_generation()
+  let _ = ce_page(core, topic)
+  let _ = core.flush_md_stores_turn()
+  ch_must(db.write_generation() == ro_gen && smr_count(core) == 0, "read-only never writes station_model_row")
+  db.set_read_only(false)
+  dbs.dispose()
+}
+
+test "station_model_row: 20-station cold subscribe:newChat batches miss and hits kept rows in 1 statement" {
+  let (core, dbs, topic) = ns_open(20)
+  let db = core.db
+  // 1) Bound preset path (choose_pick_best) with 20 stations: cold miss -> 1 batch slice, 0 serial cut SQL.
+  ns_true_cold(core)
+  let start_miss = dbs.ran.length()
+  let gen_miss = db.write_generation()
+  let page_miss = ce_page(core, topic)
+  ch_must(db.write_generation() == gen_miss, "20-station cold subscribe:newChat writes 0 SQL")
+  ch_must(pcs_asked(dbs, start_miss, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 0, "0 serial STATION_MODEL_OVERVIEW_SQL")
+  ch_must(pcs_asked(dbs, start_miss, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_BATCH_SQL) == 1, "1 batch STATION_MODEL_OVERVIEW_BATCH_SQL")
+  ch_must(ch_s(page_miss, "autoPoolCount") == "20", "20 stations in auto pool")
+  // Flush 20 rows in one tx, then cold open again: 1 batch row hit, 0 slice SQL.
+  core.flush_all_md_stores()
+  let _ = pcb_ok(db.flush_soon())
+  ch_must(smr_count(core) == 20, "all 20 stations backfilled")
+  ns_true_cold(core)
+  let start_hit = dbs.ran.length()
+  let page_hit = ce_page(core, topic)
+  ch_must(present::cj_eq(page_hit, page_miss), "20-station hit page identical to miss page")
+  ch_must(pcs_asked(dbs, start_hit, dbs.ran.length(), store::STATION_MODEL_ROW_BATCH_SQL) == 1, "1 batch STATION_MODEL_ROW_BATCH_SQL")
+  ch_must(pcs_asked(dbs, start_hit, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 0, "0 serial slice SQL on hit")
+  ch_must(pcs_asked(dbs, start_hit, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_BATCH_SQL) == 0, "0 batch slice SQL on hit")
+  // 2) Unbound auto-pool path (choose_auto_page / choose_auto_pool_options) with 20 stations.
+  core.choose_put("ws:" + OPS_WS + ":preset", None)
+  ns_true_cold(core)
+  let start_auto = dbs.ran.length()
+  let auto_page = ce_page(core, topic)
+  ch_must(present::cj_true(auto_page, "autoStation") && ch_s(auto_page, "autoPoolCount") == "20", "unbound 20-station auto page")
+  ch_must(pcs_asked(dbs, start_auto, dbs.ran.length(), store::STATION_MODEL_ROW_BATCH_SQL) == 1, "unbound auto page hits kept rows in 1 batch SQL")
+  ch_must(pcs_asked(dbs, start_auto, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 0, "0 serial slice SQL on unbound auto page")
+  ch_must(pcs_asked(dbs, start_auto, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_BATCH_SQL) == 0, "0 batch slice SQL on unbound auto page")
+  dbs.dispose()
+}

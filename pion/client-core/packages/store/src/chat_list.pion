@@ -868,43 +868,6 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
   row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
 }
 
-/// `get_station_model_overview`'s statement: materialize `station.json` once as JSONB, cut the model fields into a tiny
-/// JSON object, and apply any `updates` overlay to that cut alone. A row naming one of the fields twice reads `''`:
-/// `->` takes the first of them, a parse the last (so the caller falls back to a whole read).
-fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false) -> String {
-  let value = if split {
-    "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("raw", legacy, col="jb", binary=true) + ",raw.jb -> o.fullkey)) ELSE raw.jb -> o.fullkey END"
-  } else { "raw.jb -> o.fullkey" }
-  let raw_cols = if split { "address, kind, made, " } else { "address, " }
-  let raw_jb = if fields {
-    "CASE WHEN ?2='overview' THEN coalesce((SELECT CASE WHEN f.present=0 THEN jsonb_remove(station.json,'$.updates') WHEN f.present=1 AND json_valid(f.json) THEN jsonb_set(station.json,'$.updates',jsonb(f.json)) END FROM station_overview_field AS f WHERE f.address=?1 AND f.field='updates'),jsonb(station.json)) ELSE jsonb(station.json) END"
-  } else { "jsonb(json)" }
-  let cut = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + raw_jb + " END AS jb FROM station WHERE address = ?1 AND kind = ?2), " +
-  "base AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
-  "(SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 " +
-  "THEN json_group_object(o.key, " + value +
-  ") ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END AS cut FROM raw) "
-  cut + "SELECT base.cut FROM base"
-}
-
-pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)
-let MODEL_INLINE_SQL : String = model_overview_sql(false)
-
-/// What a model's choice reads of a station's overview (its `MODEL_OVERVIEW_FIELDS` alone, in the order the row has
-/// them), cut by SQLite's JSON1 so the rest of the row (`slackUsers`, `connectDirectory`, `processes`, `machineLogins`,
-/// …) is never handed over nor parsed. `None`: no row, or a row that is not a JSON object; `{}` where it is one naming
-/// none of them; `""` where it names one of them twice (to be read whole). Only for real SQLite (`verified_tables` `station_part`): `SimAccountDb` knows no `json_each`.
-pub fn get_station_model_overview(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
-  let fields = has_overview_fields(db)
-  let stmt = if fields && db.verified_tables.contains("station_profile") { STATION_MODEL_OVERVIEW_SQL } else if fields || has_overview_profiles(db) {
-    model_overview_sql(has_overview_profiles(db), legacy=db.verified_tables.contains("station_overview_profiles"), fields~)
-  } else { MODEL_INLINE_SQL }
-  match row_typed(db, stmt, [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
-  }
-}
-
 /// Read only the `confirmed` timestamp column for `(address, kind)` without reading `json`.
 pub fn get_station_confirmed(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Option[Int64]] {
   match row_typed(db, "SELECT confirmed FROM station WHERE address = ? AND kind = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> Option[Int64] { r.col_opt_int64(0) }) {
