@@ -1779,11 +1779,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 fn(s : Scope) { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
               ); warm_signed_in(w, s, db, owner, profile) }
               Some(KimiHanded(profile)) => { kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended); warm_signed_in(w, s, db, owner, profile) }
-              Some(LaunchDirLooked(key, profile, why)) => launch_dir_looked(
-                s, owner, key, why,
-                fn(s : Scope) { resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended) },
-                fn(s : Scope) { replay_parked(w, s, engine, db, owner, profile) },
-              )
+              Some(LaunchDirLooked(key, profile, why)) => {
+                drain_waiting_login_starts(w, s, owner, settle_ended)
+                launch_dir_looked(
+                  s, owner, key, why,
+                  fn(s : Scope) { resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended) },
+                  fn(s : Scope) { replay_parked(w, s, engine, db, owner, profile) },
+                )
+              }
               Some(CommitShared(req)) => {
                 if req.claimed.fetch_add(1) == 0 {
                   let job = req.job

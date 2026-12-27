@@ -326,6 +326,7 @@ fn kimi_waiting_core(owner : TurnOwner, profile : String, home : String, base : 
 // start (`resume_login_starts`), a retry, compaction or resume kept (`replay_parked`) - and reads the file as it is now.
 // One that could not be made current goes on too, failing in `plan` with the words to sign in again.
 fn kimi_handed_arrived(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  drain_waiting_login_starts(w, s, owner, settle)
   // Stamp the arrival time too so a slow/timed-out renewal (>KIMI_ASK_AGAIN_MS) never re-queues held starts immediately.
   owner.failover.kimi_asked.set(profile, clock_now_ms(w))
   kimi_handed_arrived_with(s, owner, profile, fn(s : Scope) { resume_login_starts(w, s, e, db, owner, Some(profile), settle) }, fn(s : Scope) { replay_parked(w, s, e, db, owner, profile) })
@@ -711,9 +712,26 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
 // `replay_parked`'s order: each kept for `profile` asked again by `ask` (its entry), the place its session held let go
 // of just before (nothing between: the run that entry starts takes the place, one that starts none leaves it free).
 fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : (host_runtime::Mailbox[String]) -> Unit, ask : (Scope, Parked) -> Unit) -> Unit {
+  let stopped : Map[String, Bool] = Map::new()
   for p in owner.borrow.parked_for(profile) {
     let key = parked_key(p)
+    if stopped.contains(key) { continue }
+    let cancelled_turn = match (owner.failover.login_holds.get(key), owner.active.get(key)) {
+      (Some(turn), Some(cur)) if cur.turn == turn && cur.opening && !cur.steerable && host_runtime::cancelled(cur.stop) => Some(turn)
+      _ => None
+    }
     let_go_login_hold(owner, key, release)
+    match cancelled_turn {
+      Some(turn) => {
+        stopped.set(key, true)
+        owner.borrow.drop_parked_of(key)
+        owner.release_slot(key)
+        if owner.stopping.get(key) == Some(turn) { let _ = owner.stopping.remove(key) }
+        wake_turn_waiters(owner, key)
+        continue
+      }
+      None => ()
+    }
     ask(s, p)
     // (one that started nothing leaves its session free: those waiting for it told, as a stop's drain tells them)
     if !owner.active.contains(key) { wake_turn_waiters(owner, key) }

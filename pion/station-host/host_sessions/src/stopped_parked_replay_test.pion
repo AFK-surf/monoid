@@ -1,0 +1,180 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+test "stopped parked replay: kimi renewal drops stopped parked work and replays active sibling" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner("")
+  if !park_for_login(owner, "kimi", "s-stopped", "", ParkedRetry("s-stopped", "{}")) {
+    panic("park stopped retry")
+  }
+  owner.borrow.park("kimi", ParkedCompact("s-stopped", false))
+  owner.borrow.park("other", ParkedCompact("s-stopped", true))
+  if !park_for_login(owner, "kimi", "s-live", "", ParkedRetry("s-live", "{}")) {
+    panic("park live retry")
+  }
+  owner.claim_profile("s-stopped", "kimi")
+  owner.stopping.set("s-stopped", "")
+  let waiter : Channel[Bool] = Channel::new(1)
+  owner.rooms.turn_waiters.with_lock(fn(m) { m.set("s-stopped", [(1L, waiter)]) })
+  host_runtime::cancel(owner.active["s-stopped"].stop)
+  owner.failover.kimi_renewing.set("kimi", true)
+
+  let asked : Array[String] = []
+  let released : Array[Int] = [0]
+  kimi_handed_arrived_with_bare(
+    w,
+    owner,
+    "kimi",
+    fn() {},
+    fn() {
+      replay_parked_with_bare(
+        w,
+        owner,
+        "kimi",
+        fn(m : host_runtime::Mailbox[String]) -> Unit {
+          released[0] = released[0] + 1
+          m.release(w)
+        },
+        fn(p : Parked) -> Unit { asked.push(parked_key(p)) },
+      )
+    },
+  )
+
+  if owner.failover.kimi_renewing.contains("kimi") { panic("kimi renewal cleared") }
+  if !(asked.length() == 1 && asked[0] == "s-live") {
+    panic("stopped session must not replay; got: " + asked.join(","))
+  }
+  if owner.active.contains("s-stopped") || owner.failover.login_holds.contains("s-stopped") {
+    panic("stopped login hold released")
+  }
+  if owner.stopping.contains("s-stopped") { panic("stopping flag cleared for stopped hold") }
+  if owner.failover.in_flight_claims.contains("s-stopped") {
+    panic("profile claim released for stopped hold")
+  }
+  if owner.borrow.parked.length() != 0 { panic("all parked items drained including cross-profile") }
+  if released[0] != 2 { panic("both opening hold mailboxes released") }
+  match waiter.try_recv() {
+    Ok(Some(true)) => ()
+    _ => panic("turn waiter for stopped hold must be woken")
+  }
+  owner.events.release(w)
+  owner.box.release(w)
+}
+
+test "stopped parked replay: launch dir look drops stopped parked resume" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner("")
+  if !park_for_login(owner, "cc", "s-dir", "t-cut", ParkedResume("s-dir", ResumeFrom::ResumeAfterRestart("t-cut", 1L))) {
+    panic("park stopped resume")
+  }
+  owner.claim_profile("s-dir", "cc")
+  owner.stopping.set("s-dir", "t-cut")
+  let waiter : Channel[Bool] = Channel::new(1)
+  owner.rooms.turn_waiters.with_lock(fn(m) { m.set("s-dir", [(1L, waiter)]) })
+  host_runtime::cancel(owner.active["s-dir"].stop)
+
+  let asked : Array[String] = []
+  let released : Array[Int] = [0]
+  scope(w, fn(s : Scope) -> Unit {
+    launch_dir_looked(
+      s,
+      owner,
+      "s-dir",
+      "",
+      fn(_ : Scope) -> Unit {},
+      fn(s : Scope) -> Unit {
+        replay_parked_with(
+          s,
+          owner,
+          "cc",
+          fn(m : host_runtime::Mailbox[String]) -> Unit {
+            released[0] = released[0] + 1
+            m.release(w)
+          },
+          fn(_ : Scope, p : Parked) -> Unit { asked.push(parked_key(p)) },
+        )
+      },
+    )
+  })
+
+  if asked.length() != 0 { panic("stopped resume must not replay; got: " + asked.join(",")) }
+  if owner.active.contains("s-dir") || owner.failover.login_holds.contains("s-dir") {
+    panic("stopped resume hold released")
+  }
+  if owner.stopping.contains("s-dir") { panic("stopping flag cleared for stopped resume") }
+  if owner.failover.in_flight_claims.contains("s-dir") {
+    panic("profile claim released for stopped resume")
+  }
+  if owner.borrow.parked.length() != 0 || owner.failover.launch_dirs.contains("s-dir") {
+    panic("parked resume and launch dir state cleared")
+  }
+  if released[0] != 1 { panic("opening hold mailbox released") }
+  match waiter.try_recv() {
+    Ok(Some(true)) => ()
+    _ => panic("turn waiter for stopped resume must be woken")
+  }
+  owner.events.release(w)
+  owner.box.release(w)
+}
+
+test "stopped parked replay: kimi_handed_arrived drains cancelled login_starts and holds before replay" (w : World) {
+  station_sys::set_world(w)
+  bpr_run(w, "kimi-arrived-drain", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("key", base_codec::json_str("s-other"))
+    row.set("profile", base_codec::json_str("other"))
+    let st = LoginStart::{
+      row,
+      key: "s-other",
+      turn: "t-other",
+      given: "hi",
+      compact: false,
+      prior: [],
+      cmft_prepared: None,
+      afresh_note: None,
+      resume_id: "",
+      plan_row: row,
+      prompt: "hi",
+      pending_long: false,
+      mark: "",
+    }
+    if wait_login_start_with(owner, st, fn() -> Result[Unit, String] { Ok(()) }).is_err() {
+      panic("wait_login_start_with")
+    }
+    host_runtime::cancel(owner.active["s-other"].stop)
+
+    if !park_for_login(owner, "kimi", "s1", "", ParkedRetry("s1", "{}")) {
+      panic("park s1 retry")
+    }
+    owner.claim_profile("s1", "kimi")
+    owner.stopping.set("s1", "")
+    host_runtime::cancel(owner.active["s1"].stop)
+    owner.failover.kimi_renewing.set("kimi", true)
+
+    let settled : Array[String] = []
+    kimi_handed_arrived(w, s, engine, db, owner, "kimi", fn(_ : Scope, k : String, t : String, _e : Option[String], _f : TurnFailKind) -> Unit {
+      settled.push(k + ":" + t)
+    })
+
+    if !(settled.length() == 1 && settled[0] == "s-other:t-other") {
+      panic("cancelled login_start on sibling profile must be drained by kimi_handed_arrived; got: " + settled.join(","))
+    }
+    if owner.failover.login_starts.contains("s-other") {
+      panic("drained login_start removed")
+    }
+    if owner.active.contains("s1") || owner.failover.login_holds.contains("s1") || owner.stopping.contains("s1") {
+      panic("stopped parked s1 hold cleared")
+    }
+    if owner.borrow.parked.length() != 0 {
+      panic("stopped parked s1 entry dropped")
+    }
+    if bpr_launched(told).length() != 0 {
+      panic("stopped s1 must not launch runner")
+    }
+    owner.events.release(w)
+    owner.box.release(w)
+  })
+}
