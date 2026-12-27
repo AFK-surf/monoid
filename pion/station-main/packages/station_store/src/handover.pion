@@ -1674,6 +1674,11 @@ fn import_opened_row(
     if child_station.length() == 0 {
       copy.set("child_station", base_codec::json_str(from))
     }
+    // (one this opener left here as it went says nothing of whether it leads that chat since)
+    let at = [sql_db::row_val(copy, "child_station"), base_codec::json_str(child), base_codec::json_str(parent)]
+    if before("child_station = ?1 AND child = ?2 AND parent = ?3", at)? {
+      let _ = db.run("DELETE FROM opened_chats WHERE child_station = ?1 AND child = ?2 AND parent = ?3", at)?
+    }
   } else if parent_station.length() == 0 {
     copy.set("parent_station", base_codec::json_str(from))
   }
