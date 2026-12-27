@@ -5,6 +5,8 @@ import "station_drivers"
 // An account newly available to a workspace (added, enabled, lent or shared with it) wakes that workspace's chats of
 // its runtime whose start failed with messages waiting (hub.ts `profilesChanged`). A start still under way is waited
 // for: only if it fails is it made again. One the station makes again by itself after a while keeps its time.
+// Any change of the accounts asks again whether what waits at an account's cap may start: the cap may be higher now, or
+// another account there.
 
 // The accounts as config.json last said them.
 struct ProfilesSeen {
@@ -29,6 +31,8 @@ fn profiles_came(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner) -> A
   let before = match seen.cfg { Some(c) => c; None => { seen.cfg = Some(cfg); return [] } }
   seen.cfg = Some(cfg)
   if base_codec::json_stringify(prop(before, "profiles")) == base_codec::json_stringify(prop(cfg, "profiles")) { return [] }
+  // (at the actor's next round: nothing else asks it before another chat's turn is over)
+  if owner.failover.cap_queue.len() > 0 { owner.failover.cap_redeliver_pending = true }
   let home = failover_home_ws(w_opt, owner.data)
   let starts : Map[String, String] = Map::new()
   for key in owner.failed_input.keys() { starts.set(key, "") }

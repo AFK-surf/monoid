@@ -128,7 +128,8 @@ struct FailoverState {
   refill_failures : Map[String, Int]
   // session_key -> rate-limited failed turn id woken by a confirmed allowance reset (one-shot skip of stale 300s backoff).
   allowance_reset_turns : Map[String, String]
-  // Set when an allowance reset arrives while `cap_queue` is non-empty; consumed by actor loop to run `deliver_pending`.
+  // Set as what a chat in `cap_queue` waits for may have come (an allowance reset, fewer calls in the hour, the accounts
+  // changed); consumed by actor loop to run `deliver_pending`.
   mut cap_redeliver_pending : Bool
   // session_key -> consecutive `TurnFailKind::Overloaded` auto-retries in a row (`retry_after`: 30 s doubled up to 10 min, without end; overload_retry.pion).
   overloaded_retries : Map[String, Int]
