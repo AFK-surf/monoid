@@ -1170,7 +1170,7 @@ fn MoveHandle::run_scheduled_go(
   }
 
   let moved_state : Map[String, Bool] = Map::new()
-  let ask_have = fn(urls : Array[String]) -> Result[base_codec::Json, String] { ask_repo_have(lang, plane, ws, to, urls) }
+  let ask_have = fn(urls : Array[String]) -> Result[base_codec::Json, String] { ask_repo_have(lang, plane, ws, to, urls, stop=self.told_to_leave()) }
   let whole_repos : Array[station_replica::MoveItem] = if whole && !skip_repos && !self.stopping() {
     match build_whole_repos_items(data, home, ws, lang, ask_have, moved_state) {
       Ok(xs) => xs

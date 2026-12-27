@@ -48,7 +48,7 @@ fn MoveHandle::move_repo_at(self : MoveHandle, w : World, data : String, plane :
   let stop = self.told_to_leave()
   let waiter = repo_made_register(url)
   // (a stop said before it waited here woke nobody)
-  if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
+  if let Err(e) = self.going(lang) { repo_made_unregister(url); return failed_item("repos", item, e) }
   let there = match station_of(plane, ws, to) { Some(p) => p.1; None => to }
   let asks = StepPlane::of(plane)
   let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] {

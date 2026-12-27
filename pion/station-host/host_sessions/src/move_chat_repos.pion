@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
@@ -16,15 +17,16 @@ let REPO_HAVE_MOST : Int = 500
 // The remote of repository item `id` (`repo:<url>`), "" for any other.
 fn repo_url(id : String) -> String { if id.starts_with("repo:") { id.slice(5, id.length()) } else { "" } }
 
-fn ask_repo_have(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String, urls : Array[String]) -> Result[base_codec::Json, String] {
+fn ask_repo_have(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String, urls : Array[String], stop~ : host_runtime::CancelToken) -> Result[base_codec::Json, String] {
   ask_station(lang, plane, ws, to, base_codec::json_obj([
     ("method", base_codec::json_str("move.repo.have")),
     ("workspace", base_codec::json_str(ws)),
     ("urls", station_common::json_str_arr(urls)),
-  ]), None)
+  ]), None, stop=stop)
 }
 
-// Which of `urls` the station asked has a clone of. An error, its own words, where it did not answer for all of them.
+// Which of `urls` the station asked has a clone of. An error where it did not say of every one whether it has: never
+// taken for one it lacks.
 fn repos_there(urls : Array[String], ask_have : (Array[String]) -> Result[base_codec::Json, String]) -> Result[Map[String, Bool], String] {
   let there : Map[String, Bool] = Map::new()
   let mut i = 0
@@ -32,9 +34,10 @@ fn repos_there(urls : Array[String], ask_have : (Array[String]) -> Result[base_c
     let end = if i + REPO_HAVE_MOST < urls.length() { i + REPO_HAVE_MOST } else { urls.length() }
     let chunk : Array[String] = []
     for j in i..<end { chunk.push(urls[j]) }
-    match prop(ask_have(chunk)?, "have") {
-      Obj(fs) => { for kv in fs { if kv.1 is Bool(true) { there.set(kv.0, true) } } }
-      _ => ()
+    let said : Map[String, Bool] = Map::new()
+    if let Obj(fs) = prop(ask_have(chunk)?, "have") { for kv in fs { if let Bool(has) = kv.1 { said.set(kv.0, has) } } }
+    for url in chunk {
+      match said.get(url) { Some(true) => there.set(url, true); Some(false) => (); None => return Err("move.repo.have: not said") }
     }
     i = end
   }
@@ -44,11 +47,13 @@ fn repos_there(urls : Array[String], ask_have : (Array[String]) -> Result[base_c
 // Has each repository of chat `key`'s linked worktrees taken there (`take`: its item, its clone here, its label) where
 // `ask_have` says the other station has no clone of it. Without `with_needs` a missing one refuses the chat. One taken
 // stays there though the chat then does not go, as the vault items it took do: another chat there may use it by then,
-// and the next try finds it.
+// and the next try finds it. `going` is an error once the move was told to stop, asked before each step and once more at
+// the end: an answer that was on its way by then lets nothing more of the chat go.
 fn take_chat_repos(
   data : String,
   key : String,
   with_needs : Bool,
+  going : () -> Result[Unit, String],
   ask_have : (Array[String]) -> Result[base_codec::Json, String],
   take : (String, String, String) -> Result[Unit, String],
 ) -> Result[Unit, String] {
@@ -56,11 +61,16 @@ fn take_chat_repos(
   let row = db.first("SELECT COALESCE(workspace,'') AS workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)])
   db.close()
   let dir = match row { Ok(Some(r)) => text_column(r, "workspace"); Ok(None) => ""; Err(e) => return Err(e.message) }
-  let repos = host_upkeep::workspace_repo_entries(dir)
+  let repos = host_upkeep::workspace_repo_entries(dir, to_bottom=true, cancelled=Some(fn() -> Bool { going() is Err(_) }))
+  going()?
   if repos.length() == 0 { return Ok(()) }
   let urls : Array[String] = []
   for r in repos { urls.push(repo_url(r.0)) }
-  let there = repos_there(urls, ask_have)?
+  let there = repos_there(urls, fn(some : Array[String]) -> Result[base_codec::Json, String] {
+    going()?
+    ask_have(some)
+  })?
+  going()?
   let missing : Array[(String, String, String)] = []
   let names : Array[String] = []
   for r in repos {
@@ -71,7 +81,16 @@ fn take_chat_repos(
   }
   if missing.length() == 0 { return Ok(()) }
   if !with_needs { return Err("move " + names.join(", ") + " first (or pass withNeeds: true)") }
-  for r in missing { take(r.0, r.1, r.2)? }
+  for r in missing {
+    take(r.0, r.1, r.2)?
+    going()?
+  }
+  Ok(())
+}
+
+// An error, in its words, once a person stopped this move or the station stops.
+fn MoveHandle::going(self : MoveHandle, lang : host_upkeep::Words) -> Result[Unit, String] {
+  if self.stopping() || host_runtime::cancelled(self.told_to_leave()) { return Err(move_words(lang, "station.move.why.stopping", [])) }
   Ok(())
 }
 
@@ -80,7 +99,8 @@ fn MoveHandle::ensure_chat_repos(self : MoveHandle, w : World, data : String, pl
   let lang = host_upkeep::config_lang(w, data)
   take_chat_repos(
     data, key, with_needs,
-    fn(urls : Array[String]) -> Result[base_codec::Json, String] { ask_repo_have(lang, plane, ws, to, urls) },
+    fn() -> Result[Unit, String] { self.going(lang) },
+    fn(urls : Array[String]) -> Result[base_codec::Json, String] { ask_repo_have(lang, plane, ws, to, urls, stop=self.told_to_leave()) },
     fn(id : String, dir : String, label : String) -> Result[Unit, String] {
       match self.move_repo_at(w, data, plane, to, ws, id, dir, label, done) { Null => Ok(()); f => Err(field(f, "error")) }
     },

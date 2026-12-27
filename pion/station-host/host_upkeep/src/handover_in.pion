@@ -631,8 +631,9 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     }
     let ids : Array[base_codec::Json] = []
     for t in threads.keys() { ids.push(base_codec::json_str(t)) }
-    let kept_now = base_codec::json_obj([("state",import_state_json(state)),("counts",counts),("page",base_codec::json_str(page)),("threads",base_codec::json_arr(ids))])
-    match station_store::save_handover_in(t,id,base_codec::json_stringify(kept_now)) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    let kept_now = [("state",import_state_json(state)),("counts",counts),("page",base_codec::json_str(page)),("threads",base_codec::json_arr(ids))]
+    if let Some(back) = base_codec::json_get(note,"back") { kept_now.push(("back",back)) }
+    match station_store::save_handover_in(t,id,base_codec::json_stringify(base_codec::json_obj(kept_now))) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
   },fn(e : sql_db::SqlError) -> String { e.message })
   db.close()
   r?
@@ -670,13 +671,18 @@ fn cloud_has_promote_move(w : World, data : String) -> Bool {
 
 // (`from`, `from_data`, `to_data`: what its agent is told once of it, handover.ts `movedHere`, in the same transaction:
 // a chat shown here is never left untold)
-// Answers those of `keys` said to be at another station until now, which devices are told are here again.
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true) -> Result[Array[String],sql_db::SqlError] {
+// Answers those of `keys` said to be at another station until now, which devices are told are here again: kept with
+// hand-over `id` (`keep_back`), for the same show asked again.
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, id~ : String = "", origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true) -> Result[Array[String],sql_db::SqlError] {
   if origin != "" {
     station_store::hub_handover_peers_ensure(db)?
   }
   let now = base_codec::json_int64(now_ms)
+  let coming = base_codec::json_str("coming:" + ws)
+  let these = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
   db.tx(fn(t : sql_db::Db) -> Result[Array[String],sql_db::SqlError] {
+    // (shown already, its step not kept: these chats may have gone on to another station since, so nothing is written)
+    if t.first("SELECT 1 FROM sessions WHERE ws=?1 AND key IN (SELECT value FROM json_each(?2)) LIMIT 1",[coming,these])? is None { return kept_back(t,id) }
     // Use the DB's persisted `station_home_ws` inside the same tx so an un-reconciled mesh promotion
     // never collapses an incoming new-home chat to NULL under the old home workspace.
     let persisted_home = if t.has_schema("table", "station_home_ws")? {
@@ -713,9 +719,8 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       let key = base_codec::json_str(k)
       // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
       // Node's said only on its way to `shown`, never once its step is)
-      let arrived = t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,base_codec::json_str("coming:" + ws)],k,false)? > 0
-      // (a show tried again, its first already in, no longer knows: it answers it too)
-      if t.run("DELETE FROM handed_over WHERE session=?1",[key])? > 0 || !arrived { back.push(k) }
+      let arrived = t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,coming],k,false)? > 0
+      if arrived && t.run("DELETE FROM handed_over WHERE session=?1",[key])? > 0 { back.push(k) }
       if origin != "" {
         station_store::hub_handover_record_peer_tx(t, k, origin, now_ms)?
       }
@@ -730,6 +735,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
         }
       }
     }
+    keep_back(t,id,back)?
     // (what it put in stays known while what was said where it was meanwhile may still come; let go at start)
     Ok(back)
   })
@@ -827,7 +833,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   let from = peer_name_in(w,self.data,ws,origin,short=12)
   let allow_unseeded_null = !cloud_has_promote_move(w,self.data)
   let runs = if any_coming { keep_runs_unrecorded(db,id) } else { Ok(()) }
-  let r = match runs { Err(e) => Err(e); Ok(_) => show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null) }
+  let r = match runs { Err(e) => Err(e); Ok(_) => show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,id=id,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null) }
   db.close()
   let back = match r {
     Err(e) => {

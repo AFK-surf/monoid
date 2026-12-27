@@ -442,9 +442,8 @@ test "parity(chat-handover): show_chat_in_db tells its agent once where it runs 
   debug_assert(mv_untold(db) == want, "moved note written as Node's movedHere: " + mv_untold(db))
   debug_assert(station_store::mark_moved_note_told(db, "chat:mv", 6000L).is_ok(), "told")
   debug_assert(mv_untold(db) == "<none>", "told once")
-  // (the same hand-over shown again, its first show's rows in but its step not kept: said nothing anew, and whether it
-  // was said to be elsewhere no longer known, so its devices are told)
-  debug_assert(mv_back(show_chat_in_db(db, "w1", "w1", ["chat:mv"], 6500L, "A", "/old", "/new")) == "chat:mv", "shown again, the same")
+  // (the same hand-over shown again, its first show's rows in but its step not kept: handover_show_again_test.pion)
+  debug_assert(mv_back(show_chat_in_db(db, "w1", "w1", ["chat:mv"], 6500L, "A", "/old", "/new")) == "", "shown again, still never said to be elsewhere")
   debug_assert(mv_untold(db) == "<none>", "a show tried again says nothing anew: " + mv_untold(db))
   // (handed here again: said anew, store.ts:3324)
   debug_assert(db.run("UPDATE sessions SET ws='coming:w1' WHERE key='chat:mv'", []).is_ok(), "coming again")

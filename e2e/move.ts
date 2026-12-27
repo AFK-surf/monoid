@@ -957,7 +957,7 @@ try {
       "chat.rename": () => a.call("chat.rename", { station: A, session: k2, title: marks.title }),
       "chat.pin": () => a.call("chat.pin", { station: A, session: k2, pinned: true }),
     };
-    let whileHeld: Record<string, string> | null = null;
+    let whileHeld: Record<string, { rejected: boolean; said: string }> | null = null;
     /// What station `n` has of them, as its own database says.
     const marksOn = (n: Name) => ({
       said: Number(sql(n, `select count(*) n from entries where text like ${lit(`%drill-note:${marks.note}%`)}`)[0].n),
@@ -994,7 +994,7 @@ try {
       await a.call("move.start", { station: A, to: bId, module: "chats", item: k2, withNeeds: true });
       // (as its hand-over says held, at once)
       const held = heldOf(k2, t0).then(async (o) => {
-        const answers = await Promise.all(Object.entries(asks).map(async ([what, ask]) => [what, await ask().then((r) => `taken: ${brief(r, 160)}`, (e) => String(e?.message ?? e).slice(0, 300))]));
+        const answers = await Promise.all(Object.entries(asks).map(async ([what, ask]) => [what, await ask().then((r) => ({ rejected: false, said: brief(r, 160) }), (e) => ({ rejected: true, said: String(e?.message ?? e) }))]));
         whileHeld = Object.fromEntries(answers);
         log(`  asked while ${o.step}, held${outOf(k2)?.step !== o.step ? ` (it was ${outOf(k2)?.step} once answered)` : ""}: ${brief(whileHeld)}`);
       });
@@ -1019,7 +1019,9 @@ try {
       await check("2: the device lists the chat once, on B", () => listedOnceOn(k2, "B"));
       await check("2: a message, a rename and a pin asked while it was moving: each refused (chat_moving), nothing of them written on A or B", async () => {
         if (whileHeld === null) throw new Error("none was asked while it was held (never seen held)");
-        const taken = Object.entries(whileHeld).filter(([, said]) => !said.includes('"code":"chat_moving"'));
+        // (a refused call says the core's error whole, as JSON after its name: device.ts `call`)
+        const code = (said: string) => JSON.parse(/\{.*\}/s.exec(said)?.[0] ?? "{}").code;
+        const taken = Object.entries(whileHeld).filter(([, { rejected, said }]) => !rejected || code(said) !== "chat_moving");
         if (taken.length > 0) throw new Error(`not refused as moving: ${brief(taken)}`);
         const kept = `A ${brief(marksOn("A"))}, B ${brief(marksOn("B"))}`;
         log(`  ${kept}`);
@@ -1210,7 +1212,7 @@ try {
       if (prof !== kimi) throw new Error(`the chat runs on ${prof}, not ${kimi}`);
       await say(kc, `drill-remember:k${tag}`, `drill-remembered k${tag}`);
     });
-    if (kc !== "") {
+    const onKimi = async () => {
       let item = "";
       const profilesOn = (n: Name): string[] => (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).map((p: J) => p.id);
       await check("2k: moved to B with what it needs: refused in words, its login not taken along, nothing of it written on B", async () => {
@@ -1336,8 +1338,8 @@ try {
       // (A left as 2k found it: its chat archived, the sign-in taken out of A's config, else the pool gives new chats to
       // the login with fewest, sessions/pool.ts pickProfile, and drill 10's 3n ran on it)
       await untilChat(kc, (v) => typeof v?.thread?.id === "number" && v, 30_000).then((v) => a.call("chat.archive", { station: A, session: kc, thread: v.thread.id, archived: true })).catch((e) => log(`  2k's chat not archived: ${String(e).slice(0, 200)}`));
-    }
-    await check("2k: end: A as 2k found it (the Kimi sign-in taken out of its config), Kimi's stand-in let go", async () => {
+    };
+    const ends = () => check("2k: end: A as 2k found it (the Kimi sign-in taken out of its config), Kimi's stand-in let go, neither station pointed at it", async () => {
       log(`  asked of Kimi's stand-in: ${[...kimiAsked].map(([what, n]) => `${what} x${n}`).join(", ") || "nothing"}`);
       for (const n of ["A", "B"] as Name[]) rmSync(join(dirname(DATA[n]), "kimi-api"), { force: true });
       kimiHost.close();
@@ -1349,10 +1351,21 @@ try {
         writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
         log(`  A's profiles ${brief(cfg.profiles.map((p: J) => p.id))}; B's ${brief((JSON.parse(readFileSync(`${DATA.B}/config.json`, "utf8")).profiles ?? []).map((p: J) => p.id))}`);
       } finally {
-        await up("A");
-        await a.stationState(ws, (s) => s.state === "online", 120_000, aId);
+        try {
+          await up("A");
+          await a.stationState(ws, (s) => s.state === "online", 120_000, aId);
+        } finally {
+          // (B, too: a station is told where Kimi is as it starts)
+          stationDo("halt", "second");
+          await up("B");
+        }
       }
     });
+    try {
+      if (kc !== "") await onKimi();
+    } finally {
+      await ends();
+    }
   }
 
   // ── what a part needs to begin from a clean state, and a chat with a room of its own (parts 6, 3, 4, 7) ──
