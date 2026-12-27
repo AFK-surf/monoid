@@ -63,13 +63,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   prewritten : Option[Map[String, PrewrittenLeaf]] = None,
   on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {},
   defer_delete : Bool = false, prewritten_head : Option[PrewrittenHead] = None,
-  prewritten_root : Option[PrewrittenRoot] = None, commit_now : Int64 = -1L,
-  prewritten_plan : Option[PrewrittenPublishPlan] = None) -> Result[Unit,String] {
-  if let Some(pp) = prewritten_plan {
-    return self.publish_prewritten(heads, pp, settled=settled, archive_releases=archive_releases,
-      prewritten=prewritten, on_adopt_prewritten=on_adopt_prewritten, defer_delete=defer_delete,
-      prewritten_root=prewritten_root, commit_now=commit_now)
-  }
+  prewritten_root : Option[PrewrittenRoot] = None, commit_now : Int64 = -1L) -> Result[Unit,String] {
   let cat = self.cat
   cat.last_stats.refs_calls += 1
   let before = self.refs(heads)

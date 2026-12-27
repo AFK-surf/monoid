@@ -14,7 +14,7 @@ struct LiveStagedCas {
   stored : String
   path : String
   proof : station_replica::S3Write
-  mut uploaded_at_ms : Int64
+  uploaded_at_ms : Int64
 }
 
 struct LiveStagedBundle {
@@ -22,13 +22,13 @@ struct LiveStagedBundle {
   locator : String
   proof : station_replica::S3Write
   entries : Array[String]
-  mut uploaded_at_ms : Int64
+  uploaded_at_ms : Int64
 }
 
 struct LiveStagedLog {
   batch : String
   path : String
-  mut uploaded_at_ms : Int64
+  uploaded_at_ms : Int64
 }
 
 // Surviving uploaded immutable objects carried across a Phase 2 retry so they are never re-uploaded.

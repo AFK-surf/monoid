@@ -75,15 +75,18 @@ test "wave9k: staged CAS/bundle/seal verify unlocked via batch LIST with 0 locke
     ..coa_empty_plan(cat, view, rig.target),
     sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN),
   }
-  // 1a) Unlocked batch check refreshes timestamps using 2 bulk LIST calls (cas + bundle) with 0 locked HEADs.
+  // 1a) Unlocked batch check verifies aged objects via 2 bulk LIST calls (cas + bundle)
+  //     without overwriting real `uploaded_at_ms` (preserving 12h/24h GC safety premise).
   let verified_ok = live_ok(live_verify_staged_unlocked(plan, stager, carry, now_ms))
   debug_assert(verified_ok, "all aged objects exist")
   debug_assert(unlocked_lists.load() >= 2, "expected >=2 unlocked batch LISTs, got " + unlocked_lists.load().to_string())
   for c in stager.cas_order {
-    debug_assert(c.uploaded_at_ms == now_ms, "CAS timestamp refreshed")
+    debug_assert(c.uploaded_at_ms == aged_ms, "CAS real uploaded_at_ms must not be overwritten")
+    debug_assert(stager.verified_sweep_paths.get(c.path) == Some(now_ms), "CAS recorded in verified_sweep_paths")
   }
   for b in stager.bundles {
-    debug_assert(b.uploaded_at_ms == now_ms, "bundle timestamp refreshed")
+    debug_assert(b.uploaded_at_ms == aged_ms, "bundle real uploaded_at_ms must not be overwritten")
+    debug_assert(stager.verified_sweep_paths.get(b.path) == Some(now_ms), "bundle recorded in verified_sweep_paths")
   }
 
   // Adopting inside the lock after unlocked batch verification issues 0 HEADs.
@@ -343,4 +346,196 @@ test "wave9k: drain_unconfirmed_previous_unlocked deletes previous outside lock 
   debug_assert(!lrig.bucket.objects_in(lrig.target.bucket).contains(prev_root_path), "prev root deleted unlocked")
   brd_rm_rf(lrig.root)
   cdr_clear_confirmed_cache()
+}
+
+test "wave9k: 25h cross-round sweep with retained_logs never publishes a deleted log" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w9k-25h-log-sweep")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let t0 = 1700000000000L
+  let clock : Array[Int64] = [t0]
+  let make_level = fn() -> S3Level {
+    let client = station_replica::S3Client::new(rig.target, fn() { clock[0] }, base_send)
+    let raw_key = live_ok(ca_key_bytes(rig.target))
+    S3Level::{
+      client: client, key: raw_key,
+      base: station_replica::s3_known_base(rig.target.prefix, raw_key, "w1", ORIGIN),
+      stop: host_runtime::CancelToken::new(), sink: None,
+    }
+  }
+  let open_at = fn(lvl : S3Level) -> Catalog {
+    let access = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
+    live_ok(Catalog::open(lvl.client, "w1", ORIGIN, Some(access)))
+  }
+  let level = make_level()
+  let b1 = rig.write_batch(0L, 1L, "log-b1", 128)
+  let b2 = rig.write_batch(1L, 2L, "log-b2", 128)
+  let b3 = rig.write_batch(2L, 3L, "log-b3", 128)
+  let b4 = rig.write_batch(3L, 4L, "log-b4", 128)
+  let h1 = test_head(1L, [b1], Map::new())
+  debug_assert(live_ok(live_publish(level, rig.root, h1, fn() { Ok(open_at(level)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed h1")
+
+  // T0: upload b2 log and step out before b3, keeping b2 in retained_logs with uploaded_at_ms=T0.
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let h2 = test_head(2L, [b1, b2, b3, b4], Map::new())
+  let step1 = live_publish(level, rig.root, h2, fn() { Ok(open_at(level)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, step_staged=1L,
+    retained_logs=Some(retained), has_newer_head=fn() { true })
+  debug_assert(step1 == Err(LIVE_STEP_YIELDED), "step1 yielded with retained b2 log")
+  let ret_key = GEN + "\n" + b2
+  let log_path = match retained.get(ret_key) {
+    Some(l) => { debug_assert(l.uploaded_at_ms == t0, "initial uploaded_at_ms=T0"); l.path }
+    None => panic("missing retained b2 log")
+  }
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(log_path), "b2 log uploaded at T0")
+
+  // T0 + 1h: sweep marks unheld b2 log with z:<log_path>.
+  clock[0] = t0 + 3600000L
+  let sw1 = open_at(make_level())
+  let _ = live_ok(sw1.sweep(clock[0]))
+  live_ok(sw1.commit([], clock[0]))
+  debug_assert(live_ok(open_at(make_level()).get("z:" + log_path)).is_some(), "b2 log marked z: at T0+1h")
+
+  // T0 + 24.5h: publish runs again and yields again. Real uploaded_at_ms MUST stay T0 (never refreshed to T0+24.5h).
+  clock[0] = t0 + 88200000L
+  let level_24h = make_level()
+  let step2 = live_publish(level_24h, rig.root, h2, fn() { Ok(open_at(level_24h)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, step_staged=1L,
+    retained_logs=Some(retained), has_newer_head=fn() { true })
+  debug_assert(step2 == Err(LIVE_STEP_YIELDED), "step2 yielded at T0+24.5h")
+  match retained.get(ret_key) {
+    Some(l) => debug_assert(l.uploaded_at_ms == t0, "uploaded_at_ms must stay T0 after T0+24.5h verify")
+    None => panic("b2 log should still exist at T0+24.5h")
+  }
+
+  // T0 + 25h: sweep deletes b2 log (24h past z: mark) and clears z:<log_path>.
+  clock[0] = t0 + 90000000L
+  let sw2 = open_at(make_level())
+  let _ = live_ok(sw2.sweep(clock[0]))
+  live_ok(sw2.commit([], clock[0]))
+  debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(log_path), "b2 log deleted by sweep at T0+25h")
+  debug_assert(live_ok(open_at(make_level()).get("z:" + log_path)).is_none(), "z: mark cleared after delete")
+
+  // T0 + 25h: finish publish; MUST detect missing old log via real uploaded_at_ms=T0, re-upload, and commit live log.
+  let level_25h = make_level()
+  let done = live_publish(level_25h, rig.root, h2, fn() { Ok(open_at(level_25h)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, retained_logs=Some(retained))
+  debug_assert(done == Ok(0), "final publish succeeded after re-uploading deleted log")
+  let final_cat = open_at(level_25h)
+  let final_view = live_ok(LiveView::new(level_25h.client, "w1", ORIGIN, final_cat))
+  let final_heads = live_ok(final_view.all_heads())
+  let h_final = final_heads[GEN]
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  for b in h_final.logs.keys() {
+    let lp = h_final.logs[b]
+    debug_assert(objs.contains(lp), "final head references existing log object: " + lp)
+  }
+  debug_assert(h_final.logs[b2] != log_path, "final head points to re-uploaded b2 log")
+  rig.close()
+}
+
+test "wave9k: seal_batch_commit leaf split hits pw_root=hit with write_puts=0" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("sp-0", 1L, 1000L, "rt-0")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  // Seed 6 compressible m: rows totaling just under `catalog_leaf_plain` (4 MiB) so the page stays unsplit `""`.
+  let c_seed = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let pad = cc_repeat("a", 699000)
+  for i in 0..<6 {
+    let k = "m:" + crypto::sha256_hex(("w9k-sp-" + i.to_string()).to_bytes()).slice(0, 32)
+    live_ok(c_seed.set(k, Some(pad)))
+  }
+  live_ok(c_seed.commit([], rig.now_ref[0] - 10L))
+  let plan_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(plan_cat.pages.length() == 1 && plan_cat.pages.contains(""), "seed page must start unsplit")
+  let plan = SealPlan::{ cat: plan_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [None]
+  let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["sp-0"], carry, None, last_cat))
+  debug_assert(stager.prewritten_root.is_some(), "leaf-split seal_run_stage must prewrite C1 root")
+  let pw_root_leaf = stager.prewritten_leaves[""]
+  debug_assert(pw_root_leaf.children.length() >= 2, "expected leaf split into >=2 children, got " + pw_root_leaf.children.length().to_string())
+  let stats_cat : Array[Option[Catalog]] = [None]
+  match live_ok(seal_commit_pass(cloud, rig.db, t, "ws", plan, stager, carry, stats_cat=Some(stats_cat))) {
+    SealCommitOutcome::SealCommitted(rs, _, _) => debug_assert(rs.length() == 1, "sealed sp-0")
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry")
+  }
+  let used_cat = match stats_cat[0] { Some(c) => c; None => panic("missing stats_cat") }
+  debug_assert(used_cat.last_stats.pw_root == "hit" && used_cat.last_stats.write_puts == 0,
+    "leaf-split expected pw_root=hit write_puts=0, got " + used_cat.commit_detail())
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave9k: locked fallback with allow_contended_retry=false rejects swept/expired prewrites fail-closed" (w : World) {
+  station_sys::set_world(w)
+  // Live locked fallback via live_commit_pass(allow_contended_retry=false).
+  let rig = LpuRig::new("w9k-lock-fb-live")
+  let (seed_files, _) = w8b_bucket_chunks(rig, "lfb-seed", 1)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  debug_assert(live_ok(lpu_publish(level, rig, w8b_make_head(1L, seed_files, [S3_BATCH]))) == 0, "seed h1")
+  let cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let carry = LiveCarry::new()
+  let aged_ms = cat.client.catalog_time() - LIVE_SWEEP_VERIFY_MS - 1000L
+  let payload = "w9k-lock-fb-cas".to_bytes()
+  let h = crypto::sha256_hex(payload)
+  let path = stager.allocate("cas")
+  let w_proof = w9k_put_dummy_obj(level, path, payload)
+  let sc = LiveStagedCas::{ stored: h, path: path, proof: w_proof, uploaded_at_ms: aged_ms }
+  stager.cas_order.push(sc)
+  stager.cas_by_stored.set(h, sc)
+  carry.cas.set(h, sc)
+  let plan = LivePlan::{ ..coa_empty_plan(cat, view, rig.target), sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN) }
+  let heads_now = live_ok(view.all_heads())
+  let h2 = w8b_make_head(2L, Map::new(), [S3_BATCH])
+  let _ = heads_now
+  let locked_heads = AtomicInt::new(0)
+  let send_cnt = fn(method : String, url : String, hdr : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "HEAD" && catalog_write_locks_held() > 0 { let _ = locked_heads.fetch_add(1) }
+    base_send(method, url, hdr, body)
+  }
+  let lvl_cnt = lpu_level(rig.target, send_cnt)
+  let cat_cnt = lpu_open(lvl_cnt.client)
+  let view_cnt = live_ok(LiveView::new(lvl_cnt.client, "w1", ORIGIN, cat_cnt))
+  let plan_cnt = LivePlan::{ ..plan, cat: cat_cnt, view: view_cnt }
+  let _ = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(lvl_cnt, h2, false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(cat_cnt) }, plan_cnt, stager, carry, Map::new(), fn(f) { f() },
+      allow_contended_retry=false)
+  }, op="w9k_live_fb"))
+  debug_assert(locked_heads.load() >= 1, "allow_contended_retry=false must fall back to in-lock HEAD")
+  brd_rm_rf(rig.root)
+
+  // Seal locked fallback via seal_commit_pass(allow_contended_retry=false) rejects swept prewrites.
+  let srig = CaRig::new()
+  let _ = srig.add_archived("fb-s0", 1L, 1000L, "rt-0")
+  srig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let scloud = srig.cloud()
+  let st = scloud.targets(true)[0]
+  let scat = live_ok(scloud.catalog(srig.db, st, "ws", CA_ORIGIN))
+  let splan = SealPlan::{ cat: scat, mod_seq: catalog_mod_seq(st, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(st, "ws", CA_ORIGIN) }
+  let scarry = SealCarry::new()
+  let sstager = live_ok(seal_run_stage(scloud, splan, srig.db, st, "ws", ["fb-s0"], scarry, None, [Some(scat)]))
+  catalog_note_sweep(st, "ws", CA_ORIGIN)
+  let stats_cat : Array[Option[Catalog]] = [None]
+  let out = live_ok(with_catalog_write_lock(st, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(scloud, srig.db, st, "ws", splan, sstager, scarry,
+      stats_cat=Some(stats_cat), allow_contended_retry=false)
+  }, op="w9k_seal_fb"))
+  match out {
+    SealCommitOutcome::SealCommitted(rs, _, _) => debug_assert(rs.length() == 1, "fallback sealed")
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry with allow_contended_retry=false")
+  }
+  let used_s = match stats_cat[0] { Some(c) => c; None => panic("missing stats_cat") }
+  debug_assert(used_s.last_stats.pw_root == "none" && used_s.last_stats.write_puts >= 1,
+    "swept seal fallback must reject prewritten root and write under lock: " + used_s.commit_detail())
+  srig.db.close()
+  ca_cleanup(srig.root)
 }

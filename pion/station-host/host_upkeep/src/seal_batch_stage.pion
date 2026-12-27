@@ -22,7 +22,7 @@ struct SealStagedCas {
   stored : String
   path : String
   proof : station_replica::S3Write
-  mut uploaded_at_ms : Int64
+  uploaded_at_ms : Int64
 }
 
 struct SealStagedBundleEntry {
@@ -35,7 +35,7 @@ struct SealStagedBundle {
   locator : String
   proof : station_replica::S3Write
   entries : Array[SealStagedBundleEntry]
-  mut uploaded_at_ms : Int64
+  uploaded_at_ms : Int64
 }
 
 struct SealStagedChat {
@@ -48,7 +48,7 @@ struct SealStagedChat {
   chat_raw_size : Int64
   chat_comp_size : Int64
   rows : Int64
-  mut uploaded_at_ms : Int64
+  uploaded_at_ms : Int64
 }
 
 struct SealBrokenPrior {

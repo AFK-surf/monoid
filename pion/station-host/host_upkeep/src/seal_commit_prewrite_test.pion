@@ -362,8 +362,8 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(swept_once && rs_a.length() == 12, "sweep subcase sealed")
   debug_assert(ls_a[0] == 0, "sweep fallback must have 0 locked sleeps")
-  debug_assert(lip_a.length() == 0 || lip_a.length() >= uip_a.length() + 1,
-    "expected unlocked retry (locked=0) or all dirty leaves + C1 under lock after sweep, got locked=" + lip_a.length().to_string() + " unlocked=" + uip_a.length().to_string())
+  debug_assert(lip_a.length() == 0,
+    "expected unlocked retry (locked=0) after sweep, got locked=" + lip_a.length().to_string() + " unlocked=" + uip_a.length().to_string())
   let live_a = live_ok(rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN))
   let live_idx_a : Map[String, Bool] = Map::new()
   match live_a.state { Some(s) => match s.root { Some(r) => live_idx_a.set(live_a.path(r), true); None => () }; None => () }
@@ -524,8 +524,8 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(aged_once && rs_c.length() == 12, "expiry subcase sealed")
   debug_assert(ls_c[0] == 0, "expiry fallback must have 0 locked sleeps")
-  debug_assert(lip_c.length() == 0 || lip_c.length() == 3,
-    "expected unlocked retry (locked=0) or 2 expired fallback P1 + 1 C1 under lock, got " + lip_c.length().to_string())
+  debug_assert(lip_c.length() == 0,
+    "expected unlocked retry (locked=0) after expiry, got " + lip_c.length().to_string())
   debug_assert(!rig_c.bucket.objects.contains(uip_c[0]) && !rig_c.bucket.objects.contains(uip_c[1]),
     "expired prewritten leaves must be deleted outside lock")
   rig_c.db.close()

@@ -174,7 +174,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let children : Array[(String, String)] = []
     let paths : Array[String] = []
     let split_res = catalog_prewrite_split_page(
-      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
+      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, catalog_copy_row_map(rows), false,
       fn(path) { carry.track_path(path); self.prewrite_paths.push(path) },
       fn() { arch.is_stopping() },
       "Archive cancelled",
@@ -236,8 +236,6 @@ fn seal_sweep_check_or_defer(
 ) -> Result[Bool, String] {
   let age = now_ms - uploaded_at_ms
   let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
-  let marked = cat.get("z:" + path)?.is_some()
-  if !aged && !marked { return Ok(true) }
   let verified_ok = !contended && !round_swept && match verified_sweep {
     Some(vp) => match vp.get(path) {
       Some(at) => now_ms >= at && now_ms - at < LIVE_SWEEP_VERIFY_MS
@@ -245,16 +243,22 @@ fn seal_sweep_check_or_defer(
     }
     None => false
   }
-  if verified_ok {
-    if marked { cat.set("z:" + path, None)? }
-    return Ok(true)
+  if aged {
+    if verified_ok { return Ok(true) }
+    if defer_sweep_head {
+      carry.verify_paths.set(path, true)
+      return Ok(false)
+    }
+    let _ = carry.verify_paths.remove(path)
+    return seal_exists_sink(cat.sink, cat.client, path)
   }
+  if !cat.get("z:" + path)?.is_some() { return Ok(true) }
+  if verified_ok { return Ok(true) }
   if defer_sweep_head {
     carry.verify_paths.set(path, true)
     return Ok(false)
   }
   let _ = carry.verify_paths.remove(path)
-  if marked { cat.set("z:" + path, None)? }
   seal_exists_sink(cat.sink, cat.client, path)
 }
 
@@ -291,15 +295,8 @@ fn seal_verify_staged_unlocked(
   let check_sweep_seq = catalog_sweep_seq(stager.t, stager.ws, stager.origin)
   let sweep_changed = carry.swept || round_swept
   let need_check = fn(path : String, uploaded_at_ms : Int64) -> Bool {
-    if sweep_changed || carry.verify_paths.contains(path) ||
-    now_ms < uploaded_at_ms || now_ms - uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS {
-      return true
-    }
-    match stager.cat_snapshot.get("z:" + path) {
-      Ok(Some(_)) => true
-      Ok(None) => false
-      Err(_) => true
-    }
+    sweep_changed || carry.verify_paths.contains(path) ||
+    now_ms < uploaded_at_ms || now_ms - uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS
   }
   let cas_need : Array[SealStagedCas] = []
   let cas_paths : Array[String] = []
@@ -326,8 +323,6 @@ fn seal_verify_staged_unlocked(
   for c in cas_need {
     let _ = carry.verify_paths.remove(c.path)
     if cas_ok.contains(c.path) {
-      c.uploaded_at_ms = check_start_ms
-      if let Some(cc) = carry.cas.get(c.stored) { cc.uploaded_at_ms = check_start_ms }
       stager.verified_sweep_paths.set(c.path, check_start_ms)
     } else {
       carry.drop_cas(c.stored)
@@ -337,8 +332,6 @@ fn seal_verify_staged_unlocked(
   for b in b_need {
     let _ = carry.verify_paths.remove(b.path)
     if b_ok.contains(b.path) {
-      b.uploaded_at_ms = check_start_ms
-      if let Some(cb) = carry.bundles.get(b.path) { cb.uploaded_at_ms = check_start_ms }
       stager.verified_sweep_paths.set(b.path, check_start_ms)
     } else {
       let _ = carry.bundles.remove(b.path)
@@ -348,8 +341,6 @@ fn seal_verify_staged_unlocked(
   for ch in ch_need {
     let _ = carry.verify_paths.remove(ch.path)
     if ch_ok.contains(ch.path) {
-      ch.uploaded_at_ms = check_start_ms
-      if let Some(cc) = carry.chats.get(ch.anchor) { cc.uploaded_at_ms = check_start_ms }
       stager.verified_sweep_paths.set(ch.path, check_start_ms)
     } else {
       carry.drop_chat(ch.anchor)
