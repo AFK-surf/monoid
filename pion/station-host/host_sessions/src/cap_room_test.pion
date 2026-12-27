@@ -16,10 +16,10 @@ fn crm_accounts(dir : String, ids : Array[String], most : Int) -> Unit {
 
 test "cap room: the cap of its account raised, or another account added, a chat that waits there goes on at once" (w : World) {
   station_sys::set_world(w)
-  // (late: that cap lowered as the chat came and raised again before the actor was told of either; broken: config.json not to
-  // be read for a while first)
-  for how in ["raised", "added", "late", "broken"] {
-    let (dir, engine, db) = hcr_station("room-" + how)
+  // (late: that cap lowered as the chat came and raised again before the actor was told of either; the rest: config.json holds
+  // that for a while first, which is no settings)
+  for i, how in ["raised", "added", "late", "{", "", "null", "[]", "42"] {
+    let (dir, engine, db) = hcr_station("room-" + i.to_string())
     crm_accounts(dir, ["p1"], if how == "late" { 2 } else { 1 })
     // (one with no context yet may start on any account; the other keeps to its own)
     if how == "added" { sched_must(db.exec("UPDATE sessions SET runtime_session_id=NULL").is_ok(), "a new chat") }
@@ -38,7 +38,7 @@ test "cap room: the cap of its account raised, or another account added, a chat 
       let told = hcr_told(db)
       if how != "late" {
         // (else the same accounts said again)
-        if how == "broken" { sched_must(station_sys::write_file_atomic(dir + "/config.json", "{".to_bytes(), mode=384), "config.json") }
+        if i > 2 { sched_must(station_sys::write_file_atomic(dir + "/config.json", how.to_bytes(), mode=384), "config.json") }
         sched_must(profiles_came(Some(w), db, owner) == [], how + ": nothing changed")
         fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
         sched_must(bpr_launched(launched).length() == 0 && owner.failover.cap_queue.is_queued("chat") && hcr_told(db) == told, how + ": waits on: " + hcr_told(db))
