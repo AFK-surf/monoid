@@ -15,7 +15,7 @@ pub fn install_preview_assets() -> Unit {
 fn preview_received(stale : String, bytes : Option[Bytes]) -> Unit {
   let asset = preview_viz
   guard asset.pending else { return }
-  asset.take(bytes)
+  asset.take(bytes, stale=stale == "true")
   if stale == "true" {
     // Let a failed full-screen frame close and report its read error first.
     ui::after_frame(fn() {
@@ -40,12 +40,12 @@ fn preview_viz_missing() -> Bool {
   preview_viz.parts.is_empty()
 }
 
-fn preview_viz_ready() -> Option[Bool] {
+pub fn preview_viz_ready() -> Option[Bool] {
   preview_viz.read()
 }
 
-fn preview_viz_retry() -> Unit {
-  preview_viz.retry()
+pub fn preview_viz_retry(manual~ : Bool = false) -> Unit {
+  preview_viz.retry(manual=manual)
 }
 
 // A file served as a site embeds the visualization under the page's CSP.

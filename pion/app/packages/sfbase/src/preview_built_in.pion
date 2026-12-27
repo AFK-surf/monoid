@@ -21,10 +21,10 @@ fn preview_viz_missing() -> Bool {
   false
 }
 
-fn preview_viz_ready() -> Option[Bool] {
+pub fn preview_viz_ready() -> Option[Bool] {
   Some(true)
 }
 
-fn preview_viz_retry() -> Unit {
-  ()
+pub fn preview_viz_retry(manual~ : Bool = false) -> Unit {
+  ignore(manual)
 }
