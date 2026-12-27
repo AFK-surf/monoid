@@ -61,18 +61,22 @@ pub struct MaintQuiet {
 
 /// What a whole task that is next needs to run now (`wholeMay`): 0 wait for a quiet, 1 in it under a budget, 2 with
 /// no budget. `web`: the host's budget does not give way (the web's worker; `wholeMay`'s `yields` is `!web`).
+/// Natively (`web=false`), every whole task keeps a `give_way=true` budget and never returns 2.
 pub fn maint_whole_may(spec : MaintSpec, tries : Int, opens : Int, quiet : Option[MaintQuiet], now : Int64, web : Bool = true) -> Int {
   let q = match quiet {
     None => return 1
     Some(q) => q
   }
-  if !spec.never && opens >= MAINT_OPENS {
-    return 2
-  }
   if q.first_pending {
     return 0
   }
   let idle = now - q.since
+  if !spec.never && opens >= MAINT_OPENS {
+    if web {
+      return 2
+    }
+    return if idle >= MAINT_IDLE_HIDDEN_MS { 1 } else { 0 }
+  }
   if spec.never {
     // (never forced while a page is shown; while none is, a host whose budget gives way keeps it, so coming back to the
     // app still interrupts a long index build or VACUUM, while the web's worker, whose budget is a short timer, runs it
@@ -83,17 +87,17 @@ pub fn maint_whole_may(spec : MaintSpec, tries : Int, opens : Int, quiet : Optio
     return if idle >= MAINT_IDLE_MS { 1 } else { 0 }
   }
   if tries >= MAINT_TRIES && idle >= MAINT_IDLE_HIDDEN_MS {
-    return 2
+    return if web { 2 } else { 1 }
   }
   if idle >= (if q.hidden { MAINT_IDLE_HIDDEN_MS } else { MAINT_IDLE_MS }) { 1 } else { 0 }
 }
 
 /// When a whole task next may run where `maint_whole_may` said 0 (`wholeAt`).
-pub fn maint_whole_at(spec : MaintSpec, tries : Int, q : MaintQuiet) -> Int64 {
+pub fn maint_whole_at(spec : MaintSpec, tries : Int, q : MaintQuiet, opens : Int = 0) -> Int64 {
   if spec.never {
     return q.since + (if q.hidden { MAINT_IDLE_HIDDEN_MS } else { MAINT_IDLE_MS })
   }
-  if tries >= MAINT_TRIES || q.hidden {
+  if opens >= MAINT_OPENS || tries >= MAINT_TRIES || q.hidden {
     return q.since + MAINT_IDLE_HIDDEN_MS
   }
   q.since + MAINT_IDLE_MS
