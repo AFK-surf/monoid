@@ -1,0 +1,772 @@
+// Dedicated-host daily cleanup for stale macOS SecCode `*.code_sign_clone/code_sign_clone.*` clones.
+// Runs only when the host role is Dedicated on Darwin; Personal and non-Darwin hosts make zero
+// `getconf`, `/var/folders`, `lsof`, or `ps` calls.
+
+import "fs"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+let CODE_SIGN_CLONE_EVERY_MS : Int64 = station_jobs::DAY_MS
+let CODE_SIGN_CLONE_IDLE_MS : Int64 = station_jobs::DAY_MS
+let CODE_SIGN_CLONE_MAX_SCAN : Int = 65536
+let CODE_SIGN_CLONE_MAX_REMOVE : Int = 128
+let CODE_SIGN_CLONE_MAX_MS : Int64 = 30000L
+let CODE_SIGN_CLONE_LSOF_MAX_MS : Int = 15000
+let CODE_SIGN_CLONE_PS_MAX_MS : Int = 10000
+let CODE_SIGN_CLONE_REMOVE_GRACE_MS : Int64 = 15000L
+let CODE_SIGN_CLONE_RESTORE_GRACE_MS : Int64 = 5000L
+let CODE_SIGN_CLONE_ACTIVE_TTL_MS : Int64 = 5000L
+let CODE_SIGN_CLONE_MAX_DEPTH : Int = 64
+let CODE_SIGN_CLONE_TREE_BUDGET : Int = 65536
+let CSC_PREFIX : String = "code_sign_clone."
+let CSC_RECLAIM_DIR : String = ".stillfail-csc-reclaim"
+let CSC_OPEN_CMD : String = "{ lsof -w -n -P -Fn 2>/dev/null; rc=$?; if [ \"$rc\" -eq 0 ]; then printf '\\nok\\n'; else printf '\\nfailed\\n'; fi; } |" +
+" awk 'BEGIN { bad = 0; ok = 0 } $0 == \"failed\" { bad = 1; print; next } $0 == \"ok\" { ok = 1; print; next } substr($0, 1, 1) == \"n\" && index($0, \"code_sign_clone.\") > 0 { print } END { if (bad || !ok) exit 1 }'"
+
+enum CscOutcome {
+  Skipped
+  Retry
+  Completed(Int)
+}
+
+enum CscRoot {
+  Skipped
+  Missing
+  Invalid
+  Ready(String, String, String)
+}
+
+enum ActiveCsc {
+  Skipped
+  Retry
+  Ready(Map[String, Bool], Int64)
+}
+
+enum CscStatErr {
+  Missing
+  Failed
+}
+
+enum CscOpenDir {
+  Ready(Int)
+  Missing
+  Cancelled
+  Retry
+}
+
+enum CscPreflight {
+  Ready
+  Fresh
+  Unsafe
+  Retry
+  Cancelled
+}
+
+struct CscStat {
+  kind : String
+  mtime_ms : Int64
+  dev : String
+  ino : String
+  mode : Int
+  uid : Int64
+}
+
+struct CscDirEntry {
+  name : String
+  kind : String
+}
+
+struct CscActiveCache {
+  mut tokens : Map[String, Bool]
+  mut started_at : Int64
+}
+
+struct CscCandidate {
+  from_reclaim : Bool
+  claim_name : String
+  bundle_name : String
+  bundle_dev : String
+  bundle_ino : String
+  name : String
+  dev : String
+  ino : String
+}
+
+/// Injectable OS/process and directory-handle ports for deterministic unit tests of macOS
+/// `code_sign_clone` cleanup.
+pub struct CodeSignClonePorts {
+  pub os_name : () -> String
+  pub self_pid : () -> Int
+  pub current_uid : () -> Int
+  pub lstat_raw_err : (String) -> Result[String, Int]
+  pub realpath : (String) -> Option[String]
+  pub open_dir : (String) -> Result[Int, CscStatErr]
+  pub open_subdir : (Int, String) -> Result[Int, CscStatErr]
+  pub dir_create_dir : (Int, String, Int) -> Result[Unit, CscStatErr]
+  pub dir_rename_noreplace : (Int, String, Int, String) -> Bool
+  pub dir_metadata : (Int) -> Option[CscStat]
+  pub dir_lstat_at : (Int, String) -> Result[CscStat, CscStatErr]
+  pub dir_list_meta : (Int) -> Option[Array[CscDirEntry]]
+  pub dir_set_mode : (Int, Int) -> Bool
+  pub dir_remove_file : (Int, String) -> Bool
+  pub dir_remove_dir : (Int, String) -> Bool
+  pub dir_close : (Int) -> Unit
+  pub mono_now : () -> Int64
+  pub run_cmd : (Array[String], Int) -> Result[String, String]
+}
+
+fn csc_kind_name(k : fs::FileKind) -> String {
+  match k {
+    fs::FileKind::File => "file"
+    fs::FileKind::Dir => "dir"
+    fs::FileKind::Symlink => "link"
+    fs::FileKind::Other => "other"
+  }
+}
+
+fn csc_stat_from_meta(m : fs::Metadata) -> CscStat {
+  CscStat::{
+    kind: csc_kind_name(m.kind),
+    mtime_ms: m.mtime_ms,
+    dev: m.dev.to_uint64().to_string(),
+    ino: m.ino.to_uint64().to_string(),
+    mode: m.mode,
+    uid: m.uid.to_int64(),
+  }
+}
+
+fn csc_err_from_code(code : Int) -> CscStatErr {
+  if code == 2 || code == -2 { CscStatErr::Missing } else { CscStatErr::Failed }
+}
+
+fn csc_system_ports(w : World, t : host_runtime::CancelToken) -> CodeSignClonePorts {
+  let slots : Array[Option[fs::Dir]] = []
+  let free : Array[Int] = []
+  let put_dir = fn(d : fs::Dir) -> Int {
+    match free.pop() {
+      Some(idx) => {
+        slots[idx] = Some(d)
+        idx
+      }
+      None => {
+        slots.push(Some(d))
+        slots.length() - 1
+      }
+    }
+  }
+  let get_dir = fn(h : Int) -> Option[fs::Dir] {
+    if h < 0 || h >= slots.length() { return None }
+    slots[h]
+  }
+  CodeSignClonePorts::{
+    os_name: fn() -> String { station_sys::os_name() },
+    self_pid: fn() -> Int { host_shim::pid() },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    lstat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::lstat_raw_err(p) },
+    realpath: fn(p : String) -> Option[String] { station_sys::realpath(p) },
+    open_dir: fn(p : String) -> Result[Int, CscStatErr] {
+      match fs::open_dir(w, p) {
+        Ok(d) => Ok(put_dir(d))
+        Err(e) => Err(csc_err_from_code(e.code))
+      }
+    },
+    open_subdir: fn(h : Int, name : String) -> Result[Int, CscStatErr] {
+      let d = match get_dir(h) { Some(v) => v; None => return Err(CscStatErr::Failed) }
+      match fs::open_subdir(w, d, name) {
+        Ok(sub) => Ok(put_dir(sub))
+        Err(e) => Err(csc_err_from_code(e.code))
+      }
+    },
+    dir_create_dir: fn(h : Int, name : String, mode : Int) -> Result[Unit, CscStatErr] {
+      let d = match get_dir(h) { Some(v) => v; None => return Err(CscStatErr::Failed) }
+      match fs::dir_create_dir(w, d, name, mode.to_int64()) {
+        Ok(_) => Ok(())
+        Err(e) => Err(csc_err_from_code(e.code))
+      }
+    },
+    dir_rename_noreplace: fn(src_h : Int, src_name : String, dst_h : Int, dst_name : String) -> Bool {
+      let sd = match get_dir(src_h) { Some(v) => v; None => return false }
+      let dd = match get_dir(dst_h) { Some(v) => v; None => return false }
+      fs::dir_rename_noreplace(w, sd, src_name, dd, dst_name).is_ok()
+    },
+    dir_metadata: fn(h : Int) -> Option[CscStat] {
+      let d = get_dir(h)?
+      match fs::dir_metadata(w, d) {
+        Ok(m) => Some(csc_stat_from_meta(m))
+        Err(_) => None
+      }
+    },
+    dir_lstat_at: fn(h : Int, name : String) -> Result[CscStat, CscStatErr] {
+      let d = match get_dir(h) { Some(v) => v; None => return Err(CscStatErr::Failed) }
+      match fs::dir_try_symlink_metadata_at(w, d, name) {
+        Ok(Some(m)) => Ok(csc_stat_from_meta(m))
+        Ok(None) => Err(CscStatErr::Missing)
+        Err(e) => Err(csc_err_from_code(e.code))
+      }
+    },
+    dir_list_meta: fn(h : Int) -> Option[Array[CscDirEntry]] {
+      let d = get_dir(h)?
+      match fs::dir_read_dir_meta(w, d) {
+        Ok(xs) => {
+          let out : Array[CscDirEntry] = []
+          for x in xs {
+            out.push(CscDirEntry::{ name: x.name, kind: csc_kind_name(x.kind) })
+          }
+          Some(out)
+        }
+        Err(_) => None
+      }
+    },
+    dir_set_mode: fn(h : Int, mode : Int) -> Bool {
+      let d = match get_dir(h) { Some(v) => v; None => return false }
+      fs::dir_set_permissions(w, d, mode.to_int64()).is_ok()
+    },
+    dir_remove_file: fn(h : Int, name : String) -> Bool {
+      let d = match get_dir(h) { Some(v) => v; None => return false }
+      fs::dir_remove_file(w, d, name).is_ok()
+    },
+    dir_remove_dir: fn(h : Int, name : String) -> Bool {
+      let d = match get_dir(h) { Some(v) => v; None => return false }
+      fs::dir_remove_dir(w, d, name).is_ok()
+    },
+    dir_close: fn(h : Int) -> Unit {
+      if h < 0 || h >= slots.length() { return }
+      match slots[h] {
+        Some(d) => {
+          slots[h] = None
+          free.push(h)
+          let _ = fs::dir_close(w, d)
+        }
+        None => ()
+      }
+    },
+    mono_now: fn() -> Int64 { clock_monotonic_us() / 1000L },
+    run_cmd: fn(args : Array[String], timeout_ms : Int) -> Result[String, String] {
+      command(w, t, args, timeout_ms)
+    },
+  }
+}
+
+fn csc_token_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122) ||
+  c == 45 ||
+  c == 46 ||
+  c == 95
+}
+
+fn csc_all_digits(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 { return false }
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn csc_claim_dir_name(dev : String, ino : String) -> Option[String] {
+  if !csc_all_digits(dev) || !csc_all_digits(ino) { return None }
+  let name = "c-" + dev + "-" + ino
+  if !safe_entry_name(name) { return None }
+  Some(name)
+}
+
+fn parse_csc_claim_dir_name(name : String) -> Option[(String, String)] {
+  if !safe_entry_name(name) || !name.starts_with("c-") { return None }
+  let rest = name.slice(2, name.length())
+  let dash = last_at(rest, 45)
+  if dash <= 0 || dash >= rest.length() - 1 { return None }
+  let dev = rest.slice(0, dash)
+  let ino = rest.slice(dash + 1, rest.length())
+  if !csc_all_digits(dev) || !csc_all_digits(ino) { return None }
+  Some((dev, ino))
+}
+
+fn is_valid_csc_dir_name(name : String) -> Bool {
+  if !safe_entry_name(name) || !name.starts_with(CSC_PREFIX) { return false }
+  let plen = CSC_PREFIX.length()
+  let nlen = name.length()
+  if nlen <= plen || name.code_unit_at(nlen - 1) == 46 { return false }
+  for i in plen..<nlen {
+    if !csc_token_char(name.code_unit_at(i)) { return false }
+  }
+  true
+}
+
+// Extracts exact `code_sign_clone.<id>` tokens, skipping bare literals such as `"code_sign_clone."`.
+fn extract_csc_tokens(text : String, out : Map[String, Bool]) -> Unit {
+  let plen = CSC_PREFIX.length()
+  let n = text.length()
+  let mut i = 0
+  while i + plen <= n {
+    if text.code_unit_at(i) == 99 && text.slice(i, i + plen) == CSC_PREFIX {
+      let mut end = i + plen
+      while end < n && csc_token_char(text.code_unit_at(end)) {
+        end += 1
+      }
+      let mut trimmed = end
+      while trimmed > i + plen && text.code_unit_at(trimmed - 1) == 46 {
+        trimmed -= 1
+      }
+      if trimmed > i + plen {
+        out.set(text.slice(i, trimmed), true)
+      }
+      i = if end > i + plen { end } else { i + plen }
+      continue
+    }
+    i += 1
+  }
+}
+
+fn parse_ps_pid(line : String) -> Option[String] {
+  let n = line.length()
+  let mut i = 0
+  while i < n && (line.code_unit_at(i) == 32 || line.code_unit_at(i) == 9) {
+    i += 1
+  }
+  let start = i
+  while i < n && line.code_unit_at(i) >= 48 && line.code_unit_at(i) <= 57 {
+    i += 1
+  }
+  if i == start { return None }
+  if i < n && line.code_unit_at(i) != 32 && line.code_unit_at(i) != 9 { return None }
+  Some(line.slice(start, i))
+}
+
+fn csc_timeout_ms(deadline : Int64, now_mono : Int64, cap_ms : Int) -> Option[Int] {
+  let rem = deadline - now_mono
+  if rem <= 0L { return None }
+  let cap = cap_ms.to_int64()
+  Some(if rem >= cap { cap_ms } else { rem.to_int() })
+}
+
+fn csc_verified_dir_err(
+  path : String,
+  my_uid : Int64,
+  require_dev : Option[String],
+  lstat_err : (String) -> Result[String, Int],
+  real_fn : (String) -> Option[String],
+) -> Result[PosixLstat, CscStatErr] {
+  if !safe_absolute(path) { return Err(CscStatErr::Failed) }
+  let raw = match lstat_err(path) {
+    Ok(r) => r
+    Err(-2) => return Err(CscStatErr::Missing)
+    Err(_) => return Err(CscStatErr::Failed)
+  }
+  let st = match parse_posix_lstat(raw) {
+    Some(s) => s
+    None => return Err(CscStatErr::Failed)
+  }
+  if st.kind != "dir" || st.uid != my_uid { return Err(CscStatErr::Failed) }
+  if let Some(d) = require_dev {
+    if st.dev != d { return Err(CscStatErr::Failed) }
+  }
+  if real_fn(path) != Some(path) { return Err(CscStatErr::Failed) }
+  Ok(st)
+}
+
+fn collect_active_csc_tokens(
+  t : host_runtime::CancelToken,
+  is_dedicated : () -> Bool,
+  self_pid : Int,
+  deadline : Int64,
+  ports : CodeSignClonePorts,
+) -> ActiveCsc {
+  if host_runtime::cancelled(t) || !is_dedicated() { return ActiveCsc::Skipped }
+  let started_at = (ports.mono_now)()
+  let lsof_ms = match csc_timeout_ms(deadline, started_at, CODE_SIGN_CLONE_LSOF_MAX_MS) {
+    Some(ms) => ms
+    None => return ActiveCsc::Retry
+  }
+  let lsof_out = match (ports.run_cmd)(["sh", "-c", CSC_OPEN_CMD], lsof_ms) {
+    Ok(s) => s
+    Err(_) => {
+      if host_runtime::cancelled(t) || !is_dedicated() { return ActiveCsc::Skipped }
+      return ActiveCsc::Retry
+    }
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return ActiveCsc::Skipped }
+  let active : Map[String, Bool] = Map::new()
+  let mut saw_ok = false
+  for line in lsof_out.split("\n") {
+    let trimmed = line.trim()
+    if trimmed == "failed" { return ActiveCsc::Retry }
+    if trimmed == "ok" {
+      saw_ok = true
+      continue
+    }
+    if trimmed.starts_with("n") {
+      extract_csc_tokens(trimmed, active)
+    }
+  }
+  if !saw_ok { return ActiveCsc::Retry }
+  let ps_ms = match csc_timeout_ms(deadline, (ports.mono_now)(), CODE_SIGN_CLONE_PS_MAX_MS) {
+    Some(ms) => ms
+    None => return ActiveCsc::Retry
+  }
+  let ps_out = match (ports.run_cmd)(["ps", "-axww", "-o", "pid=,args="], ps_ms) {
+    Ok(s) => s
+    Err(_) => {
+      if host_runtime::cancelled(t) || !is_dedicated() { return ActiveCsc::Skipped }
+      return ActiveCsc::Retry
+    }
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return ActiveCsc::Skipped }
+  let self_str = self_pid.to_string()
+  let mut saw_self = false
+  for line in ps_out.split("\n") {
+    if parse_ps_pid(line) == Some(self_str) {
+      saw_self = true
+      continue
+    }
+    extract_csc_tokens(line, active)
+  }
+  if !saw_self { return ActiveCsc::Retry }
+  ActiveCsc::Ready(active, started_at)
+}
+
+// Returns `0` inactive, `1` active, `2` cancelled/role-lost, `3` probe retry/failed.
+fn check_active_csc_fresh(
+  t : host_runtime::CancelToken,
+  is_dedicated : () -> Bool,
+  clone_name : String,
+  deadline : Int64,
+  active_cache : CscActiveCache,
+  must_refresh : Bool,
+  ports : CodeSignClonePorts,
+) -> Int {
+  if !must_refresh {
+    let age = (ports.mono_now)() - active_cache.started_at
+    if age >= 0L && age < CODE_SIGN_CLONE_ACTIVE_TTL_MS {
+      return if active_cache.tokens.contains(clone_name) { 1 } else { 0 }
+    }
+  }
+  match collect_active_csc_tokens(t, is_dedicated, (ports.self_pid)(), deadline, ports) {
+    ActiveCsc::Skipped => 2
+    ActiveCsc::Retry => 3
+    ActiveCsc::Ready(m, started_at) => {
+      active_cache.tokens = m
+      active_cache.started_at = started_at
+      if active_cache.tokens.contains(clone_name) { 1 } else { 0 }
+    }
+  }
+}
+
+fn resolve_darwin_csc_root(
+  t : host_runtime::CancelToken,
+  is_dedicated : () -> Bool,
+  my_uid : Int64,
+  deadline : Int64,
+  ports : CodeSignClonePorts,
+) -> CscRoot {
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscRoot::Skipped }
+  let timeout_ms = match csc_timeout_ms(deadline, (ports.mono_now)(), 5000) {
+    Some(ms) => ms
+    None => return CscRoot::Invalid
+  }
+  let raw_out = match (ports.run_cmd)(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], timeout_ms) {
+    Ok(s) => s
+    Err(_) => {
+      if host_runtime::cancelled(t) || !is_dedicated() { return CscRoot::Skipped }
+      return CscRoot::Invalid
+    }
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscRoot::Skipped }
+  let trimmed = raw_out.trim()
+  if trimmed == "" || trimmed.contains("\n") { return CscRoot::Invalid }
+  let norm = strip_trailing_slashes_keep_root(trimmed)
+  if !safe_absolute(norm) { return CscRoot::Invalid }
+  let slash = last_at(norm, 47)
+  if slash <= 0 { return CscRoot::Invalid }
+  let raw_parent = norm.slice(0, slash)
+  let leaf = norm.slice(slash + 1, norm.length())
+  if leaf != "T" { return CscRoot::Invalid }
+  // Reject symlinked final `T` before canonicalizing `raw_parent`, so `raw_parent/T -> other/T`
+  // can never redirect cleanup into `other/X`.
+  let raw_t_st = match (ports.lstat_raw_err)(norm) {
+    Ok(raw) => match parse_posix_lstat(raw) { Some(s) => s; None => return CscRoot::Invalid }
+    Err(_) => return CscRoot::Invalid
+  }
+  if raw_t_st.kind != "dir" || raw_t_st.uid != my_uid { return CscRoot::Invalid }
+  let parent = match (ports.realpath)(raw_parent) {
+    Some(p) => strip_trailing_slashes_keep_root(p)
+    None => return CscRoot::Invalid
+  }
+  let parent_st = match csc_verified_dir_err(parent, my_uid, None, ports.lstat_raw_err, ports.realpath) {
+    Ok(s) => s
+    Err(_) => return CscRoot::Invalid
+  }
+  let real_t_st = match csc_verified_dir_err(parent + "/T", my_uid, Some(parent_st.dev), ports.lstat_raw_err, ports.realpath) {
+    Ok(s) => s
+    Err(_) => return CscRoot::Invalid
+  }
+  if real_t_st.dev != raw_t_st.dev || real_t_st.ino != raw_t_st.ino { return CscRoot::Invalid }
+  let x_dir = parent + "/X"
+  match csc_verified_dir_err(x_dir, my_uid, Some(parent_st.dev), ports.lstat_raw_err, ports.realpath) {
+    Ok(s) => CscRoot::Ready(x_dir, s.dev, s.ino)
+    Err(CscStatErr::Missing) => CscRoot::Missing
+    Err(CscStatErr::Failed) => CscRoot::Invalid
+  }
+}
+
+fn scan_csc_dir_candidates(
+  t : host_runtime::CancelToken,
+  dir_h : Int,
+  from_reclaim : Bool,
+  bundle_name : String,
+  bundle_dev : String,
+  bundle_ino : String,
+  my_uid : Int64,
+  x_dev : String,
+  now : Int64,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  checked_box : Array[Int],
+  out : Array[CscCandidate],
+  ports : CodeSignClonePorts,
+) -> (Bool, Bool) {
+  let entries = match (ports.dir_list_meta)(dir_h) {
+    Some(xs) => xs
+    None => return (false, true)
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return (true, false) }
+  if (ports.mono_now)() >= deadline { return (false, true) }
+  let names : Array[String] = []
+  for e in entries {
+    names.push(e.name)
+  }
+  names.sort()
+  for entry in names {
+    if checked_box[0] % 64 == 0 {
+      if host_runtime::cancelled(t) || !is_dedicated() { return (true, false) }
+      if (ports.mono_now)() >= deadline { return (false, true) }
+    }
+    checked_box[0] = checked_box[0] + 1
+    if checked_box[0] > CODE_SIGN_CLONE_MAX_SCAN { return (false, true) }
+    if !is_valid_csc_dir_name(entry) { continue }
+    let st = match (ports.dir_lstat_at)(dir_h, entry) {
+      Ok(s) => s
+      Err(CscStatErr::Missing) => continue
+      Err(CscStatErr::Failed) => return (false, true)
+    }
+    if st.kind != "dir" || st.uid != my_uid || st.dev != x_dev { continue }
+    if now - st.mtime_ms < CODE_SIGN_CLONE_IDLE_MS { continue }
+    let claim_name = match csc_claim_dir_name(st.dev, st.ino) {
+      Some(cn) => cn
+      None => return (false, true)
+    }
+    out.push(CscCandidate::{
+      from_reclaim,
+      claim_name,
+      bundle_name,
+      bundle_dev,
+      bundle_ino,
+      name: entry,
+      dev: st.dev,
+      ino: st.ino,
+    })
+  }
+  (false, false)
+}
+
+fn run_code_sign_clone_with(
+  t : host_runtime::CancelToken,
+  now : Int64,
+  is_dedicated : () -> Bool,
+  ports : CodeSignClonePorts,
+  tree_budget : Int = CODE_SIGN_CLONE_TREE_BUDGET,
+) -> CscOutcome {
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscOutcome::Skipped }
+  if (ports.os_name)() != "darwin" { return CscOutcome::Skipped }
+  let my_uid = (ports.current_uid)().to_int64()
+  let deadline = (ports.mono_now)() + CODE_SIGN_CLONE_MAX_MS
+  let (x_dir, x_dev, x_ino) = match resolve_darwin_csc_root(t, is_dedicated, my_uid, deadline, ports) {
+    CscRoot::Skipped => return CscOutcome::Skipped
+    CscRoot::Missing => return CscOutcome::Completed(0)
+    CscRoot::Invalid => return CscOutcome::Retry
+    CscRoot::Ready(dir, dev, ino) => (dir, dev, ino)
+  }
+  let x_h = match (ports.open_dir)(x_dir) {
+    Ok(h) => h
+    Err(CscStatErr::Missing) => return CscOutcome::Completed(0)
+    Err(CscStatErr::Failed) => return CscOutcome::Retry
+  }
+  let x_st = match (ports.dir_metadata)(x_h) {
+    Some(s) => s
+    None => {
+      (ports.dir_close)(x_h)
+      return CscOutcome::Retry
+    }
+  }
+  if x_st.kind != "dir" || x_st.uid != my_uid || x_st.dev != x_dev || x_st.ino != x_ino {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Retry
+  }
+  let bundles = match (ports.dir_list_meta)(x_h) {
+    Some(xs) => xs
+    None => {
+      (ports.dir_close)(x_h)
+      return CscOutcome::Retry
+    }
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Skipped
+  }
+  if (ports.mono_now)() >= deadline {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Retry
+  }
+  let bundle_names : Array[String] = []
+  let mut has_reclaim = false
+  let mut partial = false
+  for b in bundles {
+    if b.name == CSC_RECLAIM_DIR {
+      if b.kind == "dir" { has_reclaim = true } else { partial = true }
+      continue
+    }
+    if b.kind == "dir" && safe_entry_name(b.name) && b.name.ends_with(".code_sign_clone") {
+      bundle_names.push(b.name)
+    }
+  }
+  bundle_names.sort()
+  let cands : Array[CscCandidate] = []
+  let checked_box = [0]
+  if has_reclaim {
+    match open_existing_csc_dir(t, x_h, CSC_RECLAIM_DIR, my_uid, x_dev, deadline, is_dedicated, ports) {
+      CscOpenDir::Ready(r_h) => {
+        let (cancelled, p) = scan_csc_reclaim_candidates(t, r_h, my_uid, x_dev, now, deadline, is_dedicated, checked_box, cands, ports)
+        (ports.dir_close)(r_h)
+        if cancelled {
+          (ports.dir_close)(x_h)
+          return CscOutcome::Skipped
+        }
+        if p { partial = true }
+      }
+      CscOpenDir::Missing => has_reclaim = false
+      CscOpenDir::Cancelled => {
+        (ports.dir_close)(x_h)
+        return CscOutcome::Skipped
+      }
+      CscOpenDir::Retry => {
+        has_reclaim = false
+        partial = true
+      }
+    }
+  }
+  for bundle_name in bundle_names {
+    if host_runtime::cancelled(t) || !is_dedicated() {
+      (ports.dir_close)(x_h)
+      return CscOutcome::Skipped
+    }
+    if (ports.mono_now)() >= deadline || checked_box[0] > CODE_SIGN_CLONE_MAX_SCAN {
+      partial = true
+      break
+    }
+    let b_h = match (ports.open_subdir)(x_h, bundle_name) {
+      Ok(h) => h
+      Err(CscStatErr::Missing) => continue
+      Err(CscStatErr::Failed) => {
+        partial = true
+        continue
+      }
+    }
+    let b_st = match (ports.dir_metadata)(b_h) {
+      Some(s) => s
+      None => {
+        (ports.dir_close)(b_h)
+        partial = true
+        continue
+      }
+    }
+    if b_st.kind != "dir" || b_st.uid != my_uid || b_st.dev != x_dev {
+      (ports.dir_close)(b_h)
+      continue
+    }
+    let (cancelled, p) = scan_csc_dir_candidates(t, b_h, false, bundle_name, b_st.dev, b_st.ino, my_uid, x_dev, now, deadline, is_dedicated, checked_box, cands, ports)
+    (ports.dir_close)(b_h)
+    if cancelled {
+      (ports.dir_close)(x_h)
+      return CscOutcome::Skipped
+    }
+    if p { partial = true }
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Skipped
+  }
+  if (ports.mono_now)() >= deadline {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Retry
+  }
+  if cands.length() == 0 {
+    if has_reclaim && !partial { let _ = (ports.dir_remove_dir)(x_h, CSC_RECLAIM_DIR) }
+    (ports.dir_close)(x_h)
+    return if partial { CscOutcome::Retry } else { CscOutcome::Completed(0) }
+  }
+  let (active_tokens, active_started_at) = match collect_active_csc_tokens(t, is_dedicated, (ports.self_pid)(), deadline, ports) {
+    ActiveCsc::Skipped => {
+      (ports.dir_close)(x_h)
+      return CscOutcome::Skipped
+    }
+    ActiveCsc::Retry => {
+      (ports.dir_close)(x_h)
+      return CscOutcome::Retry
+    }
+    ActiveCsc::Ready(m, started_at) => (m, started_at)
+  }
+  let active_cache = CscActiveCache::{ tokens: active_tokens, started_at: active_started_at }
+  let mut reclaim_h = -1
+  let mut removed = 0
+  for c in cands {
+    if host_runtime::cancelled(t) || !is_dedicated() {
+      if reclaim_h >= 0 { (ports.dir_close)(reclaim_h) }
+      (ports.dir_close)(x_h)
+      return CscOutcome::Skipped
+    }
+    if removed >= CODE_SIGN_CLONE_MAX_REMOVE || (ports.mono_now)() >= deadline {
+      partial = true
+      break
+    }
+    if active_cache.tokens.contains(c.name) { continue }
+    if reclaim_h < 0 {
+      reclaim_h = match open_or_create_csc_reclaim(t, x_h, my_uid, x_dev, deadline, is_dedicated, ports) {
+        CscOpenDir::Ready(h) => h
+        CscOpenDir::Cancelled => {
+          (ports.dir_close)(x_h)
+          return CscOutcome::Skipped
+        }
+        CscOpenDir::Missing | CscOpenDir::Retry => {
+          (ports.dir_close)(x_h)
+          return CscOutcome::Retry
+        }
+      }
+    }
+    let (status, step_partial) = remove_one_csc_candidate(t, x_h, reclaim_h, c, my_uid, now, deadline, is_dedicated, active_cache, ports, tree_budget=tree_budget)
+    if status == 2 {
+      if reclaim_h >= 0 { (ports.dir_close)(reclaim_h) }
+      (ports.dir_close)(x_h)
+      return CscOutcome::Skipped
+    }
+    if status == 1 { removed += 1 }
+    if step_partial { partial = true }
+  }
+  if reclaim_h >= 0 { (ports.dir_close)(reclaim_h) }
+  if host_runtime::cancelled(t) || !is_dedicated() {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Skipped
+  }
+  if (ports.mono_now)() >= deadline {
+    (ports.dir_close)(x_h)
+    return CscOutcome::Retry
+  }
+  if reclaim_h >= 0 || has_reclaim {
+    let _ = (ports.dir_remove_dir)(x_h, CSC_RECLAIM_DIR)
+  }
+  (ports.dir_close)(x_h)
+  if partial { CscOutcome::Retry } else { CscOutcome::Completed(removed) }
+}

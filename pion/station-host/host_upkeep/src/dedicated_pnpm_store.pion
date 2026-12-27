@@ -493,6 +493,54 @@ fn DedicatedCacheState::set_last_pnpm_store_at(self : DedicatedCacheState, at : 
   })
 }
 
+fn DedicatedCacheState::merge_last_code_sign_clone_at(self : DedicatedCacheState, disk_val : Option[Int64]) -> Option[Int64] {
+  self.inner.with_lock(fn(f) {
+    f.last_code_sign_clone_at = merge_newer_ts(disk_val, f.last_code_sign_clone_at)
+    f.last_code_sign_clone_at
+  })
+}
+
+fn DedicatedCacheState::set_last_code_sign_clone_at(self : DedicatedCacheState, at : Int64) -> Unit {
+  self.inner.with_lock(fn(f) {
+    f.last_code_sign_clone_at = merge_newer_ts(Some(at), f.last_code_sign_clone_at)
+  })
+}
+
+fn run_dedicated_csc_if_due(
+  t : host_runtime::CancelToken,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  disk_csc_at : Option[Int64],
+  now : Int64,
+  os_name : () -> String,
+  is_dedicated : () -> Bool,
+  save : (String, base_codec::Json) -> Result[Unit, String],
+  on_error : (String) -> Unit,
+  ports : CodeSignClonePorts,
+) -> Unit {
+  // Check OS before calling `is_dedicated()` again or merging CSC state so non-Darwin hosts
+  // avoid extra `config.json` reads.
+  if os_name() != "darwin" { return }
+  if host_runtime::cancelled(t) || !is_dedicated() { return }
+  let last_csc = dedicated.merge_last_code_sign_clone_at(disk_csc_at)
+  if !due_ts(last_csc, now, CODE_SIGN_CLONE_EVERY_MS) { return }
+  match run_code_sign_clone_with(t, now, is_dedicated, ports) {
+    CscOutcome::Skipped | CscOutcome::Retry => ()
+    CscOutcome::Completed(_) => {
+      dedicated.set_last_code_sign_clone_at(now)
+      if !host_runtime::cancelled(t) {
+        let _ = lock.lock()
+        let saved = save("lastCodeSignCloneAt", base_codec::json_int64(now))
+        lock.unlock()
+        match saved {
+          Ok(_) => ()
+          Err(e) => on_error("upkeep: code_sign_clone state not saved: " + e)
+        }
+      }
+    }
+  }
+}
+
 fn run_dedicated_post_mbc(
   w : World,
   t : host_runtime::CancelToken,
@@ -500,6 +548,7 @@ fn run_dedicated_post_mbc(
   lock : Mutex[Int],
   dedicated : DedicatedCacheState,
   disk_pnpm_at : Option[Int64],
+  disk_csc_at : Option[Int64],
   get_home : () -> Option[String],
   include_env_xdg : Bool,
   now : Int64,
@@ -513,17 +562,21 @@ fn run_dedicated_post_mbc(
   }
   if host_runtime::cancelled(t) || !is_dedicated() { return }
   let last_pnpm = dedicated.merge_last_pnpm_store_at(disk_pnpm_at)
-  if !due_ts(last_pnpm, now, PNPM_STORE_EVERY_MS) { return }
-  let (ran, _) = run_pnpm_store_with(t, data, now, is_dedicated, pnpm_system_ports(w, t), on_error)
-  if !ran { return }
-  dedicated.set_last_pnpm_store_at(now)
-  if !host_runtime::cancelled(t) {
-    let _ = lock.lock()
-    let saved = save("lastPnpmStoreAt", base_codec::json_int64(now))
-    lock.unlock()
-    match saved {
-      Ok(_) => ()
-      Err(e) => on_error("upkeep: pnpm store state not saved: " + e)
+  if due_ts(last_pnpm, now, PNPM_STORE_EVERY_MS) {
+    let (ran, _) = run_pnpm_store_with(t, data, now, is_dedicated, pnpm_system_ports(w, t), on_error)
+    if ran {
+      dedicated.set_last_pnpm_store_at(now)
+      if !host_runtime::cancelled(t) {
+        let _ = lock.lock()
+        let saved = save("lastPnpmStoreAt", base_codec::json_int64(now))
+        lock.unlock()
+        match saved {
+          Ok(_) => ()
+          Err(e) => on_error("upkeep: pnpm store state not saved: " + e)
+        }
+      }
     }
   }
+  if station_sys::os_name() != "darwin" { return }
+  run_dedicated_csc_if_due(t, lock, dedicated, disk_csc_at, now, fn() -> String { station_sys::os_name() }, is_dedicated, save, on_error, csc_system_ports(w, t))
 }

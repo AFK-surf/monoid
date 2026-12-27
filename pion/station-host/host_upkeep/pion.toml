@@ -22,6 +22,7 @@ toml = { workspace = true }
 sql_db = { path = "../../station/packages/sql_db" }
 sqlite_ffi = { workspace = true }
 station_jobs = { path = "../../station-main/packages/station_jobs" }
+fs = { workspace = true }
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "924997c0ce5a013dd70c4ade44af41bcb9ac74bf", subdir = "std/proc" }
 station_cli = { path = "../../station-main/packages/station_cli" }
 station_drivers = { path = "../../station-main/packages/station_drivers" }
@@ -52,7 +53,7 @@ station_rules_bridge = { path = "../../station-main/packages/station_rules_bridg
 
 [dev-dependencies]
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate" }
-fs = { workspace = true }
+# fs moved to [dependencies] (pionc rejects cross-table duplicates).
 
 [link.linux]
 c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]

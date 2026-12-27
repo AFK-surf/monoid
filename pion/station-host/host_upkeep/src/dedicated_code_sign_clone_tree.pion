@@ -1,0 +1,757 @@
+// Handle-bound cursor traversal, private reclaim-dir claim/restore (persisting expected dev/ino),
+// and removal helpers for macOS `code_sign_clone` daily cleanup.
+
+import "host_runtime"
+
+struct CscCursorFrame {
+  dir_h : Int
+  depth : Int
+  entries : Array[CscDirEntry]
+  mut next_idx : Int
+  owns_handle : Bool
+}
+
+struct CscRemoveFrame {
+  parent_h : Int
+  name : String
+  dir_h : Int
+  depth : Int
+  entries : Array[CscDirEntry]
+  mut next_idx : Int
+  owns_handle : Bool
+}
+
+fn csc_entry_gone(parent_h : Int, name : String, ports : CodeSignClonePorts) -> Bool {
+  match (ports.dir_lstat_at)(parent_h, name) {
+    Err(CscStatErr::Missing) => true
+    _ => false
+  }
+}
+
+fn csc_close_cursor_stack(stack : Array[CscCursorFrame], ports : CodeSignClonePorts) -> Unit {
+  while stack.length() > 0 {
+    match stack.pop() {
+      Some(f) => if f.owns_handle { (ports.dir_close)(f.dir_h) }
+      None => break
+    }
+  }
+}
+
+fn csc_close_remove_stack(stack : Array[CscRemoveFrame], ports : CodeSignClonePorts) -> Unit {
+  while stack.length() > 0 {
+    match stack.pop() {
+      Some(f) => if f.owns_handle { (ports.dir_close)(f.dir_h) }
+      None => break
+    }
+  }
+}
+
+fn open_existing_csc_dir(
+  t : host_runtime::CancelToken,
+  parent_h : Int,
+  name : String,
+  my_uid : Int64,
+  expected_dev : String,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  ports : CodeSignClonePorts,
+) -> CscOpenDir {
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscOpenDir::Cancelled }
+  if (ports.mono_now)() >= deadline { return CscOpenDir::Retry }
+  let h = match (ports.open_subdir)(parent_h, name) {
+    Ok(v) => v
+    Err(CscStatErr::Missing) => return CscOpenDir::Missing
+    Err(CscStatErr::Failed) => return CscOpenDir::Retry
+  }
+  let st = match (ports.dir_metadata)(h) {
+    Some(s) => s
+    None => {
+      (ports.dir_close)(h)
+      return CscOpenDir::Retry
+    }
+  }
+  if st.kind != "dir" || st.uid != my_uid || st.dev != expected_dev {
+    (ports.dir_close)(h)
+    return CscOpenDir::Retry
+  }
+  if (st.mode & 448) != 448 || (st.mode & 63) != 0 {
+    if host_runtime::cancelled(t) || !is_dedicated() {
+      (ports.dir_close)(h)
+      return CscOpenDir::Cancelled
+    }
+    if (ports.mono_now)() >= deadline {
+      (ports.dir_close)(h)
+      return CscOpenDir::Retry
+    }
+    if !(ports.dir_set_mode)(h, 448) {
+      (ports.dir_close)(h)
+      return CscOpenDir::Retry
+    }
+  }
+  CscOpenDir::Ready(h)
+}
+
+fn open_or_create_csc_reclaim(
+  t : host_runtime::CancelToken,
+  x_h : Int,
+  my_uid : Int64,
+  x_dev : String,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  ports : CodeSignClonePorts,
+) -> CscOpenDir {
+  match open_existing_csc_dir(t, x_h, CSC_RECLAIM_DIR, my_uid, x_dev, deadline, is_dedicated, ports) {
+    CscOpenDir::Ready(h) => return CscOpenDir::Ready(h)
+    CscOpenDir::Missing => ()
+    CscOpenDir::Cancelled => return CscOpenDir::Cancelled
+    CscOpenDir::Retry => return CscOpenDir::Retry
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscOpenDir::Cancelled }
+  if (ports.mono_now)() >= deadline { return CscOpenDir::Retry }
+  let _ = (ports.dir_create_dir)(x_h, CSC_RECLAIM_DIR, 448)
+  open_existing_csc_dir(t, x_h, CSC_RECLAIM_DIR, my_uid, x_dev, deadline, is_dedicated, ports)
+}
+
+fn try_rmdir_empty_claim(
+  t : host_runtime::CancelToken,
+  reclaim_h : Int,
+  claim_name : String,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  ports : CodeSignClonePorts,
+) -> Bool {
+  if host_runtime::cancelled(t) || !is_dedicated() || (ports.mono_now)() >= deadline {
+    return false
+  }
+  (ports.dir_remove_dir)(reclaim_h, claim_name)
+}
+
+// Scans per-claim wrapper dirs `c-<expected_dev>-<expected_ino>/<code_sign_clone.*>`. Preserves any
+// wrapper whose entry does not match the persisted expected dev/ino so a failed restore can never
+// adopt a replacement tree's own inode on a later pass.
+fn scan_csc_reclaim_candidates(
+  t : host_runtime::CancelToken,
+  r_h : Int,
+  my_uid : Int64,
+  x_dev : String,
+  now : Int64,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  checked_box : Array[Int],
+  out : Array[CscCandidate],
+  ports : CodeSignClonePorts,
+) -> (Bool, Bool) {
+  let r_st = match (ports.dir_metadata)(r_h) {
+    Some(s) => s
+    None => return (false, true)
+  }
+  let entries = match (ports.dir_list_meta)(r_h) {
+    Some(xs) => xs
+    None => return (false, true)
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return (true, false) }
+  if (ports.mono_now)() >= deadline { return (false, true) }
+  let names : Array[String] = []
+  for e in entries {
+    names.push(e.name)
+  }
+  names.sort()
+  let mut partial = false
+  for claim_name in names {
+    if host_runtime::cancelled(t) || !is_dedicated() { return (true, partial) }
+    if (ports.mono_now)() >= deadline { return (false, true) }
+    checked_box[0] = checked_box[0] + 1
+    if checked_box[0] > CODE_SIGN_CLONE_MAX_SCAN { return (false, true) }
+    let (exp_dev, exp_ino) = match parse_csc_claim_dir_name(claim_name) {
+      Some(pair) => pair
+      None => {
+        partial = true
+        continue
+      }
+    }
+    if exp_dev != x_dev {
+      continue
+    }
+    let claim_h = match open_existing_csc_dir(t, r_h, claim_name, my_uid, x_dev, deadline, is_dedicated, ports) {
+      CscOpenDir::Ready(h) => h
+      CscOpenDir::Missing => continue
+      CscOpenDir::Cancelled => return (true, partial)
+      CscOpenDir::Retry => {
+        partial = true
+        continue
+      }
+    }
+    let claim_entries = match (ports.dir_list_meta)(claim_h) {
+      Some(xs) => xs
+      None => {
+        (ports.dir_close)(claim_h)
+        partial = true
+        continue
+      }
+    }
+    if host_runtime::cancelled(t) || !is_dedicated() {
+      (ports.dir_close)(claim_h)
+      return (true, partial)
+    }
+    if (ports.mono_now)() >= deadline {
+      (ports.dir_close)(claim_h)
+      return (false, true)
+    }
+    if claim_entries.length() == 0 {
+      (ports.dir_close)(claim_h)
+      if !try_rmdir_empty_claim(t, r_h, claim_name, deadline, is_dedicated, ports) {
+        partial = true
+      }
+      continue
+    }
+    if claim_entries.length() != 1 {
+      (ports.dir_close)(claim_h)
+      partial = true
+      continue
+    }
+    let cname = claim_entries[0].name
+    if !is_valid_csc_dir_name(cname) {
+      (ports.dir_close)(claim_h)
+      partial = true
+      continue
+    }
+    let st = match (ports.dir_lstat_at)(claim_h, cname) {
+      Ok(s) => s
+      Err(_) => {
+        (ports.dir_close)(claim_h)
+        partial = true
+        continue
+      }
+    }
+    (ports.dir_close)(claim_h)
+    if st.kind != "dir" || st.uid != my_uid || st.dev != exp_dev || st.ino != exp_ino {
+      continue
+    }
+    out.push(CscCandidate::{
+      from_reclaim: true,
+      claim_name,
+      bundle_name: "",
+      bundle_dev: r_st.dev,
+      bundle_ino: r_st.ino,
+      name: cname,
+      dev: exp_dev,
+      ino: exp_ino,
+    })
+  }
+  (false, partial)
+}
+
+// Read-only cursor-based descendant walk via verified directory handles. Holds at most one open
+// handle per path level (peak <= depth + 1 regardless of sibling width).
+fn preflight_csc_tree_idle(
+  t : host_runtime::CancelToken,
+  root_h : Int,
+  my_uid : Int64,
+  root_dev : String,
+  now : Int64,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  allow_aged_dir : Bool,
+  ports : CodeSignClonePorts,
+  tree_budget : Int = CODE_SIGN_CLONE_TREE_BUDGET,
+) -> CscPreflight {
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscPreflight::Cancelled }
+  if (ports.mono_now)() >= deadline { return CscPreflight::Retry }
+  let root_entries = match (ports.dir_list_meta)(root_h) {
+    Some(xs) => xs
+    None => return CscPreflight::Retry
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return CscPreflight::Cancelled }
+  let mut last_role_check = (ports.mono_now)()
+  if last_role_check >= deadline { return CscPreflight::Retry }
+  let stack : Array[CscCursorFrame] = [
+    CscCursorFrame::{ dir_h: root_h, depth: 0, entries: root_entries, next_idx: 0, owns_handle: false },
+  ]
+  let mut seen = 0
+  while stack.length() > 0 {
+    let now_mono = (ports.mono_now)()
+    if host_runtime::cancelled(t) {
+      csc_close_cursor_stack(stack, ports)
+      return CscPreflight::Cancelled
+    }
+    if seen % 64 == 0 || now_mono - last_role_check >= 250L {
+      last_role_check = now_mono
+      if !is_dedicated() {
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Cancelled
+      }
+    }
+    if now_mono >= deadline {
+      csc_close_cursor_stack(stack, ports)
+      return CscPreflight::Retry
+    }
+    let top = stack.length() - 1
+    if stack[top].next_idx >= stack[top].entries.length() {
+      match stack.pop() {
+        Some(f) => if f.owns_handle { (ports.dir_close)(f.dir_h) }
+        None => ()
+      }
+      continue
+    }
+    let entry = stack[top].entries[stack[top].next_idx]
+    let cur_h = stack[top].dir_h
+    let cur_depth = stack[top].depth
+    stack[top].next_idx = stack[top].next_idx + 1
+    seen += 1
+    if seen > tree_budget {
+      csc_close_cursor_stack(stack, ports)
+      return CscPreflight::Unsafe
+    }
+    if !safe_entry_name(entry.name) {
+      csc_close_cursor_stack(stack, ports)
+      return CscPreflight::Unsafe
+    }
+    let est = match (ports.dir_lstat_at)(cur_h, entry.name) {
+      Ok(s) => s
+      Err(CscStatErr::Missing) => continue
+      Err(CscStatErr::Failed) => {
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Retry
+      }
+    }
+    if est.uid != my_uid || est.dev != root_dev {
+      csc_close_cursor_stack(stack, ports)
+      return CscPreflight::Unsafe
+    }
+    if (est.kind != "dir" || !allow_aged_dir) && now - est.mtime_ms < CODE_SIGN_CLONE_IDLE_MS {
+      csc_close_cursor_stack(stack, ports)
+      return CscPreflight::Fresh
+    }
+    if est.kind == "dir" {
+      if cur_depth >= CODE_SIGN_CLONE_MAX_DEPTH {
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Unsafe
+      }
+      let sub_h = match (ports.open_subdir)(cur_h, entry.name) {
+        Ok(h) => h
+        Err(CscStatErr::Missing) => continue
+        Err(CscStatErr::Failed) => {
+          csc_close_cursor_stack(stack, ports)
+          return CscPreflight::Retry
+        }
+      }
+      let sub_st = match (ports.dir_metadata)(sub_h) {
+        Some(s) => s
+        None => {
+          (ports.dir_close)(sub_h)
+          csc_close_cursor_stack(stack, ports)
+          return CscPreflight::Retry
+        }
+      }
+      if sub_st.kind != "dir" || sub_st.uid != my_uid || sub_st.dev != root_dev || sub_st.ino != est.ino {
+        (ports.dir_close)(sub_h)
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Retry
+      }
+      if !allow_aged_dir && now - sub_st.mtime_ms < CODE_SIGN_CLONE_IDLE_MS {
+        (ports.dir_close)(sub_h)
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Fresh
+      }
+      let sub_entries = match (ports.dir_list_meta)(sub_h) {
+        Some(xs) => xs
+        None => {
+          (ports.dir_close)(sub_h)
+          csc_close_cursor_stack(stack, ports)
+          return CscPreflight::Retry
+        }
+      }
+      if host_runtime::cancelled(t) || !is_dedicated() {
+        (ports.dir_close)(sub_h)
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Cancelled
+      }
+      last_role_check = (ports.mono_now)()
+      if last_role_check >= deadline {
+        (ports.dir_close)(sub_h)
+        csc_close_cursor_stack(stack, ports)
+        return CscPreflight::Retry
+      }
+      stack.push(CscCursorFrame::{ dir_h: sub_h, depth: cur_depth + 1, entries: sub_entries, next_idx: 0, owns_handle: true })
+    }
+  }
+  CscPreflight::Ready
+}
+
+fn prepare_csc_remove_frame(
+  t : host_runtime::CancelToken,
+  parent_h : Int,
+  name : String,
+  dir_h : Int,
+  depth : Int,
+  expected_ino : String,
+  owns_handle : Bool,
+  my_uid : Int64,
+  root_dev : String,
+  now : Int64,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  allow_aged_dir : Bool,
+  ports : CodeSignClonePorts,
+) -> Option[CscRemoveFrame] {
+  if host_runtime::cancelled(t) || !is_dedicated() || (ports.mono_now)() >= deadline { return None }
+  if depth > CODE_SIGN_CLONE_MAX_DEPTH { return None }
+  let st = (ports.dir_metadata)(dir_h)?
+  if st.kind != "dir" || st.uid != my_uid || st.dev != root_dev || st.ino != expected_ino { return None }
+  if !allow_aged_dir && now - st.mtime_ms < CODE_SIGN_CLONE_IDLE_MS { return None }
+  if (st.mode & 448) != 448 {
+    if host_runtime::cancelled(t) || !is_dedicated() || (ports.mono_now)() >= deadline { return None }
+    if !(ports.dir_set_mode)(dir_h, st.mode | 448) { return None }
+  }
+  let entries = (ports.dir_list_meta)(dir_h)?
+  if host_runtime::cancelled(t) || !is_dedicated() || (ports.mono_now)() >= deadline { return None }
+  Some(CscRemoveFrame::{ parent_h, name, dir_h, depth, entries, next_idx: 0, owns_handle })
+}
+
+// Removes an isolated clone under `claim_h` using a cursor-based handle stack (peak <= depth + 1
+// open handles). Never chmods files; rechecks cancel/role/deadline right before every mutation.
+fn remove_csc_tree_handles(
+  t : host_runtime::CancelToken,
+  claim_h : Int,
+  clone_name : String,
+  clone_h : Int,
+  clone_ino : String,
+  my_uid : Int64,
+  root_dev : String,
+  now : Int64,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  allow_aged_dir : Bool,
+  ports : CodeSignClonePorts,
+  tree_budget : Int = CODE_SIGN_CLONE_TREE_BUDGET,
+) -> Bool {
+  let root_frame = match prepare_csc_remove_frame(t, claim_h, clone_name, clone_h, 0, clone_ino, false, my_uid, root_dev, now, deadline, is_dedicated, allow_aged_dir, ports) {
+    Some(f) => f
+    None => return false
+  }
+  let stack : Array[CscRemoveFrame] = [root_frame]
+  let mut seen = 0
+  while stack.length() > 0 {
+    if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline {
+      csc_close_remove_stack(stack, ports)
+      return false
+    }
+    let top = stack.length() - 1
+    if stack[top].next_idx >= stack[top].entries.length() {
+      let f = match stack.pop() { Some(v) => v; None => break }
+      if f.owns_handle { (ports.dir_close)(f.dir_h) }
+      if host_runtime::cancelled(t) || !is_dedicated() || (ports.mono_now)() >= deadline {
+        csc_close_remove_stack(stack, ports)
+        return false
+      }
+      if !(ports.dir_remove_dir)(f.parent_h, f.name) && !csc_entry_gone(f.parent_h, f.name, ports) {
+        csc_close_remove_stack(stack, ports)
+        return false
+      }
+      continue
+    }
+    let entry = stack[top].entries[stack[top].next_idx]
+    let cur_h = stack[top].dir_h
+    let cur_depth = stack[top].depth
+    stack[top].next_idx = stack[top].next_idx + 1
+    seen += 1
+    if seen > tree_budget || !safe_entry_name(entry.name) {
+      csc_close_remove_stack(stack, ports)
+      return false
+    }
+    let est = match (ports.dir_lstat_at)(cur_h, entry.name) {
+      Ok(s) => s
+      Err(CscStatErr::Missing) => continue
+      Err(CscStatErr::Failed) => {
+        csc_close_remove_stack(stack, ports)
+        return false
+      }
+    }
+    if est.uid != my_uid || est.dev != root_dev || ((est.kind != "dir" || !allow_aged_dir) && now - est.mtime_ms < CODE_SIGN_CLONE_IDLE_MS) {
+      csc_close_remove_stack(stack, ports)
+      return false
+    }
+    if est.kind == "dir" {
+      if cur_depth >= CODE_SIGN_CLONE_MAX_DEPTH {
+        csc_close_remove_stack(stack, ports)
+        return false
+      }
+      let sub_h = match (ports.open_subdir)(cur_h, entry.name) {
+        Ok(h) => h
+        Err(CscStatErr::Missing) => continue
+        Err(CscStatErr::Failed) => {
+          csc_close_remove_stack(stack, ports)
+          return false
+        }
+      }
+      let sub_frame = match prepare_csc_remove_frame(t, cur_h, entry.name, sub_h, cur_depth + 1, est.ino, true, my_uid, root_dev, now, deadline, is_dedicated, allow_aged_dir, ports) {
+        Some(f) => f
+        None => {
+          (ports.dir_close)(sub_h)
+          csc_close_remove_stack(stack, ports)
+          return false
+        }
+      }
+      stack.push(sub_frame)
+    } else {
+      if host_runtime::cancelled(t) || !is_dedicated() || (ports.mono_now)() >= deadline {
+        csc_close_remove_stack(stack, ports)
+        return false
+      }
+      if !(ports.dir_remove_file)(cur_h, entry.name) && !csc_entry_gone(cur_h, entry.name, ports) {
+        csc_close_remove_stack(stack, ports)
+        return false
+      }
+    }
+  }
+  true
+}
+
+fn restore_claimed_csc(
+  t : host_runtime::CancelToken,
+  reclaim_h : Int,
+  claim_h : Int,
+  b_h : Int,
+  claim_name : String,
+  clone_name : String,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  ports : CodeSignClonePorts,
+) -> (Bool, Bool) {
+  if host_runtime::cancelled(t) || !is_dedicated() {
+    return (true, false)
+  }
+  if (ports.mono_now)() >= deadline {
+    return (false, false)
+  }
+  let restored = (ports.dir_rename_noreplace)(claim_h, clone_name, b_h, clone_name)
+  if restored {
+    let _ = try_rmdir_empty_claim(t, reclaim_h, claim_name, deadline, is_dedicated, ports)
+  }
+  (false, restored)
+}
+
+// Returns `(status, partial)` where `status` is `0` skipped, `1` removed, `2` cancelled/role-lost.
+fn remove_one_csc_candidate(
+  t : host_runtime::CancelToken,
+  x_h : Int,
+  reclaim_h : Int,
+  c : CscCandidate,
+  my_uid : Int64,
+  now : Int64,
+  deadline : Int64,
+  is_dedicated : () -> Bool,
+  active_cache : CscActiveCache,
+  ports : CodeSignClonePorts,
+  tree_budget : Int = CODE_SIGN_CLONE_TREE_BUDGET,
+) -> (Int, Bool) {
+  if c.from_reclaim {
+    let claim_h = match open_existing_csc_dir(t, reclaim_h, c.claim_name, my_uid, c.dev, deadline, is_dedicated, ports) {
+      CscOpenDir::Ready(h) => h
+      CscOpenDir::Missing => return (0, false)
+      CscOpenDir::Cancelled => return (2, false)
+      CscOpenDir::Retry => return (0, true)
+    }
+    let m_h = match (ports.open_subdir)(claim_h, c.name) {
+      Ok(h) => h
+      Err(CscStatErr::Missing) => {
+        (ports.dir_close)(claim_h)
+        return (0, true)
+      }
+      Err(CscStatErr::Failed) => {
+        (ports.dir_close)(claim_h)
+        return (0, true)
+      }
+    }
+    let m_st = match (ports.dir_metadata)(m_h) {
+      Some(s) => s
+      None => {
+        (ports.dir_close)(m_h)
+        (ports.dir_close)(claim_h)
+        return (0, true)
+      }
+    }
+    if m_st.kind != "dir" || m_st.uid != my_uid || m_st.dev != c.dev || m_st.ino != c.ino {
+      (ports.dir_close)(m_h)
+      (ports.dir_close)(claim_h)
+      return (0, false)
+    }
+    match preflight_csc_tree_idle(t, m_h, my_uid, c.dev, now, deadline, is_dedicated, true, ports, tree_budget=tree_budget) {
+      CscPreflight::Cancelled => { (ports.dir_close)(m_h); (ports.dir_close)(claim_h); return (2, false) }
+      CscPreflight::Fresh | CscPreflight::Unsafe | CscPreflight::Retry => {
+        (ports.dir_close)(m_h)
+        (ports.dir_close)(claim_h)
+        return (0, true)
+      }
+      CscPreflight::Ready => ()
+    }
+    let fresh_rc = check_active_csc_fresh(t, is_dedicated, c.name, deadline, active_cache, false, ports)
+    if fresh_rc == 2 { (ports.dir_close)(m_h); (ports.dir_close)(claim_h); return (2, false) }
+    if fresh_rc != 0 { (ports.dir_close)(m_h); (ports.dir_close)(claim_h); return (0, true) }
+    let grace_end = (ports.mono_now)() + CODE_SIGN_CLONE_REMOVE_GRACE_MS
+    let rm_deadline = if grace_end > deadline { grace_end } else { deadline }
+    let ok = remove_csc_tree_handles(t, claim_h, c.name, m_h, c.ino, my_uid, c.dev, now, rm_deadline, is_dedicated, true, ports, tree_budget=tree_budget)
+    (ports.dir_close)(m_h)
+    (ports.dir_close)(claim_h)
+    if ok {
+      let _ = try_rmdir_empty_claim(t, reclaim_h, c.claim_name, rm_deadline, is_dedicated, ports)
+      return (1, false)
+    }
+    if host_runtime::cancelled(t) || !is_dedicated() { return (2, false) }
+    return (0, true)
+  }
+  let b_h = match (ports.open_subdir)(x_h, c.bundle_name) {
+    Ok(h) => h
+    Err(CscStatErr::Missing) => return (0, false)
+    Err(CscStatErr::Failed) => return (0, true)
+  }
+  let b_st = match (ports.dir_metadata)(b_h) {
+    Some(s) => s
+    None => {
+      (ports.dir_close)(b_h)
+      return (0, true)
+    }
+  }
+  if b_st.kind != "dir" || b_st.uid != my_uid || b_st.dev != c.bundle_dev || b_st.ino != c.bundle_ino {
+    (ports.dir_close)(b_h)
+    return (0, false)
+  }
+  let c_h = match (ports.open_subdir)(b_h, c.name) {
+    Ok(h) => h
+    Err(CscStatErr::Missing) => { (ports.dir_close)(b_h); return (0, false) }
+    Err(CscStatErr::Failed) => { (ports.dir_close)(b_h); return (0, true) }
+  }
+  let c_st = match (ports.dir_metadata)(c_h) {
+    Some(s) => s
+    None => {
+      (ports.dir_close)(c_h)
+      (ports.dir_close)(b_h)
+      return (0, true)
+    }
+  }
+  if c_st.kind != "dir" || c_st.uid != my_uid || c_st.dev != c.dev || c_st.ino != c.ino || now - c_st.mtime_ms < CODE_SIGN_CLONE_IDLE_MS {
+    (ports.dir_close)(c_h)
+    (ports.dir_close)(b_h)
+    return (0, false)
+  }
+  let pre = preflight_csc_tree_idle(t, c_h, my_uid, c.dev, now, deadline, is_dedicated, false, ports, tree_budget=tree_budget)
+  (ports.dir_close)(c_h)
+  match pre {
+    CscPreflight::Cancelled => { (ports.dir_close)(b_h); return (2, false) }
+    CscPreflight::Fresh | CscPreflight::Unsafe => { (ports.dir_close)(b_h); return (0, false) }
+    CscPreflight::Retry => { (ports.dir_close)(b_h); return (0, true) }
+    CscPreflight::Ready => ()
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { (ports.dir_close)(b_h); return (2, false) }
+  if (ports.mono_now)() >= deadline { (ports.dir_close)(b_h); return (0, true) }
+  // Create a per-claim wrapper keyed by the expected `(dev, ino)` so failed restores and mid-claim
+  // stops preserve the original expected identity across retries.
+  match (ports.dir_create_dir)(reclaim_h, c.claim_name, 448) {
+    Ok(()) => ()
+    Err(_) => {
+      (ports.dir_close)(b_h)
+      return (0, true)
+    }
+  }
+  let claim_h = match open_existing_csc_dir(t, reclaim_h, c.claim_name, my_uid, c.dev, deadline, is_dedicated, ports) {
+    CscOpenDir::Ready(h) => h
+    CscOpenDir::Cancelled => { (ports.dir_close)(b_h); return (2, false) }
+    CscOpenDir::Missing | CscOpenDir::Retry => { (ports.dir_close)(b_h); return (0, true) }
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() {
+    (ports.dir_close)(claim_h)
+    (ports.dir_close)(b_h)
+    return (2, false)
+  }
+  if (ports.mono_now)() >= deadline {
+    (ports.dir_close)(claim_h)
+    (ports.dir_close)(b_h)
+    return (0, true)
+  }
+  // Claim the clone atomically via no-replace rename into private 0700 `claim_h` so a concurrent
+  // rename/replacement at `b_h/c.name` can never cause `unlinkat` to delete a fresh tree.
+  if !(ports.dir_rename_noreplace)(b_h, c.name, claim_h, c.name) {
+    let gone = csc_entry_gone(b_h, c.name, ports)
+    (ports.dir_close)(claim_h)
+    let _ = try_rmdir_empty_claim(t, reclaim_h, c.claim_name, deadline, is_dedicated, ports)
+    (ports.dir_close)(b_h)
+    return (0, !gone)
+  }
+  let m_h = match (ports.open_subdir)(claim_h, c.name) {
+    Ok(h) => h
+    Err(_) => {
+      let (cancelled, _) = restore_claimed_csc(t, reclaim_h, claim_h, b_h, c.claim_name, c.name, deadline, is_dedicated, ports)
+      (ports.dir_close)(claim_h)
+      (ports.dir_close)(b_h)
+      return if cancelled { (2, false) } else { (0, true) }
+    }
+  }
+  let m_st = match (ports.dir_metadata)(m_h) {
+    Some(s) => s
+    None => {
+      (ports.dir_close)(m_h)
+      let (cancelled, _) = restore_claimed_csc(t, reclaim_h, claim_h, b_h, c.claim_name, c.name, deadline, is_dedicated, ports)
+      (ports.dir_close)(claim_h)
+      (ports.dir_close)(b_h)
+      return if cancelled { (2, false) } else { (0, true) }
+    }
+  }
+  if m_st.kind != "dir" || m_st.uid != my_uid || m_st.dev != c.dev || m_st.ino != c.ino || now - m_st.mtime_ms < CODE_SIGN_CLONE_IDLE_MS {
+    (ports.dir_close)(m_h)
+    let (cancelled, _) = restore_claimed_csc(t, reclaim_h, claim_h, b_h, c.claim_name, c.name, deadline, is_dedicated, ports)
+    (ports.dir_close)(claim_h)
+    (ports.dir_close)(b_h)
+    return if cancelled { (2, false) } else { (0, true) }
+  }
+  match preflight_csc_tree_idle(t, m_h, my_uid, c.dev, now, deadline, is_dedicated, false, ports, tree_budget=tree_budget) {
+    CscPreflight::Cancelled => {
+      (ports.dir_close)(m_h)
+      (ports.dir_close)(claim_h)
+      (ports.dir_close)(b_h)
+      return (2, false)
+    }
+    CscPreflight::Fresh | CscPreflight::Unsafe => {
+      (ports.dir_close)(m_h)
+      let (cancelled, restored) = restore_claimed_csc(t, reclaim_h, claim_h, b_h, c.claim_name, c.name, deadline, is_dedicated, ports)
+      (ports.dir_close)(claim_h)
+      (ports.dir_close)(b_h)
+      return if cancelled { (2, false) } else { (0, !restored) }
+    }
+    CscPreflight::Retry => {
+      (ports.dir_close)(m_h)
+      let (cancelled, _) = restore_claimed_csc(t, reclaim_h, claim_h, b_h, c.claim_name, c.name, deadline, is_dedicated, ports)
+      (ports.dir_close)(claim_h)
+      (ports.dir_close)(b_h)
+      return if cancelled { (2, false) } else { (0, true) }
+    }
+    CscPreflight::Ready => ()
+  }
+  let fresh_rc = check_active_csc_fresh(t, is_dedicated, c.name, deadline, active_cache, true, ports)
+  if fresh_rc == 2 {
+    (ports.dir_close)(m_h)
+    (ports.dir_close)(claim_h)
+    (ports.dir_close)(b_h)
+    return (2, false)
+  }
+  if fresh_rc != 0 {
+    (ports.dir_close)(m_h)
+    let restore_end = (ports.mono_now)() + CODE_SIGN_CLONE_RESTORE_GRACE_MS
+    let restore_dl = if restore_end > deadline { restore_end } else { deadline }
+    let (cancelled, restored) = restore_claimed_csc(t, reclaim_h, claim_h, b_h, c.claim_name, c.name, restore_dl, is_dedicated, ports)
+    (ports.dir_close)(claim_h)
+    (ports.dir_close)(b_h)
+    return if cancelled { (2, false) } else if fresh_rc == 1 { (0, !restored) } else { (0, true) }
+  }
+  let grace_end = (ports.mono_now)() + CODE_SIGN_CLONE_REMOVE_GRACE_MS
+  let rm_deadline = if grace_end > deadline { grace_end } else { deadline }
+  let ok = remove_csc_tree_handles(t, claim_h, c.name, m_h, c.ino, my_uid, c.dev, now, rm_deadline, is_dedicated, false, ports, tree_budget=tree_budget)
+  (ports.dir_close)(m_h)
+  (ports.dir_close)(claim_h)
+  (ports.dir_close)(b_h)
+  if ok {
+    let _ = try_rmdir_empty_claim(t, reclaim_h, c.claim_name, rm_deadline, is_dedicated, ports)
+    return (1, false)
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return (2, false) }
+  (0, true)
+}
