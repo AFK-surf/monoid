@@ -16,9 +16,11 @@ fn crm_accounts(dir : String, ids : Array[String], most : Int) -> Unit {
 
 test "cap room: the cap of its account raised, or another account added, a chat that waits there goes on at once" (w : World) {
   station_sys::set_world(w)
-  for how in ["raised", "added"] {
+  // (late: that cap lowered as the chat came and raised again before the actor was told of either; unread: config.json not
+  // read as it was told)
+  for how in ["raised", "added", "late", "unread"] {
     let (dir, engine, db) = hcr_station("room-" + how)
-    crm_accounts(dir, ["p1"], 1)
+    crm_accounts(dir, ["p1"], if how == "late" { 2 } else { 1 })
     // (one with no context yet may start on any account; the other keeps to its own)
     if how == "added" { sched_must(db.exec("UPDATE sessions SET runtime_session_id=NULL").is_ok(), "a new chat") }
     hcr_says(db, "say M")
@@ -27,23 +29,27 @@ test "cap room: the cap of its account raised, or another account added, a chat 
       let owner = hcr_process(dir, clock, launches)
       owner.active.set("busy", nac_fake_running("p1", "busy", 3L))
       sched_must(profiles_came(Some(w), db, owner) == [], "the accounts as the station starts")
+      crm_accounts(dir, ["p1"], 1)
       // (its workspace holds its accounts to a number of calls an hour too: none made)
       let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
       hcr_counted(w, s, engine, db, owner, clock, 0)
       sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": what waits")
       sched_must(owner.failover.cap_queue.is_queued("chat") && hcr_kind(owner) == "" && bpr_launched(launched).length() == 0, how + ": waits for room")
       let told = hcr_told(db)
-      // (the same accounts said again ask nothing)
-      crm_accounts(dir, ["p1"], 1)
-      sched_must(profiles_came(Some(w), db, owner) == [] && !owner.failover.cap_redeliver_pending, how + ": nothing changed")
-      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      sched_must(bpr_launched(launched).length() == 0, how + ": waits on")
-      if how == "raised" { crm_accounts(dir, ["p1"], 2) } else { crm_accounts(dir, ["p1", "p3"], 1) }
+      if how != "late" {
+        // (the same accounts said again)
+        sched_must(profiles_came(Some(w), db, owner) == [], how + ": nothing changed")
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+        sched_must(bpr_launched(launched).length() == 0 && owner.failover.cap_queue.is_queued("chat") && hcr_told(db) == told, how + ": waits on: " + hcr_told(db))
+      }
+      if how == "unread" { sched_must(station_sys::write_file_atomic(dir + "/config.json", "{".to_bytes(), mode=384), "config.json") }
+      if how == "added" { crm_accounts(dir, ["p1", "p3"], 1) } else if how != "unread" { crm_accounts(dir, ["p1"], 2) }
       sched_must(profiles_came(Some(w), db, owner) == [], how + ": no start of it failed")
+      if how == "unread" { crm_accounts(dir, ["p1"], 2) }
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains("say M"), how + ": given: " + went.join("|"))
-      sched_must(owner.active["chat"].profile == (if how == "raised" { "p1" } else { "p3" }) && owner.failover.cap_queue.len() == 0, how + ": on " + owner.active["chat"].profile)
+      sched_must(owner.active["chat"].profile == (if how == "added" { "p3" } else { "p1" }) && owner.failover.cap_queue.len() == 0, how + ": on " + owner.active["chat"].profile)
       sched_must(hcr_told(db) == told, how + ": told nothing more: " + hcr_told(db))
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       sched_must(bpr_launched(launched).length() == 0, how + ": once")
