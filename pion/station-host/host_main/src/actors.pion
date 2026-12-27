@@ -5,8 +5,7 @@ import "host_vault"
 import "host_upkeep"
 import "host_devices"
 import "host_connects"
-import "nodepath"
-import "station_sys"
+import "host_sessions"
 
 struct Actors {
   vault : host_vault::VaultActor
@@ -25,14 +24,10 @@ fn colab_profiles_from_disk(data : String) -> Result[base_codec::Json, String] {
   }
 }
 
-fn colab_reap_patrol(data : String, assets : String, error : (String) -> Unit) -> host_upkeep::ColabPatrol {
-  let bundled_node = nodepath::join("/", [assets, "..", if station_sys::os_name() == "win32" { "node/node.exe" } else { "node/bin/node" }])
-  let node = if assets != "" && station_sys::stat_raw(bundled_node).is_some() { bundled_node } else { "node" }
-  let script = if assets != "" { assets + "/colab-sandbox.mjs" } else { "" }
+fn colab_reap_patrol(data : String, error : (String) -> Unit) -> host_upkeep::ColabPatrol {
   host_upkeep::ColabPatrol::{
     colab_profiles: fn() -> Result[base_codec::Json, String] { colab_profiles_from_disk(data) },
-    node: node,
-    colab_script: script,
+    exe: host_sessions::host_self_executable().unwrap_or(""),
     interval_ms: 300000L,
     error: error,
   }
@@ -52,7 +47,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
         if assets != "" {
           let _ = host_upkeep::start_monitor(s, fn(s, ready) {
             spawn(s, fn() -> Unit {
-              let patrol = colab_reap_patrol(data, assets, fn(e : String) -> Unit { io_eprintln(w, "colab reap: " + e) })
+              let patrol = colab_reap_patrol(data, fn(e : String) -> Unit { io_eprintln(w, "colab reap: " + e) })
               h.run_colab_patrol(w, data, patrol, ready)
             })
           })

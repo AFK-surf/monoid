@@ -79,7 +79,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, no Nod
   + "  */installers.ts) : ;;\n"
   + "  *) exit 1 ;;\n"
   + "esac\n"
-  let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
+  let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
   let mock_git = "#!/bin/sh\nprintf '123\\n'\n"
   sb_write(root, "mock-bin/node", mock_node)
   sb_write(root, "mock-bin/pnpm", mock_pnpm)
@@ -95,7 +95,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, no Nod
     let (rc, out) = wqu_run_sync("/bin/sh", [root + "/scripts/station-bundle.sh", root + "/out", platform], root, env)
     debug_assert(rc == 0, platform + " bundle failed (rc=" + rc.to_string() + "): " + out)
     let st_dir = root + "/out/stillfail/station"
-    for worker in ["future/another-worker.js", "colab-sandbox.mjs", "browser-run.mjs", "airplay-worker.py", "skills/example.md"] {
+    for worker in ["future/another-worker.js", "browser-run.mjs", "airplay-worker.py", "skills/example.md"] {
       debug_assert(sb_read(st_dir + "/" + worker) == worker, platform + ": " + worker)
     }
     debug_assert(!sb_exists(st_dir + "/stale/old-worker.js"), platform + ": stale worker cleaned")
@@ -141,10 +141,10 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
     "bin/stillfail", ".node-version", "natives/stillfail-station",
     "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-pion",
     "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-updater", "natives/mar", "natives/stillfail-screen-linux",
-    "station/dist/browser-run.mjs", "station/dist/skills/example.md",
+    "station/dist/skills/example.md",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
-  sb_write(root, "station/dist/colab-sandbox.mjs", "built before")
+  sb_write(root, "station/dist/browser-run.mjs", "built before")
   let mock_node = "#!/bin/sh\nset -eu\n"
   + "if [ \"$2\" = files ]; then script=$1; target=$3; shift 3; for part do \"$0\" \"$script\" file \"$part\" \"$target\"; done; exit 0; fi\n"
   + "case \"$1\" in\n"
@@ -169,15 +169,15 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   }
   let laid = bundle()
   debug_assert(laid.0 == 0, "STILLFAIL_STATION_BUILT=1 bundle failed: " + laid.1)
-  debug_assert(sb_read(root + "/out/stillfail/station/colab-sandbox.mjs") == "built before", "colab-sandbox.mjs reused")
-  debug_assert(sb_read(root + "/station/dist/colab-sandbox.mjs") == "built before", "station/dist untouched")
+  debug_assert(sb_read(root + "/out/stillfail/station/browser-run.mjs") == "built before", "browser-run.mjs reused")
+  debug_assert(sb_read(root + "/station/dist/browser-run.mjs") == "built before", "station/dist untouched")
   // What a release must hold, taken away, and what it must not, left there: refused, naming it.
   let refused = fn(said : String) -> Unit {
     let r = bundle()
     debug_assert(r.0 == 1 && r.1.contains(said), said + ": " + r.0.to_string() + " " + r.1)
   }
   let rm = fn(rel : String) -> Unit { debug_assert(unsafe { upkeep_remove_file((root + "/" + rel).as_cstr()) } == 1, "remove " + rel) }
-  for name in ["colab-sandbox.mjs", "browser-run.mjs"] {
+  for name in ["browser-run.mjs"] {
     rm("station/dist/" + name)
     refused("Missing station/dist/" + name + ". Run pnpm --dir station run build before bundling.")
     sb_write(root, "station/dist/" + name, "fixture")
@@ -205,9 +205,9 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   }
   // (a directory in a file's place, a file in a directory's, and a link to nothing, which is there too)
   let dist = "station/dist/"
-  sh("mv " + dist + "colab-sandbox.mjs aside; mkdir " + dist + "colab-sandbox.mjs")
-  refused("Missing station/dist/colab-sandbox.mjs.")
-  sh("rmdir " + dist + "colab-sandbox.mjs; mv aside " + dist + "colab-sandbox.mjs")
+  sh("mv " + dist + "browser-run.mjs aside; mkdir " + dist + "browser-run.mjs")
+  refused("Missing station/dist/browser-run.mjs.")
+  sh("rmdir " + dist + "browser-run.mjs; mv aside " + dist + "browser-run.mjs")
   sh("mv " + dist + "skills aside; : > " + dist + "skills")
   refused("Missing station/dist/skills.")
   sh("rm " + dist + "skills; mv aside " + dist + "skills")
@@ -225,7 +225,7 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
     sh("rm -rf made; cp -R whole made; rm -r made/" + name + "; " + put)
     refused(said)
   }
-  for name in ["colab-sandbox.mjs", "browser-run.mjs"] {
+  for name in ["browser-run.mjs"] {
     made(name, ":", "the release lacks station/" + name)
     // (with something in it: some file systems say an empty directory has no size)
     made(name, "mkdir made/" + name + "; echo x > made/" + name + "/x", "the release lacks station/" + name)

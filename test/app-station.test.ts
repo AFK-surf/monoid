@@ -407,9 +407,9 @@ test("repackStationTar preserves PAX/GNU long names, hardlinks, exec bits, symli
     tarEntry("stillfail/NODE_VERSION", Buffer.from("24.22.1\n")),
     tarEntry("stillfail/mesh/target/release/stillfail-station", Buffer.from("st"), { mode: 0o755 }),
     tarEntry("stillfail/station/stillfail-station-pion", Buffer.from("pion"), { mode: 0o755 }),
-    tarEntry("stillfail/station/colab-sandbox.mjs", Buffer.from("mjs")),
+    tarEntry("stillfail/station/browser-run.mjs", Buffer.from("mjs")),
   ]), "linux-x64");
-  assert.equal(tarHas(pure, "stillfail/station/colab-sandbox.mjs"), true);
+  assert.equal(tarHas(pure, "stillfail/station/browser-run.mjs"), true);
   for (const s of STRIPPED_NODE_FILES) assert.equal(tarHas(pure, s), false);
 
   // Fail closed: missing stillfail-station-pion
@@ -460,9 +460,9 @@ test("repackStationZip normalizes ./, keeps non-empty pion-rules/, and fails clo
     { name: "stillfail/NODE_VERSION", data: Buffer.from("24.22.1\n") },
     { name: "stillfail/mesh/target/release/stillfail-station.exe", data: Buffer.from("st") },
     { name: "stillfail/station/stillfail-station-pion.exe", data: Buffer.from("pion") },
-    { name: "stillfail/station/colab-sandbox.mjs", data: Buffer.from("mjs") },
+    { name: "stillfail/station/browser-run.mjs", data: Buffer.from("mjs") },
   ]), "win32-x64");
-  assert.equal(zipHas(pure, "stillfail/station/colab-sandbox.mjs"), true);
+  assert.equal(zipHas(pure, "stillfail/station/browser-run.mjs"), true);
   for (const s of STRIPPED_NODE_FILES) assert.equal(zipHas(pure, s), false);
 
   // Fail closed: missing stillfail-station-pion.exe

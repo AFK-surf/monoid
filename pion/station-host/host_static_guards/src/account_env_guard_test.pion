@@ -20,6 +20,7 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_sessions/codex_accounts.pion", "codex_incomplete", "run_lines", 1, "", "`codex features list` asks nobody"),
   ("host_sessions/codex_catalog.pion", "codex_app_server_model_list", "with_child", 1, "codex_catalog", "a catalog"),
   ("host_sessions/codex_refresh.pion", "codex_app_server_asked", "with_child", 1, "codex_quota_renewing", "an allowance or a renewal"),
+  ("host_sessions/colab_sandbox_cli.pion", "colab_real_run", "child_spawn", 1, "", "no account's"),
   ("host_sessions/copilot.pion", "copilot_run_bridge_proc", "with_child_status", 1, "copilot_sdk_models_with", "a check"),
   ("host_sessions/device_pairing.pion", "DevicePairActor::request", "child_spawn", 1, "", "no account's"),
   ("host_sessions/fx_catalog.pion", "vibe_catalog", "with_child", 1, "vibe_catalog", "a catalog"),

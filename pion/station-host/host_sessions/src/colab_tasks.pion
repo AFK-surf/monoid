@@ -119,7 +119,7 @@ fn Remoting::ask_colab(self : Remoting, ws : Option[String], host : String, name
   self.ask(Some(workspace),host,base_codec::json_obj(fields),bytes,done)
 }
 
-fn colab_command(data : String, assets : String, place : base_codec::Json, command : String, cwd : String, ports : Array[Int], lost_file : String) -> Result[String,String] {
+fn colab_command(data : String, exe : String, assets : String, place : base_codec::Json, command : String, cwd : String, ports : Array[Int], lost_file : String) -> Result[String,String] {
   let ws = field(place,"workspace")
   let home = match host_native::cloud_snapshot(data) {
     Ok(b) => match base_codec::json_parse(b.raw) {
@@ -156,10 +156,9 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
     ("cwd",base_codec::json_str(cwd)),("ports",base_codec::json_arr(argv_ports)),("lostFile",base_codec::json_str(lost_file)),
     ("back",base_codec::json_arr(values(prop(place,"back")))),("bridge",base_codec::json_str(assets+"/sandbox-bridge.mjs")),
   ])
-  let node = nodepath::join("/",[assets,"..",if station_sys::os_name() == "win32" { "node/node.exe" } else { "node/bin/node" }])
-  if station_sys::stat_raw(node).is_none() || station_sys::stat_raw(assets+"/colab-sandbox.mjs").is_none() { return Err("the station release's Colab worker is unavailable") }
+  if exe == "" || station_sys::stat_raw(exe).is_none() { return Err("the station release's Colab worker is unavailable") }
   let args : Array[String] = []
-  for arg in [node,assets+"/colab-sandbox.mjs","run",base_codec::json_stringify(spec)] { args.push(sh_quote(arg)) }
+  for arg in [exe,"colab-sandbox","run",base_codec::json_stringify(spec)] { args.push(sh_quote(arg)) }
   Ok(args.join(" "))
 }
 

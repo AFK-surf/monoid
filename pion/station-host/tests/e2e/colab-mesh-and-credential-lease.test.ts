@@ -1,14 +1,14 @@
 // Live two-station E2E parity tests on real `stillfail-station-pion` binaries over loopback iroh:
 // 1. Cross-station Colab mesh dispatch (`station/test/colab-mesh-dispatch.test.ts:150-261`):
 //    discovery of `sandbox:<B>:colab-g4`/`l4`/`t4` (excluding local l4es), mixed-case `COLAB-G4`
-//    canonicalization, live task execution on Station B via `colab-sandbox.mjs`, `task.changed` push +
+//    canonicalization, live task execution on Station B via native `stillfail-station-pion colab-sandbox`, `task.changed` push +
 //    `back` artifact download to Station A's `station-back/<key>`, `withheld` refusal, roster `revoke`
 //    stopping running Colab jobs on Station B, and `closeSession` emptying Station B's `remote/sessions`.
 // 2. Multi-station HTTP credential-lease transfer & subprocess `outlived` eviction (`station/test/credential-lease.test.ts`):
 //    live `share.lend` over mesh (access token lent, refresh token stays on Host A), real `agy` subprocess
 //    execution on Borrower B, and between-turn `outlived` eviction spawning a fresh `agy` process on a newly lent token.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -140,22 +140,62 @@ test(
     mkdirSync(join(b.data, "homes", "colab-1"), { recursive: true });
     writeFileSync(join(b.data, "homes", "colab-1", "colab-auth.json"), JSON.stringify({ token: "tok", refresh_token: "ref" }));
 
-    // Install fake Colab worker (`<b.app>/node/bin/node` + `<b.app>/station/colab-sandbox.mjs`) so
-    // production `colab_command` runs the real spec locally without contacting Google Colab.
-    mkdirSync(join(b.app, "node", "bin"), { recursive: true });
-    symlinkSync(process.execPath, join(b.app, "node", "bin", "node"));
+    // Provide `sandbox-bridge.mjs` payload (sent to remote VM) and fake `colab`/`python` CLI inside `<b.data>/colab/venv/bin`
+    // so Station B runs the real native `stillfail-station-pion colab-sandbox run` -> in-process `run_sandbox_bridge` path
+    // without contacting Google Colab, while keeping `node` off Station B's own PATH.
     mkdirSync(join(b.app, "station"), { recursive: true });
+    copyFileSync(
+      new URL("../../../../station/assets/agents/sandbox-bridge.mjs", import.meta.url),
+      join(b.app, "station", "sandbox-bridge.mjs"),
+    );
+    const venvBin = join(b.data, "colab", "venv", "bin");
+    mkdirSync(venvBin, { recursive: true });
+    writeFileSync(join(venvBin, "python"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(venvBin, "python"), 0o755);
     writeFileSync(
-      join(b.app, "station", "colab-sandbox.mjs"),
-      `import { appendFileSync } from "node:fs";
-import { spawn } from "node:child_process";
-const spec = JSON.parse(process.argv[3]);
-appendFileSync(${JSON.stringify(colabLog)}, JSON.stringify(spec) + "\\n");
-const child = spawn("/bin/sh", ["-c", spec.command], { cwd: spec.cwd, stdio: "inherit" });
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { try { child.kill(sig); } catch {} });
-child.on("exit", (code, sig) => process.exit(sig ? 143 : (code ?? 0)));
+      join(venvBin, "colab"),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> ${JSON.stringify(colabLog)}
+case " $* " in
+  *" new "*) printf '[colab] Session READY.\\n'; exit 0 ;;
+  *" stop "*) printf '[colab] Session terminated.\\n'; exit 0 ;;
+  *" sessions "*) printf '[colab] No active sessions found on server.\\n'; exit 0 ;;
+esac
+exit 0
 `,
     );
+    chmodSync(join(venvBin, "colab"), 0o755);
+    const remoteNodeDir = fresh("remote-node");
+    symlinkSync(process.execPath, join(remoteNodeDir, "node"));
+    const fakeSsh = `#!/bin/sh
+case "$1" in
+  -O)
+    shift
+    op="$1"; shift
+    sock=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "-S" ]; then sock="$2"; shift 2; else shift; fi
+    done
+    if [ "$op" = "check" ]; then [ -e "$sock" ] && exit 0 || exit 255; fi
+    if [ "$op" = "exit" ]; then rm -f "$sock"; exit 0; fi
+    exit 0 ;;
+  -M)
+    for a do
+      case "$a" in
+        ControlPath=*) : > "\${a#ControlPath=}" ;;
+      esac
+    done
+    exit 0 ;;
+esac
+cmd=""
+for a do cmd="$a"; done
+case "$cmd" in
+  *"command -v node"*) exit 0 ;;
+  *"exec node --input-type=module"*)
+    PATH=${JSON.stringify(remoteNodeDir)}:"/usr/bin:/bin" exec /bin/sh -c "$cmd" ;;
+esac
+exit 0
+`;
 
     const homePeers = [
       { id: a.id, name: "station-a", ips: [] as string[] },
@@ -176,7 +216,7 @@ child.on("exit", (code, sig) => process.exit(sig ? 143 : (code ?? 0)));
     writeJoinedCloudJson(b.data, { origin: p.origin, id: b.id, name: "station-b", homePeers, joinedPeers });
 
     const pathA = makePathDir();
-    const pathB = makePathDir();
+    const pathB = makePathDir({ ssh: fakeSsh });
     const stA = await launch(a.data, a.app, {
       PATH: pathA,
       STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
@@ -270,11 +310,14 @@ child.on("exit", (code, sig) => process.exit(sig ? 143 : (code ?? 0)));
     await given("back artifact downloaded to Station A", () => existsSync(backFile), both, 25_000);
     assert.equal(readFileSync(backFile, "utf8"), "gpu-result");
 
-    const specs1 = readFileSync(colabLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.equal(specs1.length, 1);
-    assert.equal(specs1[0].gpu, "G4");
-    assert.equal(specs1[0].chat, `${a.id}:${s1Key}`);
-    assert.deepEqual(specs1[0].back, ["out.txt"]);
+    const colabCalls = readFileSync(colabLog, "utf8").trim().split("\n");
+    assert.equal(colabCalls.length, 1);
+    assert.match(colabCalls[0]!, /\bnew\b.*--gpu G4\b/);
+    const poolState = readJson(join(b.data, "colab", "state.json"));
+    const vmEntries = Object.values(poolState?.vms ?? {}) as any[];
+    assert.equal(vmEntries.length, 1);
+    assert.equal(vmEntries[0].gpu, "G4");
+    assert.equal(vmEntries[0].chat, `${a.id}:${s1Key}`);
 
     // 2b. Mixed-case explicit remote sandbox id (`sandbox:<B>:COLAB-G4`) canonicalizes to G4 on B.
     const prepUpper = await mcpCall(stA.door, s1Row.token, "station_task", {

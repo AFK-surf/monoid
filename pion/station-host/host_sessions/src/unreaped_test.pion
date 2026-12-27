@@ -90,7 +90,7 @@ test "a machine that a process over and not reaped was starting is let go" (w : 
   let doc = base_codec::json_obj([("vms", base_codec::json_obj([("over", vm(pids[0])), ("runs", vm(pids[1]))]))])
   debug_assert(station_sys::write_file_mode(state, base_codec::json_stringify(doc).to_bytes(), 384, false), "write it")
   ur_kill(pids[0])
-  let reaped = host_upkeep::reap_colab(w, host_runtime::CancelToken::new(), data, base_codec::json_obj([]), "/usr/bin/true", "-")
+  let reaped = host_upkeep::reap_colab(w, host_runtime::CancelToken::new(), data, base_codec::json_obj([]), "/usr/bin/true")
   let left = match station_sys::read_file_strict(state) { Ok(b) => b.to_string(); Err(_) => panic("read it") }
   ur_end(w, child)
   rl_rm_tree(data)

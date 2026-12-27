@@ -51,12 +51,10 @@ test "parity(colab-sandbox): colab_command builds spec, enforces workspace/worke
   let root = station_sys::tmpdir() + "/sf-colab-sbx-" + clock_monotonic_us().to_string()
   let data = root + "/data"
   let assets = root + "/app/station"
-  let node_bin_dir = root + "/app/node/bin"
   let prof_home = data + "/homes/colab1"
   debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
   debug_assert(station_sys::mkdir_p(prof_home), "mkdir prof home")
   debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
-  debug_assert(station_sys::mkdir_p(node_bin_dir), "mkdir node bin")
 
   let cloud_json = "{\"workspace\":\"ws1\",\"station\":\"st1\"}"
   debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud_json.to_bytes()), "write cloud.json")
@@ -71,22 +69,17 @@ test "parity(colab-sandbox): colab_command builds spec, enforces workspace/worke
     ("back", base_codec::json_arr([base_codec::json_str("out.txt")])),
   ])
 
-  // Missing worker binary/script is refused cleanly.
-  match colab_command(data, assets, place, "echo ok", "/work", [8080], data + "/lost") {
+  // Missing station executable is refused cleanly.
+  match colab_command(data, "", assets, place, "echo ok", "/work", [8080], data + "/lost") {
     Err(e) => debug_assert(e.contains("Colab worker is unavailable"), "expected worker unavailable, got: " + e)
     Ok(cmd) => panic("expected missing worker refusal, got: " + cmd)
   }
 
-  // Create executable fake node & colab-sandbox.mjs to verify subprocess invocation, streaming, and failure teardown.
-  let fake_node = node_bin_dir + "/node"
-  let fake_node_src = "#!/bin/sh\nscript=\"$1\"\nshift\nexec /bin/sh \"$script\" \"$@\"\n"
-  debug_assert(station_sys::write_file_atomic(fake_node, fake_node_src.to_bytes()), "write fake node")
-  let _ = station_sys::chmod(fake_node, 493)
-
-  let fake_worker = assets + "/colab-sandbox.mjs"
-  let fake_worker_src = "#!/bin/sh\nmode=\"$1\"\nspec=\"$2\"\nprintf 'mode=%s\\n' \"$mode\"\nprintf 'spec=%s\\n' \"$spec\"\ncase \"$spec\" in\n  *FAIL_TEARDOWN*) printf 'teardown=err\\n' >&2; exit 42 ;;\nesac\nprintf 'stream=ok\\n'\nexit 0\n"
-  debug_assert(station_sys::write_file_atomic(fake_worker, fake_worker_src.to_bytes()), "write fake worker")
-  let _ = station_sys::chmod(fake_worker, 493)
+  // Create executable fake station binary to verify `exe colab-sandbox run <spec>` invocation, streaming, and failure teardown.
+  let fake_exe = root + "/app/station/stillfail-station-pion"
+  let fake_exe_src = "#!/bin/sh\nsub=\"$1\"\nmode=\"$2\"\nspec=\"$3\"\nprintf 'sub=%s\\n' \"$sub\"\nprintf 'mode=%s\\n' \"$mode\"\nprintf 'spec=%s\\n' \"$spec\"\ncase \"$spec\" in\n  *FAIL_TEARDOWN*) printf 'teardown=err\\n' >&2; exit 42 ;;\nesac\nprintf 'stream=ok\\n'\nexit 0\n"
+  debug_assert(station_sys::write_file_atomic(fake_exe, fake_exe_src.to_bytes()), "write fake exe")
+  let _ = station_sys::chmod(fake_exe, 493)
 
   // Unknown sandbox refused.
   let bad_place = base_codec::json_obj([
@@ -94,22 +87,22 @@ test "parity(colab-sandbox): colab_command builds spec, enforces workspace/worke
     ("sandbox", base_codec::json_str("colab-missing")),
     ("session", base_codec::json_str("chat-1")),
   ])
-  match colab_command(data, assets, bad_place, "echo ok", "/work", [], data + "/lost") {
+  match colab_command(data, fake_exe, assets, bad_place, "echo ok", "/work", [], data + "/lost") {
     Err(e) => debug_assert(e.contains("no Colab sandbox colab-missing"), "expected unknown sandbox err, got: " + e)
     Ok(cmd) => panic("expected unknown sandbox refusal, got: " + cmd)
   }
 
   // Valid command builds quoted invocation with spec JSON and streams stdout cleanly.
-  let ok_cmd = match colab_command(data, assets, place, "echo hello", "/work", [8080], data + "/lost") {
+  let ok_cmd = match colab_command(data, fake_exe, assets, place, "echo hello", "/work", [8080], data + "/lost") {
     Ok(c) => c
     Err(e) => panic("expected ok colab_command, got: " + e)
   }
-  debug_assert(ok_cmd.contains("colab-sandbox.mjs") && ok_cmd.contains("\"gpu\":\"G4\"") && ok_cmd.contains("\"ports\":[8080]"), "spec encoded in cmd: " + ok_cmd)
+  debug_assert(ok_cmd.contains("'colab-sandbox' 'run'") && ok_cmd.contains("\"gpu\":\"G4\"") && ok_cmd.contains("\"ports\":[8080]"), "spec encoded in cmd: " + ok_cmd)
   let (code1, out1, _err1) = run_colab_cmd_live(ok_cmd, 991201L)
-  debug_assert(code1 == 0 && out1.contains("mode=run") && out1.contains("stream=ok"), "bridge streaming exit=0: code=" + code1.to_string() + " out=" + out1)
+  debug_assert(code1 == 0 && out1.contains("sub=colab-sandbox") && out1.contains("mode=run") && out1.contains("stream=ok"), "bridge streaming exit=0: code=" + code1.to_string() + " out=" + out1)
 
   // Failure command propagates non-zero exit code and stderr teardown message.
-  let fail_cmd = match colab_command(data, assets, place, "FAIL_TEARDOWN", "/work", [], data + "/lost") {
+  let fail_cmd = match colab_command(data, fake_exe, assets, place, "FAIL_TEARDOWN", "/work", [], data + "/lost") {
     Ok(c) => c
     Err(e) => panic("expected fail colab_command, got: " + e)
   }

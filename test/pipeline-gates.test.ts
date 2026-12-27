@@ -3538,7 +3538,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             for (const part of ["cli", "archive-rs", "shell-station"]) {
               for (const [file] of nativeInputs(part)) visit(file);
             }
-            visit("station/assets/agents/colab-sandbox.mjs");
             visit("station/assets/screens/scrcpy-server");
             visit("station/test/fixtures/vault-vectors.json");
             visit("station/test/front-wire-golden.json");

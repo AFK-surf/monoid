@@ -434,7 +434,7 @@ test("beta station --station-mac-sign and --station-mac-pack split signing from 
     copyFileSync(new URL("../" + name, import.meta.url), path(name));
   }
   writeFileSync(path("bin/stillfail"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  for (const name of ["colab-sandbox.mjs", "browser-run.mjs", "skills/example.md"]) writeFileSync(path("station/dist/" + name), "// asset\n");
+  for (const name of ["browser-run.mjs", "skills/example.md"]) writeFileSync(path("station/dist/" + name), "// asset\n");
   writeFileSync(path("station/dist/linux-portal.py"), "# linux only\n");
   writeFileSync(path("scripts/installers.ts"), `
 import { writeFileSync } from "node:fs";
@@ -509,7 +509,7 @@ case "$1" in
     echo "$1 $2" >> "$STORE/pnpm-calls"
     [ "$SYSTEM" != Darwin ] || { echo "pnpm must not run in --station-mac-sign" >&2; exit 1; }
     mkdir -p dist/skills
-    for name in colab-sandbox.mjs browser-run.mjs skills/example.md; do printf '// asset\\n' > "dist/$name"; done
+    for name in browser-run.mjs skills/example.md; do printf '// asset\\n' > "dist/$name"; done
     printf "# linux only\\n" > dist/linux-portal.py
     exit 0 ;;
 esac
@@ -567,7 +567,7 @@ esac`);
   assert.match(listing, /link to stillfail\/station\/.*Helper\.app\/Contents\/MacOS\/agent-desktop/);
   assert.doesNotMatch(listing, /linux-portal\.py/);
   assert.match(listing, /stillfail\/VERSION/);
-  assert.match(listing, /stillfail\/station\/colab-sandbox\.mjs/);
+  assert.match(listing, /stillfail\/station\/browser-run\.mjs/);
   assert.doesNotMatch(listing, /stillfail\/station\/(main\.js|admin-cli\.js|pion-rules|mesh\.node)/);
 
   // 3. Fail-closed: missing Helper _CodeSignature/CodeResources or a required signed native binary aborts --station-mac-pack.
