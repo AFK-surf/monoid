@@ -237,7 +237,7 @@ planTest("web_beta says whether the web app goes out: only then do the static jo
       assert.match(p.parts!, /\bweb-beta\b/, f);
     });
   }
-  checkPlan("station/assets/agents/repo-rules-hook.mjs", {}, (flags) => assert.equal(flags.web_beta, "false"));
+  checkPlan("station/assets/agents/dsh-bridge.mjs", {}, (flags) => assert.equal(flags.web_beta, "false"));
 });
 
 planTest("changes to the SQLite WASM build or its hosts run the Pion scale gate on branches", (checkPlan) => {

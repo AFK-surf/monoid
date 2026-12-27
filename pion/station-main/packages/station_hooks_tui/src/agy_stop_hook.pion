@@ -1,0 +1,93 @@
+// Pure Pion implementation of `station/assets/agents/agy-stop-hook.mjs`.
+//
+// Stop hook for Antigravity CLI: notes whether a conversation still has background work running
+// (`fullyIdle: false` in agy's protojson StopHookArgs) so the station does not evict an idle
+// `agy acp` process while background subagents, commands, or schedules run on. Writes atomically
+// to `<STILLFAIL_AGY_STATE_DIR>/<conversationId>.json` (one file per conversation so a subagent
+// never races with or overwrites its parent's state). Always emits `{}` and exits 0.
+
+import "base_codec"
+import "nodepath"
+
+/// Injectable I/O port for running `agy-stop-hook` without tying it to process globals.
+pub struct AgyStopHookIo {
+  pub state_dir : Option[String]
+  pub sep : String
+  pub now_ms : () -> Int64
+  pub read_stdin : () -> String
+  pub write_stdout : (String) -> Unit
+  pub mkdir_p : (String) -> Bool
+  pub write_file_atomic : (String, String) -> Bool
+}
+
+/// Returns true when `arg` (`argv[1]`) refers to `agy-stop-hook` or `agy-stop-hook.mjs`.
+pub fn is_agy_stop_hook_arg(arg : String) -> Bool {
+  let norm = normalize_slashes(arg)
+  norm == "agy-stop-hook" || norm == "agy-stop-hook.mjs" || ends_with_str(norm, "/agy-stop-hook.mjs")
+}
+
+/// Matches JS `/^[a-zA-Z0-9_-]+$/`.
+pub fn is_valid_agy_conversation_id(id : String) -> Bool {
+  let n = id.length()
+  if n == 0 {
+    return false
+  }
+  for i in 0..<n {
+    let c = id.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Validate `agy-stop-hook` stdin JSON and return `Some((conversationId, payloadJson))` when valid.
+pub fn eval_agy_stop_hook_payload(input : String, now_ms : Int64) -> Option[(String, String)] {
+  let parsed = match base_codec::json_parse(input) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => fields
+    _ => return None
+  }
+  match base_codec::json_obj_get(parsed, "hookEventName") {
+    Some(base_codec::Json::Str(ev)) if ev == "Stop" => ()
+    _ => return None
+  }
+  let conv_id = match base_codec::json_obj_get(parsed, "conversationId") {
+    Some(base_codec::Json::Str(id)) if is_valid_agy_conversation_id(id) => id
+    _ => return None
+  }
+  let fully_idle = match base_codec::json_obj_get(parsed, "fullyIdle") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return None
+  }
+  let payload = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("fullyIdle", base_codec::json_bool(fully_idle)),
+      ("at", base_codec::json_int64(now_ms)),
+    ]),
+  )
+  Some((conv_id, payload))
+}
+
+/// CLI entrypoint for `agy-stop-hook`. Always emits `{}` and returns 0 so Antigravity CLI is never blocked.
+pub fn run_agy_stop_hook(io : AgyStopHookIo) -> Int {
+  let state_dir = match io.state_dir {
+    Some(d) if d.length() > 0 => d
+    _ => {
+      (io.write_stdout)("{}")
+      return 0
+    }
+  }
+  let input = (io.read_stdin)()
+  match eval_agy_stop_hook_payload(input, (io.now_ms)()) {
+    Some((conv_id, payload)) => {
+      if (io.mkdir_p)(state_dir) {
+        let file = nodepath::join(io.sep, [state_dir, conv_id + ".json"])
+        let _ = (io.write_file_atomic)(file, payload)
+      }
+    }
+    None => ()
+  }
+  (io.write_stdout)("{}")
+  0
+}
