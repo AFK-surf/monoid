@@ -69,7 +69,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let strike = strike.unwrap_or(false)
   let on_primary = on_primary.unwrap_or(false)
   let (bg, ground) = if on_primary {
-    (sf::alpha(accent, 0.20), Some(text::Ground::{ room: 5.0 / 14.0, height: 20.0 / 14.0, corner: 6.0 / 14.0, after: 2.0 / 14.0 }))
+    (sf::alpha(accent, 0.20), Some(text::ground(room=5.0 / 14.0, height=20.0 / 14.0, corner=6.0 / 14.0, after=2.0 / 14.0)))
   } else {
     (0L, Option::None)
   }

@@ -160,7 +160,7 @@ fn person_avatar_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// A name over its message (message_name's) in `v`: `name` in the accent's ink, 240 at most, cut short past it (an
 /// agent's in its middle: its end tells it from another of the same model), or said whole where what stands under it is
 /// for that one alone (`whole`: a waiting row's, its buttons'); one of
-/// the chat's agents' (`agent`) opens its history beside the chat (its model picker under it with 实验性功能's
+/// the chat's agents' (`agent`) opens its history beside the chat (its model picker under it with 经典模式's
 /// `agentClickModel` on, its card then opened by no rest: message_agent_card_node), another chat's agent's (`from`, its
 /// link) that chat;
 /// underlined then while the hand is on it (lit_node), and as wide as a press's least room less its head's gap at
@@ -178,7 +178,7 @@ fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     sf::style_node(b, fn() { if whole { msg_name_whole_room } else { msg_name_room } }, loc="src/sfpages/message_head_node.pion@stillfail")
     let press = fn() {
       let a = signals::untracked(agent)
-      if a != "" && signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) {
+      if a != "" && sfbase::classic_on_station_now(here.station, "agentClickModel") {
         open_session_model_picker(src, message_node_ref(here), a, .Node(b))
       } else if a != "" {
         sfbase::open_detail(src, message_node_ref(here), a)

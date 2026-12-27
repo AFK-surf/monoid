@@ -283,7 +283,7 @@ fn note_box_node(w : view::View) -> Unit {
         }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         .words_look(.By(fn() {
           let (size, _) = ui::tree_theme().text_size(.Meta)
-          view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         .ink(.Is(note_muted), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         |> ignore
@@ -376,7 +376,7 @@ fn note_pin_node(parent : view::View, pin : () -> (Int, Int64)) -> Unit {
           marks_said()
           "\{pin().0}"
         }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
-        .words_look(.By(fn() { view::WordsLook::{ size: 10.0, weight: 650, line: ui::tree_theme().text_line * 10.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
+        .words_look(.By(fn() { view::WordsLook::{ size: 10.0, weight: 650, line: ui::tree_theme().text_line * 10.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         .ink(.Is(0xFFFFFFFFL), loc="src/sfbase/viewer_marks_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
@@ -441,7 +441,7 @@ fn note_cards_node(r : view::View) -> Unit {
           .words(.By(fn() { note.get().2 }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           .words_look(.By(fn() {
             let (size, _) = ui::tree_theme().text_size(.Caption)
-            view::WordsLook::{ size: size, weight: 400, line: 17.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            view::WordsLook::{ size: size, weight: 400, line: 17.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           .ink(.Is(note_muted), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           |> ignore
@@ -521,7 +521,7 @@ fn note_first_node(head : view::View, words : () -> String, quiet : () -> Bool) 
       .words(.By(words), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .words_look(.By(fn() {
         let (size, _) = ui::tree_theme().text_size(.Meta)
-        view::WordsLook::{ size: size, weight: 400, line: 20.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: 20.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .ink(.By(fn() { if quiet() { note_muted } else { note_ink } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       |> ignore
@@ -629,7 +629,7 @@ fn marks_pins_node(h : view::View, vw : Viewer) -> Unit {
         m.box(fn(t) {
           t
           .words(.By(fn() { "\{pin.get().1}" }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
-          .words_look(.By(fn() { view::WordsLook::{ size: 11.0, weight: 700, line: ui::tree_theme().text_line * 11.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
+          .words_look(.By(fn() { view::WordsLook::{ size: 11.0, weight: 700, line: ui::tree_theme().text_line * 11.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           .ink(.By(halo), loc="src/sfbase/viewer_marks_node.pion@stillfail")
           |> ignore
         }, loc="src/sfbase/viewer_marks_node.pion@stillfail")
@@ -692,7 +692,7 @@ fn marks_shapes_node(h : view::View, vw : Viewer) -> Unit {
           Some((_, _, rw, _)) => words.get().3 * rw / sf::dmax(1.0, vw.zoom.nw)
           Option::None => 0.0
         }
-        view::WordsLook::{ size: size, weight: 600, line: size * 1.3, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 600, line: size * 1.3, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .ink(.By(fn() { words.get().2 }), loc="src/sfbase/viewer_marks_node.pion@stillfail")
       .words_edge(.By(fn() {

@@ -33,7 +33,7 @@ fn pr_make_person_genesis(sub : String, dev_id : String, log_seed : Bytes, signe
     ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(at)),
     ("kind", form::Json::Str("genesis")), ("body", body),
   ])
-  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(e) }
+  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let e = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:" + sub)),
     ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(at)),
@@ -68,7 +68,7 @@ fn pr_make_recovery_step(
     ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)), ("at", form::Json::Num(at)),
     ("kind", form::Json::Str("device")), ("body", body),
   ])
-  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(e) }
+  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let e = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:" + sub)),
     ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)), ("at", form::Json::Num(at)),

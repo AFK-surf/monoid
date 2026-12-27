@@ -36,7 +36,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
   let owner = test_seed32(61)
   let (st,_,device,signer) = test_make_signed_genesis("w1","sub_alice","alice@example.com",station,owner)
   let private = test_seed32(75)
-  let public = match crypto::x25519_public_key(private) { Ok(key) => "x25519:"+crypto::bytes_to_hex(key); Err(e) => panic(e) }
+  let public = match crypto::x25519_public_key(private) { Ok(key) => "x25519:"+crypto::bytes_to_hex(key); Err(e) => panic(crypto::crypto_error_message(e)) }
   let cert = test_sign_vault_record(form::Json::Obj([
     ("v",form::Json::Num(1.0)),("ws",form::Json::Str("w1")),("device",form::Json::Str(device)),
     ("box",form::Json::Str(public)),("at",form::Json::Num(100.0)),

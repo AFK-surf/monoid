@@ -2691,12 +2691,20 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
   if !(t.find("Claude 主账号") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3009: 需关注 filter hides healthy row") }
   t.click(.Button, label="重置")
   t.run_for(ui::move_most_ms)
+  let full_height = t.get(.Table).rect.3
   t.click(.Button, label="筛选")
   presented_in(t)
   t.click(.MenuItem, label="状态")
   presented_in(t)
   t.click(.MenuItemCheckbox, label="正常")
+  // Filtering out a whole group must also close the space below the remaining rows.
+  t.run_for(50.0)
+  let closing = t.get(.Table).rect.3
   t.run_for(ui::move_most_ms)
+  let filtered = t.get(.Table).rect.3
+  if !(filtered < closing && closing < full_height) {
+    panic("table height while filtering: \{full_height} -> \{closing} -> \{filtered}")
+  }
   if !(t.find("Claude 主账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3014: 正常 filter keeps healthy row") }
   if !(t.find("备用 key") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3015: 正常 filter hides red row") }
   t.click(.Button, label="重置")

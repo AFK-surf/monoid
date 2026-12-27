@@ -1105,6 +1105,8 @@ let words_keys : String =
 "web-pages.archiving.title\u{1e}" +
 "web-pages.archiving.upgrade\u{1e}" +
 "web-pages.chat.screenAgent\u{1e}" +
+"web-pages.classic.agentClickModel.description\u{1e}" +
+"web-pages.classic.agentClickModel.title\u{1e}" +
 "web-pages.classic.all.description\u{1e}" +
 "web-pages.classic.all.title\u{1e}" +
 "web-pages.classic.autoScroll.description\u{1e}" +
@@ -1263,8 +1265,6 @@ let words_keys : String =
 "web-pages.devices.whoGranted\u{1e}" +
 "web-pages.drive.pinnedFolders\u{1e}" +
 "web-pages.drive.viewAll\u{1e}" +
-"web-pages.experimental.agentClickModel.description\u{1e}" +
-"web-pages.experimental.agentClickModel.title\u{1e}" +
 "web-pages.experimental.board.description\u{1e}" +
 "web-pages.experimental.board.title\u{1e}" +
 "web-pages.experimental.cmdQuote.description\u{1e}" +
@@ -3377,6 +3377,8 @@ let zh_packed : String =
 "归档\u{1e}" +
 "更新这台 station 后可以设置自动归档\u{1e}" +
 "agent 正在操作\u{1e}" +
+"点击输入框上方胶囊、消息头像或名字里的 Agent，直接打开模型选择面板，不再悬停弹出状态卡片；运行中的 Agent 旁显示停止按钮\u{1e}" +
+"点击 Agent 直接切换模型\u{1e}" +
 "一键开启或关闭下方所有经典模式开关\u{1e}" +
 "全部开启\u{1e}" +
 "停留在对话底部时，收到长回复自动跟随到最新位置；向上翻阅历史时不会被强行拉回\u{1e}" +
@@ -3535,8 +3537,6 @@ let zh_packed : String =
 "所有者批准的对话\u{1e}" +
 "可访问的文件夹\u{1e}" +
 "查看所有文件\u{1e}" +
-"点击输入框上方胶囊、消息头像或名字里的 Agent，直接打开模型选择面板，不再悬停弹出状态卡片；运行中的 Agent 旁显示停止按钮。关闭后立即恢复原来的悬停卡片\u{1e}" +
-"点击 Agent 直接切换模型\u{1e}" +
 "在主页按状态、机器、成员或项目分列查看对话并管理待派发事项；关闭后自动退回普通对话列表\u{1e}" +
 "对话列表看板视图\u{1e}" +
 "按住 ⌘（Windows/Linux 为 Ctrl）悬停消息文本时高亮并显示下划线，点击直接加入输入框引用\u{1e}" +
@@ -5649,6 +5649,8 @@ let zh_tw_packed : String =
 "封存\u{1e}" +
 "更新這台 station 後可以設定自動封存\u{1e}" +
 "agent 正在操作\u{1e}" +
+"點擊輸入框上方膠囊、訊息頭像或名稱裡的 Agent，直接開啟模型選擇面板，不再懸停彈出狀態卡片；執行中的 Agent 旁顯示停止按鈕\u{1e}" +
+"點擊 Agent 直接切換模型\u{1e}" +
 "一鍵開啟或關閉下方所有經典模式開關\u{1e}" +
 "全部開啟\u{1e}" +
 "停留在對話底部時，收到長回覆自動跟隨到最新位置；向上翻閱歷史時不會被強行拉回\u{1e}" +
@@ -5807,8 +5809,6 @@ let zh_tw_packed : String =
 "擁有者核准的對話\u{1e}" +
 "可存取的資料夾\u{1e}" +
 "檢視所有檔案\u{1e}" +
-"點擊輸入框上方膠囊、訊息頭像或名稱裡的 Agent，直接開啟模型選擇面板，不再懸停彈出狀態卡片；執行中的 Agent 旁顯示停止按鈕。關閉後立即恢復原本的懸停卡片\u{1e}" +
-"點擊 Agent 直接切換模型\u{1e}" +
 "在首頁依狀態、機器、成員或專案分欄檢視對話並管理待派發事項；關閉後自動退回一般對話列表\u{1e}" +
 "對話列表看板檢視\u{1e}" +
 "按住 ⌘（Windows/Linux 為 Ctrl）懸停訊息文字時醒目顯示並加上底線，點擊直接加入輸入框引用\u{1e}" +
@@ -7921,6 +7921,8 @@ let en_packed : String =
 "Archive\u{1e}" +
 "Update this station to set automatic archiving\u{1e}" +
 "An agent is using it\u{1e}" +
+"Click an agent in the capsule above the composer, or a message's avatar or name, to open the model picker directly instead of its hover card; a running agent gets a stop button beside it\u{1e}" +
+"Click an agent to switch models\u{1e}" +
 "Turn all classic mode switches below on or off at once\u{1e}" +
 "Enable all\u{1e}" +
 "When already at the bottom of a chat, follow new long replies all the way down; readers scrolled up stay where they are\u{1e}" +
@@ -8079,8 +8081,6 @@ let en_packed : String =
 "Chats its owner approves\u{1e}" +
 "Available folders\u{1e}" +
 "View all files\u{1e}" +
-"Click an agent in the capsule above the composer, or a message's avatar or name, to open the model picker directly instead of its hover card; a running agent gets a stop button beside it. Turn off to restore the hover card immediately\u{1e}" +
-"Click an agent to switch models\u{1e}" +
 "View chats in columns by status, station, person, or project and manage pending tasks; turning it off returns to the chat list\u{1e}" +
 "Board view for chats\u{1e}" +
 "Hold ⌘ (Ctrl on Windows/Linux) and hover over message text to highlight and underline a sentence, then click to quote it into the composer\u{1e}" +
@@ -10193,6 +10193,8 @@ let ja_packed : String =
 "アーカイブ\u{1e}" +
 "この station をアップデートすると自動アーカイブを設定できます\u{1e}" +
 "agent が操作中\u{1e}" +
+"入力欄上部のカプセル、メッセージのアバターや名前にあるエージェントをクリックすると、ホバーカードの代わりにモデル選択パネルを直接開きます。実行中のエージェントの横には停止ボタンを表示します\u{1e}" +
+"エージェントをクリックしてモデルを切り替え\u{1e}" +
 "以下のクラシックモード設定を一括でオン／オフします\u{1e}" +
 "すべてオン\u{1e}" +
 "チャット最下部にいるときは長い返信でも最後まで追従します。履歴を上へスクロール中は位置を保ちます\u{1e}" +
@@ -10351,8 +10353,6 @@ let ja_packed : String =
 "所有者が承認したチャット\u{1e}" +
 "利用可能なフォルダ\u{1e}" +
 "すべてのファイルを表示\u{1e}" +
-"入力欄上部のカプセル、メッセージのアバターや名前にあるエージェントをクリックすると、ホバーカードの代わりにモデル選択パネルを直接開きます。実行中のエージェントの横には停止ボタンを表示します。オフにするとすぐに元のホバーカードに戻ります\u{1e}" +
-"エージェントをクリックしてモデルを切り替え\u{1e}" +
 "ホーム画面でステータス、station、メンバー、プロジェクトごとに列分けしてチャットを表示し、未割り当てのタスクを管理します。オフにすると通常のチャット一覧に戻ります\u{1e}" +
 "チャットのボード表示\u{1e}" +
 "⌘（Windows/Linux では Ctrl）を押しながらメッセージのテキストにカーソルを合わせるとハイライトと下線が表示され、クリックすると入力欄に直接引用します\u{1e}" +
@@ -12465,6 +12465,8 @@ let ko_packed : String =
 "보관\u{1e}" +
 "자동 보관을 설정하려면 이 station을 업데이트하세요\u{1e}" +
 "agent가 조작 중\u{1e}" +
+"입력창 위 캡슐이나 메시지의 아바타·이름에 있는 에이전트를 클릭하면 호버 카드 대신 모델 선택 패널을 바로 엽니다. 실행 중인 에이전트 옆에는 중지 버튼을 표시합니다\u{1e}" +
+"에이전트를 클릭해 모델 전환\u{1e}" +
 "아래의 모든 클래식 모드 스위치를 한 번에 켜거나 끕니다\u{1e}" +
 "모두 켜기\u{1e}" +
 "대화 맨 아래에 있을 때 긴 답장이 오면 끝까지 따라갑니다. 이전 기록을 보고 있을 때는 위치를 유지합니다\u{1e}" +
@@ -12623,8 +12625,6 @@ let ko_packed : String =
 "소유자가 승인한 대화\u{1e}" +
 "사용 가능한 폴더\u{1e}" +
 "모든 파일 보기\u{1e}" +
-"입력창 위 캡슐이나 메시지의 아바타·이름에 있는 에이전트를 클릭하면 호버 카드 대신 모델 선택 패널을 바로 엽니다. 실행 중인 에이전트 옆에는 중지 버튼을 표시합니다. 끄면 원래 호버 카드로 바로 돌아갑니다\u{1e}" +
-"에이전트를 클릭해 모델 전환\u{1e}" +
 "홈에서 상태, station, 멤버 또는 프로젝트별 열로 대화를 보고 대기 중인 작업을 관리합니다. 끄면 일반 대화 목록으로 돌아갑니다\u{1e}" +
 "대화 보드 보기\u{1e}" +
 "⌘ 키(Windows/Linux는 Ctrl 키)를 누른 채 메시지 텍스트에 마우스를 올리면 문장이 강조 및 밑줄 표시되며, 클릭하면 입력창에 바로 인용됩니다\u{1e}" +

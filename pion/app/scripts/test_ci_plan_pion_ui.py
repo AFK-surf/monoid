@@ -6467,6 +6467,38 @@ class PlanLaneGatesTest(unittest.TestCase):
                     # (pionc never writes over one, and main's own run below writes there too when the queue passed the tests)
                     self.assertFalse(os.path.exists(os.path.join(home, "no-run-reach.json")), said)
 
+    def test_core_calls_uses_the_host_pionc_fetched(self) -> None:
+        check = _job_blocks(self.workflow)["pion-ui-check"]
+        self.assertIn('pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" '
+                      '|| { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }', check)
+        lookup = check[check.index('HOST_DIR="$(jq'):check.index("sans() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            def resolve(packages):
+                with open(os.path.join(tmp, "app-fetch.json"), "w", encoding="utf-8") as f:
+                    # A timed-out attempt can print a complete result before the retry.
+                    print(json.dumps({"ok": True, "packages": [{"name": "host", "dir": "/stale"}]}), file=f)
+                    print(json.dumps({"ok": False, "error": "fetch failed"}), file=f)
+                    print(json.dumps({"ok": True, "packages": packages}), file=f)
+                return subprocess.run(
+                    ["bash", "-euc", lookup + 'echo "$LISTEN"'], env={**os.environ, "RUNNER_TEMP": tmp},
+                    text=True, capture_output=True,
+                )
+
+            for bucket in ("sparse", "checkouts"):
+                host = os.path.join(tmp, "custom cache", bucket, "rev", "packages", "host")
+                os.makedirs(os.path.join(host, "native"))
+                src = os.path.join(host, "native", "linux_listen.c")
+                packages = [{"name": "view", "dir": tmp}, {"name": "host", "dir": host}]
+                missing = resolve(packages)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertIn(src, missing.stdout)
+                with open(src, "w"):
+                    pass
+                found = resolve(packages)
+                self.assertEqual(found.returncode, 0, found.stderr)
+                self.assertEqual(found.stdout.strip(), src)
+            self.assertNotEqual(resolve([]).returncode, 0)
+
     def test_core_turn_watch_is_tested_on_each_machine(self) -> None:
         """core_turn_watch.h reads a stopped thread's registers in each machine's own way. Its C test runs on arm64 with
         the client core's and on x86_64 in pion-ui-check's CORE_CALLS block, compiled the same way, and fails either job."""

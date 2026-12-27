@@ -491,6 +491,12 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
               Option::None => ()
             }
             let scroll = view::Scroll::list()
+            // The window animates its rows, but its viewport also changes height when all rows fit.
+            if !at_once {
+              tbl.reacts(fn() { keys().length() }, fn(_) {
+                tbl.resizes(loc="src/controls/data_table_node.pion@ui") |> ignore
+              }, at_start=false)
+            }
             let was : signals::Ref[collections::OrderedSet[String]] = signals::ref_new(collections::ordered_set_from_array([]))
             let other = signals::ref_new(false)
             let read_keys = if at_once { keys } else { fn() { pg_blocks_read(was, other, keys()) } }

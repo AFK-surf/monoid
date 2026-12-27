@@ -114,7 +114,7 @@ pub fn viewer_head_node(parent : view::View, name : () -> String, meta : () -> S
             .words(.By(name), loc="src/controls/viewer_head_node.mbt:101:11-102:27@ui")
             .words_look(.By(fn() {
               let (size, line) = ui::tree_theme().text_size(.Body)
-              view::WordsLook::{ size: size, weight: 600, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+              view::WordsLook::{ size: size, weight: 600, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
             }), loc="src/controls/viewer_head_node.mbt:101:11-106:14@ui")
             .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/viewer_head_node.mbt:101:11-107:56@ui")
             // (read out whole, however much of it is drawn)
@@ -129,7 +129,7 @@ pub fn viewer_head_node(parent : view::View, name : () -> String, meta : () -> S
             .words(.By(meta), loc="src/controls/viewer_head_node.mbt:116:11-117:27@ui")
             .words_look(.By(fn() {
               let (size, line) = ui::tree_theme().text_size(.Meta)
-              view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+              view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
             }), loc="src/controls/viewer_head_node.mbt:116:11-121:14@ui")
             .ink(.By(fn() { ui::tree_theme().color(.Muted) }), loc="src/controls/viewer_head_node.mbt:116:11-122:59@ui")
             .says(.By(fn() { Some(view::said(view::Role::Text, label=meta())) }), loc="src/controls/viewer_head_node.mbt:116:11-123:79@ui")

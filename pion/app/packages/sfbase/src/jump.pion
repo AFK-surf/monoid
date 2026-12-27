@@ -13,14 +13,14 @@ import "utf16"
 #derive(Eq)
 pub enum ChatDestination {
   Message(Double)
-  Find(Double)
+  Find(Double, String)
   Quote(String)
   Latest
 }
 
 pub fn message_target(chat : String) -> Option[Double] {
   match go_tos.get(chat) {
-    Some(ChatDestination::Message(seq)) | Some(ChatDestination::Find(seq)) => Some(seq)
+    Some(ChatDestination::Message(seq)) | Some(ChatDestination::Find(seq, _)) => Some(seq)
     _ => None
   }
 }
@@ -57,9 +57,10 @@ fn show_destination(chat : String, target : ChatDestination) -> Unit {
   go_tos_said.set(go_tos_said.untracked() + 1)
 }
 
-/// Closing Find withdraws its selection. The core may still be loading its page.
-pub fn forget_find(chat : String) -> Unit {
-  if go_tos.get(chat) is Some(ChatDestination::Find(_)) {
+/// Two windows can search the same chat. Editing or closing one bar
+/// withdraws only its own selection. The page can still arrive.
+pub fn forget_find(chat : String, display : String) -> Unit {
+  if go_tos.get(chat) is Some(ChatDestination::Find(_, owner)) && owner == display {
     go_tos.remove(chat)
     go_to_words.remove(chat)
   }
@@ -88,10 +89,14 @@ pub fn take_latest(chat : String) -> Bool {
 /// kept already, for the way to the newest to go back to first.
 /// Gone to for what it asks (`ask`: a notice's, a row of 待处理): while it still waits on its person, its card is what is
 /// brought before the eyes, never a long report's top with the card screens under it (go_to_asks).
-pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, ask? : Bool, find? : Bool) -> Unit {
+pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, ask? : Bool, find_display? : String) -> Unit {
   let k = r.station + "\u{1}" + r.session
   prepare_message(k, seq, passage.unwrap_or(""), keep_place.unwrap_or(true), ask.unwrap_or(false))
-  navigate(k, if find.unwrap_or(false) { ChatDestination::Find(seq) } else { ChatDestination::Message(seq) }) |> ignore
+  let target = match find_display {
+    Some(display) => ChatDestination::Find(seq, display)
+    Option::None => ChatDestination::Message(seq)
+  }
+  navigate(k, target) |> ignore
 }
 
 fn prepare_message(k : String, seq : Double, passage : String, keep_place : Bool, ask : Bool) -> Unit {

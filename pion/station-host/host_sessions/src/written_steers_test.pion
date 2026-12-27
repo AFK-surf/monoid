@@ -47,7 +47,7 @@ fn ws_hand_over(dir : String, db : sql_db::Db, owner : TurnOwner) -> Unit {
 fn ws_follow(w : World, dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
   let next = wt_test_owner(dir)
   let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
-  debug_assert(written_steers_taken_up(db, WS_KEY, run, run.input).is_ok())
+  debug_assert(written_steers_taken_up(db, InboxNotices::new(), WS_KEY, run, run.input).is_ok())
   next.active.set(WS_KEY, run)
   written_steers_left(db, next, fn(why : String) -> Unit { panic(why) })
   debug_assert(wm_named(wm_taken(run)), "its runner told to wait for the read")
@@ -73,7 +73,7 @@ test "written steers: a turn taken up whose thread cannot be told waits for noth
   let (dir, db, _, _) = ws_written(w, "untold")
   let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
   run.input.stop()
-  debug_assert(written_steers_taken_up(db, WS_KEY, run, run.input).is_ok())
+  debug_assert(written_steers_taken_up(db, InboxNotices::new(), WS_KEY, run, run.input).is_ok())
   debug_assert(run.queue.written.length() == 0 && run.queue.seq == 0 && !run.queue.said, "as before it was taken up")
   debug_assert(ws_rows(db) == 1L, "kept for the next")
   ws_close(dir, db)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const pageScript = new URL("../pion/app/assets/preview/page.js", import.meta.url);
@@ -11,6 +11,7 @@ async function preview() {
     localName = "button";
     clip = { left: 0, right: 390 };
     classList = [];
+    getRootNode() { return page.document; }
     get isConnected() { return buttons.includes(this); }
     rect = { x: 20, y: 40, width: 100, height: 30 };
     closest() { return null; }
@@ -178,3 +179,341 @@ for (const fixture of [
     assert.deepEqual(errors, []);
   });
 }
+
+async function markBuild(t: TestContext) {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 600 }, offline: true, serviceWorkers: "block" });
+  await page.setContent(`<!doctype html><style>
+    body { margin:0; padding:140px 20px; height:1200px }
+    button { display:block; width:118px; height:36px; margin-bottom:12px }
+  </style><div>${button}</div><button type="button" id="reset">Reset</button>`);
+  const events = await page.evaluateHandle(() => {
+    const seen = { y: 0, focused: [] as number[] };
+    const marked = (json: string) => {
+      const message = JSON.parse(json);
+      if (message.event === "at" && message.at.length) seen.y = message.at[0].y;
+      if (message.event === "focus") seen.focused.push(message.n);
+    };
+    Object.assign(window, { StillFailPreviewNative: { marked } });
+    return seen;
+  });
+  await page.addScriptTag({ content: await readFile(pageScript, "utf8") });
+  await page.evaluate(() => (window as Preview).__stillfailMarks.on(true));
+  await page.mouse.click(70, 158);
+  return { page, events };
+}
+
+const browserOnly = { skip: !process.env.CHROMIUM_PATH };
+for (const when of ["before", "during"]) {
+  test(`a preview mark follows an identical replacement ${when} measurement`, browserOnly, async (t) => {
+    const { page, events } = await markBuild(t);
+    const shot = await page.evaluate(async (when) => {
+      const marks = (window as Preview).__stillfailMarks;
+      marks.on(false);
+      const build = document.getElementById("build")!;
+      if (when === "before") build.replaceWith(build.cloneNode(true));
+      scrollTo(0, 48);
+      const placing = marks.place(1, false);
+      if (when === "during") build.replaceWith(build.cloneNode(true));
+      return JSON.parse((await placing)!);
+    }, when);
+    assert.equal(shot.scrollY, 48);
+    assert.equal(await page.evaluate(({ x, y, width, height }) =>
+      document.elementFromPoint(x + width / 2, y + height / 2)?.id, shot.rect), "build");
+    assert.deepEqual(shot.rect, { x: 20, y: 92, width: 118, height: 36 });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    assert.equal((await events.jsonValue()).y, 92);
+  });
+}
+
+test("a preview mark cannot take another marked button when its ID changes", browserOnly, async (t) => {
+  const { page, events } = await markBuild(t);
+  await page.locator("#reset").evaluate(el => { el.textContent = "Build"; });
+  await page.mouse.click(70, 206);
+  const tops = await page.evaluate(async () => {
+    const build = document.getElementById("build")!;
+    build.parentElement!.style.height = "48px";
+    build.remove();
+    document.getElementById("reset")!.id = "build";
+    const marks = (window as Preview).__stillfailMarks;
+    return Promise.all([1, 2].map(async n => JSON.parse((await marks.place(n, false))!).y));
+  });
+  assert.deepEqual(tops, [140, 188]);
+  await page.mouse.click(70, 206);
+  assert.deepEqual((await events.jsonValue()).focused, [2]);
+});
+
+test("a preview mark returns to the original button when it comes back", browserOnly, async (t) => {
+  const { page, events } = await markBuild(t);
+  const raw = await page.evaluate(async () => {
+    const marks = (window as Preview).__stillfailMarks;
+    const build = document.getElementById("build")!;
+    const copy = build.cloneNode(true) as HTMLElement;
+    build.replaceWith(copy);
+    await marks.place(1, false);
+    copy.id = "other";
+    copy.before(build);
+    return marks.place(1, false);
+  });
+  assert.equal(JSON.parse(raw!).y, 140);
+  await page.mouse.click(70, 158);
+  assert.deepEqual((await events.jsonValue()).focused, [1]);
+
+  // The previous copy now has a mark of its own.
+  await page.mouse.click(70, 206);
+  await page.evaluate(() => {
+    document.getElementById("build")!.replaceWith(document.createElement("button"));
+    document.getElementById("other")!.id = "build";
+  });
+  await page.mouse.click(70, 206);
+  assert.deepEqual((await events.jsonValue()).focused, [1, 2]);
+});
+
+// In the test page, move the first button into the second row and leave a copy in its place.
+function reuseBuild(first: number) {
+  const copy = document.getElementById("build")!;
+  copy.replaceWith(copy.cloneNode(true));
+  copy.id = "reset";
+  copy.textContent = "Reset";
+  document.getElementById("reset")!.replaceWith(copy);
+  return (window as Preview).__stillfailMarks.place(first, false);
+}
+
+test("a preview mark follows the copy when the first redraw reuses the original for Reset", browserOnly, async (t) => {
+  const { page, events } = await markBuild(t);
+  await page.evaluate(() => scrollTo(0, 48));
+  const raw = await page.evaluate(reuseBuild, 1);
+  assert.equal(JSON.parse(raw!).rect.y, 92);
+  await page.mouse.click(70, 110);
+  assert.deepEqual((await events.jsonValue()).focused, [1]);
+});
+
+test("a preview mark stays on a renamed button when there is no replacement", browserOnly, async (t) => {
+  const { page, events } = await markBuild(t);
+  const raw = await page.evaluate(() => {
+    document.getElementById("build")!.id = "renamed";
+    scrollTo(0, 48);
+    return (window as Preview).__stillfailMarks.place(1, false);
+  });
+  assert.equal(JSON.parse(raw!).rect.y, 92);
+  await page.mouse.click(70, 110);
+  assert.deepEqual((await events.jsonValue()).focused, [1]);
+});
+
+test("a preview mark keeps the saved box when a discarded copy returns as Delete", browserOnly, async (t) => {
+  const { page, events } = await markBuild(t);
+  const shots = await page.evaluate(async () => {
+    const marks = (window as Preview).__stillfailMarks;
+    const build = document.getElementById("build")!;
+    const copy = build.cloneNode(true) as HTMLElement;
+    build.replaceWith(copy);
+    scrollTo(0, 48);
+    const first = await marks.place(1, false);
+    copy.remove();
+    const saved = await marks.place(1, false);
+    copy.textContent = "Delete";
+    document.querySelector("div")!.append(copy);
+    return [first, saved, await marks.place(1, false)];
+  });
+  assert.deepEqual(shots.map(raw => JSON.parse(raw!).rect.y), [92, 140, 140]);
+  await page.mouse.click(70, 110);
+  assert.deepEqual((await events.jsonValue()).focused, []);
+});
+
+for (const first of [1, 2]) {
+  test(`both marks follow the first redraw when the preview measures mark ${first} first`, browserOnly, async (t) => {
+    const { page, events } = await markBuild(t);
+    await page.mouse.click(70, 206);
+    await page.evaluate(() => scrollTo(0, 48));
+    const one = await page.evaluate(reuseBuild, first);
+    const other = await page.evaluate(n => (window as Preview).__stillfailMarks.place(n, false), 3 - first);
+    const shots = first === 1 ? [one, other] : [other, one];
+    assert.deepEqual(shots.map(raw => JSON.parse(raw!).rect.y), [92, 140]);
+    await page.mouse.click(70, 110);
+    await page.mouse.click(70, 158);
+    assert.deepEqual((await events.jsonValue()).focused, [1, 2]);
+    assert.equal(await page.evaluate(() => (window as Preview).__stillfailMarks.place(3, false)), null);
+  });
+}
+
+for (const redraw of ["another copy", "original returns", "original reused", "clipped copy", "copy after reuse", "every measurement"]) {
+  test(`a preview screenshot checks the button again on a second redraw: ${redraw}`, browserOnly, async (t) => {
+    const { page, events } = await markBuild(t);
+    const { raw, measured } = await page.evaluate(async (redraw) => {
+      const build = document.getElementById("build")!;
+      const marks = (window as Preview).__stillfailMarks;
+      marks.on(false);
+      scrollTo(0, redraw.startsWith("original") ? 0 : 48);
+      let measured = 0;
+      // Replace the target after observation starts, before the browser reports its bounds.
+      window.IntersectionObserver = class extends IntersectionObserver {
+        override observe(el: Element) {
+          super.observe(el);
+          measured++;
+          if (measured === 2 && redraw === "original returns") {
+            document.getElementById("reset")!.remove();
+            el.id = "reset";
+            el.textContent = "Reset";
+            el.before(build);
+          } else if (measured === 2 && (redraw === "original reused" || redraw === "copy after reuse")) {
+            build.id = "reset";
+            build.textContent = "Reset";
+            document.getElementById("reset")!.replaceWith(build);
+            if (redraw === "copy after reuse") el.replaceWith(el.cloneNode(true));
+          } else if (measured === 2 && redraw === "clipped copy") {
+            el.parentElement!.style.cssText = "width:60px;height:48px;overflow:hidden";
+            el.replaceWith(el.cloneNode(true));
+          } else if (measured <= (redraw === "every measurement" ? 3 : 2)) {
+            el.replaceWith(el.cloneNode(true));
+          }
+        }
+      };
+      return { raw: await marks.place(1, false), measured };
+    }, redraw);
+    if (redraw === "every measurement") {
+      assert.equal(raw, null);
+      assert.equal(measured, 3);
+      return;
+    }
+    const { rect } = JSON.parse(raw!);
+    assert.equal(rect.y, redraw.startsWith("original") ? 140 : 92);
+    assert.equal(rect.width, redraw === "clipped copy" ? 60 : 118);
+    assert.equal(await page.evaluate(({ x, y, width, height }) =>
+      document.elementFromPoint(x + width / 2, y + height / 2)?.id, rect), "build");
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    assert.equal((await events.jsonValue()).y, rect.y);
+    if (redraw === "copy after reuse") {
+      await page.evaluate(() => (window as Preview).__stillfailMarks.on(true));
+      await page.mouse.click(70, 110);
+      assert.deepEqual((await events.jsonValue()).focused, [1]);
+      // The next redraw reuses the copy too. The first row is still Build.
+      const next = await page.evaluate(reuseBuild, 1);
+      await page.mouse.click(70, 110);
+      assert.equal(JSON.parse(next!).rect.y, 92);
+      assert.deepEqual((await events.jsonValue()).focused, [1, 1]);
+    }
+    if (redraw === "original reused") {
+      await page.evaluate(() => (window as Preview).__stillfailMarks.on(true));
+      await page.mouse.click(70, 158);
+      assert.deepEqual((await events.jsonValue()).focused, [1]);
+
+      // Restore the original button in the second row. Both nodes stay connected.
+      const restored = await page.evaluate(async () => {
+        const copy = document.getElementById("build")!;
+        const original = document.getElementById("reset")!;
+        copy.removeAttribute("id");
+        original.id = "build";
+        original.textContent = "Build";
+        copy.id = "reset";
+        copy.textContent = "Reset";
+        return (window as Preview).__stillfailMarks.place(1, false);
+      });
+      assert.equal(JSON.parse(restored!).rect.y, 188);
+      await page.mouse.click(70, 206);
+      assert.deepEqual((await events.jsonValue()).focused, [1, 1]);
+    }
+  });
+}
+
+for (const first of [1, 2]) {
+  test(`a discarded copy can replace another marked button: check mark ${first} first`, browserOnly, async (t) => {
+    const { page, events } = await markBuild(t);
+    await page.locator("#reset").evaluate(el => { el.textContent = "Build"; });
+    await page.mouse.click(70, 206);
+    const original = await page.evaluateHandle(() => document.getElementById("build")!);
+    const raw = await page.evaluate(async (first) => {
+      const marks = (window as Preview).__stillfailMarks;
+      const build = document.getElementById("build")!;
+      build.parentElement!.style.height = "48px";
+      const copy = build.cloneNode(true) as HTMLElement;
+      build.replaceWith(copy);
+      await marks.place(1, false);
+      document.getElementById("reset")!.replaceWith(copy);
+      copy.id = "reset";
+      if (first === 1) await marks.place(1, false);
+      scrollTo(0, 48);
+      return marks.place(2, false);
+    }, first);
+    assert.equal(JSON.parse(raw!).rect.y, 140);
+    await page.mouse.click(70, 158);
+    assert.deepEqual((await events.jsonValue()).focused, [2]);
+    await original.evaluate(el => document.querySelector("div")!.append(el));
+    await page.mouse.click(70, 110);
+    await page.mouse.click(70, 158);
+    const shots = await page.evaluate(async () => {
+      const marks = (window as Preview).__stillfailMarks;
+      return [await marks.place(1, false), await marks.place(2, false), await marks.place(3, false)];
+    });
+    assert.deepEqual(shots.map(x => x && JSON.parse(x).rect.y), [92, 140, null]);
+    assert.deepEqual((await events.jsonValue()).focused, [2, 1, 2]);
+  });
+}
+
+for (const target of ["original", "copy"]) {
+  test(`a preview mark ignores the ${target} moved into a frame`, browserOnly, async (t) => {
+    const { page } = await markBuild(t);
+    const raw = await page.evaluate(async (target) => {
+      const marks = (window as Preview).__stillfailMarks;
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      const build = document.getElementById("build")!;
+      const moved = target === "original" ? build : build.cloneNode(true) as HTMLElement;
+      if (moved !== build) {
+        build.replaceWith(moved);
+        await marks.place(1, false);
+      }
+      moved.replaceWith(moved.cloneNode(true));
+      frame.contentDocument!.body.append(moved);
+      return marks.place(1, false);
+    }, target);
+    assert.deepEqual(JSON.parse(raw!).rect, { x: 20, y: 140, width: 118, height: 36 });
+  });
+}
+
+test("a replacement frees the original button for another mark", browserOnly, async (t) => {
+  const { page, events } = await markBuild(t);
+  await page.mouse.click(70, 206);
+  const raw = await page.evaluate(async () => {
+    const marks = (window as Preview).__stillfailMarks;
+    const build = document.getElementById("build")!;
+    build.replaceWith(build.cloneNode(true));
+    await marks.place(1, false);
+    build.id = "reset";
+    build.textContent = "Reset";
+    document.getElementById("reset")!.replaceWith(build);
+    scrollTo(0, 48);
+    return marks.place(2, false);
+  });
+  assert.equal(JSON.parse(raw!).rect.y, 140);
+  await page.mouse.click(70, 158);
+  assert.deepEqual((await events.jsonValue()).focused, [2]);
+  // Reuse the first copy for Reset on the next redraw.
+  const next = await page.evaluate(reuseBuild, 1);
+  const reset = await page.evaluate(() => (window as Preview).__stillfailMarks.place(2, false));
+  await page.mouse.click(70, 110);
+  await page.mouse.click(70, 158);
+  const third = await page.evaluate(() => (window as Preview).__stillfailMarks.place(3, false));
+  const tops = [JSON.parse(next!).rect.y, JSON.parse(reset!).rect.y, third && JSON.parse(third).rect.y];
+  assert.deepEqual(tops, [92, 140, null]);
+  assert.deepEqual((await events.jsonValue()).focused, [2, 1, 2]);
+});
+
+test("a preview screenshot restores the scroll position if the centered mark never settles", browserOnly, async (t) => {
+  const { page } = await markBuild(t);
+  const result = await page.evaluate(async () => {
+    document.body.style.paddingTop = "960px";
+    scrollTo(0, 48);
+    let centered = false;
+    window.IntersectionObserver = class extends IntersectionObserver {
+      override observe(el: Element) {
+        super.observe(el);
+        if (scrollY > 48) centered = true;
+        el.replaceWith(el.cloneNode(true));
+      }
+    };
+    const raw = await (window as Preview).__stillfailMarks.place(1, true);
+    return { raw, centered, y: scrollY };
+  });
+  assert.deepEqual(result, { raw: null, centered: true, y: 48 });
+});

@@ -1611,7 +1611,7 @@ jobs:
             (
               set -euo pipefail
               t="$(date +%s)"
-              bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+              bash scripts/pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" || { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }
               bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
               echo "fetch_deps: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_fetch_deps.txt"
             ) > "$RUNNER_TEMP/fetch_deps.log" 2>&1 &
@@ -1746,9 +1746,13 @@ jobs:
                     printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
                     printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
                     export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
-                    REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
-                    LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
-                    test -f "$LISTEN"
+                    # Use the host directory pionc resolved, including sparse checkouts. Failed attempts also write JSON.
+                    HOST_DIR="$(jq -ers 'map(select(.ok)) | last | .packages[] | select(.name == "host") | .dir' "$RUNNER_TEMP/app-fetch.json")" || {
+                      echo "::error::pionc fetch returned no host directory for pion/app"
+                      exit 1
+                    }
+                    LISTEN="$HOST_DIR/native/linux_listen.c"
+                    test -f "$LISTEN" || { echo "::error::Missing $LISTEN"; exit 1; }
                     sans() {
                       T="$1"; SAN="$2"
                       cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \

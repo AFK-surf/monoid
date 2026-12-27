@@ -32,22 +32,23 @@ fn unread_left(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   done
 }
 
-fn unread_marks(run : Running) -> Array[base_codec::Json] {
+fn unread_marks(db : sql_db::Db, notices : InboxNotices, key : String, run : Running) -> Result[Array[base_codec::Json], sql_db::SqlError] {
   let out : Array[base_codec::Json] = []
   // (Claude Code's are kept from when they were written)
-  if run.queue.exact { return out }
+  if run.queue.exact || run.queue.written.length() == 0 { return Ok(out) }
+  let names = owed_unread_names(db, notices, key, run.turn)?
   for b in run.queue.written {
-    let mark = written_mark(run.turn, Some(b.pending))
+    let mark = written_mark(run.turn, Some(b.pending), noted=names.contains(b.id))
     if mark != "" && b.id != "" { out.push(base_codec::json_str(mark_known(mark, b.id, text=codex_text_named(b.text)))) }
   }
-  out
+  Ok(out)
 }
 
 // As the station goes, in the place of what the one before it named.
 fn handed_unread_keep(db : sql_db::Db, owner : TurnOwner) -> Result[Unit, sql_db::SqlError] {
   let unread : Array[(String, Array[base_codec::Json])] = []
   for key in owner.active.keys() {
-    let marks = unread_marks(owner.active[key])
+    let marks = unread_marks(db, owner.notices, key, owner.active[key])?
     if marks.length() > 0 { unread.push((key, marks)) }
   }
   let kept = db.has_schema("table", "handed_unread")?
@@ -74,11 +75,11 @@ fn handed_unread_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::Sq
 // A turn taken up, before the thread that follows it: what its agent had yet to read is in flight in it. Answers what that
 // thread is told before it reads anything on (`RunnerInput::mark`), for the first it hears may say that one was read and
 // the turn is over. (Claude Code's is told through its mailbox: written_steers.pion.)
-fn unread_taken_up(db : sql_db::Db, key : String, run : Running, log_err : (String) -> Unit) -> String {
+fn unread_taken_up(db : sql_db::Db, notices : InboxNotices, key : String, run : Running, log_err : (String) -> Unit) -> String {
   let mut first = ""
-  let done = if run.queue.exact { written_steers_taken_up(db, key, run, run.input) } else {
+  let done = if run.queue.exact { written_steers_taken_up(db, notices, key, run, run.input) } else {
     match handed_unread(db, key) {
-      Ok(marks) => written_marks_taken(db, key, run, marks, fn(line : String) -> Bool { first = line; true })
+      Ok(marks) => written_marks_taken(db, notices, key, run, marks, fn(line : String) -> Bool { first = line; true })
       Err(e) => Err(e)
     }
   }

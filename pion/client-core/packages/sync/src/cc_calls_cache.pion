@@ -430,6 +430,7 @@ fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
     None => ()
   }
   self.md_stores.clear_all()
+  self.notices.backup_stopped_clean.clear()
   self.chat_page_reads.wholes.clear()
   let deps = self.chat_page_reads.deps
   let told : Map[String, Bool] = Map::new()

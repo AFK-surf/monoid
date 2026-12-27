@@ -260,7 +260,7 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   debug_assert(saw_compacted, "compaction emitted Request::Compacted")
   debug_assert(saw_renewed_ok, "account/read emitted Request::Renewed(p-cx, \"\")")
 
-  let log_text = match station_sys::read_file_strict(req_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let log_text = read_text_strict(req_log)
   debug_assert(log_text.contains("\"method\":\"initialize\"") && log_text.contains("\"experimentalApi\":true"), "sent initialize with experimentalApi")
   debug_assert(log_text.contains("\"method\":\"initialized\""), "sent initialized")
   debug_assert(log_text.contains("\"method\":\"thread/start\""), "sent thread/start")
@@ -440,7 +440,7 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
     Err(a) => debug_assert(a.message.contains("cannot open a text-only Codex session"), "refused persistent page-2 MCP tool: " + a.message)
     Ok(s) => panic("expected text-only MCP refusal, got: " + s)
   }
-  let mcp_log_text = match station_sys::read_file_strict(mcp_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let mcp_log_text = read_text_strict(mcp_log)
   debug_assert(mcp_log_text.contains("\"cursor\":\"p2\""), "followed nextCursor pagination to page 2")
   debug_assert(mcp_log_text.contains("\"unavoidable\":{\"enabled\":false}"), "retried thread/start disabling discovered server")
   debug_assert(!mcp_log_text.contains("\"method\":\"turn/start\""), "0 turn/start sent when MCP tools remained exposed: " + mcp_log_text)
@@ -507,7 +507,7 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
     Ok(s) => debug_assert(s == "clean summary", "disableable MCP server completed after retry: " + s)
     Err(a) => panic("expected clean summary after disabling dir_srv, got: " + a.message)
   }
-  let ok_log_text = match station_sys::read_file_strict(ok_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let ok_log_text = read_text_strict(ok_log)
   debug_assert(ok_log_text.contains("\"experimentalApi\":true"), "sent experimentalApi capability on initialize for thread/start.environments")
   debug_assert(ok_log_text.contains("\"cursor\":\"\""), "empty-string nextCursor continued host MCP pagination")
   debug_assert(ok_log_text.contains("\"host_srv\":{\"enabled\":false}") && ok_log_text.contains("\"host_srv_2\":{\"enabled\":false}"), "host-level configured servers disabled before first thread/start")
@@ -662,7 +662,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   debug_assert(saw_eof_stopped, "EOF preserved the disconnect reason for r-5")
   debug_assert(saw_renew_stopped, "EOF failed pending renewal with Codex app-server stopped")
 
-  let log_text = match station_sys::read_file_strict(req_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let log_text = read_text_strict(req_log)
   debug_assert(log_text.contains("This is a new conversation. Read session_history with chat k-rec"), "fresh turn prepended session_history preface")
   debug_assert(log_text.contains("\"method\":\"turn/interrupt\"") && log_text.contains("\"turnId\":\"t-cancel-4\""), "cancelled turn sent turn/interrupt with turnId")
 

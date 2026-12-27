@@ -61,6 +61,7 @@ fn classic_title_key(id : String) -> String {
     "workingStop" => "web-pages.classic.workingStop.title"
     "instantReply" => "web-pages.classic.instantReply.title"
     "modelInstant" => "web-pages.classic.modelInstant.title"
+    "agentClickModel" => "web-pages.classic.agentClickModel.title"
     _ => "web-pages.classic.all.title"
   }
 }
@@ -75,6 +76,7 @@ fn classic_desc_key(id : String) -> String {
     "workingStop" => "web-pages.classic.workingStop.description"
     "instantReply" => "web-pages.classic.instantReply.description"
     "modelInstant" => "web-pages.classic.modelInstant.description"
+    "agentClickModel" => "web-pages.classic.agentClickModel.description"
     _ => "web-pages.classic.all.description"
   }
 }
@@ -99,7 +101,7 @@ pub fn classic_node(v : view::View, core : settings::Core, here : () -> settings
     if wide() {
       ["all", "row:0", "row:1", "row:2", "row:3"]
     } else {
-      ["all", "card:stopOnEmpty", "card:escStop", "card:workingStop", "card:composerOpen", "card:autoScroll", "card:instantReply", "card:modelInstant"]
+      ["all", "card:stopOnEmpty", "card:escStop", "card:workingStop", "card:composerOpen", "card:autoScroll", "card:instantReply", "card:modelInstant", "card:agentClickModel"]
     }
   }
   sf::page_node(
@@ -118,7 +120,7 @@ pub fn classic_node(v : view::View, core : settings::Core, here : () -> settings
         classic_pair_row_node(b, core, sub, key)
       } else {
         let id = key.replace("card:", "")
-        let is_last = id == "modelInstant"
+        let is_last = id == "agentClickModel"
         b.box(fn(wrap) {
           wrap.padding(.Is((0.0, 0.0, 0.0, if is_last { 0.0 } else { 12.0 })), loc="src/sfpages/classic.pion@stillfail") |> ignore
           classic_feature_card_node(wrap, core, sub, id)
@@ -193,7 +195,7 @@ fn classic_pair_row_node(parent : view::View, core : settings::Core, sub : () ->
     "row:0" => ("stopOnEmpty", "escStop")
     "row:1" => ("workingStop", "composerOpen")
     "row:2" => ("autoScroll", "instantReply")
-    _ => ("modelInstant", "")
+    _ => ("modelInstant", "agentClickModel")
   }
   let foot = if row_key == "row:3" { 0.0 } else { 12.0 }
   parent.box(fn(wrap) {
@@ -285,6 +287,7 @@ fn classic_stage_node(parent : view::View, id : String, on : () -> Bool) -> Unit
       "composerOpen" => classic_stage_composer_open(stage, on)
       "autoScroll" => classic_stage_auto_scroll(stage, on)
       "modelInstant" => classic_stage_model_instant(stage, on)
+      "agentClickModel" => classic_stage_agent_click_model(stage, on)
       _ => classic_stage_instant_reply(stage, on)
     }
   }, loc="src/sfpages/classic.pion@stillfail")
@@ -736,4 +739,75 @@ fn classic_stage_model_instant(stage : view::View, on : () -> Bool) -> Unit {
     row.box(fn(space) { space.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail") |> ignore }, loc="src/sfpages/classic.pion@stillfail") |> ignore
     row.show(at_once=true, fn() { !on() }, fn(slot) { chip(slot, true) }, loc="src/sfpages/classic.pion@stillfail")
   }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+}
+
+///|
+fn classic_stage_agent_click_model(stage : view::View, on : () -> Bool) -> Unit {
+  stage
+  .padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfpages/classic.pion@stillfail")
+  .gap(.Is(7.0), loc="src/sfpages/classic.pion@stillfail")
+  .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail")
+  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
+  stage.pick(on, fn(slot, active) {
+    slot.lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    slot.box(fn(pop) {
+      pop
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .padding(.Is((10.0, 5.0, 10.0, 5.0)), loc="src/sfpages/classic.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.By(fn() { classic_stage_inner_corner(12.0) }), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+      .edge(.By(fn() {
+        if active {
+          (1.0, sf::alpha(sf::theme().p.accent_text, 0.45))
+        } else {
+          (sf::surface_edge_w(), sf::theme().p.line)
+        }
+      }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::maker_mark_node(pop, "", "claude", 12.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      if active {
+        classic_words(pop, fn() { "Opus" }, classic_stage_meta_on, fn() { sf::theme().p.text }) |> ignore
+        sf::icon_node(pop, "check", 12.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      } else {
+        sf::words_node(pop, fn() { sf::t("android-chat.history.title") }, fn() { classic_stage_meta }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+        sf::icon_node(pop, "chevron-right", 11.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  stage.box(fn(pill) {
+    pill
+    .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .height(.Is(Some(28.0)), loc="src/sfpages/classic.pion@stillfail")
+    .radius(.Is(14.0), loc="src/sfpages/classic.pion@stillfail")
+    .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+    .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    sf::maker_mark_node(pill, "", "claude", 12.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+    classic_words(pill, fn() { "Claude" }, classic_stage_meta_on, fn() { sf::theme().p.text }) |> ignore
+    pill.show(at_once=true, on, fn(slot) {
+      slot
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      slot.box(fn(div) {
+        div
+        .width(.Is(Some(1.0)), loc="src/sfpages/classic.pion@stillfail")
+        .height(.Is(Some(12.0)), loc="src/sfpages/classic.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::icon_node(slot, "stop", 9.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+    }, loc="src/sfpages/classic.pion@stillfail")
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
 }

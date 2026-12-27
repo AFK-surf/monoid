@@ -1038,7 +1038,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
 fn tab_words(size : ui::TextSize, line : ui::Leading, weight : Int) -> view::WordsLook {
   let th = ui::tree_theme()
   let (px, own) = th.text_size(size)
-  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
 }
 
 ///|
@@ -1367,7 +1367,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
         }), loc="src/sfbase/viewer_tab.pion@stillfail")
         .words_look(.By(fn() {
           let size = sf::theme().t.body
-          view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/sfbase/viewer_tab.pion@stillfail")
         .words_centered(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail")
         .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tab.pion@stillfail")

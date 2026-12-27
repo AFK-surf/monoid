@@ -72,7 +72,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
   debug_assert(station_sys::mkdir_p(existing_dir), "create pre-existing dir")
   debug_assert(station_sys::write_file_atomic(sentinel, "do-not-delete".to_bytes()), "write sentinel")
   debug_assert(copilot_make_exclusive_temp_home_at(run_dir, existing_name).is_err(), "exclusive temp home must refuse pre-existing directory")
-  let kept_sentinel = match station_sys::read_file_strict(sentinel) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let kept_sentinel = read_text_strict(sentinel)
   debug_assert(kept_sentinel == "do-not-delete", "pre-existing directory sentinel untouched")
   let ex1 = match copilot_make_exclusive_temp_home(dir) { Ok(d) => d; Err(e) => panic(e) }
   let ex2 = match copilot_make_exclusive_temp_home(dir) { Ok(d) => d; Err(e) => panic(e) }

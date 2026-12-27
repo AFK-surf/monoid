@@ -253,14 +253,14 @@ test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves l
   debug_assert(r3.is_ok(), "turn 3 same model completed: " + match r3 { Ok(_) => "ok"; Err(e) => e })
   dgc_close_runner(fd, eh, ready.runner)
 
-  let log_text = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let log_text = read_text_strict(log_path)
   debug_assert(log_text.contains("\"method\":\"session/cancel\"") && log_text.contains("\"sessionId\":\"devin-warm-1\""), "sent session/cancel")
   debug_assert(acp3_count_substr(log_text, "\"method\":\"initialize\"") == 1, "initialize sent once across 3 warm turns")
   debug_assert(acp3_count_substr(log_text, "\"method\":\"session/new\"") == 1, "session/new sent once across 3 warm turns")
   debug_assert(acp3_count_substr(log_text, "\"configId\":\"model\",\"value\":\"claude-opus-5-5-medium\"") == 1, "model retune sent once (logical name preserved)")
 
   let tpath = match kept_path(home, "devin", "devin-warm-1") { Some(tp) => tp; None => panic("kept_path") }
-  let trans = match station_sys::read_file_strict(tpath) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let trans = read_text_strict(tpath)
   debug_assert(trans.contains("\"status\":\"cancelled\"") && trans.contains("\"status\":\"finished\""), "transcript records cancelled then finished")
   debug_assert(trans.contains("\"model\":\"claude-opus-5-5\"") && trans.contains("\"inputTokens\":500") && trans.contains("\"context\":777") && acp3_count_substr(trans, "\"status\":\"finished\"") == 3, "late steer billed as standalone turn with 500 net input: " + trans)
 
@@ -440,7 +440,7 @@ test "parity(devin): real stillfail-runner stopping-turn handover preserves abor
   let r_c = acp_exchange(None, p_c, spec, "", in_c, c_stop)
   dgc_close_runner(c_fd, c_eh, ready_c.runner)
   debug_assert(r_c.is_ok(), "post-crash follow succeeded: " + match r_c { Ok(_) => "ok"; Err(e) => e })
-  let after_trans = match station_sys::read_file_strict(tpath) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let after_trans = read_text_strict(tpath)
   debug_assert(acp3_count_substr(after_trans, "\"run\":\"r1:2\"") == 1, "r1:2 NOT duplicated after crash replay")
   debug_assert(acp3_count_substr(after_trans, "\"run\":\"r1:3\"") == 1, "r1:3 recorded after dedup")
   debug_assert(after_trans.contains("\"inputTokens\":800") && after_trans.contains("\"context\":1252"), "r1:3 net input=800 context=1252")
@@ -539,7 +539,7 @@ test "parity(grok): live stillfail-runner session/cancel, retune, interject, too
   debug_assert(p_restored.warm.grok_windows.get("grok-3") == Some(2000000) && p_restored.warm.grok_windows.get("grok-4") == Some(1000000), "Grok windows persisted across snapshot/take: " + snap_str)
   dgc_close_runner(fd, eh, ready.runner)
 
-  let log_text = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let log_text = read_text_strict(log_path)
   debug_assert(log_text.contains("\"method\":\"session/cancel\""), "Grok sent session/cancel")
   debug_assert(log_text.contains("\"method\":\"_x.ai/interject\""), "Grok sent _x.ai/interject")
   debug_assert(log_text.contains("\"configId\":\"model\",\"value\":\"grok-4\""), "Grok retuned model")

@@ -848,7 +848,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           _ => ""
         }
         // A Find selection brings the hit into view without flashing the row.
-        let finds = sfbase::go_tos.get(chat) is Some(sfbase::ChatDestination::Find(_))
+        let finds = sfbase::go_tos.get(chat) is Some(sfbase::ChatDestination::Find(_, _))
         sfbase::go_tos.remove(chat)
         sfbase::go_to_elsewhere.remove(chat)
         sfbase::go_to_passages.remove(chat)

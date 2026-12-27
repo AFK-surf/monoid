@@ -2204,19 +2204,27 @@ test "大屏侧栏底部状态带: 空白处拦截点击，不穿透到下方聊
 }
 
 ///|
-/// 实验性功能's 点击 Agent 直接切换模型 (`agentClickModel`) as the prefs say it: on where `on`.
+/// 经典模式's 点击 Agent 直接切换模型 (`agentClickModel`) as the prefs say it: on where `on`.
 fn wide_bar_click_model(on : Bool) -> (String, sfbase::Topic) -> sfbase::Topic {
   wide_bar_edit("prefs", fn(v) {
     let o = match v {
       Some(codec::Json::Object(m)) => m.copy()
       _ => collections::ordered_map_new()
     }
-    let f = match collections::ordered_map_get_mapkey(o, "features") {
+    let c = match collections::ordered_map_get_mapkey(o, "classic") {
       Some(codec::Json::Object(m)) => m.copy()
       _ => collections::ordered_map_new()
     }
-    f.set("agentClickModel", if on { codec::Json::True } else { codec::Json::False })
-    o.set("features", codec::Json::Object(f))
+    if on {
+      c.set("agentClickModel", codec::Json::True)
+    } else {
+      c.remove("agentClickModel")
+    }
+    if c.length() == 0 {
+      o.remove("classic")
+    } else {
+      o.set("classic", codec::Json::Object(c))
+    }
     Some(codec::Json::Object(o))
   })
 }

@@ -339,7 +339,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
           .words(.By(figure), loc="src/sfpages/hover.pion@stillfail")
           .words_look(.By(fn() {
             let size = usage_figure_fit(w, figure(), room())
-            view::WordsLook::{ size: size, weight: 600, line: dmath::round_half_up((size * usage_roomy_leading)), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            view::WordsLook::{ size: size, weight: 600, line: dmath::round_half_up((size * usage_roomy_leading)), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/sfpages/hover.pion@stillfail")
           .ink(.By(fn() { ink(level()) }), loc="src/sfpages/hover.pion@stillfail")
           |> ignore
