@@ -8,7 +8,6 @@ fn live_sweep_check_or_defer(
   cat : Catalog, path : String, uploaded_at_ms : Int64, swept : Bool, now_ms : Int64,
   carry : LiveCarry, contended : Bool = false, round_swept : Bool = false,
   defer_sweep_head : Bool = false, verified_sweep : Option[Map[String, Int64]] = None,
-  defer_cold_leaf : Bool = false,
 ) -> Result[Bool, String] {
   let age = now_ms - uploaded_at_ms
   let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
@@ -30,7 +29,7 @@ fn live_sweep_check_or_defer(
   }
   if !cat.key_loaded("z:" + path) {
     if verified_ok { return Ok(true) }
-    if defer_cold_leaf {
+    if cat.forbid_remote_leaf_reads {
       carry.verify_paths.set(path, true)
       return Ok(false)
     }
@@ -176,15 +175,17 @@ fn live_verify_staged_unlocked(
 }
 
 fn live_note_verified_present(
-  verified_present : Option[Map[String, Bool]],
-  verified_broken : Option[Map[String, Bool]],
+  verified_present : Option[Map[String, String]],
+  verified_broken : Option[Map[String, String]],
   adopted_new : Option[Map[String, Bool]],
   stored : String,
+  binding : String,
 ) -> Unit {
+  if binding == "" { return }
   if let Some(vp) = verified_present {
     let skip = match verified_broken { Some(vb) => vb.contains(stored); None => false } ||
     match adopted_new { Some(an) => an.contains(stored); None => false }
-    if !skip { vp.set(stored, true) }
+    if !skip { vp.set(stored, binding) }
   }
 }
 
@@ -203,58 +204,75 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   defer_sweep_head : Bool = false, round_swept : Bool = false,
   verified_sweep : Option[Map[String, Int64]] = None,
   defer_remote_prior : Bool = false,
-  defer_cold_leaf : Bool = false,
-  verified_present : Option[Map[String, Bool]] = None,
-  verified_broken : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
+  verified_present : Option[Map[String, String]] = None,
+  verified_broken : Option[Map[String, String]] = None,
+  prewrite_present : Option[Map[String, String]] = None,
+  prewrite_broken : Option[Map[String, String]] = None) -> Result[Bool, String] {
   if prev_set.contains(c.path) {
     let _ = carry.cas.remove(c.stored)
     return Ok(false)
   }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
     if !live_sweep_check_or_defer(cat, c.path, c.uploaded_at_ms, swept, now_ms, carry,
-      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep,
-      defer_cold_leaf=defer_cold_leaf)? {
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
       if !carry.verify_paths.contains(c.path) { let _ = carry.cas.remove(c.stored) }
       return Ok(false)
     }
   }
-  if defer_cold_leaf && !cat.key_loaded("c:" + c.stored) { return Ok(false) }
   match cat.get("c:" + c.stored)? {
     Some(prior) if prior == "b:s:" + c.stored => {
-      if defer_cold_leaf && !cat.key_loaded(prior) { return Ok(false) }
-      if defer_remote_prior && !inv.present.contains(c.stored) && (contended || !inv.broken.contains(c.stored)) {
-        match cat.get(prior)? {
-          Some(loc) => {
-            let bp = live_bundle_path(cat, loc)?
-            if !prev_set.contains(bp) && !cat.opened.contains(loc) { return Ok(false) }
+      match cat.get(prior)? {
+        Some(loc) => {
+          let bp = live_bundle_path(cat, loc)?
+          let prev_retired = prev_set.contains(bp)
+          let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(c.stored) == Some(loc); None => false }
+          let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(c.stored) == Some(loc); None => false }
+          if pw_ok && !pw_bad && cat.get("z:" + bp)?.is_none() {
+            inv.present.set(c.stored, true)
+            return Ok(true)
           }
-          None => ()
+          if !pw_bad {
+            if defer_remote_prior && !inv.present.contains(c.stored) && (contended || !inv.broken.contains(c.stored)) {
+              if !prev_retired && !cat.opened.contains(loc) { return Ok(false) }
+            }
+            if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
+              live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored, loc)
+              inv.present.set(c.stored, true)
+              return Ok(true)
+            }
+          }
+          if !prev_retired {
+            if let Some(vb) = verified_broken { vb.set(c.stored, loc) }
+          }
         }
+        None => ()
       }
-      if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
-        live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored)
-        inv.present.set(c.stored, true)
-        return Ok(true)
-      }
-      if let Some(vb) = verified_broken { vb.set(c.stored, true) }
       cat.forget_small(c.stored)?
     }
     Some(prior) => {
       if !prev_set.contains(prior) {
         if inv.present.contains(c.stored) {
-          live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored)
+          live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored, prior)
           return Ok(true)
         }
-        if defer_remote_prior && (contended || !inv.broken.contains(c.stored)) {
-          return Ok(false)
-        }
-        if live_cas_ok(cat, inv, c.stored, prior, contended)? {
-          live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored)
+        let pw_ok = match prewrite_present { Some(m) => m.get(c.stored) == Some(prior); None => false }
+        let pw_bad = match prewrite_broken { Some(m) => m.get(c.stored) == Some(prior); None => false }
+        if pw_ok && !pw_bad && cat.get("z:" + prior)?.is_none() {
           inv.present.set(c.stored, true)
           return Ok(true)
         }
+        if !pw_bad {
+          if defer_remote_prior && (contended || !inv.broken.contains(c.stored)) {
+            return Ok(false)
+          }
+          if live_cas_ok(cat, inv, c.stored, prior, contended)? {
+            live_note_verified_present(verified_present, verified_broken, adopted_new, c.stored, prior)
+            inv.present.set(c.stored, true)
+            return Ok(true)
+          }
+        }
       }
-      if let Some(vb) = verified_broken { vb.set(c.stored, true) }
+      if let Some(vb) = verified_broken { vb.set(c.stored, prior) }
       cat.retire(prior)?
       cat.set("c:" + c.stored, None)?
     }
@@ -276,64 +294,82 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   defer_sweep_head : Bool = false, round_swept : Bool = false,
   verified_sweep : Option[Map[String, Int64]] = None,
   defer_remote_prior : Bool = false,
-  defer_cold_leaf : Bool = false,
-  verified_present : Option[Map[String, Bool]] = None,
-  verified_broken : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
+  verified_present : Option[Map[String, String]] = None,
+  verified_broken : Option[Map[String, String]] = None,
+  prewrite_present : Option[Map[String, String]] = None,
+  prewrite_broken : Option[Map[String, String]] = None) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
     live_drop_carry_bundle(carry, b)
     return Ok(false)
   }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
     if !live_sweep_check_or_defer(cat, b.path, b.uploaded_at_ms, swept, now_ms, carry,
-      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep,
-      defer_cold_leaf=defer_cold_leaf)? {
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
       if !carry.verify_paths.contains(b.path) { live_drop_carry_bundle(carry, b) }
       return Ok(false)
     }
   }
   let adopt : Array[String] = []
   for stored in b.entries {
-    if defer_cold_leaf && !cat.key_loaded("c:" + stored) { return Ok(false) }
     match cat.get("c:" + stored)? {
       Some(prior) if prior == "b:s:" + stored => {
-        if defer_cold_leaf && !cat.key_loaded(prior) { return Ok(false) }
-        let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
-        if !pre_broken {
-          if defer_remote_prior && !inv.present.contains(stored) && (contended || !inv.broken.contains(stored)) {
-            match cat.get(prior)? {
-              Some(loc) => {
-                let bp = live_bundle_path(cat, loc)?
-                if !prev_set.contains(bp) && !cat.opened.contains(loc) { return Ok(false) }
+        let mut kept_small = false
+        match cat.get(prior)? {
+          Some(loc) => {
+            let bp = live_bundle_path(cat, loc)?
+            let prev_retired = prev_set.contains(bp)
+            let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
+            let pw_ok = !prev_retired && match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
+            let pw_bad = !prev_retired && match prewrite_broken { Some(m) => m.get(stored) == Some(loc); None => false }
+            if !pre_broken && !pw_bad {
+              if pw_ok && cat.get("z:" + bp)?.is_none() {
+                inv.present.set(stored, true)
+                kept_small = true
+              } else {
+                if defer_remote_prior && !inv.present.contains(stored) && (contended || !inv.broken.contains(stored)) {
+                  if !prev_retired && !cat.opened.contains(loc) { return Ok(false) }
+                }
+                if live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? {
+                  live_note_verified_present(verified_present, verified_broken, adopted_new, stored, loc)
+                  inv.present.set(stored, true)
+                  kept_small = true
+                }
               }
-              None => ()
+            }
+            if !kept_small && !prev_retired {
+              if let Some(vb) = verified_broken { vb.set(stored, loc) }
             }
           }
-          if live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? {
-            live_note_verified_present(verified_present, verified_broken, adopted_new, stored)
-            inv.present.set(stored, true)
-            continue
-          }
+          None => ()
         }
-        if let Some(vb) = verified_broken { vb.set(stored, true) }
+        if kept_small { continue }
         cat.forget_small(stored)?
         adopt.push(stored)
       }
       Some(prior) => {
         if !prev_set.contains(prior) {
           if inv.present.contains(stored) {
-            live_note_verified_present(verified_present, verified_broken, adopted_new, stored)
+            live_note_verified_present(verified_present, verified_broken, adopted_new, stored, prior)
             continue
           }
-          if defer_remote_prior && (contended || !inv.broken.contains(stored)) {
-            return Ok(false)
-          }
-          if live_cas_ok(cat, inv, stored, prior, contended)? {
-            live_note_verified_present(verified_present, verified_broken, adopted_new, stored)
+          let pw_ok = match prewrite_present { Some(m) => m.get(stored) == Some(prior); None => false }
+          let pw_bad = match prewrite_broken { Some(m) => m.get(stored) == Some(prior); None => false }
+          if pw_ok && !pw_bad && cat.get("z:" + prior)?.is_none() {
             inv.present.set(stored, true)
             continue
           }
+          if !pw_bad {
+            if defer_remote_prior && (contended || !inv.broken.contains(stored)) {
+              return Ok(false)
+            }
+            if live_cas_ok(cat, inv, stored, prior, contended)? {
+              live_note_verified_present(verified_present, verified_broken, adopted_new, stored, prior)
+              inv.present.set(stored, true)
+              continue
+            }
+          }
         }
-        if let Some(vb) = verified_broken { vb.set(stored, true) }
+        if let Some(vb) = verified_broken { vb.set(stored, prior) }
         cat.retire(prior)?
         cat.set("c:" + stored, None)?
         adopt.push(stored)

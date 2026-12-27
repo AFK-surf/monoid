@@ -1,0 +1,270 @@
+// Wave 10 R6 tests: single Catalog::load choke point blocks cold P1 reads (including `p:` in
+// `cat.uploaded`), and exact-binding prewrite adopt verification converges under continuous
+// unrelated `x:` contention with zero locked HEADs.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn zlio_r6_pick_x_in_bucket(cat : Catalog, bucket : String, tag : String) -> String {
+  let mut i = 0
+  while i < 4000 {
+    let cand = "x:" + crypto::sha256_hex(("zlio-r6-" + tag + "-" + i.to_string()).to_bytes()).slice(0, 32)
+    if cat.bucket(cand) == bucket { return cand }
+    i += 1
+  }
+  panic("could not find x: key in bucket " + bucket)
+}
+
+test "zlio r6: rotating only c: leaf keeps all locked remote reads at 0 with 0 duplicate uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-r6-rot-c")
+  let _ = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, _, files) = zlio_big_pdf_parts(rig, "rot-c")
+  let seed = lpu_open(plain.client)
+  let warm_z_key = seed.allocate("cas")
+  live_ok(seed.upload(warm_z_key, "warm-z".to_bytes()))
+  live_ok(seed.commit([], 1700000000000L))
+
+  let ro = lpu_open(plain.client)
+  let init_root = match ro.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let c_bucket = ro.bucket("c:" + stored)
+  let old_c_page = ro.pages[c_bucket]
+  let warm_z_bucket = ro.bucket("z:" + warm_z_key)
+  let x_in_c = zlio_r6_pick_x_in_bucket(ro, c_bucket, "rot-c")
+  let x_val = crypto::sha256_hex("rot-c-marker".to_bytes())
+
+  let mut injected = false
+  let mut side_root = ""
+  let mut locked_p1_get = 0
+  let mut locked_head = 0
+  let mut locked_obj_get = 0
+  let put_counts : Map[String, Int] = Map::new()
+  let target = rig.target
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      if method == "GET" && key.contains("/idx/") {
+        let id = dcu_idx_id(key)
+        if id != init_root && (side_root == "" || id != side_root) { locked_p1_get += 1 }
+      }
+      if method == "HEAD" { locked_head += 1 }
+      if method == "GET" && key.contains("/objects/") { locked_obj_get += 1 }
+    }
+    if method == "PUT" && key.contains("/objects/") && !key.contains("/objects/head/") {
+      put_counts.set(key, put_counts.get(key).unwrap_or(0) + 1)
+    }
+    let resp = base_send(method, url, h, body)
+    if !injected && !locked && method == "PUT" && w8b_is_idx_enc(key) {
+      injected = true
+      let side = lpu_open(plain.client)
+      // Pre-warm z: bucket on the reader via normal open while mutating only c_bucket.
+      let _ = live_ok(side.get("z:" + warm_z_key))
+      live_ok(side.set(x_in_c, Some(x_val)))
+      live_ok(side.commit([], 1700000001000L))
+      let mid = lpu_open(plain.client)
+      side_root = match mid.state { Some(s) => s.root.unwrap_or(""); None => "" }
+      if warm_z_bucket != c_bucket {
+        debug_assert(mid.pages.get(warm_z_bucket) == ro.pages.get(warm_z_bucket), "z: leaf untouched by side write")
+      }
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "publish converged after c: rotation")
+  debug_assert(injected, "side write rotated c: leaf during prewrite")
+  let after = lpu_open(plain.client)
+  debug_assert(after.pages[c_bucket] != old_c_page, "c: leaf page ID rotated")
+  for k in put_counts.keys() {
+    debug_assert(put_counts[k] == 1, "duplicate object PUT for " + k)
+  }
+  debug_assert(locked_p1_get == 0 && locked_head == 0 && locked_obj_get == 0,
+    "expected 0 locked remote reads on c: rotation, got p1=" + locked_p1_get.to_string() +
+    " head=" + locked_head.to_string() + " obj_get=" + locked_obj_get.to_string())
+  debug_assert(live_ok(after.get(x_in_c)) == Some(x_val), "concurrent c: leaf marker preserved")
+  debug_assert(live_ok(after.get("c:" + stored)).is_some(), "new CAS entry published")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 duplicate uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-r6-rot-p")
+  let _ = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "rot-p")
+  let ro = lpu_open(plain.client)
+  let c_bucket = ro.bucket("c:" + stored)
+
+  // Part A: deterministic live_commit_pass where c: leaf is loaded and only p: leaf is cold.
+  let plan_cat = lpu_open(plain.client)
+  let view = live_ok(LiveView::new(plain.client, "w1", ORIGIN, plan_cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let mut cas_new_key = stager.allocate("cas")
+  let mut tries = 0
+  while ro.bucket("p:" + cas_new_key) == c_bucket && tries < 64 {
+    cas_new_key = stager.allocate("cas")
+    tries += 1
+  }
+  let p_bucket = ro.bucket("p:" + cas_new_key)
+  debug_assert(p_bucket != c_bucket, "p: bucket distinct from c: bucket")
+  let x_in_p = zlio_r6_pick_x_in_bucket(ro, p_bucket, "rot-p-det")
+  let x_p_val = crypto::sha256_hex("rot-p-det-marker".to_bytes())
+  let side_det = lpu_open(plain.client)
+  live_ok(side_det.set(x_in_p, Some(x_p_val)))
+  live_ok(side_det.commit([], 1700000000500L))
+  let det_after = lpu_open(plain.client)
+  let new_p_page = det_after.pages[p_bucket]
+
+  let mut in_det_open = false
+  let mut det_locked_p1 = 0
+  let mut det_locked_head = 0
+  let mut det_locked_obj = 0
+  let target = rig.target
+  let det_send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if catalog_write_locks_held() > 0 && !in_det_open {
+      if method == "GET" && key.contains("/idx/") { det_locked_p1 += 1 }
+      if method == "HEAD" { det_locked_head += 1 }
+      if method == "GET" && key.contains("/objects/") { det_locked_obj += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let det_level = lpu_level(target, det_send)
+  let cas_new_w = w9k_put_dummy_obj(det_level, cas_new_key, packed)
+  let sc = LiveStagedCas::{ stored: stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: det_level.client.catalog_time() }
+  stager.cas_order.push(sc)
+  let carry = LiveCarry::new()
+  carry.cas.set(stored, sc)
+  let plan = LivePlan::{ ..coa_empty_plan(plan_cat, view, target), heads: live_ok(view.all_heads()), mod_seq: catalog_mod_seq(target, "w1", ORIGIN) - 1 }
+  let det_out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(det_level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() {
+        in_det_open = true
+        let fresh = lpu_open(det_level.client)
+        // Warm c: (and all other leaves except p:) so only cat.uploaded's p: write hits a cold leaf.
+        let _ = live_ok(fresh.get("c:" + stored))
+        let _ = fresh.loaded.remove(p_bucket)
+        in_det_open = false
+        Ok(fresh)
+      }, plan, stager, carry, Map::new(), fn(f) { f() },
+      prewrite=Some(live_empty_prewrite()), allow_contended_retry=true)
+  }, op="zlio_r6_det_rot_p"))
+  match det_out { Retry(false) => (); _ => panic("cold p: leaf in cat.uploaded must defer with Retry(false)") }
+  debug_assert(new_p_page != "" && det_locked_p1 == 0 && det_locked_head == 0 && det_locked_obj == 0,
+    "expected 0 locked remote reads on cold p: leaf, got p1=" + det_locked_p1.to_string() +
+    " head=" + det_locked_head.to_string() + " obj=" + det_locked_obj.to_string())
+
+  // Part B: end-to-end live_publish rotating only the uploaded CAS object's p: leaf.
+  let mut uploaded_cas_key = ""
+  let mut injected = false
+  let mut e2e_side_root = ""
+  let mut locked_p1_get = 0
+  let mut locked_head = 0
+  let mut locked_obj_get = 0
+  let put_counts : Map[String, Int] = Map::new()
+  let e2e_init_root = match det_after.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let e2e_send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      if method == "GET" && key.contains("/idx/") {
+        let id = dcu_idx_id(key)
+        if id != e2e_init_root && (e2e_side_root == "" || id != e2e_side_root) { locked_p1_get += 1 }
+      }
+      if method == "HEAD" { locked_head += 1 }
+      if method == "GET" && key.contains("/objects/") { locked_obj_get += 1 }
+    }
+    if method == "PUT" && key.contains("/objects/") && !key.contains("/objects/head/") {
+      put_counts.set(key, put_counts.get(key).unwrap_or(0) + 1)
+      if key.contains("/objects/cas/") { uploaded_cas_key = key }
+    }
+    let resp = base_send(method, url, h, body)
+    if !injected && !locked && method == "PUT" && w8b_is_idx_enc(key) && uploaded_cas_key != "" {
+      injected = true
+      let side = lpu_open(plain.client)
+      let pb = side.bucket("p:" + uploaded_cas_key)
+      let xp = zlio_r6_pick_x_in_bucket(side, pb, "rot-p-e2e")
+      live_ok(side.set(xp, Some(crypto::sha256_hex("rot-p-e2e-marker".to_bytes()))))
+      live_ok(side.commit([], 1700000001000L))
+      let mid = lpu_open(plain.client)
+      e2e_side_root = match mid.state { Some(s) => s.root.unwrap_or(""); None => "" }
+    }
+    resp
+  }
+  let level = lpu_level(target, e2e_send)
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "e2e publish converged after p: rotation")
+  debug_assert(injected, "side write rotated p: leaf during prewrite")
+  for k in put_counts.keys() {
+    debug_assert(put_counts[k] == 1, "duplicate object PUT for " + k)
+  }
+  debug_assert(locked_p1_get == 0 && locked_head == 0 && locked_obj_get == 0,
+    "expected 0 locked remote reads on e2e p: rotation, got p1=" + locked_p1_get.to_string() +
+    " head=" + locked_head.to_string() + " obj_get=" + locked_obj_get.to_string())
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zlio r6: continuous unrelated x: contention with healthy CAS prior converges with 0 locked HEADs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-r6-cont-x-cas")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cont-x-cas")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+
+  let mut armed = true
+  let mut saw_pw = false
+  let mut muts = 0
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let target = rig.target
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      if method == "HEAD" { locked_head += 1 }
+      if coc_is_range_get(method, h) { locked_range_get += 1 }
+      if saw_pw {
+        saw_pw = false
+        armed = true
+      }
+    }
+    let resp = base_send(method, url, h, body)
+    if !locked && method == "PUT" && w8b_is_idx_enc(key) && armed {
+      armed = false
+      saw_pw = true
+      muts += 1
+      let side = lpu_open(plain.client)
+      let xk = "x:" + crypto::sha256_hex(("zlio-r6-unrelated-" + muts.to_string()).to_bytes()).slice(0, 32)
+      live_ok(side.set(xk, Some(crypto::sha256_hex(("v-" + muts.to_string()).to_bytes()))))
+      live_ok(side.commit([], 1700000000000L + muts.to_int64()))
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0,
+    "publish with healthy CAS prior must converge under continuous unrelated x: writes")
+  debug_assert(muts >= 1, "expected unrelated x: mutations during prewrite")
+  debug_assert(locked_head == 0 && locked_range_get == 0,
+    "expected 0 locked HEADs/Range GETs under continuous unrelated x: contention, got head=" +
+    locked_head.to_string() + " range=" + locked_range_get.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "healthy CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

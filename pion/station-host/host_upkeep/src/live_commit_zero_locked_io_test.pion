@@ -260,7 +260,6 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
   carry_c.cas.set(cas_stored, sc_c)
   let plan_c = LivePlan::{ ..coa_empty_plan(cat_c, view_c, rig.target), mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN) - 1 }
   let pw_c = live_empty_prewrite()
-  pw_c.adopt_present.set(cas_stored, true)
   let out_c = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
       fn() { Ok(lpu_open(level.client)) }, plan_c, stager_c, carry_c, Map::new(), fn(f) { f() },
@@ -291,7 +290,6 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
   stager_b.bundles.push(sb_b)
   carry_b.bundles.set(b_key, sb_b)
   let pw_b = live_empty_prewrite()
-  pw_b.adopt_present.set(bs_stored[0], true)
   let out_b = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
       fn() { Ok(lpu_open(level.client)) }, plan_c, stager_b, carry_b, Map::new(), fn(f) { f() },
@@ -347,7 +345,7 @@ test "zero locked io: carry.swept from earlier round without new sweep reuses ad
   stager.verified_sweep_paths.set(cas_new_key, now_ms)
   let plan = coa_empty_plan(cat, view, rig.target)
   let pw = live_empty_prewrite()
-  pw.adopt_present.set(cas_stored, true)
+  pw.adopt_present.set(cas_stored, cas_prior_key)
   let out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
       fn() { Ok(cat) }, plan, stager, carry, Map::new(), fn(f) { f() },

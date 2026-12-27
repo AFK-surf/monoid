@@ -44,8 +44,8 @@ struct LivePrewrite {
   mut plan : Option[PrewrittenPublishPlan]
   mut root : Option[PrewrittenRoot]
   mut flush_now_ms : Int64
-  adopt_present : Map[String, Bool]
-  adopt_broken : Map[String, Bool]
+  adopt_present : Map[String, String]
+  adopt_broken : Map[String, String]
   all_paths : Array[String]
   adopted_paths : Array[String]
   unpublished_paths : Array[String]
@@ -129,47 +129,50 @@ fn live_precheck_adopt_small_priors(
   contended : Bool,
   prev_set : Map[String, Bool],
   defer_remote_prior : Bool = false,
-  defer_cold_leaf : Bool = false,
   deferred : Option[Array[Bool]] = None,
-  verified_present : Option[Map[String, Bool]] = None,
-  verified_broken : Option[Map[String, Bool]] = None,
+  verified_present : Option[Map[String, String]] = None,
+  verified_broken : Option[Map[String, String]] = None,
+  prewrite_present : Option[Map[String, String]] = None,
+  prewrite_broken : Option[Map[String, String]] = None,
 ) -> Result[Map[String, Bool], String] {
   let seen : Map[String, Bool] = Map::new()
   let by_loc : Map[String, Array[String]] = Map::new()
+  let checked_broken : Map[String, Bool] = Map::new()
   for b in bundles {
     if prev_set.contains(b.path) { continue }
     for stored in b.entries {
       if inv.present.contains(stored) || (!contended && inv.broken.contains(stored)) || seen.contains(stored) {
         continue
       }
-      if defer_cold_leaf && !cat.key_loaded("c:" + stored) {
-        if let Some(d) = deferred { d[0] = true }
-        return Ok(Map::new())
-      }
       match cat.get("c:" + stored)? {
-        Some(prior) if prior == "b:s:" + stored => {
-          if defer_cold_leaf && !cat.key_loaded(prior) {
-            if let Some(d) = deferred { d[0] = true }
-            return Ok(Map::new())
-          }
-          match cat.get(prior)? {
-            Some(loc) => match live_bundle_path(cat, loc) {
-              Ok(bp) if !prev_set.contains(bp) => {
+        Some(prior) if prior == "b:s:" + stored => match cat.get(prior)? {
+          Some(loc) => match live_bundle_path(cat, loc) {
+            Ok(bp) if !prev_set.contains(bp) => {
+              let pw_bad = match prewrite_broken { Some(m) => m.get(stored) == Some(loc); None => false }
+              if pw_bad {
                 seen.set(stored, true)
-                let group = by_loc.get(loc).unwrap_or([])
-                group.push(stored)
-                by_loc.set(loc, group)
+                checked_broken.set(stored, true)
+                continue
               }
-              _ => ()
+              let pw_ok = match prewrite_present { Some(m) => m.get(stored) == Some(loc); None => false }
+              if pw_ok && cat.get("z:" + bp)?.is_none() {
+                seen.set(stored, true)
+                inv.present.set(stored, true)
+                continue
+              }
+              seen.set(stored, true)
+              let group = by_loc.get(loc).unwrap_or([])
+              group.push(stored)
+              by_loc.set(loc, group)
             }
-            None => ()
+            _ => ()
           }
+          None => ()
         }
         _ => ()
       }
     }
   }
-  let checked_broken : Map[String, Bool] = Map::new()
   for loc in by_loc.keys() {
     if defer_remote_prior && !cat.opened.contains(loc) {
       if let Some(d) = deferred { d[0] = true }
@@ -183,17 +186,17 @@ fn live_precheck_adopt_small_priors(
         for stored in group {
           if have.contains("b:s:" + stored) {
             inv.present.set(stored, true)
-            live_note_verified_present(verified_present, verified_broken, None, stored)
+            live_note_verified_present(verified_present, verified_broken, None, stored, loc)
           } else {
             checked_broken.set(stored, true)
-            if let Some(vb) = verified_broken { vb.set(stored, true) }
+            if let Some(vb) = verified_broken { vb.set(stored, loc) }
           }
         }
       }
       Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
         for stored in group {
           checked_broken.set(stored, true)
-          if let Some(vb) = verified_broken { vb.set(stored, true) }
+          if let Some(vb) = verified_broken { vb.set(stored, loc) }
         }
       }
       Err(e) => return Err(e)
