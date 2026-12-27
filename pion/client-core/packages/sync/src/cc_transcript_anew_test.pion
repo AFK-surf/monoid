@@ -135,7 +135,8 @@ fn TanRig::page(self : TanRig, path : String) -> String {
   for i in start..<end {
     entries.push("{\"kind\":\"assistant\",\"text\":\"" + self.word + " " + i.to_string() + "\",\"at\":\"2026-11-30T23:50:00.000Z\"}")
   }
-  "{\"start\":" + start.to_string() + ",\"end\":" + self.n.to_string() + ",\"entries\":[" + entries.join(",") + "]}"
+  let anew_part = if self.anew > 0L { ",\"anew\":" + self.anew.to_string() } else { "" }
+  "{\"start\":" + start.to_string() + ",\"end\":" + self.n.to_string() + anew_part + ",\"entries\":[" + entries.join(",") + "]}"
 }
 
 /// The record's pages asked for and not answered yet, by their place in all that was asked.
@@ -445,7 +446,8 @@ test "transcript anew: one written anew again while it was read is read once mor
     tr_must(r.waits_one("said again") == at, "one read at a time")
     r.comes(at)
     r.stands(if late { "cedar 0-2" } else { "birch 0-3" }, when)
-    tr_must(r.answers() == 1 && r.reads() == reads + 2, when + ": read once more: " + tr_asked(r.station))
+    let more = if late { 0 } else { 1 }
+    tr_must(r.answers() == more && r.reads() == reads + 1 + more, when + ": read once more when needed: " + tr_asked(r.station))
     r.stands("cedar 0-2", when + ", read again")
     tr_must(r.writing() == r.anew, when + ": kept as read of the last")
     r.over()
@@ -486,10 +488,9 @@ test "transcript anew: an older page and a step's detail asked for before are an
       tr_must(r.reply(9).contains("\"ok\":"), when + ": answered " + r.reply(9))
       tr_must(tr_field(r.core.live_value(tr_st(), "k1"), "older") == "none", when + ": no page before being read, nor failed")
       // The page before what is shown now, as any other: what the call brought of it, where it did.
-      let from = if call == "history.older" && !first { "50" } else { "30" }
       r.calls(10, "history.older")
       let _ = r.answers()
-      tr_must(tan_words(r.shown()) == "birch " + from + "-429" && r.reply(10).contains("\"more\":true"), when + ": then shows " + tan_words(r.shown()))
+      tr_must(tan_words(r.shown()) == "birch 30-429" && r.reply(10).contains("\"more\":true"), when + ": then shows " + tan_words(r.shown()))
       r.over()
     }
   }
@@ -816,4 +817,110 @@ fn tan_replay(steps : Array[TanCmd]) -> Option[prop::PropFailure] {
 
 test "transcript anew: once all is said and answered, what is held and shown is the record as it is, whatever came between" {
   prop::check_commands("transcript anew", prop::config(60), tan_gen, tan_replay, tan_show)
+}
+
+test "transcript anew: detail, older, after, and live events never mix writings before replacement, even when latest fails" {
+  // 1. history.detail and history.older answered before latest (and when latest returns 500): zero mixing.
+  for call in ["history.detail", "history.older"] {
+    for fail_latest in [false, true] {
+      let when = call + (if fail_latest { " + 500" } else { " + 200" })
+      let r = tan_shown(n=450)
+      r.calls(9, call, more=if call == "history.detail" { ",\"from\":300,\"to\":301" } else { "" })
+      let asked = r.waits_one(when)
+      r.written("birch", 430)
+      r.says()
+      let waits = r.waits()
+      tr_must(waits.length() == 2 && waits[0] == asked, when + ": both in flight")
+      // Answer detail/older first with birch's page (carrying anew): cache and screen must stay pure alder.
+      r.comes(asked)
+      r.stands("alder 250-449", when + ": before latest settles")
+      if fail_latest {
+        r.refuses(waits[1])
+        r.stands("alder 250-449", when + ": after latest 500, still pure alder")
+        tr_must(r.reply(9).contains("\"error\":"), when + ": caller receives error: " + r.reply(9))
+      } else {
+        r.comes(waits[1])
+        let _ = r.answers()
+        for s in r.held() { tr_must(s.0 == "birch", when + ": holds pure birch: " + tan_words(r.held())) }
+        tr_must(tan_words(r.shown()) == "birch 230-429", when + ": shows pure birch: " + tan_words(r.shown()))
+        tr_must(r.reply(9).contains("\"ok\":"), when + ": caller answered ok: " + r.reply(9))
+      }
+      r.over()
+    }
+  }
+  // 2. After-page returning a newer writing before summary arrives is rejected as stale and replaced atomically.
+  let r_after = tan_shown(n=5)
+  r_after.grows(2)
+  r_after.tells()
+  let after_at = r_after.waits_one("after")
+  tr_must(r_after.station.asked[after_at].1.contains("after=4"), "asked for after=4")
+  r_after.written("birch", 8)
+  r_after.comes(after_at)
+  r_after.stands("alder 0-4", "after-page with newer anew never mixes into alder")
+  let latest_at = r_after.waits_one("latest replacement")
+  tr_must(r_after.station.asked[latest_at].1 == TR_LATEST, "switched to latest")
+  r_after.comes(latest_at)
+  r_after.stands("birch 0-7", "atomically replaced with birch")
+  tr_must(r_after.writing() == r_after.anew, "kept birch anew")
+  r_after.over()
+  // 3. Live timeline entries with start >= top while replacement is owed never mix into alder.
+  let r_live = tan_shown(n=5)
+  r_live.written("birch", 8)
+  r_live.says()
+  let lat = r_live.waits_one("live owed")
+  r_live.station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":7,\"entries\":[{\"kind\":\"assistant\",\"text\":\"birch 7\",\"at\":\"2026-11-30T23:50:00.000Z\"}]}")
+  r_live.settles()
+  r_live.stands("alder 0-4", "live entries past top held off until replacement")
+  r_live.comes(lat)
+  r_live.stands("birch 0-7", "cleanly replaced")
+  r_live.over()
+  // 4. timeline_anew before summary arrives triggers atomic replacement without truncating alder, then tracks growth.
+  let r_ta = tan_shown(n=9)
+  r_ta.written("birch", 2)
+  r_ta.station.push("live", "{\"key\":\"k1\",\"type\":\"timeline_anew\",\"start\":2,\"anew\":" + r_ta.anew.to_string() + "}")
+  r_ta.settles()
+  r_ta.stands("alder 0-8", "timeline_anew before summary never truncates alder")
+  tr_must(r_ta.answers() == 1, "fetched latest on timeline_anew")
+  r_ta.stands("birch 0-1", "atomically replaced to birch 0-1")
+  tr_must(r_ta.writing() == r_ta.anew, "recorded birch anew")
+  r_ta.grows(1)
+  r_ta.station.push("live", "{\"key\":\"k1\",\"type\":\"timeline_anew\",\"start\":3,\"anew\":" + r_ta.anew.to_string() + "}")
+  r_ta.settles()
+  tr_must(r_ta.answers() == 1, "fetched birch growth on timeline_anew")
+  r_ta.stands("birch 0-2", "grew to birch 0-2")
+  r_ta.over()
+}
+
+test "transcript anew: summary-only A5 -> B0 -> B1 -> B5 recovers without live events" {
+  let r = tan_shown(n=5)
+  let reads0 = r.reads()
+  r.written("birch", 0)
+  r.says()
+  r.stands("alder 0-4", "B0 stays on alder")
+  tr_must(r.reads() == reads0, "B0 asks for no page")
+  r.grows(1)
+  r.says()
+  let at = r.waits_one("B1 summary triggers latest")
+  tr_must(r.station.asked[at].1 == TR_LATEST, "B1 asked for latest")
+  r.comes(at)
+  r.stands("birch 0", "B1 replaced alder")
+  tr_must(r.writing() == r.anew, "B1 recorded anew")
+  r.grows(4)
+  r.says()
+  tr_must(r.answers() == 1, "B5 read after B1")
+  r.stands("birch 0-4", "B5 complete")
+  r.over()
+}
+
+test "transcript anew: empty timeline live with empty page asks once per notification" {
+  let r = tan_rig(n=0)
+  r.shows(1)
+  tr_must(r.answers() == 1, "initial empty read")
+  let before = r.reads()
+  r.said = 1
+  r.tells()
+  tr_must(r.waits().length() == 1, "exactly one page asked on live")
+  tr_must(r.answers() == 1, "settled in one read, not two: " + tr_asked(r.station))
+  tr_must(r.reads() == before + 1, "one read total")
+  r.over()
 }

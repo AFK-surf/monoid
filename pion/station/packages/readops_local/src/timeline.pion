@@ -527,19 +527,31 @@ pub fn transcripts_of_with_current(
   readops_core::transcripts_of_with_current(db, state, data, key)
 }
 
+fn session_db_anew(db : sql_db::Db, key : base_codec::Json) -> Int64 {
+  match db.first("SELECT anew FROM transcript_lengths WHERE session = ?1", [key]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "anew") {
+      base_codec::Json::Num(n, _) if n > 0.0 => n.to_int64()
+      _ => 0L
+    }
+    _ => 0L
+  }
+}
+
 /// A page as it is answered, with how many entries the transcripts have (`end`). Of one written anew since it was first
 /// read, when that was found (`anew`): who hears of each page's end tells it on (host_sessions `TimelineEnd`).
 fn timeline_page(
   start : Double,
   entries : Array[base_codec::Json],
   chain : Array[builders_search::Marked],
+  floor_anew : Int64,
 ) -> base_codec::Json {
+  let chain_anew = builders_search::anew_of(chain)
+  let anew = if chain_anew > floor_anew { chain_anew } else { floor_anew }
   let fields : Array[(String, base_codec::Json)] = [
     ("start", base_codec::json_num(start)),
     ("entries", base_codec::json_arr(entries)),
     (timeline_end_key(), base_codec::json_num(builders_search::length_of(chain).to_double())),
   ]
-  let anew = builders_search::anew_of(chain)
   if anew > 0L {
     fields.push(("anew", base_codec::json_int64(anew)))
   }
@@ -582,17 +594,6 @@ pub fn timeline(
     }
     Err(e) => return Err(e)
   }
-  let chain = match builders_search::chain_of(
-    state.tx_cache,
-    state.client,
-    state.sep,
-    paths,
-    Some(builders_search::marks_dir(state.sep, data)),
-  ) {
-    Ok(c) => c
-    Err(e) => return Err(readops_core::ReadError::App(e))
-  }
-  let end = builders_search::length_of(chain).to_double()
   let in_brief = match readops_core::json_val(args, "brief") {
     Some(base_codec::Json::Str("1")) => true
     _ => false
@@ -605,47 +606,48 @@ pub fn timeline(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  match (from_opt, to_opt) {
-    (Some(f), Some(t)) => {
-      let b = min_d(t, f + 999.0) + 1.0
-      let entries = enrich_timeline_identities(
-        db,
-        key_json,
-        builders_search::entries_of(state.tx_cache, state.client, runtime, chain, f, b, in_brief),
-      )
-      return Ok(timeline_page(f, entries, chain))
+  let after_opt = match (from_opt, to_opt) {
+    (Some(_), Some(_)) => None
+    _ => match parse_usize(readops_core::json_val(args, "after")) {
+      Ok(v) => v
+      Err(e) => return Err(e)
     }
-    _ => ()
   }
-  match parse_usize(readops_core::json_val(args, "after")) {
-    Ok(Some(after)) => {
-      let start = min_d(after + 1.0, end)
-      let entries = enrich_timeline_identities(
-        db,
-        key_json,
-        builders_search::entries_of(
-          state.tx_cache,
-          state.client,
-          runtime,
-          chain,
-          start,
-          start + limit,
-          in_brief,
-        ),
-      )
-      return Ok(timeline_page(start, entries, chain))
+  let db_anew = session_db_anew(db, key_json)
+  let mdir = Some(builders_search::marks_dir(state.sep, data))
+  for _ in 0..<3 {
+    let chain = match builders_search::chain_of(state.tx_cache, state.client, state.sep, paths, mdir, floor=db_anew) {
+      Ok(c) => c
+      Err(e) => return Err(readops_core::ReadError::App(e))
     }
-    Ok(None) => ()
-    Err(e) => return Err(e)
+    let end = builders_search::length_of(chain).to_double()
+    let (start, from_idx, to_idx) = match (from_opt, to_opt, after_opt) {
+      (Some(f), Some(t), _) => (f, f, min_d(t, f + 999.0) + 1.0)
+      (_, _, Some(after)) => {
+        let s = min_d(after + 1.0, end)
+        (s, s, s + limit)
+      }
+      _ => {
+        let upto = min_d(before, end)
+        let s = max_d(0.0, upto - limit)
+        (s, s, upto)
+      }
+    }
+    let (raw_entries, ok) = builders_search::entries_of_checked(
+      state.tx_cache,
+      state.client,
+      runtime,
+      chain,
+      from_idx,
+      to_idx,
+      in_brief,
+    )
+    if ok {
+      let entries = enrich_timeline_identities(db, key_json, raw_entries)
+      return Ok(timeline_page(start, entries, chain, db_anew))
+    }
   }
-  let upto = min_d(before, end)
-  let start = max_d(0.0, upto - limit)
-  let entries = enrich_timeline_identities(
-    db,
-    key_json,
-    builders_search::entries_of(state.tx_cache, state.client, runtime, chain, start, upto, in_brief),
-  )
-  Ok(timeline_page(start, entries, chain))
+  Err(readops_core::ReadError::App("transcript changed while reading"))
 }
 
 /// sessions.ts `transcriptState`: where the reading of a session's transcripts stands;
@@ -711,22 +713,29 @@ pub fn session_transcript_length(
 ) -> Option[TranscriptLength] {
   let unread = state.client.unread()
   let whole = fn() -> Bool { state.client.going().is_ok() && state.client.unread() == unread }
-  match transcripts_of(db, state, data, base_codec::json_str(key)) {
+  let key_json = base_codec::json_str(key)
+  let db_anew = session_db_anew(db, key_json)
+  match transcripts_of(db, state, data, key_json) {
     Ok(Some((_, paths))) => match builders_search::chain_of(
       state.tx_cache,
       state.client,
       state.sep,
       paths,
       Some(builders_search::marks_dir(state.sep, data)),
+      floor=db_anew,
     ) {
       // (files a stop kept from being found, or that could not be read, are no transcript of no entries)
-      Ok(chain) if whole() => Some(TranscriptLength::{
-        n: builders_search::length_of(chain).to_int64(),
-        anew: builders_search::anew_of(chain),
-      })
+      Ok(chain) if whole() => {
+        let chain_anew = builders_search::anew_of(chain)
+        let anew = if chain_anew > db_anew { chain_anew } else { db_anew }
+        Some(TranscriptLength::{
+          n: builders_search::length_of(chain).to_int64(),
+          anew,
+        })
+      }
       _ => None
     }
-    Ok(None) if whole() => Some(TranscriptLength::{ n: 0L, anew: 0L })
+    Ok(None) if whole() => Some(TranscriptLength::{ n: 0L, anew: db_anew })
     _ => None
   }
 }

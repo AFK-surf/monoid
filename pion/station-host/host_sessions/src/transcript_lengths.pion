@@ -35,6 +35,7 @@ fn transcript_path_sep() -> String {
 struct TranscriptLengthsGatherer {
   pending : Map[String, Int64]
   written_value : Map[String, Int64]
+  written_anew : Map[String, Int64]
   counts : Map[String, Int64]
   // When each record was last written anew, as far as this process was told: it only grows.
   anew : Map[String, Int64]
@@ -46,7 +47,7 @@ struct TranscriptLengthsGatherer {
   // The chats someone has open: when their records are looked at besides, and how those who have them open are told.
   looks : TranscriptLooks
   is_open : (String) -> Bool
-  on_longer : (String, Int64) -> Unit
+  on_longer : (String, LiveLonger) -> Unit
   mut due_at : Option[Int64]
   mut last_error : Option[String]
 }
@@ -56,11 +57,12 @@ fn TranscriptLengthsGatherer::new(
   on_written~ : (Array[String]) -> Unit = fn(_ : Array[String]) -> Unit { () },
   looks~ : TranscriptLooks = TranscriptLooks::new(),
   is_open~ : (String) -> Bool = fn(_ : String) -> Bool { false },
-  on_longer~ : (String, Int64) -> Unit = fn(_ : String, _ : Int64) -> Unit { () },
+  on_longer~ : (String, LiveLonger) -> Unit = fn(_ : String, _ : LiveLonger) -> Unit { () },
 ) -> TranscriptLengthsGatherer {
   TranscriptLengthsGatherer::{
     pending: Map::new(),
     written_value: Map::new(),
+    written_anew: Map::new(),
     counts: Map::new(),
     anew: Map::new(),
     deferred_refreshes: Map::new(),
@@ -113,11 +115,14 @@ fn TranscriptLengthsGatherer::bump_version(self : TranscriptLengthsGatherer, key
 let LENGTHS_SQL : String =
 "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) " +
 "WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n WHERE transcript_lengths.n <> excluded.n RETURNING session"
-// Where one of them was written anew. The time only grows in the store too: what a process before kept is not taken back.
+// Where one of them was written anew. The time only grows in the store too: a stale writing never lowers `anew` or
+// overwrites `n` of a newer writing.
 let LENGTHS_ANEW_SQL : String =
 "INSERT INTO transcript_lengths (session, n, anew) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') " +
-"FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n, anew = MAX(transcript_lengths.anew, excluded.anew) " +
-"WHERE transcript_lengths.n <> excluded.n OR transcript_lengths.anew < excluded.anew RETURNING session"
+"FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET " +
+"n = CASE WHEN excluded.anew < transcript_lengths.anew THEN transcript_lengths.n ELSE excluded.n END, " +
+"anew = MAX(transcript_lengths.anew, excluded.anew) " +
+"WHERE excluded.anew > transcript_lengths.anew OR (excluded.anew = transcript_lengths.anew AND transcript_lengths.n <> excluded.n) RETURNING session"
 
 fn write_transcript_lengths(
   db : sql_db::Db,
@@ -135,9 +140,19 @@ fn write_transcript_lengths(
   }
   let payload = base_codec::json_stringify(base_codec::json_arr(arr))
   let run_upsert = fn() -> Result[Array[String], sql_db::SqlError] {
-    // (missing where the store was locked as this station opened it: added as something is first to be kept there)
-    if any_anew { let _ = station_store::add_column_if_missing(db, "transcript_lengths", "anew", "INTEGER NOT NULL DEFAULT 0")? }
-    let rows = db.all(if any_anew { LENGTHS_ANEW_SQL } else { LENGTHS_SQL }, [base_codec::json_str(payload)])?
+    let rows = match db.all(LENGTHS_ANEW_SQL, [base_codec::json_str(payload)]) {
+      Ok(rs) => rs
+      // (missing where the store was locked as this station opened it: added as something is first to be kept there)
+      Err(e) if e.message.contains("anew") && e.message.contains("column") => {
+        if any_anew {
+          let _ = station_store::add_column_if_missing(db, "transcript_lengths", "anew", "INTEGER NOT NULL DEFAULT 0")?
+          db.all(LENGTHS_ANEW_SQL, [base_codec::json_str(payload)])?
+        } else {
+          db.all(LENGTHS_SQL, [base_codec::json_str(payload)])?
+        }
+      }
+      Err(e) => return Err(e)
+    }
     let changed : Array[String] = []
     for r in rows {
       let key = text_column(r, "session")
@@ -167,9 +182,11 @@ fn TranscriptLengthsGatherer::report_write_error(self : TranscriptLengthsGathere
 }
 
 fn TranscriptLengthsGatherer::write_one(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, count : Int64, now_mono : Int64, w : Option[World]) -> Bool {
+  let anew_at = self.anew.get(key).unwrap_or(0L)
   match write_transcript_lengths(db, [(key, count)], true, anew=self.anew) {
     Ok(changed) => {
       self.written_value.set(key, count)
+      self.written_anew.set(key, anew_at)
       self.last_error = None
       return changed.length() > 0
     }
@@ -222,22 +239,26 @@ fn TranscriptLengthsGatherer::heard_anew(self : TranscriptLengthsGatherer, key :
   if at <= self.anew.get(key).unwrap_or(0L) { return false }
   self.anew.set(key, at)
   let _ = self.written_value.remove(key)
-  self.looks.written_anew(key)
+  self.looks.written_anew(key, at)
   true
 }
 
 /// A length someone's read of the record came to. `anew`: when it was last written anew, written at once where that is news.
 fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None, anew~ : Int64 = 0L) -> Unit {
+  if anew < self.anew.get(key).unwrap_or(0L) { return }
   let written_anew = self.heard_anew(key, anew)
-  if (self.is_open)(key) { self.looks.read_by_one(key, n) }
+  let effective_anew = self.anew.get(key).unwrap_or(0L)
+  if (self.is_open)(key) { self.looks.read_by_one(key, n, anew=effective_anew) }
   self.cancel_deferred(key)
   let _ = self.bump_version(key)
-  self.note_inner(db, key, n, now_mono, w=w, immediate=written_anew)
+  let uncommitted_anew = self.written_anew.get(key).unwrap_or(0L) < effective_anew
+  self.note_inner(db, key, n, now_mono, w=w, immediate=written_anew || uncommitted_anew)
 }
 
 /// Applies an off-actor `TranscriptLengthsReader` result if its monotonic `version` is still current
 /// (drops stale reads superseded by newer refreshes, `note()`, or `clear`). `anew`: as `note` takes it.
 fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None, anew~ : Int64 = 0L) -> Bool {
+  if anew < self.anew.get(key).unwrap_or(0L) { return false }
   // (0: a length made up for as the station began, still right while nothing was asked of the session here)
   if self.versions.get(key).unwrap_or(0L) != version {
     self.looks.overtaken(key, now_mono)
@@ -246,13 +267,20 @@ fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : 
     return false
   }
   let written_anew = self.heard_anew(key, anew)
-  // (its summary tells of one found written anew, with when, and an app reads that whole: its length goes on being told
-  // from the next look)
-  if !written_anew && (self.is_open)(key) && self.looks.grew(key, n) { (self.on_longer)(key, n) }
-  let immediate = written_anew || self.flush_on_read.contains(key)
+  let effective_anew = self.anew.get(key).unwrap_or(0L)
+  let committed = self.written_anew.get(key).unwrap_or(0L) >= effective_anew
+  let immediate = written_anew || !committed || self.flush_on_read.contains(key)
   if immediate { let _ = self.flush_on_read.remove(key) }
   if immediate || self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
     self.note_inner(db, key, n, now_mono, w=w, immediate=immediate)
+  }
+  // Never emit a post-rewrite live length before `effective_anew` has actually committed to SQLite:
+  // under `SQLITE_BUSY`, the store still holds the previous writing until `flush` succeeds.
+  if !written_anew && committed && (self.is_open)(key) {
+    match self.looks.grew_for(key, n, effective_anew) {
+      Some(say) => (self.on_longer)(key, say)
+      None => ()
+    }
   }
   true
 }
@@ -261,13 +289,23 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
   self.due_at = None
   if self.pending.length() == 0 { return }
   let pairs : Array[(String, Int64)] = []
+  let anew_snap : Map[String, Int64] = Map::new()
   for k in self.pending.keys() {
-    match self.pending.get(k) { Some(n) => pairs.push((k, n)); None => () }
+    match self.pending.get(k) {
+      Some(n) => {
+        pairs.push((k, n))
+        anew_snap.set(k, self.anew.get(k).unwrap_or(0L))
+      }
+      None => ()
+    }
   }
   self.pending.clear()
-  match write_transcript_lengths(db, pairs, !blocking, anew=self.anew) {
+  match write_transcript_lengths(db, pairs, !blocking, anew=anew_snap) {
     Ok(changed) => {
-      for pair in pairs { self.written_value.set(pair.0, pair.1) }
+      for pair in pairs {
+        self.written_value.set(pair.0, pair.1)
+        self.written_anew.set(pair.0, anew_snap.get(pair.0).unwrap_or(0L))
+      }
       self.last_error = None
       if changed.length() > 0 { (self.on_written)(changed) }
     }
@@ -312,9 +350,14 @@ fn TranscriptLengthsGatherer::note_live_payload(self : TranscriptLengthsGatherer
   if !payload.contains("\"length\"") { return false }
   match base_codec::json_parse(payload) {
     Ok(j) if field(j, "type") == "length" => {
-      match station_store::json_i64(prop(j, "n")) {
-        Some(n) => self.note(db, session, n, now_mono, w=w)
-        None => ()
+      if self.anew.get(session).unwrap_or(0L) > 0L {
+        // (`{"type":"length"}` carries no `anew`; verify on disk instead of letting a stale length overwrite a rewrite)
+        self.read_again(session)
+      } else {
+        match station_store::json_i64(prop(j, "n")) {
+          Some(n) => self.note(db, session, n, now_mono, w=w)
+          None => ()
+        }
       }
       true
     }

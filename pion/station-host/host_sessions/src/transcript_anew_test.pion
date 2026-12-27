@@ -738,3 +738,122 @@ test "a transcript written anew: whatever is written and whoever reads meanwhile
     )
   }
 }
+
+test "a transcript written anew: small append then cold reader detects prefix-preserving shorter, same-length, and longer rewrites" (w : World) {
+  host_shim::set_world(w)
+  for shape in [(1, 0), (1, 1), (1, 2)] {
+    let (keep, own) = shape
+    let tag = keep.to_string() + "-" + own.to_string()
+    let dir = uc_tmp_dir("anew-small-" + tag)
+    let marks = Some(builders_search::marks_dir("/", dir))
+    let f = AnFile::new(dir + "/a.jsonl")
+    let warm = AnReader::new()
+    f.add(1)
+    an_expect(an_reads(warm, f, marks, "first line") == 0L, tag + ": first read")
+    f.add(1)
+    an_expect(an_reads(warm, f, marks, "small append") == 0L, tag + ": small append")
+    f.write_anew(keep=keep, own=own)
+    let cold = AnReader::new()
+    let at = an_reads(cold, f, marks, "cold after small append")
+    an_expect(at > 0L, tag + ": cold reader must detect rewrite after small append, got " + at.to_string())
+    uc_rm_rf(dir)
+  }
+}
+
+test "a transcript written anew: cross-file clock rollback still advances chain anew_at strictly" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-xfile-clock")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f1 = AnFile::new(dir + "/f1.jsonl")
+  let f2 = AnFile::new(dir + "/f2.jsonl")
+  f1.add(2)
+  f2.add(2)
+  let r = AnReader::new()
+  let c0 = match builders_search::chain_of(r.cache, r.client, "/", [(f1.path, "claude"), (f2.path, "claude")], marks) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  an_expect(builders_search::anew_of(c0) == 0L, "initial anew 0")
+  // Pretend f1's mark recorded a future clock rewrite (9e12 ms).
+  f1.write_anew(keep=0, own=1)
+  let future = 9000000000000L
+  let c1 = match builders_search::chain_of(r.cache, r.client, "/", [(f1.path, "claude"), (f2.path, "claude")], marks, floor=future) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  let a1 = builders_search::anew_of(c1)
+  an_expect(a1 == future + 1L, "f1 rose above future floor: " + a1.to_string())
+  // Now rewrite f2 while wall clock is far behind `a1` (no external floor passed): chain floor from f1 must still advance strictly.
+  f2.write_anew(keep=0, own=1)
+  let c2 = match builders_search::chain_of(r.cache, r.client, "/", [(f1.path, "claude"), (f2.path, "claude")], marks) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  let a2 = builders_search::anew_of(c2)
+  an_expect(a2 == a1 + 1L, "f2 rose strictly above f1's future anew: " + a2.to_string() + " vs " + a1.to_string())
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: legacy mark without seen captures full suffix on 1-byte append" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-legacy-seen")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  f.add(1)
+  // Leave file missing only its trailing newline (1 byte short).
+  let full = f.said()
+  let without_nl = full.slice(0, full.length() - 1)
+  an_write(f.path, without_nl.to_bytes())
+  let r1 = AnReader::new()
+  let _ = r1.read(f.path, marks)
+  // Strip `seen` from the disk mark to simulate a pre-PR mark file.
+  an_change_marks(dir, fn(fs) {
+    let out : Array[(String, base_codec::Json)] = []
+    for pair in fs { if pair.0 != "seen" { out.push(pair) } }
+    out
+  })
+  // Complete the line with just 1 byte (`\n`) and read with a cold reader.
+  an_write(f.path, full.to_bytes())
+  let r2 = AnReader::new()
+  an_expect(an_reads(r2, f, marks, "legacy upgrade on 1-byte newline") == 0L, "completing the line is not a rewrite")
+  // Rewrite with a completely different line of the exact same length (also ending with `\n`).
+  f.write_anew(keep=0, own=1)
+  let r3 = AnReader::new()
+  let at = an_reads(r3, f, marks, "same-length rewrite after legacy 1-byte upgrade")
+  an_expect(at > 0L, "must detect rewrite even though last byte is still newline")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: entries_of_checked flags concurrent rewrite between chain_of and entries_of" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-checked")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  f.add(2)
+  let r = AnReader::new()
+  let chain = match builders_search::chain_of(r.cache, r.client, "/", [(f.path, "claude")], marks) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  // Rewrite to shorter (1 line) between chain_of and entries_of_checked.
+  f.write_anew(keep=0, own=1)
+  let (_, ok_short) = builders_search::entries_of_checked(r.cache, r.client, "claude", chain, 0.0, 2.0, false)
+  an_expect(!ok_short, "short concurrent rewrite must be flagged inconsistent")
+  // Re-read chain for C(1 line), then rewrite to same-length D(1 line) between chain_of and entries_of_checked.
+  let chain2 = match builders_search::chain_of(r.cache, r.client, "/", [(f.path, "claude")], marks) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  f.write_anew(keep=0, own=1)
+  let (_, ok_same) = builders_search::entries_of_checked(r.cache, r.client, "claude", chain2, 0.0, 1.0, false)
+  an_expect(!ok_same, "same-length concurrent rewrite must be flagged inconsistent")
+  // Re-read chain for D(1 line), normal append E(2 lines) stays consistent.
+  let chain3 = match builders_search::chain_of(r.cache, r.client, "/", [(f.path, "claude")], marks) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  f.add(1)
+  let (ents, ok_append) = builders_search::entries_of_checked(r.cache, r.client, "claude", chain3, 0.0, 1.0, false)
+  an_expect(ok_append && ents.length() == 1, "normal append stays consistent")
+  uc_rm_rf(dir)
+}

@@ -14,8 +14,6 @@ let READING_VERSION : Int = 4
 
 let KEPT_MOST : Int = 16
 
-let KEPT_BYTES : Int64 = 262144.to_int64() // 256 << 10
-
 let PIECE_SIZE : Int64 = 4194304.to_int64() // 4 << 20
 
 let MARK_EVERY : Int = 256
@@ -1278,20 +1276,25 @@ fn read_through(
   client : builders_core::ShellClient,
   tail : Tail,
   kept : () -> Option[Marked],
+  floor~ : Int64 = 0L,
 ) -> Result[Tail, String] {
   tail.read(client)?
   if !tail.anew {
     return Ok(tail)
   }
-  let mut found = tail.anew_at
+  let mut found = if tail.anew_at > floor { tail.anew_at } else { floor }
   match kept() {
-    Some(m) if m.state.anew_at > found => {
-      let other = Tail::from(tail.runtime, m.state, m.marks)
-      other.read(client)?
-      if !other.anew {
-        return Ok(other)
+    Some(m) if m.state.anew_at > tail.anew_at => {
+      if m.state.anew_at >= floor {
+        let other = Tail::from(tail.runtime, m.state, m.marks)
+        other.read(client)?
+        if !other.anew {
+          return Ok(other)
+        }
       }
-      found = m.state.anew_at
+      if m.state.anew_at > found {
+        found = m.state.anew_at
+      }
     }
     _ => ()
   }
@@ -1361,6 +1364,9 @@ fn Tail::read_on(
           all = false
         }
       } else {
+        if self.seen.length() == 0 && self.offset > 0L {
+          self.look_again(client)
+        }
         while self.offset < size {
           client.going()?
           let rem = size - self.offset
@@ -1614,6 +1620,7 @@ fn marked_of(
   runtime : String,
   path : String,
   dir : Option[String],
+  floor~ : Int64 = 0L,
 ) -> Result[Marked, String] {
   let kept = cache.kept.get(path)
   cache.kept.remove(path)
@@ -1627,11 +1634,11 @@ fn marked_of(
     None => Tail::new(runtime, path)
     Some(h) => Tail::from(runtime, h.state, h.marks)
   }
-  let tail = read_through(client, begun, on_disk)?
+  let tail = read_through(client, begun, on_disk, floor=floor)?
   let now = Marked::{ state: tail.snapshot(), marks: tail.marks }
   cache.touch_kept(path, now)
   let behind = match cache.on_disk.get(path) {
-    Some(o) => now.state.offset - o >= KEPT_BYTES
+    Some(o) => now.state.offset != o
     None => true
   }
   let changed = match had {
@@ -1648,16 +1655,22 @@ fn marked_of(
   match dir {
     Some(d) => {
       if changed {
-        let fpath = mark_file_of(sep, d, path)
-        match client.shell_sync_json(
-          "fs.write",
-          base_codec::json_obj([
-            ("path", base_codec::json_str(fpath)),
-            ("text", base_codec::json_str(sql_db::stringify_json(marked_json(now)))),
-          ]),
-        ) {
-          Ok(_) => cache.on_disk.set(path, now.state.offset)
-          Err(_) => ()
+        let fresher = match on_disk() {
+          Some(k) => k.state.anew_at > now.state.anew_at || (k.state.anew_at == now.state.anew_at && k.state.offset > now.state.offset)
+          None => false
+        }
+        if !fresher {
+          let fpath = mark_file_of(sep, d, path)
+          match client.shell_sync_json(
+            "fs.write",
+            base_codec::json_obj([
+              ("path", base_codec::json_str(fpath)),
+              ("text", base_codec::json_str(sql_db::stringify_json(marked_json(now)))),
+            ]),
+          ) {
+            Ok(_) => cache.on_disk.set(path, now.state.offset)
+            Err(_) => ()
+          }
         }
       }
     }
@@ -1673,6 +1686,7 @@ pub fn chain_of(
   sep : String,
   paths : Array[(String, String)],
   dir : Option[String],
+  floor~ : Int64 = 0L,
 ) -> Result[Array[Marked], String] {
   match cache.unpacked {
     Some((p, _, _)) => {
@@ -1690,11 +1704,30 @@ pub fn chain_of(
     }
     None => ()
   }
+  let mut chain_floor = floor
+  if paths.length() > 1 {
+    for i in 0..<paths.length() {
+      let (path, runtime) = paths[i]
+      let cur = match cache.kept.get(path) {
+        Some(h) if h.state.runtime.unwrap_or(runtime) == runtime => Some(h)
+        _ => marked_on_disk(cache, client, sep, runtime, path, dir)
+      }
+      match cur {
+        Some(h) if h.state.anew_at > chain_floor => chain_floor = h.state.anew_at
+        _ => ()
+      }
+    }
+  }
   let out : Array[Marked] = []
   for i in 0..<paths.length() {
     let (path, runtime) = paths[i]
-    match marked_of(cache, client, sep, runtime, path, dir) {
-      Ok(m) => out.push(m)
+    match marked_of(cache, client, sep, runtime, path, dir, floor=chain_floor) {
+      Ok(m) => {
+        if m.state.anew_at > chain_floor {
+          chain_floor = m.state.anew_at
+        }
+        out.push(m)
+      }
       Err(e) => return Err(e)
     }
   }
@@ -1867,8 +1900,8 @@ fn read_between(
   out
 }
 
-/// read/transcripts.ts `entriesOf`.
-pub fn entries_of(
+/// Like `entries_of`, and whether every file read still matched `chain` when reading finished.
+pub fn entries_of_checked(
   cache : TranscriptCache,
   client : builders_core::ShellClient,
   runtime : String,
@@ -1876,8 +1909,9 @@ pub fn entries_of(
   from : Double,
   to : Double,
   in_brief : Bool,
-) -> Array[base_codec::Json] {
+) -> (Array[base_codec::Json], Bool) {
   let out : Array[base_codec::Json] = []
+  let mut consistent = true
   let mut first = 0.0
   for i in 0..<chain.length() {
     let m = chain[i]
@@ -1900,12 +1934,52 @@ pub fn entries_of(
         }
       }
       if got.length().to_double() < b - a {
+        consistent = false
         break
+      }
+      if rt != "mar" && m.state.packed_stamp.is_none() && m.state.offset > 0L {
+        match tr_meta(client, m.state.path) {
+          Some((size, _)) => {
+            if size < m.state.offset {
+              consistent = false
+              break
+            }
+            let seen_len = m.state.seen.length()
+            if seen_len > 0 {
+              match tr_bytes_of(client, m.state.path, from=m.state.offset - seen_len.to_int64(), length=Some(seen_len.to_int64())) {
+                Ok(Some(bytes)) if bytes.length() == seen_len && goes_on(m.state.seen, bytes) => ()
+                _ => {
+                  consistent = false
+                  break
+                }
+              }
+            }
+          }
+          None => {
+            if tr_meta(client, m.state.path + ".zst").is_none() {
+              consistent = false
+              break
+            }
+          }
+        }
       }
     }
     first = first + m.state.count.to_double()
   }
-  out
+  (out, consistent)
+}
+
+/// read/transcripts.ts `entriesOf`.
+pub fn entries_of(
+  cache : TranscriptCache,
+  client : builders_core::ShellClient,
+  runtime : String,
+  chain : Array[Marked],
+  from : Double,
+  to : Double,
+  in_brief : Bool,
+) -> Array[base_codec::Json] {
+  entries_of_checked(cache, client, runtime, chain, from, to, in_brief).0
 }
 
 /// test/reference/tail.ts `TranscriptTail.from(...).readSoon()`.

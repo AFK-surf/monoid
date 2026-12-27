@@ -75,7 +75,7 @@ fn LookRig::end_turn(self : LookRig) -> Unit {
   let _ = self.lengths.request_refresh("home")
 }
 
-// The lengths told since: "<streams>:<length>", a stream once for each time it was told.
+// The lengths told since: "<streams>:<length>" (for both `timeline` and `timeline_anew`), a stream once for each time it was told.
 fn LookRig::told(self : LookRig) -> Array[String] {
   let out : Array[String] = []
   while true {
@@ -86,10 +86,31 @@ fn LookRig::told(self : LookRig) -> Array[String] {
       _ => break
     }
     for j in lc_parse_sse_data(text) {
-      if field(j, "type") == "timeline" {
+      let ty = field(j, "type")
+      if ty == "timeline" {
         ds_must(field(j, "key") == "home" && text.contains("\"entries\":[]"), "where the record ends, no more: " + text)
         out.push(streams + ":" + num_of_j(j, "start").to_string())
+      } else if ty == "timeline_anew" {
+        ds_must(field(j, "key") == "home" && num_of_j(j, "anew") > 0L, "timeline_anew carries anew: " + text)
+        out.push(streams + ":" + num_of_j(j, "start").to_string())
       }
+    }
+  }
+  out
+}
+
+fn LookRig::told_raw(self : LookRig) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  while true {
+    let text = match self.inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, text, false))) => text
+      Ok(Some(host_mesh::PlaneMessage::MoreMany(_, text))) => text
+      Ok(Some(_)) => continue
+      _ => break
+    }
+    for j in lc_parse_sse_data(text) {
+      let ty = field(j, "type")
+      if ty == "timeline" || ty == "timeline_anew" { out.push(j) }
     }
   }
   out
@@ -701,4 +722,26 @@ test "transcript looks: whatever happens to a chat in whatever order, looks stay
   for counted in [true, false] {
     prop::check_commands("transcript_looks", prop::config(20), lk_gen, fn(cmds) { lk_run(cmds, counted) }, lk_cmd_show, simplify=Some(lk_simplify))
   }
+}
+
+test "transcript looks: shorter post-rewrite updates emit timeline_anew so older apps never truncate, and >= old high-water emits timeline with anew" (w : World) {
+  station_sys::set_world(w)
+  let r = lk_rig("anew-compat")
+  r.open(1L)
+  let _ = r.round(1000L)
+  r.answer(9L, 1001L)
+  let ev0 = r.told_raw()
+  ds_must(ev0.length() == 1 && field(ev0[0], "type") == "timeline" && num_of_j(ev0[0], "start") == 9L && base_codec::json_get(ev0[0], "anew") is None, "initial legacy timeline: " + ev0.length().to_string())
+  // Rewrite shorter (9 -> 2): first answer notifies summary, no live event.
+  r.answer(2L, 1200L, anew=500L)
+  ds_must(r.told_raw().length() == 0, "first rewrite read uses summary alone")
+  // Growth below old high-water 9 (2 -> 3) emits `timeline_anew` with `anew: 500`.
+  r.answer(3L, 1500L, anew=500L)
+  let ev1 = r.told_raw()
+  ds_must(ev1.length() == 1 && field(ev1[0], "type") == "timeline_anew" && num_of_j(ev1[0], "start") == 3L && num_of_j(ev1[0], "anew") == 500L, "shorter post-rewrite uses timeline_anew")
+  // Reaching/passing old high-water 9 (3 -> 10) resumes `timeline` with `anew: 500`.
+  r.answer(10L, 1800L, anew=500L)
+  let ev2 = r.told_raw()
+  ds_must(ev2.length() == 1 && field(ev2[0], "type") == "timeline" && num_of_j(ev2[0], "start") == 10L && num_of_j(ev2[0], "anew") == 500L, "past old high-water uses timeline with anew")
+  r.close()
 }

@@ -20,6 +20,11 @@ let LOOKS_AFTER_MS : Array[Int64] = [200L, 800L, 3000L, 10000L, 30000L]
 // Steps that come fast share their looks: two of one chat are never closer than this.
 let LOOKS_APART_MS : Int64 = 250L
 
+enum LiveLonger {
+  Legacy(Int64, Int64)
+  Anew(Int64, Int64)
+}
+
 struct ChatLooks {
   // The last step, or as it was opened.
   mut step_at : Int64
@@ -27,9 +32,14 @@ struct ChatLooks {
   // `None` once every look after the last step was taken.
   mut due : Option[Int64]
   // How long all who have it open were told its record is: 0 as one more of them opened it.
+  // Never lowered on rewrite, so older apps never hear a shorter `timeline`.
   mut told : Int64
   // The most of it any of them may have, told of it or read by itself, since someone has it open.
   mut most : Int64
+  // Post-rewrite writing and its own high-water marks (reset on each rewrite).
+  mut anew_at : Int64
+  mut anew_told : Int64
+  mut anew_most : Int64
 }
 
 struct TranscriptLooks {
@@ -50,7 +60,7 @@ fn TranscriptLooks::of(self : TranscriptLooks, session : String) -> ChatLooks {
   match self.chats.get(session) {
     Some(c) => c
     None => {
-      let c = ChatLooks::{ step_at: 0L, looked_at: None, due: None, told: 0L, most: 0L }
+      let c = ChatLooks::{ step_at: 0L, looked_at: None, due: None, told: 0L, most: 0L, anew_at: 0L, anew_told: 0L, anew_most: 0L }
       self.chats.set(session, c)
       c
     }
@@ -85,6 +95,7 @@ fn TranscriptLooks::take(self : TranscriptLooks, now : Int64, at_work : (String)
       let c = self.of(key)
       c.step_at = now
       c.told = 0L
+      c.anew_told = 0L
       c.owe(now)
     }
     self.opened.clear()
@@ -134,34 +145,73 @@ fn TranscriptLooks::due(self : TranscriptLooks) -> Option[Int64] {
   first
 }
 
-// Whether those who have the chat open are told its record is now `n` long: as it grew, and once after one more of them
-// opened it. Nobody is told less than any of them may have, whoever opened it since: an app drops what is past the length
-// it hears.
-fn TranscriptLooks::grew(self : TranscriptLooks, session : String, n : Int64) -> Bool {
+// Whether those who have the chat open are told its record is now `n` long (at writing `anew`):
+// as it grew, and once after one more of them opened it. Nobody running an older app is told a
+// `timeline` shorter than any of them may have: shorter post-rewrite updates use `timeline_anew`
+// with `anew` so older apps ignore them and newer apps stay ordered even ahead of the summary SSE.
+fn TranscriptLooks::grew_for(self : TranscriptLooks, session : String, n : Int64, anew : Int64) -> Option[LiveLonger] {
   let c = self.of(session)
-  if n < c.most { return false }
-  c.most = n
-  if n <= c.told { return false }
-  c.told = n
-  true
+  if anew <= 0L {
+    if c.anew_at > 0L { return None }
+    if n < c.most { return None }
+    c.most = n
+    if n <= c.told { return None }
+    c.told = n
+    return Some(LiveLonger::Legacy(n, 0L))
+  }
+  if anew < c.anew_at { return None }
+  if anew > c.anew_at {
+    c.anew_at = anew
+    c.anew_told = 0L
+    c.anew_most = 0L
+  }
+  if n < c.anew_most { return None }
+  c.anew_most = n
+  if n <= c.anew_told { return None }
+  c.anew_told = n
+  if n >= c.most {
+    c.most = n
+    c.told = n
+    Some(LiveLonger::Legacy(n, anew))
+  } else {
+    Some(LiveLonger::Anew(n, anew))
+  }
 }
 
-// Its record was written anew: what they have and were told of it is of the one before, so it is counted from nothing.
-fn TranscriptLooks::written_anew(self : TranscriptLooks, session : String) -> Unit {
-  if let Some(c) = self.chats.get(session) {
-    c.told = 0L
-    c.most = 0L
+// Its record was written anew: reset post-rewrite high-water marks while keeping `most`/`told`
+// intact so older apps never receive a shorter `timeline` live event.
+fn TranscriptLooks::written_anew(self : TranscriptLooks, session : String, at : Int64) -> Unit {
+  let c = self.of(session)
+  if at > c.anew_at {
+    c.anew_at = at
+    c.anew_told = 0L
+    c.anew_most = 0L
   }
 }
 
 // One of those who have the chat open read `n` of its record by itself. The others are told with the next look.
-fn TranscriptLooks::read_by_one(self : TranscriptLooks, session : String, n : Int64) -> Unit {
+fn TranscriptLooks::read_by_one(self : TranscriptLooks, session : String, n : Int64, anew~ : Int64 = 0L) -> Unit {
   let c = self.of(session)
   if n > c.most { c.most = n }
+  if anew > c.anew_at {
+    c.anew_at = anew
+    c.anew_told = 0L
+    c.anew_most = n
+  } else if anew == c.anew_at && n > c.anew_most {
+    c.anew_most = n
+  }
 }
 
-// What they are told: where the record ends now, nothing of what it says. An app reads what it lacks before it, as it does
-// for any `timeline` message with no entries.
-fn live_longer(key : String, n : Int64) -> String {
-  "{\"type\":\"timeline\",\"start\":" + n.to_string() + ",\"entries\":[],\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}"
+// What they are told: where the record ends now, nothing of what it says.
+fn live_longer_event(key : String, say : LiveLonger) -> String {
+  let k = base_codec::json_stringify(base_codec::json_str(key))
+  match say {
+    LiveLonger::Legacy(n, anew) =>
+    "{\"type\":\"timeline\",\"start\":" + n.to_string() + ",\"entries\":[]" +
+    (if anew > 0L { ",\"anew\":" + anew.to_string() } else { "" }) +
+    ",\"key\":" + k + "}"
+    LiveLonger::Anew(n, anew) =>
+    "{\"type\":\"timeline_anew\",\"start\":" + n.to_string() + ",\"anew\":" + anew.to_string() +
+    ",\"key\":" + k + "}"
+  }
 }

@@ -342,20 +342,27 @@ const recorded = (word: string, n: number) => Array.from({ length: n }, (_, i) =
 // does as it compacts): what the station tells the core by, the summary's `transcriptAnew`, is held here between the two.
 test("the execution history shows an agent's record as it is: begun after its page, and written anew", { skip, timeout: 60_000 }, async () => {
   const { s, up, door } = await station();
-  const core = await localCore(fresh("core-data"));
+  const coreDir = fresh("core-data");
+  const core = await localCore(coreDir);
   assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
   const st = `${LOCAL}/${s.id}`;
   core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
   await core.shown(12, (v) => v?.station?.station === st && v.runtime === "claude");
   const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
   assert.ok(picked.ok?.key, JSON.stringify(picked));
-  const ended = () => rows<{ n: number }>(s.data, "SELECT count(*) AS n FROM turns WHERE ended_at IS NOT NULL")[0].n;
+  // Subscribe to `chats` (pushed over SSE without watching the transcript) to wait on each turn's completion.
+  core.send({ id: 13, subscribe: { topic: "chats", scope: LOCAL } });
   let asked = 20;
+  let turns = 0;
   const turn = async (session: string) => {
-    const before = ended();
+    const want = ++turns;
     const sent = await core.call(++asked, "chat.send", { station: st, session, text: `words ${asked}` });
     assert.ok(!sent.error, JSON.stringify(sent));
-    await given("the turn over", () => ended() > before && rows(s.data, "SELECT id FROM turns WHERE ended_at IS NULL").length === 0, up.err, 30_000);
+    await core.shown(13, (v) => {
+      const items = Array.isArray(v?.days) ? v.days.flatMap((d: any) => d?.items ?? []) : [];
+      const row = items.find((it: any) => it?.session === session || it?.clientKey === session || (session.startsWith("new:") && String(it?.session ?? "").startsWith("chat:")));
+      return Boolean(row && (row.last?.seq ?? 0) >= want * 2 && row.state !== "run");
+    });
   };
   await turn(picked.ok.key);
   const [chat] = rows<{ key: string; id: string; at: string }>(s.data, "SELECT key, runtime_session_id AS id, coalesce(cwd, workspace) AS at FROM sessions");
@@ -363,9 +370,26 @@ test("the execution history shows an agent's record as it is: begun after its pa
   const projects = path.dirname(path.dirname(findNamed(path.join(s.data, "homes"), `${chat.id}.jsonl`)[0]!));
   const record = path.join(projects, chat.at.replace(/[^A-Za-z0-9]/g, "-"), `${chat.id}.jsonl`);
   const show = (id: number) => core.send({ id, subscribe: { topic: "history", station: st, key: chat.key } });
-  /// Until the execution history says `n` entries of `word`, and no other's.
+  const itemTexts = (items: any[]): string[] => {
+    const out: string[] = [];
+    for (const it of Array.isArray(items) ? items : []) {
+      const c = it?.body?.content;
+      if (typeof c?.text === "string") out.push(c.text.trim());
+      else {
+        if (typeof c?.note === "string" && c.note.trim() !== "") out.push(c.note.trim());
+        if (Array.isArray(c?.messages)) for (const m of c.messages) out.push(String(m?.text ?? "").trim());
+        if (Array.isArray(c?.tasks)) for (const t of c.tasks) out.push(String(t?.text ?? "").trim());
+      }
+    }
+    return out;
+  };
+  /// Until the execution history has exactly `n` ordered entries of `word` (no duplicates, no other writing).
   const shown = (id: number, word: string, n: number) =>
-    core.until(id, (v) => [...new Set(JSON.stringify(v?.items ?? []).match(/\b(?:alder|birch|cedar) \d+\b/g))].join() === Array.from({ length: n }, (_, i) => `${word} ${i}`).join(), `${n} of ${word}`);
+    core.shown(id, (v) => {
+      const got = itemTexts(v?.items);
+      const want = Array.from({ length: n }, (_, i) => `${word} ${i}`);
+      return got.length === want.length && got.every((x, i) => x === want[i]);
+    });
   show(30);
   await core.shown(30, (v) => v?.loaded === true && v.items.length === 0);
   put(record, recorded("alder", 5));
@@ -375,12 +399,38 @@ test("the execution history shows an agent's record as it is: begun after its pa
   put(record, recorded("birch", 9));
   await turn(chat.key);
   await shown(30, "birch", 9);
-  // Shorter, its page opened after.
+  const birchAnew = rows<{ anew: number }>(s.data, "SELECT anew FROM transcript_lengths")[0]?.anew ?? 0;
+  assert.ok(birchAnew > 0, `expected birch anew > 0, got ${birchAnew}`);
+  // Shorter, its page opened after the station recorded the shorter rewrite and the core received its summary.
   core.send({ id: 30, unsubscribe: true });
   put(record, recorded("cedar", 3));
   await turn(chat.key);
+  const cedarAnew = await given("station recorded cedar rewrite", () => {
+    const r = rows<{ n: number; anew: number }>(s.data, "SELECT n, anew FROM transcript_lengths")[0];
+    return r && r.n === 3 && r.anew > birchAnew ? r.anew : null;
+  }, up.err);
+  // One more turn after the station committed `(3, cedarAnew)` guarantees the SSE summary carrying `cedarAnew`
+  // has been delivered to and consumed by the core while `history` is still unsubscribed.
+  await turn(chat.key);
   show(31);
   await shown(31, "cedar", 3);
+  const coreExited = new Promise<void>((resolve) => {
+    if (core.proc.exitCode !== null || core.proc.signalCode !== null) resolve();
+    else core.proc.once("exit", () => resolve());
+  });
+  core.proc.kill();
+  await coreExited;
+  const dbFile = findNamed(coreDir, "account-local.db")[0];
+  assert.ok(dbFile, `expected account-local.db in ${coreDir}`);
+  const cdb = new DatabaseSync(dbFile, { open: true, readOnly: true });
+  try {
+    const row = cdb.prepare("SELECT summary FROM session WHERE station = ? AND key = ?").get(st, chat.key) as { summary?: string } | undefined;
+    const sum = row?.summary ? JSON.parse(row.summary) : null;
+    assert.equal(sum?.transcriptLength, 3);
+    assert.equal(sum?.transcriptAnew, cedarAnew);
+  } finally {
+    cdb.close();
+  }
   await up.stop();
 });
 
