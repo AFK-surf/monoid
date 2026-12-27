@@ -360,9 +360,9 @@ struct LivePlan {
   verified_b_pages : Map[String, String]
   confirmed_broken_paths : Map[String, String]
   confirmed_broken_locators : Map[String, String]
+  broken_prev_hashes : Map[String, Bool]
   existing : Map[String, Bool]
-  mod_seq : Int
-  sweep_seq : Int
+  mod_seq : Int; sweep_seq : Int
 }
 
 fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
@@ -455,6 +455,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
       None => {
+        if plan.broken_prev_hashes.contains(hash) { return Err("S3 attachment pack unavailable and local copy missing") }
         let skip_r = if miss_r == "oversized" { on_oversized(hash); "oversized" } else if miss_r == "origin_missing" || path == "" { "missing" } else { "read_err" }
         live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason=skip_r)?
       }

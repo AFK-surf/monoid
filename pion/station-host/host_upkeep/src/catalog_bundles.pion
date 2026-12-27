@@ -70,18 +70,39 @@ fn Catalog::forget_small(self : Catalog, hash : String) -> Result[Unit,String] {
   self.forget_pack_item(id)
 }
 
+fn Catalog::settle_broken_pack(self : Catalog, locator : String, mark_if_held_at : Option[Int64] = None) -> Result[Unit, String] {
+  let parts = locator.split(" ")
+  if parts.length() != 4 || !station_replica::is_hash(parts[0]) || !station_replica::is_hash(parts[1]) { return Err(catalog_bad) }
+  let phys_prefix = parts[0] + " "
+  let mut held_same = false
+  let mut held_conflict = false
+  self.scan("b:", fn(_, v) {
+    if v == locator { held_same = true }
+    else if v.starts_with(phys_prefix) { held_conflict = true }
+    Ok(())
+  })?
+  if held_conflict { return Err(catalog_bad) }
+  let name = "d:" + parts[1]
+  if !held_same {
+    self.set(name, None)?
+    return self.retire(self.base + "/objects/bundle/" + parts[0] + ".enc")
+  }
+  if let Some(at) = mark_if_held_at {
+    let old = self.get(name)?.unwrap_or("")
+    let old_fields = old.split(" ")
+    let first = base_codec::parse_int64_str(old_fields[0]).unwrap_or(at)
+    let flag = if old_fields.length() == 6 && old_fields[1] == "1" { " 1 " } else { " 0 " }
+    self.set(name, Some((if first < at { first } else { at }).to_string() + flag + locator))?
+  }
+  Ok(())
+}
+
 fn Catalog::forget_pack_item(self : Catalog,id : String) -> Result[Unit,String] {
   let locator = self.get(id)?
   self.set(id,None)?
   let _ = self.pending.remove(id)
   let old = match locator { Some(v) => v; None => return Ok(()) }
-  let mut held = false
-  self.scan("b:",fn(_,v) { if v == old { held = true }; Ok(()) })?
-  if held { return Ok(()) }
-  let parts = old.split(" ")
-  if parts.length()!=4 || !station_replica::is_hash(parts[0]) || !station_replica::is_hash(parts[1]) { return Err(catalog_bad) }
-  self.set("d:"+parts[1],None)?
-  self.retire(self.base+"/objects/bundle/"+parts[0]+".enc")
+  self.settle_broken_pack(old)
 }
 
 /// Reads a bundle's ranges at one ETag, holding the sink and the object's name and size alone.
@@ -418,23 +439,9 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
       if (self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT) && packs.length() > 0 {
         self.ensure_warm_opened_capacity(packs.length())
       }
-      for locator in packs.keys() {
+      for locator in station_replica::sort_strings(packs.keys()) {
         if confirmed_missing_packs.contains(locator) {
-          let parts = locator.split(" ")
-          if parts.length() != 4 || !station_replica::is_hash(parts[0]) || !station_replica::is_hash(parts[1]) { return Err(catalog_bad) }
-          let phys_prefix = parts[0] + " "
-          let mut held_same = false
-          let mut held_conflict = false
-          self.scan("b:", fn(_, v) {
-            if v == locator { held_same = true }
-            else if v.starts_with(phys_prefix) { held_conflict = true }
-            Ok(())
-          })?
-          if held_conflict { return Err(catalog_bad) }
-          if !held_same {
-            self.set("d:" + parts[1], None)?
-            self.retire(self.base + "/objects/bundle/" + parts[0] + ".enc")?
-          }
+          self.settle_broken_pack(locator, mark_if_held_at=Some(at))?
         } else {
           let t_open = clock_monotonic_us() / 1000L
           let opened = self.open_pack(locator)

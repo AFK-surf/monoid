@@ -381,7 +381,10 @@ test "R9 P1-3b: persistent contention through round 9 with broken pack never reo
   }
   let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
   let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let mut plan_lock_entries = 0
   let open_fn = fn() -> Result[Catalog, String] {
+    let h_op = CATALOG_HOLDERS.with_lock(fn(hm) { match hm.get(catalog_fence_key(rig.target, "w1", ORIGIN)) { Some(p) => p.0; None => "-" } })
+    if partial_seen >= 1 && h_op == "live_publish_plan" { plan_lock_entries += 1 }
     let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
     Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
   }
@@ -392,6 +395,7 @@ test "R9 P1-3b: persistent contention through round 9 with broken pack never reo
   let res = live_publish(level, rig.root, new_head, open_fn, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r9-p13b", fn(_) {},
     published_partial=Some(fn(_) { partial_seen += 1 }))
   debug_assert(partial_seen >= 1 && side_bumped >= 1, "contention triggered with broken pack")
+  debug_assert(plan_lock_entries == LIVE_MAX_COMMIT_RETRIES + 1, "expected exact retry cap rounds=" + (LIVE_MAX_COMMIT_RETRIES + 1).to_string() + ", got " + plan_lock_entries.to_string())
   debug_assert(res == Err("S3 catalog changed repeatedly during upload"), "round 9 contention with broken pack must fail closed, got " + match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" })
   debug_assert(locked_p1_gets == 0 && locked_commit_idx_gets == 0 && locked_u_gets == 0 && locked_range_gets == 0,
     "expected 0 locked P1/commit/U/Range GETs across retries, got p1=" + locked_p1_gets.to_string() + " commit=" + locked_commit_idx_gets.to_string() + " u=" + locked_u_gets.to_string() + " range=" + locked_range_gets.to_string())

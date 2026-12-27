@@ -389,7 +389,7 @@ test "R4 P1-3 (a): live_keeps_prior evicts corrupt 2-entry archive pack while pr
       hot: false, steps: false, retire_planned: false, prior_objects: Map::new(), old_logs: Map::new(),
       log_prefix: 0, log_check: Map::new(), log_required: Map::new(), verified_cas: Map::new(),
       verified_small: vsmall, verified_c_pages: Map::new(), verified_b_pages: Map::new(),
-      confirmed_broken_paths: Map::new(), confirmed_broken_locators: Map::new(), existing: Map::new(),
+      confirmed_broken_paths: Map::new(), confirmed_broken_locators: Map::new(), broken_prev_hashes: Map::new(), existing: Map::new(),
       mod_seq: mod_seq, sweep_seq: catalog_sweep_seq(rig.legacy.client.target, rig.legacy.ws, rig.legacy.origin),
     }
     let snap = LiveSnapshot::{ cat: cat, view: view, mod_seq: mod_seq, level: level, ws: rig.legacy.ws, origin: rig.legacy.origin, open_catalog: fn() { llu_open_with(rig, client) } }

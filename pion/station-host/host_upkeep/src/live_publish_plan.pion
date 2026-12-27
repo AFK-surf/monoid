@@ -48,12 +48,9 @@ struct LiveInvState {
 fn LiveInvState::new() -> LiveInvState {
   LiveInvState::{
     inv: LiveInventory::{ present: Map::new(), broken: Map::new() },
-    verified_cas: Map::new(),
-    verified_small: Map::new(),
-    verified_c_pages: Map::new(),
-    verified_b_pages: Map::new(),
-    confirmed_broken_paths: Map::new(),
-    confirmed_broken_locators: Map::new(),
+    verified_cas: Map::new(), verified_small: Map::new(),
+    verified_c_pages: Map::new(), verified_b_pages: Map::new(),
+    confirmed_broken_paths: Map::new(), confirmed_broken_locators: Map::new(),
   }
 }
 
@@ -498,16 +495,20 @@ fn live_build_plan(
   for hash in existing.keys() { inv.present.set(hash, true) }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
   let need : Array[String] = []
+  let broken_prev_hashes : Map[String, Bool] = Map::new()
   for hash in head.files.keys() {
     let picked = live_pick_present_meta(previous, hash, head.files[hash], inv.present)
+    if picked.is_none() {
+      if let Some(list) = previous.get(hash) {
+        for m in list { if inv_state.confirmed_broken_locators.contains(m.stored_sha256) { broken_prev_hashes.set(hash, true); break } }
+      }
+    }
     if !originals && !light.contains(hash) && !tf.contains(hash) {
       if let Some(m) = picked { meta.set(hash, m) }
+      else if broken_prev_hashes.contains(hash) { return Err("S3 attachment pack unavailable for retained attachment") }
       continue
     }
-    match picked {
-      Some(m) => meta.set(hash, m)
-      None => need.push(hash)
-    }
+    match picked { Some(m) => meta.set(hash, m); None => need.push(hash) }
   }
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
@@ -527,9 +528,8 @@ fn live_build_plan(
     old_logs: old_logs, log_prefix: log_prefix, log_check: log_check, log_required: log_required,
     verified_cas: inv_state.verified_cas, verified_small: inv_state.verified_small,
     verified_c_pages: inv_state.verified_c_pages, verified_b_pages: inv_state.verified_b_pages,
-    confirmed_broken_paths: inv_state.confirmed_broken_paths,
-    confirmed_broken_locators: inv_state.confirmed_broken_locators,
-    existing: existing, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+    confirmed_broken_paths: inv_state.confirmed_broken_paths, confirmed_broken_locators: inv_state.confirmed_broken_locators,
+    broken_prev_hashes: broken_prev_hashes, existing: existing, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
   }))
 }
 

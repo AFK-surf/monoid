@@ -85,14 +85,12 @@ fn r6_run_cas_order_dual_entry_case(b_readable : Bool) -> Unit {
     debug_assert(live_ok(view.read(restored, "", a_hash)) == Some(a_payload), label + ": restored A matches")
   } else {
     let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
-    debug_assert(res == Ok(1), label + ": must report missing=1 (not Ok(0)) when B is unreadable, got " + res_s)
+    debug_assert(res == Err("S3 attachment pack unavailable and local copy missing"), label + ": must fail closed when previously backed B hits corrupt pack and local copy is missing, got " + res_s)
     debug_assert(!vp.packs.contains(loc_b), label + ": corrupt pack L evicted from vp")
     let cat_after = live_ok(open_fn())
     let old_h = live_ok(cat_after.get("h:" + old_gen))
     debug_assert(old_h.is_some() && old_h != Some("-"), label + ": old head preserved (not retired)")
-    let (view, restored) = live_ok(live_restore(client, "w1", ORIGIN, new_gen))
-    debug_assert(!restored.meta.contains(b_hash), label + ": new head must not claim B on corrupt pack L")
-    debug_assert(live_ok(view.read(restored, "", a_hash)) == Some(a_payload), label + ": restored A matches")
+    debug_assert(live_ok(cat_after.get("h:" + new_gen)).is_none(), label + ": new head must not be published after losing B")
   }
   rig.close()
 }

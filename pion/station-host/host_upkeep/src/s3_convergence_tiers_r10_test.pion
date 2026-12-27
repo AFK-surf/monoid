@@ -1,0 +1,250 @@
+// Deterministic RED->GREEN regressions for Wave 10A R10:
+// - P1-1a: same-gen to=1->2 with transient 404 on L and local B missing fails closed without deleting L.
+// - P1-1b: archive-held B sharing pack L with released D still writes d:<pack_id> when L hits 404, so compact recovers it.
+// - P1-2: adopt-side forget_small with conflicting locator metadata (toc=1) fails closed without deleting healthy .enc.
+// - P1-3: flush_bundles discovering corrupt L before M returns 503 clears vp and propagates 503 without entering write lock.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+test "R10 P1-1a: same-gen transient 404 with missing local B fails closed and preserves L" (w : World) {
+  station_sys::set_world(w)
+  let gen = "aa000000-00000101"
+  let rig = r9_isolated_rig("w10a-r10-p11a", "r10-p11a", gen)
+  let b0 = rig.write_batch(1L, 1L, "r10p11a-b0", 128)
+  let b_bytes = w8h_bytes("r10-p11a-surviving-b", 400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let d_bytes = w8h_bytes("r10-p11a-dropped-d", 420)
+  let d_hash = crypto::sha256_hex(d_bytes)
+  let loc_l = r7_seed_bundle_pack(rig, [b_hash, d_hash], [b_bytes, d_bytes])
+  let bad_id = loc_l.split(" ")[0]
+  let w1 = rig.open()
+  let pack_path = live_ok(live_bundle_path(w1, loc_l))
+  live_ok(w1.set("f:" + b_hash, Some("1")))
+  live_ok(w1.set("f:" + d_hash, Some("1")))
+  let f1 : Map[String, Int64] = Map::new()
+  f1.set(b_hash, b_bytes.length().to_int64())
+  f1.set(d_hash, d_bytes.length().to_int64())
+  let m1 : Map[String, station_replica::FileMeta] = Map::new()
+  m1.set(b_hash, station_replica::FileMeta::{ orig_sha256: b_hash, orig_size: b_bytes.length().to_int64(), stored_size: b_bytes.length().to_int64(), stored_sha256: b_hash, codec: "raw" })
+  m1.set(d_hash, station_replica::FileMeta::{ orig_sha256: d_hash, orig_size: d_bytes.length().to_int64(), stored_size: d_bytes.length().to_int64(), stored_sha256: d_hash, codec: "raw" })
+  let h1 = station_replica::Head::{ ..test_head(1L, [b0], f1), gen: gen, made: 1L }
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut saved_pin : Option[station_replica::FencePin] = None
+  let mut receipt : Option[LiveReceipt] = None
+  let base_open = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(rig.client, "w1", ORIGIN, Some(acc), sink=Some(rig.client.to_sink()))
+  }
+  let base_level = S3Level::{ ..rig.level, sink: Some(rig.client.to_sink()) }
+  let b_path = rig.root + "/" + b_hash
+  let d_path = rig.root + "/" + d_hash
+  debug_assert(station_sys::write_file_atomic(b_path, b_bytes) && station_sys::write_file_atomic(d_path, d_bytes), "write B and D")
+  let seed_paths : Map[String, String] = Map::new()
+  seed_paths.set(b_hash, b_path)
+  seed_paths.set(d_hash, d_path)
+  debug_assert(live_publish(base_level, rig.root, h1, base_open, lpv_sources(seed_paths), fn(_) {}, false, fn(_) {}, None, "r10-p11a-1", fn(r) { receipt = Some(r) }) == Ok(0), "seed head to=1")
+  let _ = station_sys::unlink(b_path)
+  let _ = station_sys::unlink(d_path)
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  let vp_entries : Map[String, Bool] = Map::new()
+  vp_entries.set("b:s:" + b_hash, true)
+  vp_entries.set("b:s:" + d_hash, true)
+  debug_assert(vp.record(loc_l, vp_entries, 100L), "warm vp with L")
+  let mut fail_404 = true
+  let mut saw_404 = false
+  let send = fn(m : String, u : String, hs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if fail_404 && coc_is_range_get(m, hs) && clean.contains(bad_id) {
+      fail_404 = false
+      saw_404 = true
+      return test_s3_reply(404, Bytes::new(0))
+    }
+    raw_send(m, u, hs, body)
+  }
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let open_fn = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
+  }
+  let f2 : Map[String, Int64] = Map::new()
+  f2.set(b_hash, b_bytes.length().to_int64())
+  let h2 = station_replica::Head::{ ..test_head(2L, [b0], f2), gen: gen, made: 1L }
+  let res1 = live_publish(level, rig.root, h2, open_fn, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, receipt, "r10-p11a-2", fn(r) { receipt = Some(r) },
+    verified_packs=Some(vp), now_mono_ms=fn() { 100L })
+  let res1_s = match res1 { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(saw_404, "first Range GET on L returned transient 404")
+  debug_assert(res1.is_err(), "transient 404 with missing local B must fail closed instead of dropping B, got " + res1_s)
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(pack_path), "healthy pack L must remain in bucket")
+  let mid = rig.open()
+  debug_assert(!mid.previous.contains(pack_path), "healthy pack L must not be retired")
+  let (mid_view, mid_head) = live_ok(live_restore(rig.client, "w1", ORIGIN, gen))
+  debug_assert(mid_head.head.to == 1L && live_ok(mid_view.read(mid_head, "", b_hash)) == Some(b_bytes), "head to=1 and B preserved")
+  let res2 = live_publish(level, rig.root, h2, open_fn, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, receipt, "r10-p11a-3", fn(r) { receipt = Some(r) },
+    verified_packs=Some(vp), now_mono_ms=fn() { 100L })
+  let res2_s = match res2 { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res2 == Ok(0), "retry after 404 clears must converge, got " + res2_s)
+  let (after_view, after_head) = live_ok(live_restore(rig.client, "w1", ORIGIN, gen))
+  debug_assert(after_head.head.to == 2L && live_ok(after_view.read(after_head, "", b_hash)) == Some(b_bytes), "restored B matches byte-for-byte after recovery")
+  rig.close()
+}
+
+test "R10 P1-1b: archive-held B sharing pack L with released D still writes d: marker on 404" (w : World) {
+  station_sys::set_world(w)
+  let rig = r9_isolated_rig("w10a-r10-p11b", "r10-p11b", "aa000000-00000102")
+  let b_bytes = w8h_bytes("r10-p11b-arch-b", 400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let d_bytes = w8h_bytes("r10-p11b-live-d", 420)
+  let d_hash = crypto::sha256_hex(d_bytes)
+  let setup = rig.open()
+  let it_b = station_replica::BundleItem::{ hash: b_hash, stored: false, raw_size: b_bytes.length(), tier: "T1", expiry: "", session: "", load: fn() { Ok(b_bytes) } }
+  let it_d = station_replica::BundleItem::{ hash: d_hash, stored: true, raw_size: d_bytes.length(), tier: "T1", expiry: "", session: "", load: fn() { Ok(d_bytes) } }
+  live_ok(setup.pack([it_b, it_d]))
+  let loc_l = live_ok(setup.get("b:r:" + b_hash)).unwrap_or("")
+  let parts = loc_l.split(" ")
+  debug_assert(parts.length() == 4, "valid 4-part locator")
+  let pack_id = parts[1]
+  let pack_path = live_ok(live_bundle_path(setup, loc_l))
+  live_ok(setup.set("c:" + d_hash, Some("b:s:" + d_hash)))
+  live_ok(setup.set("f:" + d_hash, Some("1")))
+  let arch_id = "0123456789abcdef0123456789abcdef"
+  let chat_sha = crypto::sha256_hex("chat".to_bytes())
+  let manifest = "{\"v\":1,\"ws\":\"w1\",\"origin\":\"" + ORIGIN + "\",\"archiveId\":\"" + arch_id + "\",\"conversationKey\":\"s1\",\"sealedAt\":4,\"maxArchivedAt\":2," +
+  "\"maxEntryNByThread\":{\"1\":[1,0]},\"members\":[\"s1\"],\"threads\":[1]," +
+  "\"chatBlob\":{\"key\":\"b:r:" + b_hash + "\",\"sha256\":\"" + chat_sha + "\",\"rawSize\":" + b_bytes.length().to_string() + ",\"compSize\":0,\"rows\":1}," +
+  "\"attachments\":[],\"transcripts\":[],\"transcriptsComplete\":true}"
+  live_ok(setup.set("a:" + arch_id, Some(manifest)))
+  live_ok(setup.commit([], 1700000000000L))
+  let broken_map : Map[String, String] = Map::new()
+  broken_map.set(d_hash, loc_l)
+  broken_map.set("loc:" + loc_l, loc_l)
+  let rel = rig.open()
+  live_ok(rel.set("f:" + d_hash, None))
+  live_ok(rel.release_cas(d_hash))
+  live_ok(rel.flush_bundles(1700000000001L, broken_locators=broken_map))
+  live_ok(rel.commit([], 1700000000001L))
+  let mid = rig.open()
+  debug_assert(live_ok(mid.get("d:" + pack_id)) == Some("1700000000001 0 " + loc_l), "d: marker must be written when archive still holds B, got " + live_ok(mid.get("d:" + pack_id)).unwrap_or("None"))
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(pack_path), "pack L preserved while archive holds B")
+  live_ok(mid.compact_bundles(1700000000002L, true))
+  live_ok(mid.commit([], 1700000000002L))
+  let after = rig.open()
+  let new_loc = live_ok(after.get("b:r:" + b_hash)).unwrap_or("")
+  debug_assert(live_ok(after.get("d:" + pack_id)).is_none(), "d: marker cleared after compact")
+  debug_assert(new_loc != "" && new_loc != loc_l, "archive-held B moved to compacted pack")
+  debug_assert(after.previous.contains(pack_path) || !rig.bucket.objects_in(rig.target.bucket).contains(pack_path), "old pack L retired after compact")
+  rig.close()
+}
+
+test "R10 P1-2: adopt forget_small with conflicting locator metadata fails closed without deleting healthy .enc" (w : World) {
+  station_sys::set_world(w)
+  let rig = r9_isolated_rig("w10a-r10-p12", "r10-p12", "aa000000-00000103")
+  let b_bytes = w8h_bytes("r10-p12-live-b", 400)
+  let b_hash = crypto::sha256_hex(b_bytes)
+  let a_payload = llu_distinct_compressible_payload(80, 32768)
+  let (a_meta, a_packed) = cas_pack(a_payload)
+  let a_stored = a_meta.stored_sha256
+  let loc_real = r7_seed_bundle_pack(rig, [b_hash, a_stored], [b_bytes, a_packed])
+  let parts = loc_real.split(" ")
+  debug_assert(parts.length() == 4, "valid 4-part locator")
+  let loc_bad = parts[0] + " " + parts[1] + " " + parts[2] + " 1"
+  let setup = rig.open()
+  let phys_path = live_ok(live_bundle_path(setup, loc_real))
+  live_ok(setup.set("f:" + b_hash, Some("1")))
+  live_ok(setup.set("f:" + a_stored, Some("1")))
+  live_ok(setup.set("b:s:" + a_stored, Some(loc_bad)))
+  live_ok(setup.commit([], 1700000000000L))
+  let cat = rig.open()
+  let cas_path = cat.allocate("cas")
+  let proof = live_ok(catalog_s3(rig.client.put_tracked(cas_path, a_packed)))
+  let staged = LiveStagedCas::{ stored: a_stored, path: cas_path, proof: proof, uploaded_at_ms: 1700000000001L }
+  let known_bad : Map[String, Bool] = Map::new()
+  known_bad.set(loc_bad, true)
+  let adopt_res = live_adopt_cas(cat, LiveInventory::{ present: Map::new(), broken: Map::new() }, staged, false, false, 1700000000001L, LiveCarry::new(), Map::new(), known_broken_locs=Some(known_bad))
+  debug_assert(adopt_res == Err(catalog_bad), "conflicting locator in adopt forget_small must fail closed with catalog_bad")
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(phys_path) && !cat.retired.contains(phys_path), "healthy physical .enc preserved")
+  rig.close()
+}
+
+test "R10 P1-3: flush_bundles discovering corrupt L before M 503 clears vp and aborts without entering lock" (w : World) {
+  station_sys::set_world(w)
+  let old_gen = "aa000000-00000104"
+  let new_gen = "bb000000-00000105"
+  let rig = r9_isolated_rig("w10a-r10-p13", "r10-p13", old_gen)
+  let b0 = rig.write_batch(1L, 1L, "r10p13-b0", 128)
+  let new_log_dir = rig.root + "/replica/own/w1/" + new_gen + "/log"
+  debug_assert(station_sys::mkdir_p(new_log_dir), "mkdir new_gen log dir")
+  debug_assert(station_sys::write_file_atomic(new_log_dir + "/" + b0, rw3_read_bytes(rig.log_dir + "/" + b0)), "seed new_gen log")
+  let d_bytes = w8h_bytes("r10-p13-d", 400)
+  let d_hash = crypto::sha256_hex(d_bytes)
+  let mut q_bytes = w8h_bytes("r10-p13-q-0", 420)
+  let mut q_hash = crypto::sha256_hex(q_bytes)
+  let mut qi = 1
+  let d_bucket = catalog_route("c:" + d_hash).slice(0, 2)
+  while catalog_route("c:" + q_hash).slice(0, 2) <= d_bucket {
+    q_bytes = w8h_bytes("r10-p13-q-" + qi.to_string(), 420)
+    q_hash = crypto::sha256_hex(q_bytes)
+    qi += 1
+  }
+  let x_bytes = w8h_bytes("r10-p13-x", 360)
+  let x_hash = crypto::sha256_hex(x_bytes)
+  let x_path = rig.root + "/" + x_hash
+  debug_assert(station_sys::write_file_atomic(x_path, x_bytes), "write X")
+  let loc_a = r7_seed_bundle_pack(rig, [d_hash], [d_bytes])
+  let loc_b = r7_seed_bundle_pack(rig, [q_hash], [q_bytes])
+  // `flush_bundles` iterates `sort_strings(packs.keys())`, so pick the smaller locator as corrupt L to guarantee L is opened before 503 M.
+  let (loc_l, loc_m, l_hash, m_hash) = if loc_a < loc_b { (loc_a, loc_b, d_hash, q_hash) } else { (loc_b, loc_a, q_hash, d_hash) }
+  let l_id = loc_l.split(" ")[0]
+  let m_id = loc_m.split(" ")[0]
+  let w1 = rig.open()
+  live_ok(w1.set("f:" + d_hash, Some("1")))
+  live_ok(w1.set("f:" + q_hash, Some("1")))
+  let old_files : Map[String, Int64] = Map::new()
+  old_files.set(d_hash, d_bytes.length().to_int64())
+  old_files.set(q_hash, q_bytes.length().to_int64())
+  let old_meta : Map[String, station_replica::FileMeta] = Map::new()
+  old_meta.set(d_hash, station_replica::FileMeta::{ orig_sha256: d_hash, orig_size: d_bytes.length().to_int64(), stored_size: d_bytes.length().to_int64(), stored_sha256: d_hash, codec: "raw" })
+  old_meta.set(q_hash, station_replica::FileMeta::{ orig_sha256: q_hash, orig_size: q_bytes.length().to_int64(), stored_size: q_bytes.length().to_int64(), stored_sha256: q_hash, codec: "raw" })
+  let old_head = station_replica::Head::{ ..test_head(1L, [], old_files), gen: old_gen, made: 1L }
+  live_ok(live_ok(LiveView::new(rig.client, "w1", ORIGIN, w1)).publish(Map::new(), old_head, old_meta, false, logs=Map::new()))
+  let cat0 = rig.open()
+  let mut saved_pin : Option[station_replica::FencePin] = match cat0.state { Some(s) => Some(s.pin); None => None }
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  let ent_l : Map[String, Bool] = Map::new(); ent_l.set("b:s:" + l_hash, true)
+  let ent_m : Map[String, Bool] = Map::new(); ent_m.set("b:s:" + m_hash, true)
+  debug_assert(vp.record(loc_l, ent_l, 100L) && vp.record(loc_m, ent_m, 100L), "warm vp with L and M")
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut l_gets = 0
+  let mut m_gets = 0
+  let mut locked_pack_gets = 0
+  let send = fn(m : String, u : String, hs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    let locked = catalog_is_write_locked(rig.target, "w1", ORIGIN)
+    if locked && coc_is_range_get(m, hs) && (clean.contains(l_id) || clean.contains(m_id)) { locked_pack_gets += 1 }
+    if coc_is_range_get(m, hs) && clean.contains(m_id) {
+      m_gets += 1
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
+    }
+    r7_corrupt_wrap(raw_send, l_id, m, u, hs, body, fn() { l_gets += 1 })
+  }
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  let level = S3Level::{ ..rig.level, client: client, sink: Some(client.to_sink()) }
+  let open_fn = fn() -> Result[Catalog, String] {
+    let acc = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: saved_pin, check: fn() { Ok(()) }, save: fn(p, _) { saved_pin = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(acc), sink=level.sink)
+  }
+  let new_files : Map[String, Int64] = Map::new(); new_files.set(x_hash, x_bytes.length().to_int64())
+  let paths : Map[String, String] = Map::new(); paths.set(x_hash, x_path)
+  let new_head = station_replica::Head::{ ..test_head(2L, [b0], new_files), gen: new_gen, made: 2L }
+  let res = live_publish(level, rig.root, new_head, open_fn, lpv_sources(paths), fn(_) {}, true, fn(_) {}, None, "r10-p13", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 100L })
+  let res_err = match res { Err(e) => e; Ok(n) => "Ok(" + n.to_string() + ")" }
+  debug_assert(res_err.contains("S3 503:"), "expected 503 propagated from flush_bundles, got " + res_err)
+  debug_assert(l_gets >= 1 && m_gets >= 1, "both corrupt L and 503 M opened in unlocked flush_bundles, got l=" + l_gets.to_string() + " m=" + m_gets.to_string())
+  debug_assert(locked_pack_gets == 0, "must not enter write lock to reopen L or M, got " + locked_pack_gets.to_string())
+  debug_assert(!vp.packs.contains(loc_l) && !vp.packs.contains(loc_m), "vp must be cleared when corrupt L discovered before M 503")
+  rig.close()
+}

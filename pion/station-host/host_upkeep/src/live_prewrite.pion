@@ -483,16 +483,14 @@ fn live_prewrite_pass(
     pw.flush_now_ms = now_ms
     let broken_arg = live_broken_locators_arg(plan.confirmed_broken_locators, known_broken_locs)
     let flush_broken : Map[String, Bool] = Map::new()
-    match snap.flush_bundles(now_ms, archive_releases=chk_arg, broken_locators=broken_arg, discover_broken=Some(flush_broken)) {
+    let fb_res = snap.flush_bundles(now_ms, archive_releases=chk_arg, broken_locators=broken_arg, discover_broken=Some(flush_broken))
+    for loc in flush_broken.keys() { pw.adopt_broken_locs.set(loc, true) }
+    match fb_res {
       Ok(()) => {
-        if flush_broken.length() > 0 {
-          for loc in flush_broken.keys() { pw.adopt_broken_locs.set(loc, true) }
-          pw.aborted = true
-          return Ok(())
-        }
+        if flush_broken.length() > 0 { pw.aborted = true; return Ok(()) }
         pw.bundles_flushed = true
       }
-      Err(e) => { if broken_arg.length() > 0 { adopt_precheck_err = Some(e) }; return Err(e) }
+      Err(e) => { if broken_arg.length() > 0 || flush_broken.length() > 0 { adopt_precheck_err = Some(e) }; return Err(e) }
     }
     let leaves = snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     pw.leaves = leaves
@@ -530,11 +528,13 @@ fn live_prewrite_pass(
   match step_res {
     Ok(()) => Ok(pw)
     Err(e) if stop() || e == S3_STOPPED || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => {
+      if pw.adopt_broken_locs.length() > 0 { if let Some(vp) = verified_packs { vp.clear() } }
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
       Err(S3_STOPPED)
     }
-    Err(e) if (adopt_precheck_err.is_some() || has_broken_locators) && !live_is_stale_read_error(e) => {
+    Err(e) if (adopt_precheck_err.is_some() || has_broken_locators || pw.adopt_broken_locs.length() > 0) && !live_is_stale_read_error(e) => {
+      if pw.adopt_broken_locs.length() > 0 { if let Some(vp) = verified_packs { vp.clear() } }
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
       Err(e)
