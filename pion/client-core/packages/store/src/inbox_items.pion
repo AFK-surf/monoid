@@ -20,6 +20,8 @@ pub let INBOX_ITEM_MADE : String = "SELECT 1 FROM pragma_table_info('inbox_item'
 
 pub let INBOX_ITEMS_OF_WS : String = "SELECT sub, kind, key, json FROM inbox_item WHERE ws = ?"
 
+pub let INBOX_ITEMS_BY_KEYS : String = "SELECT key, json FROM inbox_item WHERE ws = ?1 AND sub = ?2 AND kind = ?3 AND key IN (?4, ?5)"
+
 pub let INBOX_ITEM_DROP : String = "DELETE FROM inbox_item WHERE ws = ? AND sub = ? AND kind = ? AND key = ?"
 
 pub let INBOX_ITEMS_DROP_WS : String = "DELETE FROM inbox_item WHERE ws = ?"
@@ -86,6 +88,39 @@ pub fn inbox_items_read(db : sql::Sql, ws : String) -> sql::SqlResult[Array[Inbo
     match base_codec::json_parse(r.json) {
       base_codec::JsonParseResult::Ok(json) => out.push(InboxItemRead::{ sub: r.sub, kind: r.kind, key: r.key, json })
       base_codec::JsonParseResult::Err(_) => return sql::SqlResult::Err(shell::ShellError::{ message: "inbox_item: " + r.kind + " is not JSON" })
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Specific rows of `ws`/`sub`/`kind` for two keys, read by primary key without consuming any preload.
+pub fn inbox_items_read_two_keys(
+  db : sql::Sql,
+  ws : String,
+  sub : String,
+  kind : String,
+  k1 : String,
+  k2 : String,
+) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
+  match inbox_items_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok([])
+    sql::SqlResult::Ok(true) => ()
+  }
+  let rows = match rows_typed(
+    db,
+    INBOX_ITEMS_BY_KEYS,
+    [sql::SqlParam::Text(ws), sql::SqlParam::Text(sub), sql::SqlParam::Text(kind), sql::SqlParam::Text(k1), sql::SqlParam::Text(k2)],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
+  ) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for r in rows {
+    match base_codec::json_parse(r.1) {
+      base_codec::JsonParseResult::Ok(json) => out.push((r.0, json))
+      base_codec::JsonParseResult::Err(_) => return sql::SqlResult::Err(shell::ShellError::{ message: "inbox_item: " + kind + " is not JSON" })
     }
   }
   sql::SqlResult::Ok(out)
