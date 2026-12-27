@@ -6282,7 +6282,7 @@ jobs:
     needs: [plan, pion-client-core-cold-cas]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) && (needs.pion-client-core-cold-cas.result == 'success' || needs.pion-client-core-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event.schedule == '37 4,12,20 * * *' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 3
+    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
     # (main takes the snapshot that this job left in the merge queue)
     permissions:
       actions: read
@@ -6295,7 +6295,12 @@ jobs:
         run: |
           now="$(date +%s)"
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          # (a round's 5 minutes: on x86_64 it compiles all that changed in 8 hours, then runs every test)
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"
+          else
+            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+          fi
           # (`arm64` or `x64`, in the name of each cache of what this machine compiled)
           echo "CORE_ARCH=${RUNNER_ARCH,,}" >> "$GITHUB_ENV"
 

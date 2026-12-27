@@ -123,6 +123,9 @@ LONGER = {
     ("pion-ui.yml", "pion-ui-check"): 5,
     ("pion-ui.yml", "pion-app-replay-flows"): 5,
     ("pion-ui.yml", "pion-app-sfpages"): 5,
+    # The same schedule's rounds of the client core's tests, which run them all: one on x86_64 compiles what changed in the
+    # 8 hours since the last (43-53 s from nothing, 2026-12-26), then takes 135-163 s for the tests.
+    ("pion-ui.yml", "pion-client-core-test"): 5,
 }
 
 
