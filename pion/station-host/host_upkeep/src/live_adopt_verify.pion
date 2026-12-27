@@ -114,21 +114,31 @@ fn live_verify_staged_unlocked(
     sweep_changed || carry.verify_paths.contains(path) ||
     now_ms < uploaded_at_ms || now_ms - uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS
   }
+  let plan_prev : Map[String, Bool] = Map::new()
+  for p in cat.previous { plan_prev.set(p, true) }
+  let retired_paths : Array[String] = []
   let cas_need : Array[LiveStagedCas] = []
   let cas_paths : Array[String] = []
   for c in stager.cas_order {
+    if plan_prev.contains(c.path) { retired_paths.push(c.path); continue }
     if need_check(c.path, c.uploaded_at_ms) { cas_need.push(c); cas_paths.push(c.path) }
   }
   let b_need : Array[LiveStagedBundle] = []
   let b_paths : Array[String] = []
   for b in stager.bundles {
+    if plan_prev.contains(b.path) { retired_paths.push(b.path); continue }
     if need_check(b.path, b.uploaded_at_ms) { b_need.push(b); b_paths.push(b.path) }
   }
   let log_need : Array[LiveStagedLog] = []
   let log_paths : Array[String] = []
   for batch in stager.logs_by_batch.keys() {
     let l = stager.logs_by_batch[batch]
+    if plan_prev.contains(l.path) { retired_paths.push(l.path); continue }
     if need_check(l.path, l.uploaded_at_ms) { log_need.push(l); log_paths.push(l.path) }
+  }
+  if retired_paths.length() > 0 {
+    carry.drop_paths(retired_paths)
+    return Ok(false)
   }
   if cas_paths.length() == 0 && b_paths.length() == 0 && log_paths.length() == 0 {
     return Ok(true)

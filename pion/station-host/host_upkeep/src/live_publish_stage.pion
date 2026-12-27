@@ -528,6 +528,7 @@ fn live_commit_pass(
       let reopened = rr?
       match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(Retry(true)) }
       prev_set = Map::new()
+      for p in plan.cat.previous { prev_set.set(p, true) }
       for p in cat.previous { prev_set.set(p, true) }
       seg_kind = 1
       let dr = live_verify_contended_deps(cat, view, heads, head, originals, light, tf, plan, stager.meta, prev_set, proven)
