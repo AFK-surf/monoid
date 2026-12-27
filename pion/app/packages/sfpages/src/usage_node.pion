@@ -2465,7 +2465,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     sf::segmented_node(l, head=true, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.pion@stillfail")
   }
   match bar_actions {
-    Some(f) => f(actions, sf::segmented_node_height)
+    Some(f) => f(actions, fn(look) { if look is .Wide && sf::comma_look_now() { sf::bar_group_h() } else { sf::segmented_node_height(look) } })
     Option::None => ()
   }
   let tail_open : signals::Signal[Bool] = signals::signal(false)

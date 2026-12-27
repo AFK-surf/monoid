@@ -663,7 +663,10 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
           }), loc="src/sfdesk/side_node.pion@stillfail")
           |> ignore
-          sfpages::filter_dot_bind(f, narrowed, 22.0, 4.0)
+          sfpages::filter_dot_bind_by(f, narrowed, fn() {
+            let s = if comma && !band_at().in_bar { sf::band_row_h() } else { filter_side }
+            (s / 2.0 + 6.0, s / 2.0 - 12.0)
+          })
           sf::tip_node(tips, f, tip_text) |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
         |> ignore

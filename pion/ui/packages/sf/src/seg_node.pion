@@ -537,7 +537,7 @@ pub fn segmented_node(slot : view::View, labels : () -> Array[String], chosen : 
 pub fn segmented_node_height(look : Look) -> Double {
   match look {
     .Narrow => segmented_narrow_h
-    Look::Wide => if comma_look_set.untracked() { bar_group_h() } else { segmented_h + 2.0 * segmented_pad }
+    Look::Wide => segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
   }
 }
 

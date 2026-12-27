@@ -171,7 +171,11 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       loc="src/sfpages/archive_node.pion@stillfail",
     )
     btn_ref.v = Some(btn)
-    filter_dot_bind(btn, filtered, 23.0, 5.0)
+    let in_bar = bar_actions is Some(_)
+    filter_dot_bind_by(btn, filtered, fn() {
+      let s = if in_bar && sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_button_side }
+      (s - 9.0, if s <= 28.0 { 3.0 } else { 5.0 })
+    })
   }
   match bar_actions {
     Some(f) => f(make_funnel, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::button_height() } })
