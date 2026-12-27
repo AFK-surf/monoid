@@ -61,6 +61,24 @@ fn HandIns::keep_shown_now(self : HandIns, w : World, id : String) -> Unit {
   match r { Err(e) => io_eprintln(w,"handover: " + id + ": what only a drop would undo not let go yet: " + e); Ok(_) => () }
 }
 
+// SQLite has committed the show. Keep the file in step before releasing any part of the import record.
+fn HandIns::save_shown(self : HandIns, w : World, id : String, meta : base_codec::Json) -> Result[base_codec::Json,String] {
+  let shown = with_step(meta,"shown")
+  base_codec::json_obj_set(obj_fields(shown),"shownAt",base_codec::json_int64(clock_now_ms(w)))
+  save_meta(self.data,id,shown)?
+  let dir = handover_dir(self.data)
+  let _ = unsafe { upkeep_rm_rf_one_fs(dir.as_cstr(),(dir + "/in/" + id).as_cstr(),-1,30000) }
+  Ok(shown)
+}
+
+// The chat is visible even if the file cannot be written yet. Only trim the undo lists after the write.
+fn HandIns::finish_show(self : HandIns, w : World, id : String, meta : base_codec::Json, keys : ImmArray[String]) -> Result[Unit,String] {
+  self.note_shown(id,jstr(meta,"origin"),jstr(meta,"ws"),keys,false)
+  let _ = self.save_shown(w,id,meta)?
+  self.keep_shown_now(w,id)
+  Ok(())
+}
+
 // Whether shown hand-over `meta` is done with: a chat of it not here any more (`here`: those of its keys in sight here),
 // or one of its chats `newer` (begun again here since).
 fn shown_done(meta : base_codec::Json, here : Array[String], newer : Array[String]) -> Bool {
@@ -281,7 +299,7 @@ fn HandIns::recycle_for_keys(self : HandIns, w : World, newer : Array[String]) -
   match slot.db { Some(d) => d.close(); None => () }
 }
 
-// Startup single-pass settle: drops `coming`, recycles done `shown`, and populates `in_index` in one scan.
+// At startup, check each pending show against SQLite before deciding what to undo. Build the index in one scan.
 fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
   let dir = handover_dir(self.data) + "/in"
   if !fs_mkdir_p(w, dir) { return }
@@ -296,13 +314,23 @@ fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
     match read_meta(w, self.data, id) {
       Some(m) => {
         let step = jstr(m, "step")
-        if step == "coming" {
-          match self.drop(w, id, m) { Err(e) => io_eprintln(w, "handover: " + id + " not dropped: " + e); Ok(_) => () }
-        } else if step == "shown" {
-          if !self.recycle_one_shown(w, id, m, [], slot) {
-            kept_shown.push((id, jstr(m, "origin"), jstr(m, "ws"), strs(jget(m, "keys")).take_imm()))
+        if step != "coming" && step != "shown" { continue }
+        let shown = if step == "coming" {
+          match self.show_committed(id) {
+            Err(e) => { io_eprintln(w, "handover: " + id + " not settled: " + e); continue }
+            Ok(false) => {
+              match self.drop(w, id, m) { Err(e) => io_eprintln(w, "handover: " + id + " not dropped: " + e); Ok(_) => () }
+              continue
+            }
+            Ok(true) => self.save_shown(w, id, m)
           }
+        } else { Ok(m) }
+        // If the file still says coming, the database record is the only proof of the show. Keep it.
+        match shown {
+          Ok(s) => if self.recycle_one_shown(w, id, s, [], slot) { continue }
+          Err(e) => io_eprintln(w, "handover: " + id + " not marked shown: " + e)
         }
+        kept_shown.push((id, jstr(m, "origin"), jstr(m, "ws"), strs(jget(m, "keys")).take_imm()))
       }
       None => ()
     }
