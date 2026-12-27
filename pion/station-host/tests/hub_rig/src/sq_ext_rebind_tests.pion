@@ -4,6 +4,7 @@
 // 3) rebind A->B during successful chat.postMessage -> message preserved, original turn state unchanged.
 
 import "base_codec"
+import "builders_legacy"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
@@ -64,7 +65,6 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
   let slack_cfg = "{\"connects\":[{\"id\":\"slack-a\",\"kind\":\"slack\",\"workspace\":\"\",\"slack\":{\"appId\":\"A1\",\"botToken\":\"xoxb-a\",\"appToken\":\"xapp-a\"}}]}"
   rig_assert(station_sys::write_file_atomic(rig.data + "/config.json", slack_cfg.to_bytes()), "write slack-a config")
   let (key, tid) = rig.open_chat(runtime="claude", title="sq-ext-rebind")
-  let db_path = rig.data + "/stillfail.db"
   let db_seed = rig.db()
   rig_assert(
     db_seed.exec(
@@ -80,64 +80,61 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
   rig_assert(rig.send_message(tid, "work").status == 200, "start turn")
   let t1 = rig.wait_turn()
   t1.mark_written()
-  // Synchronize `Request::Written` SQLite commit on the sessions actor before `wdb.tx(...)` acquires the write lock.
+  // Let the actor commit Request::Written before we change the indexes.
   let _ = rig.mcp(t1.credential, "chat_list", base_codec::json_obj([]))
 
-  // (1) Rebind A->B during opening-fold legacy-edits preparation -> 0 edit calls and 0 normal post calls!
+  // (1) Rebind A to B while the opening fold waits for legacy edit preparation.
   {
-    let lk : Channel[Bool] = Channel::new(1)
-    let rl : Channel[Bool] = Channel::new(1)
-    let wd : Channel[Bool] = Channel::new(1)
-    let d_drop = rig.db()
+    let db = rig.db()
+    // Serving requests a background pass. Wait for it before we remove the native index.
+    rig_assert(host_sessions::wait_legacy_edits_ready(db, cancel=Some(rig.stop)).is_ok(), "finish startup edit preparation")
     rig_assert(
-      d_drop.exec(
-        "DROP TRIGGER IF EXISTS legacy_edit_before_insert; DROP TRIGGER IF EXISTS legacy_edit_before_insert_conflict; " +
-        "DROP TRIGGER IF EXISTS legacy_edit_before_update; DROP TRIGGER IF EXISTS legacy_edit_before_delete; " +
-        "DROP TABLE IF EXISTS legacy_edit_meta; DROP TABLE IF EXISTS legacy_edit_build; " +
-        "DROP TABLE IF EXISTS legacy_edit_dirty; DROP TABLE IF EXISTS legacy_edit_targets; " +
-        "DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target; " +
+      db.exec(
+        "DROP INDEX entries_edits; CREATE INDEX entries_target ON entries(thread,target); " +
         "WITH RECURSIVE seq(x) AS (SELECT 3 UNION ALL SELECT x+1 FROM seq WHERE x < 72) " +
         "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 910, x, 'message', '1700.pad'||x, 'person', 'lin@example.com', 'pad', 1000+x FROM seq;",
       ).is_ok(),
-      "drop legacy edit state and seed >=65 tail rows to deterministically force fold prep wait",
+      "seed a legacy store with the opening outside the last 65 entries",
     )
-    d_drop.close()
+    rig_assert(station_store::install_legacy_edits(db, prefer_native=false) is Ok(true), "install the lookup with entries_target")
+    // Only the repair of a missing entries_target clears old_index. A background scan changes scanned and the cursor.
+    // Rebind in the repair transaction so the fold sees B when it reads the opening again.
+    rig_assert(
+      db.exec(
+        "DROP INDEX entries_target; " +
+        "CREATE TRIGGER rebind_on_edit_repair AFTER UPDATE OF old_index ON legacy_edit_meta " +
+        "WHEN OLD.old_index=1 AND NEW.old_index=0 BEGIN " +
+        "UPDATE thread_sessions SET connect='slack-b' WHERE thread=910 AND session='" + key + "' AND connect='slack-a'; END;",
+      ).is_ok(),
+      "rebind when the fold repairs the edit lookup",
+    )
+    rig_assert(builders_legacy::merged_read_ready(db) is Ok(false), "the merged view needs repair")
+    rig_assert(
+      builders_legacy::bounded_edit_key(db, base_codec::json_int(910), base_codec::json_int(2)) is Ok(builders_legacy::EditKey::Unprepared),
+      "the fold cannot read the opening from the tail",
+    )
+    let bound = fn(connect : String) -> Bool {
+      db.first("SELECT 1 FROM thread_sessions WHERE thread=910 AND session=?1 AND connect=?2", [base_codec::json_str(key), base_codec::json_str(connect)]) is Ok(Some(_))
+    }
+    rig_assert(bound("slack-a"), "opening still bound to slack-a before the post")
     host_sessions::register_relay_opening(910L, key, "1700.2", "Opening", "")
-    spawn(s, fn() -> Unit {
-      let wdb = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-      let r = wdb.tx(fn(wt : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let _ = lk.send(true)
-        rig_assert(rl.recv_timeout(15000L) is Ok(Some(true)), "fold prep lock release")
-        let _ = wt.run("UPDATE thread_sessions SET connect='slack-b' WHERE thread=910 AND session=?1", [base_codec::json_str(key)])?
-        Ok(())
-      })
-      wdb.close()
-      let _ = wd.send(r.is_ok())
-    })
-    rig_assert(lk.recv_timeout(15000L) is Ok(Some(true)), "writer holds lock while fold prepares")
-    let ch1 : Channel[host_http::Reply] = Channel::new(1)
-    let b1 = base_codec::json_stringify(base_codec::json_obj([
-      ("jsonrpc", base_codec::json_str("2.0")), ("id", base_codec::json_int(1)), ("method", base_codec::json_str("tools/call")),
-      ("params", base_codec::json_obj([("name", base_codec::json_str("chat_post")), ("arguments", base_codec::json_obj([("to", base_codec::json_str("C910/1700.1")), ("text", base_codec::json_str("fold body"))]))])),
+    let rep1 = rig.mcp(t1.credential, "chat_post", base_codec::json_obj([
+      ("to", base_codec::json_str("C910/1700.1")), ("text", base_codec::json_str("fold body")),
     ]))
-    rig_assert(rig.box.send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + t1.credential, b1), host_http::Pending::waiting(ch1))), "dispatch fold post")
-    host_sessions::wake()
-    let _ = rig.mcp(t1.credential, "chat_list", base_codec::json_obj([]))
-    let _ = rl.send(true)
-    rig_assert(wd.recv_timeout(15000L) is Ok(Some(true)), "rebind committed")
-    let rep1 = match ch1.recv_timeout(15000L) { Ok(Some(r)) => r; _ => panic("timeout fold rebind") }
+    rig_assert(bound("slack-b"), "rebind committed")
+    rig_assert(rep1.status == 200, "fold rebind MCP status")
     rig_assert(rep1.body.contains("unknown chat"), "rebind during fold prep refused: " + rep1.body)
     rig_assert(update_calls.load() == 0 && post_calls.load() == 0, "0 edit calls and 0 normal calls after fold-prep rebind")
-    let d_clean = rig.db()
     rig_assert(
-      d_clean.exec(
+      db.exec(
+        "DROP TRIGGER rebind_on_edit_repair; " +
         "DELETE FROM entries WHERE thread=910 AND n >= 3; " +
         "CREATE INDEX IF NOT EXISTS entries_edits ON entries(thread, target, n) WHERE target IS NOT NULL;",
       ).is_ok(),
-      "clean pad rows and restore entries_edits after (1)",
+      "remove the trigger and pad rows and restore entries_edits after (1)",
     )
-    rig_assert(station_store::install_legacy_edits(d_clean, prefer_native=true).is_ok(), "restore native merged view after (1)")
-    d_clean.close()
+    rig_assert(station_store::install_legacy_edits(db, prefer_native=true).is_ok(), "restore native merged view after (1)")
+    db.close()
   }
 
   // Restore connect to slack-a for (2): rebind A->B during failed chat.update -> 1 edit attempt, 0 fallback chat.postMessage!
