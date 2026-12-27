@@ -224,7 +224,7 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     debug_assert(got[0] && !got[1], at + "has_pending_delivery: s7 waits, s8 does not")
 
     let newest : Array[String] = []
-    dpp_plans_pending(db, at + "cap_latest_person_msg", dpp_asked(db, fn() -> Unit { newest.push(cap_latest_person_msg(db, "s7")) }))
+    dpp_plans_pending(db, at + "cap_latest_person_msg", dpp_asked(db, fn() -> Unit { newest.push(cap_latest_person_msg(db, "s7").unwrap_or("not read")) }))
     debug_assert(newest[0] == DPP_PENDING_N.to_string() + ".1", at + "cap_latest_person_msg: " + newest[0])
 
     let inbound : Array[Bool] = []

@@ -998,7 +998,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     // (refused while nothing of it is written: it goes to another station, or a process may act on what it holds yet)
     if begins_held(owner, key) || moving_here(owner, key) { return Err(RetryFailedErr::RetryBusy(409, "session is busy")) }
     // (where the store does not take it the person is told, and nothing was let go of)
-    if let Err(err) = left_asked(db, key, last) { return Err(RetryFailedErr::RetryTransient(500, err.message)) }
+    if let Err(err) = left_asked(db, owner, key, last) { return Err(RetryFailedErr::RetryTransient(500, err)) }
     clear_failed_input(owner, key)
   }
   let taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, hub_action_key, replayed)
@@ -1072,10 +1072,9 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     owner.release_slot(key)
     if past_cap { owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile")) }
     clear_failed_input(owner, key)
-    match deliver_pending(w, s, e, db, owner) {
-      Ok(_) => return Ok(RetryFailedOutcome::ViaDeliverPending)
-      Err(err) => return Err(RetryFailedErr::RetryTransient(500, err))
-    }
+    // (taken: what could not begin now, of this chat or another, is looked at again)
+    if let Err(err) = deliver_pending(w, s, e, db, owner) { io_eprintln(w, err) }
+    return Ok(RetryFailedOutcome::ViaDeliverPending)
   }
   if cap_paused { let _ = owner.failover.cap_queue.remove(key) }
   let words = if cap_paused {

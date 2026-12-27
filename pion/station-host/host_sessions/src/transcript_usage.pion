@@ -697,7 +697,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     let hourly_asked = match self.hourly { Some(hc) => hc.take_refresh_needed(); None => false }
     if keys.length() == 0 && batch.length() == 0 && !use_first && hourly_asked {
       match self.hourly {
-        Some(hc) => { let _ = refresh_hourly_calls_into(hc, db, data, clock_now_ms(w), asked=true) }
+        Some(hc) => { let _ = refresh_hourly_calls_into(hc, db, data, clock_now_ms(w)) }
         None => ()
       }
       host_runtime::trim_thread_if_due()

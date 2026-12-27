@@ -56,9 +56,6 @@ struct HourlyCallsInner {
   mut as_of_ms : Int64
   mut by_account : Map[String, Int]
   mut rev : Int64
-  // Whether running turns are still to be held to the count: a pass over new calls changed it, or was to. One made for what
-  // waits alone (`hourly_look_due`) finds none, but calls that left the hour.
-  mut made : Bool
   mut refresh_needed : Bool
   mut last_ask_ms : Int64
 }
@@ -77,7 +74,6 @@ fn HourlyCalls::new() -> HourlyCalls {
       as_of_ms: 0L,
       by_account: Map::new(),
       rev: 0L,
-      made: true,
       refresh_needed: false,
       last_ask_ms: 0L,
     }),
@@ -149,8 +145,7 @@ fn HourlyCalls::enable_and_request(self : HourlyCalls, now_ms : Int64) -> Hourly
   HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
 }
 
-// `asked`: counted for who asked alone, over no new calls.
-fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map[String, Int], asked~ : Bool = false) -> Bool {
+fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map[String, Int]) -> Bool {
   let changed = self.state.with_lock(fn(st) {
     let next : Map[String, Int] = Map::new()
     for k in by_account.keys() { next.set(k, by_account[k]) }
@@ -160,19 +155,14 @@ fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map
     st.error = ""
     st.by_account.clear()
     for k in next.keys() { st.by_account.set(k, next[k]) }
-    if changed { st.rev = st.rev + 1L; if !asked { st.made = true } }
+    if changed { st.rev = st.rev + 1L }
     changed
   })
   if changed { wake() }
   changed
 }
 
-// Whether running turns are to be held to the count now (`made`), once for each.
-fn HourlyCalls::take_made(self : HourlyCalls) -> Bool {
-  self.state.with_lock(fn(st) { let made = st.made; st.made = false; made })
-}
-
-fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String, asked~ : Bool = false) -> Bool {
+fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String) -> Bool {
   let changed = self.state.with_lock(fn(st) {
     let changed = st.ready || st.error != err
     st.as_of_ms = as_of_ms
@@ -180,7 +170,6 @@ fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String, as
     st.error = err
     st.by_account = Map::new()
     if changed { st.rev = st.rev + 1L }
-    if !asked { st.made = true }
     changed
   })
   if changed { wake() }
@@ -315,14 +304,14 @@ fn compute_hourly_calls(db : sql_db::Db, cfg : base_codec::Json, data : String, 
   Ok(out)
 }
 
-fn refresh_hourly_calls_into(hc : HourlyCalls, db : sql_db::Db, data : String, now_ms : Int64, asked~ : Bool = false) -> Bool {
+fn refresh_hourly_calls_into(hc : HourlyCalls, db : sql_db::Db, data : String, now_ms : Int64) -> Bool {
   let cfg = match failover_disk_json(None, data + "/config.json") {
     Ok(j) => j
-    Err(e) => return hc.set_error(now_ms, "hourly call counter: cannot read config.json: " + e, asked~)
+    Err(e) => return hc.set_error(now_ms, "hourly call counter: cannot read config.json: " + e)
   }
   match compute_hourly_calls(db, cfg, data, now_ms) {
-    Ok(counts) => hc.set_ready(now_ms, counts, asked~)
-    Err(e) => hc.set_error(now_ms, e, asked~)
+    Ok(counts) => hc.set_ready(now_ms, counts)
+    Err(e) => hc.set_error(now_ms, e)
   }
 }
 
@@ -435,7 +424,7 @@ fn rate_cap_pause_and_notice(
     } else {
       told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
     }
-    Err(_) => { let _ = queue.remove(key); look_failed(owner) }
+    Err(_) => { let _ = queue.remove(key) }
   }
 }
 
@@ -475,8 +464,9 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
   let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
   let positions = Some(first_profile_positions(raw))
   let snap = ProfileStatusSnapshot::load(db)
-  // (not where none was made since: a turn a person let begin past the limit would be stopped before its first)
-  if owner.failover.hourly_calls.take_made() && owner.active.length() > 0 {
+  let held_to = owner.failover.hourly_calls_held
+  owner.failover.hourly_calls_held = hsnap.by_account
+  if owner.active.length() > 0 {
     let keys = owner.active.keys()
     for key in keys {
       let run = match owner.active.get(key) { Some(r) => r; None => continue }
@@ -494,8 +484,10 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
         Ok(prof) => snap.resolve_account_key(prof)
         Err(_) => run.profile
       }
-      let used = hsnap.by_account.get(account_of(rt, acc_key)).unwrap_or(0)
-      if used < limit { continue }
+      let account = account_of(rt, acc_key)
+      let used = hsnap.by_account.get(account).unwrap_or(0)
+      // (no call made since: a turn a person let begin past the limit would be stopped before its first)
+      if used < limit || used <= held_to.get(account).unwrap_or(0) { continue }
       match owner.active.get(key) {
         Some(cur) if cur.turn == run.turn && cur.profile == run.profile => {
           let _ = stop_quietly(db, owner, key, fn(t : String) -> Unit {

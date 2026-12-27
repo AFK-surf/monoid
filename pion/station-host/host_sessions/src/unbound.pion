@@ -23,6 +23,14 @@ fn out_of_workspace(w : World, data : String, ws : Option[String]) -> Bool {
   disk_json(w, data + "/mesh/cloud.json") is Ok(cloud) && !full_member(cloud, ws)
 }
 
+// Whether a chat of `ws` may begin a turn here, as a look at the inbox asks. Where the station's workspaces could not be
+// read that says nothing of it, and the inbox is looked at again (look_again.pion).
+fn may_begin_in(w : World, owner : TurnOwner, ws : Option[String]) -> Bool {
+  let may = session_member(w, owner.data, ws)
+  if !may && home_workspace_from_disk(owner.data) is Err(_) { look_failed(owner) }
+  may
+}
+
 // `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now. One of a chat
 // it may not go on in here (`resumable_session`) waits for none.
 fn resume_waits_for_workspace(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Bool {

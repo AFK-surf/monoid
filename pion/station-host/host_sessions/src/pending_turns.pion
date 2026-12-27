@@ -584,7 +584,8 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,COALESCE(m.client,'') AS incoming_client,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
 
 // What waits, a batch a chat, and whether some waits for an index yet. What 取消 put aside in a chat waits again with the
-// next thing a person says there (retry_now.pion): from the look that finds that on.
+// next thing a person says there (retry_now.pion): from the look that finds that on, both left out of it where the store does
+// not take that yet.
 fn pending_batches_read(
   db : sql_db::Db,
   notices : InboxNotices,
@@ -597,11 +598,17 @@ fn pending_batches_read(
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   let found = inbox_batches(db, notices, on_said, active, bots, data, people, held)?
   let mut back = false
+  let not_back : Map[String, Bool] = Map::new()
   for b in found.0 {
-    // (not written: their words go alone)
-    if b.person.is_some() && station_store::put_back(db, text_column(b.session, "key")).unwrap_or(false) { back = true }
+    if b.person.is_none() { continue }
+    let key = text_column(b.session, "key")
+    match station_store::put_back(db, key) { Ok(any) => if any { back = true }; Err(_) => not_back.set(key, true) }
   }
-  if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
+  let (batches, unprepared) = if back { inbox_batches(db, notices, None, active, bots, data, people, held)? } else { found }
+  if not_back.length() == 0 { return Ok((batches, unprepared)) }
+  let whole : Array[InputBatch] = []
+  for b in batches { if !not_back.contains(text_column(b.session, "key")) { whole.push(b) } }
+  Ok((whole, unprepared))
 }
 
 fn inbox_batches(
@@ -972,6 +979,8 @@ fn deliver_pending_with(
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
+  // (why a chat could not begin: it holds no other back, and the first is told once all were looked at)
+  let failed : Array[String] = []
   let preps : Array[(String, host_runtime::CancelToken, host_runtime::Mailbox[Request])] = []
   let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) })?
   for prep in preps { on_legacy_prep(s, prep.0, prep.1, prep.2) }
@@ -996,6 +1005,8 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
+    // (a press is told of its own chat alone: another's is looked at again)
+    let fails = fn(err : String) -> Unit { if pressed == "" || key == pressed { failed.push(err) } else { look_failed(owner) } }
     if catch_up.on && places { cap_place_taken(db, owner, key) }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
@@ -1029,8 +1040,8 @@ fn deliver_pending_with(
       _ => ()
     }
     // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { look_failed(owner); continue }
-    hydrate_restored_retry_wait(db, owner, key, newest)
+    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
+    if !hydrate_restored_retry_wait(db, owner, key, newest) { continue }
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
@@ -1077,9 +1088,10 @@ fn deliver_pending_with(
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
-    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms, extra_users=batch.unresolved_remote_users)? {
-      Some(pair) => pair
-      None => continue
+    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms, extra_users=batch.unresolved_remote_users) {
+      Ok(Some(pair)) => pair
+      Ok(None) => continue
+      Err(err) => { fails(err); continue }
     }
     let mut widget_suffix = ""
     let widget_pairs : Array[(String, String)] = []
@@ -1165,16 +1177,20 @@ fn deliver_pending_with(
         if thawing == Some("") { held("files"); continue }
         let start = on_start_turn(s, batch, row, key, keyarg, thawing, prompt, pending, newest)
         if start is Err(_) || owner.active.contains(key) { owner.unclaim(key) }
-        if start? {
-          // (what waited for its account's limit is given with this turn)
-          owner.retries.set_team_hold(key, None)
-          mark_tags_told(owner, key, tags)
-          commit_turn_notes(db, key, next_told)
+        match start {
+          Ok(true) => {
+            // (what waited for its account's limit is given with this turn)
+            owner.retries.set_team_hold(key, None)
+            mark_tags_told(owner, key, tags)
+            commit_turn_notes(db, key, next_told)
+          }
+          Ok(false) => ()
+          Err(err) => fails(err)
         }
       }
     }
   }
-  Ok(())
+  if failed.length() > 0 { Err(failed[0]) } else { Ok(()) }
 }
 
 fn preturn_prepare_turn(
@@ -1276,7 +1292,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let ws = text_column(row, "ws")
     match members.get(ws) {
       Some(v) => v
-      None => { let v = session_member(w, owner.data, optional(ws)); members.set(ws, v); v }
+      None => { let v = may_begin_in(w, owner, optional(ws)); members.set(ws, v); v }
     }
   }
   let give = fn(s : Scope, step : Option[CatchUpStep]) -> Result[Unit, String] { owner.failover.pass_status.within_scope(s, fn(s : Scope) -> Result[Unit, String] { deliver_pending_with(
@@ -1396,10 +1412,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   ) }) }
   // (one for some chats alone, or a step of a station's start, settles nothing left before it)
   if only_keys.is_none() && !owner.failover.catch_up.on { owner.failover.look_again.cut = false }
-  let given = if only_keys.is_some() { give(s, None) } else {
+  look_on(s, owner, db, fn(s : Scope) -> Result[Unit, String] {
+    if only_keys.is_some() { return give(s, None) }
     owner.inbox_changed = false
     owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
-  }
-  look_over(owner, given is Err(_))
-  given
+  })
 }

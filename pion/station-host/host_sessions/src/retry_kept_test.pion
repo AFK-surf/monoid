@@ -454,27 +454,31 @@ test "retry kept: a 取消 the store did not take is said, and the try is to com
 }
 
 test "retry kept: a try that comes due while the store cannot be read is made once it can" (w : World) {
-  // ("pressed": a person's 重试 brought it forward, so it goes to a full account too)
-  for what in ["network", "allowance", "agent", "borrow", "pressed"] {
-    bpr_run(w, "kept-unread-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+  // (its chat not read, or its turns. "borrow", "held": a message is held for it, its login not lent or its allowance spent.
+  // "pressed": a person's 重试 brought it forward, so it goes to a full account too)
+  for unread in ["sessions", "turns"] { for what in ["network", "allowance", "agent", "borrow", "held", "pressed"] {
+    bpr_run(w, "kept-unread-" + unread + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
-      if what == "borrow" { rn_hold(w, s, engine, db, owner, what) } else { rk_waits(db, owner, what) }
+      let at = unread + ", " + what
+      match what { "borrow" => rn_hold(w, s, engine, db, owner, what); "held" => rn_hold(w, s, engine, db, owner, "allowance"); _ => rk_waits(db, owner, what) }
       let other = if what == "pressed" { Some(rn_fill(owner)) } else { None }
-      if what == "pressed" { debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), "pressed") } else { clock.advance(30000L) }
+      if what == "pressed" { debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), at) } else { clock.advance(30000L) }
       br_ready(owner)
-      jno_must_run(db, "ALTER TABLE sessions RENAME TO sessions_away", [])
+      jno_must_run(db, "ALTER TABLE " + unread + " RENAME TO unread_away", [])
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      jno_must_run(db, "ALTER TABLE sessions_away RENAME TO sessions", [])
-      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), what + ": to come again")
+      jno_must_run(db, "ALTER TABLE unread_away RENAME TO " + unread, [])
+      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), at + ": to come again")
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), what + ": after a while")
-      clock.advance(ORPHAN_RETRY_MS)
+      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), at + ": after a while")
+      clock.advance(LOOK_AGAIN_FIRST_MS)
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      if what == "borrow" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
+      // (what it holds asks for its place anew as it is given)
+      if what == "held" { for _ in 0..<2 { lg_lent(w, s, engine, db, owner) } }
+      if what == "borrow" || what == "held" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, at) }
       if let Some(run) = other { run.input.release(w) }
     })
-  }
+  } }
   // (nor can the station's workspaces: its chat is told, never left waiting for nothing)
   bpr_run(w, "kept-unread-workspaces", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)

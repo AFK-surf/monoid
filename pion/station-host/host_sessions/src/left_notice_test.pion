@@ -357,6 +357,12 @@ test "left: a message in a thread hidden by hand or left since keeps no press fr
         debug_assert(ln_aside(db) == 1L, at + ": put aside")
       }
       br_ready(owner)
+      // (where the store takes no turn the press is refused, and what was put aside stays so)
+      rn_store_full(db)
+      let refused = rn_press(w, s, engine, db, owner, rn_notice(db))
+      rn_store_mended(db)
+      debug_assert(refused == "500 disk full" && ln_aside(db) == (if how == "cancelled" { 1L } else { 0L }) && bpr_launched(told).length() == 0, at + ": refused, " + ln_aside(db).to_string() + " aside: " + refused)
+      br_ready(owner)
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
       let sent = bpr_launched(told)
       debug_assert(said == "" && sent.length() == 1 && !sent[0].contains("said elsewhere"), at + ": its turn gone on with, alone: " + said + sent.join("|"))
@@ -581,7 +587,6 @@ test "left: its chat is shown with nothing on its way and no start that failed, 
       let shown = StatusProcesses::new()
       let owner = TurnOwner::{ ..br_clock_owner(base, clock), status_procs: Some(shown) }
       let gen = register_read_status_procs(owner.data, shown)
-      debug_assert(read_indexes(db).is_ok(), "read indexes")
       ln_left(w, s, engine, db, owner, end)
       if end != "cancelled" {
         ln_told(w, db, owner, clock)
@@ -600,19 +605,20 @@ test "left: its chat is shown with nothing on its way and no start that failed, 
   }
 }
 
-test "left: what is said while the store does not give back what was left goes alone, and the next thing said brings it" (w : World) {
+test "left: what is said while the store does not give back what was left waits with it, and both go as it does" (w : World) {
   bpr_run(w, "left-not-back", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
     let owner = br_clock_owner(base, clock)
     ln_left(w, s, engine, db, owner, "not back")
     jno_must_run(db, "CREATE TRIGGER ln_full BEFORE UPDATE ON deliveries WHEN OLD.delivered_at<0 BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
-    let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", "not back", ["add this too"])
-    jno_must_run(db, "DROP TRIGGER ln_full", [])
-    ln_waits(w, s, engine, db, owner, told, "not back, its turn over")
     clock.advance(1000L)
-    hs_say(db, 31, "and this")
+    rk_said_since(db, clock)
+    let alone = ln_look(w, s, engine, db, owner, told, "not back")
+    debug_assert(alone == "" && ln_aside(db) == 1L && has_pending_delivery(db, "s1"), "not back: both wait: " + alone)
+    jno_must_run(db, "DROP TRIGGER ln_full", [])
+    lg_again(w, s, engine, db, owner, clock, "back")
     let sent = ln_look(w, s, engine, db, owner, told, "back")
-    debug_assert(sent.contains("the first ask") && sent.contains("and this") && ln_aside(db) == 0L, "back: " + sent)
+    debug_assert(sent.contains("the first ask") && sent.contains("add this too") && ln_aside(db) == 0L, "back: " + sent)
     owner.active["s1"].input.release(w)
   })
 }

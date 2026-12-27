@@ -120,9 +120,9 @@ fn rn_place(owner : TurnOwner) -> Bool {
   owner.borrow.slot_asking.contains("s1") || owner.borrow.slot_ready.contains("s1") || owner.borrow.slot_held.contains("s1")
 }
 
-// Another account s1 may go on on, not borrowed (`one`: it takes one session).
-fn rn_other_account(db : sql_db::Db, owner : TurnOwner, one~ : Bool = false) -> Unit {
-  let cfg = "{\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/bp\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}},{\"id\":\"alt\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/alt\"," + (if one { "\"maxConcurrentSessions\":1," } else { "" }) + "\"access\":{\"kind\":\"subscription\"}}]}"
+// Another account s1 may go on on, not borrowed (`one`: it takes one session; `full`: its own takes one).
+fn rn_other_account(db : sql_db::Db, owner : TurnOwner, one~ : Bool = false, full~ : Bool = false) -> Unit {
+  let cfg = "{\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/bp\"," + (if full { "\"maxConcurrentSessions\":1," } else { "" }) + "\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}},{\"id\":\"alt\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/alt\"," + (if one { "\"maxConcurrentSessions\":1," } else { "" }) + "\"access\":{\"kind\":\"subscription\"}}]}"
   debug_assert(station_sys::write_file_atomic(owner.data + "/config.json", cfg.to_bytes()), "config.json")
   fo_set_status(db, "alt", "{\"state\":\"ok\"}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
 }

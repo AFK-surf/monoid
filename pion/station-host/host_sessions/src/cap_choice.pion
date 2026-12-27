@@ -125,7 +125,7 @@ fn cap_restored_pause_checked(db : sql_db::Db, key : String, profile : String, r
   let wanted = choice_offered && cap_choice_unavailable_after_checked(db, about_thread, about_n)?
   let offered = choice_offered && !wanted
   Ok(CapPausedInfo::{ queued_auto: None,
-    profile_id: profile, profile_name: field(args, "profile"), newest: if offered { "" } else { cap_latest_person_msg(db, key) },
+    profile_id: profile, profile_name: field(args, "profile"), newest: if offered { Some("") } else { cap_latest_person_msg(db, key) },
     turn: text_column(r, "id"), offered, choice: None,
     switch_wanted: if wanted { Some((about_thread, about_n)) } else { None },
     active: json_int(prop(args, "active")).unwrap_or(0L).to_int(), cap: json_int(prop(args, "cap")).unwrap_or(0L).to_int(),
@@ -142,7 +142,7 @@ fn cap_restored_pause(db : sql_db::Db, key : String, profile : String, r : Map[S
       let notice = station_ops::notice_key(code)
       let choice_offered = cap_choice_code(notice)
       CapPausedInfo::{ queued_auto: None,
-        profile_id: profile, profile_name: field(args, "profile"), newest: if choice_offered { "" } else { cap_latest_person_msg(db, key) },
+        profile_id: profile, profile_name: field(args, "profile"), newest: if choice_offered { Some("") } else { cap_latest_person_msg(db, key) },
         turn: text_column(r, "id"), offered: choice_offered, choice: None,
         switch_wanted: None,
         active: json_int(prop(args, "active")).unwrap_or(0L).to_int(), cap: json_int(prop(args, "cap")).unwrap_or(0L).to_int(),

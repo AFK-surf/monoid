@@ -23,7 +23,8 @@ struct CapPausedInfo {
   active : Int
   cap : Int
   protection : Bool
-  mut newest : String
+  // What a person had said last as it was queued: more since starts it at once. None: not read then.
+  mut newest : Option[String]
   turn : String
   mut offered : Bool
   mut choice : Option[CapChoice]
@@ -163,11 +164,6 @@ fn cap_admit_checked(db : sql_db::Db, key : String, profile : String, now_ms : I
   }
 }
 
-/// `key` was started on `profile` past its account's concurrency cap, as a person asked (`cap_admitted`).
-fn cap_admit(db : sql_db::Db, key : String, profile : String, now_ms : Int64) -> Unit {
-  let _ = cap_admit_checked(db, key, profile, now_ms)
-}
-
 /// Formats the localized `accountCapPaused` / `accountCapProtectionPaused` notice text and code.
 fn cap_paused_notice_payload(words : host_upkeep::Words, info : CapPausedInfo) -> (String, base_codec::Json) {
   let key = if info.offered {
@@ -243,34 +239,30 @@ fn CapQueue::enqueue_and_notice(
   }
 }
 
-fn is_rate_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail"))
-    _ => false
-  }
-}
-
-fn is_any_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => {
+/// The pause at a cap of its account that `key` stands by in the store, by its turn's detail: for room there, or for fewer
+/// calls in the hour. None: none.
+fn cap_pause_in_db(db : sql_db::Db, key : String) -> Result[Option[String], sql_db::SqlError] {
+  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)])? {
+    Some(r) => {
       let outcome = optional(text_column(r, "outcome"))
       let detail = text_column(r, "detail")
-      station_sessions::is_cap_paused(outcome, optional(detail)) || (outcome == Some("failed") && is_rate_cap_detail(detail))
+      Ok(if station_sessions::is_cap_paused(outcome, optional(detail)) || (outcome == Some("failed") && is_rate_cap_detail(detail)) { Some(detail) } else { None })
     }
-    _ => false
+    None => Ok(None)
   }
 }
 
-/// Returns the latest undelivered direct PERSON message timestamp for `key` (`""` if none).
+/// Returns the latest undelivered direct PERSON message timestamp for `key` (`""` if none; None where it was not read).
 /// System notices (`notices_upto` / `author_kind='station'`) and agent letters never advance this,
 /// so a second notice or letter while queued never jumps the cap queue (`new-account-cap.test.ts:355`).
-fn cap_latest_person_msg(db : sql_db::Db, key : String) -> String {
+fn cap_latest_person_msg(db : sql_db::Db, key : String) -> Option[String] {
   match db.first(
     "SELECT e.ts FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
-    Ok(Some(r)) => text_column(r, "ts")
-    _ => ""
+    Ok(Some(r)) => Some(text_column(r, "ts"))
+    Ok(None) => Some("")
+    Err(_) => None
   }
 }
 
@@ -461,17 +453,21 @@ fn cap_decide(
     break
   }
   let previous = queue.get(key)
-  let was_rate_cap = queue.rate_cap_kind(key).is_some() || is_rate_cap_paused_in_db(db, key)
+  // (which cap it waits for not read now: nothing it has is used up)
+  let paused = match cap_pause_in_db(db, key) { Ok(p) => p; Err(_) => return None }
+  let was_rate_cap = queue.rate_cap_kind(key).is_some() || paused is Some(d) && is_rate_cap_detail(d)
   match previous {
     Some(i) if i.profile_id != prof_id => { let _ = queue.remove(key); owner.release_slot(key) }
-    Some(i) if !i.offered => {
-      let person_ts = cap_latest_person_msg(db, key)
-      if person_ts != "" && person_ts != i.newest { queue.force_jump(key) }
+    Some(i) if !i.offered => match cap_latest_person_msg(db, key) {
+      // (not read as it was queued: what is said from now on is more)
+      Some(ts) if i.newest.is_none() => i.newest = Some(ts)
+      Some(ts) if ts != "" && i.newest != Some(ts) => queue.force_jump(key)
+      _ => ()
     }
     _ => ()
   }
   let forced_once = queue.take_forced(key, prof_id)
-  if forced_once && !was_rate_cap { cap_admit(db, key, prof_id, now_ms) }
+  if forced_once && !was_rate_cap && cap_admit_checked(db, key, prof_id, now_ms) is Err(_) { queue.forced.set(key, prof_id); return None }
   let ws_eff = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
   let hourly_cap_res = sched_hourly_cap(db, ws_eff)
   if !forced_once {
@@ -655,19 +651,17 @@ fn cap_pause(
     }
     let protected = match prop(answer, "protection") { Bool(v) => v; _ => protection }
     let info = CapPausedInfo::{ queued_auto: None,
-      profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { "" } else { cap_latest_person_msg(db, key) },
+      profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { Some("") } else { cap_latest_person_msg(db, key) },
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
-    match queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) {
-      Ok(true) => if mirror_external {
+    if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) is Ok(true) {
+      if mirror_external {
         // (its notice's thread is told as the station's words are: `say_station_said`)
         told_rows(owner, [comma_session_row(key)])
       } else {
         // Not mirrored to external platforms, so `say_station_said` will not emit the thread row.
         told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
       }
-      Ok(false) => ()
-      Err(_) => look_failed(owner)
     }
   }
 }
@@ -679,7 +673,7 @@ fn keep_auto(owner : TurnOwner, key : String, profile : String, intent : QueuedA
   match queue.get(key) {
     Some(info) => { info.queued_auto = Some(intent); owner.unclaim(key) }
     None => {
-      let _ = queue.enqueue(key, CapPausedInfo::{ queued_auto: Some(intent), profile_id: profile, profile_name: profile, active: 0, cap: 0, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None })
+      let _ = queue.enqueue(key, CapPausedInfo::{ queued_auto: Some(intent), profile_id: profile, profile_name: profile, active: 0, cap: 0, protection: false, newest: Some(""), turn: "", offered: false, choice: None, switch_wanted: None })
     }
   }
 }
@@ -712,7 +706,11 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
       return false
     }
   }
-  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false).is_some() { return true }
+  // (made for its wait alone too, with no look at the inbox under way)
+  let hears = hear_failed(owner, db)
+  let queued = cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false).is_some()
+  if hears { heard_out(owner, db) }
+  if queued { return true }
   keep_auto(owner, key, text_column(row, "profile"), intent)
   remember_cap_group(owner, row, key)
   false
@@ -745,8 +743,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
   for b in batches {
     let key = text_column(b.session, "key")
     let newest = b.newest()
-    hydrate_restored_retry_wait(db, owner, key, newest)
-    if !only_held(owner, key, b) && !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
+    if hydrate_restored_retry_wait(db, owner, key, newest) && !only_held(owner, key, b) && !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
   }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
@@ -765,7 +762,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
     let transient = info.turn == "" && info.queued_auto.is_some()
     // Validate pure automatic wakes lazily, once the preceding account has been tried.
     let auto_only = info.queued_auto.is_some() && !live.contains(key)
-    if owner.active.contains(key) || owner.stopping.contains(key) || (!auto_only && !transient && !is_any_cap_paused_in_db(db, key)) {
+    if owner.active.contains(key) || owner.stopping.contains(key) || (!auto_only && !transient && cap_pause_in_db(db, key) is Ok(None)) {
       if !owner.active.contains(key) { owner.release_slot(key) }
       owner.unclaim(key)
       let _ = queue.remove(key)
@@ -840,10 +837,10 @@ fn drain_auto(s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, inten
   let info = match queue.get(key) { Some(i) => i; None => return }
   let group = queue.blocked.get(key)
   if group is Some(g) && blocked.contains(g) && !owner.borrow.slot_ready.contains(key) && !owner.borrow.slot_held.contains(key) && !owner.failover.in_flight_claims.contains(key) { return }
-  if info.turn != "" && !is_any_cap_paused_in_db(db, key) {
-    let _ = queue.remove(key)
-    owner.release_slot(key)
-    return
+  if info.turn != "" {
+    let paused = cap_pause_in_db(db, key)
+    if paused is Ok(None) { let _ = queue.remove(key); owner.release_slot(key) }
+    if !(paused is Ok(Some(_))) { return }
   }
   // Only an actual cap refusal during this drain can block the next waiter.
   let _ = queue.blocked.remove(key)

@@ -21,12 +21,14 @@ fn lg_lent(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
   debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "its place given")
 }
 
-// s1 idle, its last turn over well, and its message said.
-fn lg_says(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Unit {
+// s1 idle, its last turn over well, and its message said (`unread`: which was the last is not read as it is looked at).
+fn lg_says(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, unread~ : Bool = false) -> Unit {
   jno_must_run(db, "UPDATE threads SET title='Named'", [])
   jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='all_done',wait_seconds=NULL WHERE id='t-s1'", [])
   let _ = rn_said(db, owner)
+  if unread { jno_must_run(db, "DROP INDEX deliveries_pending", []) }
   debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "said")
+  if unread { jno_must_run(db, "CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL", []) }
 }
 
 // The calls each account here made in the last hour, of the ten it may make in one.
@@ -72,7 +74,7 @@ fn lg_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
     let _ = lg_round(w, s, engine, db, owner)
     fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
     // (counted beside the actor, which is woken where they are others)
-    if hourly.take_refresh_needed() && refresh_hourly_calls_into(hourly, db, owner.data, owner.wall_ms(w), asked=true) { continue }
+    if hourly.take_refresh_needed() && refresh_hourly_calls_into(hourly, db, owner.data, owner.wall_ms(w)) { continue }
     let left = waiting_delay_ms(owner, clock.now_mono())
     if left < 0L || clock.now_mono() + left > until { break }
     clock.advance(left)
@@ -336,19 +338,24 @@ test "let go: a message paused for the calls of its account's hour goes once tha
   }
 }
 
-test "let go: a message the store does not take the pause of is told as it does, and goes as any other in line" (w : World) {
+test "let go: what the store does not take the pause of is told as it does, and goes as any other in line" (w : World) {
   // ("hour": for fewer calls, "room": for room on its account; "told": looked at again before that came, "beside": another
-  // chat's inbox alone before that)
-  for what in ["hour", "room"] { for how in ["told", "beside", "untold"] {
+  // chat's inbox alone before that; "itself": nothing was said, the chat goes on by itself, as its agent asked)
+  for what in ["hour", "room"] { for how in ["told", "beside", "untold", "itself"] {
     bpr_run(w, "let-go-untold-" + what + "-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = what + ", " + how
       let queued = fn() -> Int { bpr_said(db, 1L).length() }
       if what == "hour" { lg_spent(w, db, owner) } else { let _ = rn_fill(owner) }
+      if how == "itself" {
+        jno_must_run(db, "UPDATE turns SET about_thread=1,about_n=1 WHERE id='t-s1'", [])
+        rk_waits(db, owner, "agent")
+        clock.advance(30000L)
+      }
       let before = queued()
       rn_store_full(db)
-      lg_says(w, s, engine, db, owner)
+      if how == "itself" { fire_due_waiting(w, s, engine, db, owner, clock.now_mono()) } else { lg_says(w, s, engine, db, owner) }
       rn_store_mended(db)
       debug_assert(queued() == before && bpr_launched(told).length() == 0, at + ": its chat told nothing, none begun")
       if how == "beside" { debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some(["s2"])).is_ok(), at + ": the other's looked at") }
@@ -362,7 +369,7 @@ test "let go: a message the store does not take the pause of is told as it does,
         debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at as that turn is over")
         lg_lent(w, s, engine, db, owner)
       }
-      lg_given(w, db, owner, told, at)
+      if how == "itself" { rk_begun(w, owner, told, at) } else { lg_given(w, db, owner, told, at) }
       debug_assert(!owner.failover.cap_queue.is_queued("s1") && waiting_delay_ms(owner, clock.now_mono()) == -1L, at + ": out of the line, nobody comes back")
     })
   } }

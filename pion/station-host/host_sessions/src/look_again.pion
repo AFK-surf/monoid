@@ -1,37 +1,61 @@
-// A look at the inbox (`deliver_pending`) the store cut short, or that left a message there for a write or a read that failed.
+// A look at the inbox that the store cut short, or one that left a chat's message there for a write or a read that failed.
 // What asked for it (room on an account, a login come, a wait that is over) is used up as it is made, and nothing else may
 // come for what it left, of that chat or of those after it. So it is made again, whole, till one went through.
+
+import "sql_db"
 
 // timer: backoff.
 let LOOK_AGAIN_FIRST_MS : Int64 = 1000L
 let LOOK_AGAIN_MOST_MS : Int64 = 60000L
 
 struct LookAgain {
-  // When it is made again (monotonic; -1: none is owed).
+  // When it is made again (monotonic; -1: none is owed), and how long after it was cut short.
   mut due_mono_ms : Int64
-  mut tries : Int
+  mut wait_ms : Int64
   // Whether something was left so since the last whole look began.
   mut cut : Bool
+  // Whether the statements made now are heard for it (`hear_failed`).
+  mut hears : Bool
 }
 
-fn LookAgain::new() -> LookAgain { LookAgain::{ due_mono_ms: -1L, tries: 0, cut: false } }
+fn LookAgain::new() -> LookAgain { LookAgain::{ due_mono_ms: -1L, wait_ms: LOOK_AGAIN_FIRST_MS, cut: false, hears: false } }
 
 // How long until then: -1 with none owed.
 fn LookAgain::delay(self : LookAgain, now_mono_ms : Int64) -> Int64 {
   if self.due_mono_ms < 0L { -1L } else if self.due_mono_ms > now_mono_ms { self.due_mono_ms - now_mono_ms } else { 0L }
 }
 
-// Whether that is now: who asks makes it.
+// Whether it is made now, by who asks.
 fn LookAgain::take_due(self : LookAgain, now_mono_ms : Int64) -> Bool {
   if self.delay(now_mono_ms) != 0L { return false }
   self.due_mono_ms = -1L
   true
 }
 
-// A look is over: `failed`, cut short by the store. None is owed any more where nothing was left so.
-fn look_over(owner : TurnOwner, failed : Bool) -> Unit {
+// Much of what judges whether what waits may begin takes what could not be read on `db` for nothing there. So from here on a
+// statement that fails there is heard, whatever is made of it, and the inbox looked at again: till `heard_out`, by who is
+// told true here (within another such, that one hears for both). No other hook is set on the actor's connection: its
+// statements are timed in the process's window (app.pion).
+fn hear_failed(owner : TurnOwner, db : sql_db::Db) -> Bool {
+  if owner.failover.look_again.hears { return false }
+  owner.failover.look_again.hears = true
+  db.set_timing_hook(Some(fn(_op : String, _sql : String, _ms : Int64, _rows : Int, failed : Option[String]) -> Unit { if failed is Some(_) { look_failed(owner) } }))
+  true
+}
+
+fn heard_out(owner : TurnOwner, db : sql_db::Db) -> Unit {
+  db.set_timing_hook(None)
+  owner.failover.look_again.hears = false
+}
+
+// A look, made on `db`. None is owed any more after one that left nothing for a write or a read that failed.
+fn look_on(s : Scope, owner : TurnOwner, db : sql_db::Db, look : (Scope) -> Result[Unit, String]) -> Result[Unit, String] {
   let again = owner.failover.look_again
-  if failed { look_failed(owner) } else if !again.cut { again.due_mono_ms = -1L; again.tries = 0 }
+  let hears = hear_failed(owner, db)
+  let given = look(s)
+  if hears { heard_out(owner, db) }
+  if given is Err(_) { look_failed(owner) } else if !again.cut { again.due_mono_ms = -1L; again.wait_ms = LOOK_AGAIN_FIRST_MS }
+  given
 }
 
 // The look under way leaves a message waiting there though nothing else keeps it.
@@ -40,8 +64,6 @@ fn look_failed(owner : TurnOwner) -> Unit {
   again.cut = true
   // (one owed already comes no later for this)
   if again.due_mono_ms >= 0L { return }
-  let mut wait = LOOK_AGAIN_FIRST_MS
-  for _ in 0..<again.tries { if wait < LOOK_AGAIN_MOST_MS { wait = wait * 2L } }
-  again.tries += 1
-  again.due_mono_ms = owner.mono_ms() + (if wait < LOOK_AGAIN_MOST_MS { wait } else { LOOK_AGAIN_MOST_MS })
+  again.due_mono_ms = owner.mono_ms() + again.wait_ms
+  again.wait_ms = if again.wait_ms * 2L < LOOK_AGAIN_MOST_MS { again.wait_ms * 2L } else { LOOK_AGAIN_MOST_MS }
 }

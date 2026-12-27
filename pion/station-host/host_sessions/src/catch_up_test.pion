@@ -206,7 +206,7 @@ test "catch up: a chat whose start fails each time, first in its account's queue
     let c = r.owner.failover.catch_up
     for i in [2, 1, 3, 4] { cu_waits(r, i, 1, "hi") }
     debug_assert(r.db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile) VALUES('cap:c1','c1',1,'message',30,30,'failed','other: session_cap','cc-ok')", []).is_ok(), "the notice")
-    let info = CapPausedInfo::{ queued_auto: None, profile_id: "cc-ok", profile_name: "cc-ok", active: 1, cap: 1, protection: false, newest: "", turn: "cap:c1", offered: false, choice: None, switch_wanted: None }
+    let info = CapPausedInfo::{ queued_auto: None, profile_id: "cc-ok", profile_name: "cc-ok", active: 1, cap: 1, protection: false, newest: Some(""), turn: "cap:c1", offered: false, choice: None, switch_wanted: None }
     debug_assert(r.owner.failover.cap_queue.enqueue("c1", info), "queued")
     debug_assert(r.db.exec("CREATE TRIGGER full BEFORE INSERT ON turns WHEN NEW.session_key='c1' BEGIN SELECT RAISE(ABORT,'full'); END").is_ok(), "its turns cannot be written")
     c.begin(r.owner.mono_ms())
@@ -219,7 +219,7 @@ test "catch up: a chat whose start fails each time, first in its account's queue
       begun.push((if failed { "failed " } else { "" }) + cu_begun(r))
       if begun.length() == 1 { cu_waits(r, 1, 2, "now") }
     }
-    cu_is(begun.join("|"), "failed |failed c2|c3,c4|failed ", "again for its new message, and in the whole pass after the steps")
+    cu_is(begun.join("|"), "failed c2,c3|failed c4|failed ", "again for its new message, and in the whole pass after the steps")
   })
 }
 

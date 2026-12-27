@@ -26,6 +26,8 @@ fn bpr_station(name : String, sessions : Array[String]) -> (String, SessionEngin
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
   let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  // (as a station's store is opened: a look at the inbox reads some of them)
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
   for i in 0..<sessions.length() {
     let k = base_codec::json_str(sessions[i])
     let workdir = dir + "/sessions/" + sessions[i]

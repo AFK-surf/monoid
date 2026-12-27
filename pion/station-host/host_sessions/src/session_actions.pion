@@ -48,8 +48,11 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
   Ok(true)
 }
 
-// What a session has yet to take, taken as told (mb-actor.ts `stop` / store.ts `markDelivered`): capture at most
-// 1000 pending handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
+// (all of it: what a stop left would begin a turn by itself with the next look at the inbox)
+let DROPPED_MOST : Int = 2147483647
+
+// What a session has yet to take, taken as told (mb-actor.ts `stop` / store.ts `markDelivered`): capture its pending
+// handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
 // any captured row was actually marked. Not of an archived session, whose messages wait for it to come back.
 // `upto`: only what came no later than it (a thread's `-stop`: what waited as it came; hub.ts `deliver` stops as each
 // message is delivered, so one after it was never there to let go). What it has yet to take after it is told to
@@ -57,7 +60,7 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
 fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None, owner~ : Option[TurnOwner] = None) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[k])? { Some(_) => (); None => return Ok(false) }
-  let handed = station_store::pending_handed_db(db, key, limit=1000, upto=upto)?
+  let handed = station_store::pending_handed_db(db, key, limit=DROPPED_MOST, upto=upto)?
   let (marked, left) = db.tx(fn(t : sql_db::Db) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
     let done = station_store::mark_handed_delivered_with_pending_db(t, key, handed, at)?
     written_steers_let_go(t, key, upto=upto)?
@@ -294,7 +297,7 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     Some(_) => ()
     None => return Ok((false, None))
   }
-  let handed = station_store::pending_handed_db(t, key, limit=1000)?
+  let handed = station_store::pending_handed_db(t, key, limit=DROPPED_MOST)?
   if handed.is_empty() {
     written_steers_let_go(t, key)?
     return Ok((false, None))

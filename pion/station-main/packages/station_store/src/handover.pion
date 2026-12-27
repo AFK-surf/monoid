@@ -872,9 +872,9 @@ fn record_before_row_keys(
 }
 
 /// A chat back where it was finds the rows it left there. Row `copy` of it (primary key `keys`) says how it went on
-/// meanwhile, so that stands here too: what waits, or was put aside, does so again though it was marked given as it left, and
-/// a wait given up there is not taken up here. What was here is kept for a hand-over called off. One this hand-over put in or
-/// changed before is this station's since: a page that comes again changes nothing of it.
+/// meanwhile, so while it is on its way here that stands here too: what waits, or was put aside, does so again though it was
+/// marked given as it left, and a wait given up there is not taken up here. What was here is kept for a hand-over called off.
+/// Once it is shown here what becomes of its rows is this station's to say: one sent again changes nothing of them.
 pub fn take_row_back(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -889,9 +889,10 @@ pub fn take_row_back(
     match copy.get(col) { Some(v) => if base_codec::json_stringify(v) != base_codec::json_stringify(was[col]) { same = false }; None => () }
   }
   if same { return Ok(()) }
-  let kept = next.before_rows.length()
+  let session = sql_db::row_val(copy, if table == "turns" { "session_key" } else { "session" })
+  if db.first("SELECT 1 FROM sessions WHERE key = ?1 AND ws = ?2", [session, base_codec::json_str(next.ws)])? is None { return Ok(()) }
   record_before_row_keys(next, table, keys, was)
-  if next.before_rows.length() > kept { let _ = update_row_tolerant(db, table, keys, copy)? }
+  let _ = update_row_tolerant(db, table, keys, copy)?
   Ok(())
 }
 

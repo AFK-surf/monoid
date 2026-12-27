@@ -176,8 +176,8 @@ test "a chat handed over takes along what was put aside, as it is, and asks for 
 }
 
 /// The rows of `tables` of chat chat:s taken from `from`, station `by`, into `to`, as its hand-over sends them.
-fn ho_taken(from : sql_db::Db, to : sql_db::Db, by : String, tables : Array[String], after~ : Option[station_store::HandoverImportState] = None) -> station_store::HandoverImportState {
-  let mut came = after.unwrap_or(station_store::HandoverImportState::new(by, "/" + by, "/here", "coming:w1", here_station=Some(if by == "st-a" { "st-b" } else { "st-a" })))
+fn ho_taken(from : sql_db::Db, to : sql_db::Db, by : String, tables : Array[String]) -> station_store::HandoverImportState {
+  let mut came = station_store::HandoverImportState::new(by, "/" + by, "/here", "coming:w1", here_station=Some(if by == "st-a" { "st-b" } else { "st-a" }))
   let thread = match from.first("SELECT id FROM threads WHERE home='chat:s'", []) { Ok(Some(r)) => sql_db::row_val(r, "id"); _ => panic("no thread") }
   for table in tables {
     if table == "letter_deliveries" {
@@ -243,16 +243,52 @@ test "a chat handed over and back goes on here as it did there: what waits, what
     if called_off {
       ho_check(a.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, came) }).is_ok(), "called off")
       ho_check(ho_says(a) == gone, "called off: " + ho_says(a))
-    } else {
-      // (sent again after both were given here)
-      run(a, "UPDATE deliveries SET delivered_at=30 WHERE n=4;UPDATE letter_deliveries SET delivered_at=30")
-      let _ = ho_taken(b, a, "st-b", ["deliveries", "letter_deliveries"], after=Some(came))
-      ho_check(ho_says(a).starts_with("1 given, 2 aside, 3 given, 4 given; letter given"), "given once: " + ho_says(a))
     }
     a.close()
     b.close()
     ch_upkeep_cleanup(data)
   }
+}
+
+test "what was given or put aside where a chat went stays so, there and back: what is sent again once it is shown changes nothing of it" (w : World) {
+  station_sys::set_world(w)
+  let (here, there) = (hrb_tmpdir("again-here"), hrb_tmpdir("again-there"))
+  let (a, b) = (hrb_init_station(here), hrb_init_station(there))
+  let key = "chat:s"
+  let run = fn(db : sql_db::Db, sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) } }
+  hrb_seed_chat(a, here, key)
+  for n in 1..<5 { hrb_insert_entry(a, n, "said " + n.to_string()) }
+  run(a, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','x','a letter',4,'{}');INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'chat:s')")
+  run(a, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:s',9),(1,2,'chat:s',-5),(1,3,'chat:s',NULL),(1,4,'chat:s',NULL)")
+  run(a, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome) VALUES('t1','chat:s',1,'message',1,5,'completed')")
+  let hooks = HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } }
+  // (what its station makes of it as soon as it is shown, before what is sent again comes)
+  for way in [
+    (a, here, b, there, "again-1", "UPDATE deliveries SET delivered_at=CASE n WHEN 3 THEN 20 ELSE -7 END WHERE n>2;UPDATE letter_deliveries SET delivered_at=20", "2 aside, 3 given, 4 aside; letter given; t1 completed"),
+    (b, there, a, here, "again-2", "UPDATE deliveries SET delivered_at=30 WHERE n IN (2,4)", "1 given, 2 given, 3 given, 4 given; letter given; t1 completed"),
+  ] {
+    let (from, from_data, to, to_data, id, since, stands) = way
+    ho_check(station_sys::mkdir_p(from_data + "/replica/handover/out"), "where it is noted")
+    let ins = hrb_ins(to_data)
+    let _ = hrb_begin(w, ins, from_data, id, key)
+    let mut shown = false
+    let ask = fn(req : base_codec::Json, body : Option[String]) -> Result[base_codec::Json, String] {
+      let answer = ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(hrb_wrap(id, req)), body)?
+      if jstr(req, "method") == "handover.show" && !shown { shown = true; run(to, since) }
+      Ok(answer)
+    }
+    let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+    match send_rows(from, [key], true, true, true, sent, false, ask, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
+    let o = HandOut::{ data: from_data, here: "st-a", home: "w1", id, to: "st-b", to_name: "B", ws: "w1", keys: [key], lang: hrb_words(), stopped_for: "", no_history: true }
+    match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
+    ho_check(shown && ho_says(to) == stands, id + ": " + ho_says(to))
+    // (said on there: what was put aside first waits again)
+    run(to, "UPDATE deliveries SET delivered_at=NULL WHERE n=2")
+  }
+  a.close()
+  b.close()
+  hrb_cleanup(here)
+  hrb_cleanup(there)
 }
 
 test "hand_chat_out refuses to overwrite an existing handed_over row at commit time" (w : World) {
