@@ -339,9 +339,9 @@ fn recap_dispose_session(sess : RecapSession) -> Unit {
   if !sess.disposed {
     sess.disposed = true
     recap_release_backdrop(sess)
-    match (sess.native, recap_3d_player()) {
-      (Some(nat), Some(p)) => nat.dispose(p)
-      _ => ()
+    match sess.native {
+      Some(nat) => nat.dispose_any()
+      None => ()
     }
   }
 }

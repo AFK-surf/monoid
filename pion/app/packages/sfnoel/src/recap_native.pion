@@ -118,6 +118,17 @@ struct RecapNative {
   ///| The player's scene and the layer it is put on: made once the recap is mounted in a window with room (`0`,
   ///| `None` before, so a recap opened and closed unseen leaves nothing behind).
   mut handle : Int
+  ///| Whether `handle` belongs to `recap_3d_direct_player()` (`ui::ShaderTarget` zero-readback path).
+  mut using_direct : Bool
+  ///| Fallback `Recap3dPlayer` disabled for this session after direct `.Unavailable` tried it and failed.
+  mut direct_fell_back : Bool
+  ///| Providers captured at `start_any` so later global registry changes never orphan/cross-dispose handles.
+  mut bound_direct : Option[Recap3dDirectPlayer]
+  mut bound_fallback : Option[Recap3dPlayer]
+  ///| Revision sum across external + internal targets after the last completed draw (`-1` before first draw).
+  mut drawn_target_rev : Int
+  ///| Consecutive clean direct draws since the last `.Failed`; `fails` resets once this reaches 2.
+  mut direct_clean_streak : Int
   mut target : Option[ui::ShaderTarget]
   ///| card / opening / playing / paused / finished / year
   mode : signals::Signal[String]
@@ -503,6 +514,60 @@ fn RecapNative::draw_step(
       self.year_shown.set(self.oi)
       .Ready(pw, ph, px)
     }
+    .DirectDrawn(pw, ph) => {
+      self.shown_t.set(t)
+      self.shown_cover.set(cover)
+      self.year_shown.set(self.oi)
+      .DirectDrawn(pw, ph)
+    }
+    .Pending => .Pending
+    .Unavailable => .Unavailable
+    .Failed => .Failed
+  }
+}
+
+///| Non-blocking direct-draw frame step: renders straight into `self.target` with zero `upload_rgba`.
+fn RecapNative::draw_direct_step(
+  self : RecapNative,
+  dp : Recap3dDirectPlayer,
+  w : Double,
+  h : Double,
+  dpr : Double,
+  f : (Double, Bool, Double),
+) -> Recap3dStep {
+  let (t, cover, opacity) = f
+  let target = match self.target {
+    Some(tg) if self.handle > 0 => tg
+    _ => return .Failed
+  }
+  let has_entry = !cover && self.entry_on
+  let frame = Recap3dFrame::{
+    cover,
+    embedded: true,
+    year_view: self.oi,
+    opacity,
+    wind: self.wind,
+    reduced: ui::reduced_motion(),
+    has_entry,
+    entry_idle: if has_entry { self.entry_idle } else { 0.0 },
+    entry_start: if has_entry { self.entry_start } else { 0.0 },
+  }
+  match (dp.step)(self.handle, target, w.to_int().max(1), h.to_int().max(1), dpr, t, frame) {
+    .DirectDrawn(pw, ph) => {
+      self.shown_t.set(t)
+      self.shown_cover.set(cover)
+      self.year_shown.set(self.oi)
+      .DirectDrawn(pw, ph)
+    }
+    .Ready(pw, ph, px) => {
+      if !target.upload_rgba(px, pw, ph) {
+        return .Failed
+      }
+      self.shown_t.set(t)
+      self.shown_cover.set(cover)
+      self.year_shown.set(self.oi)
+      .Ready(pw, ph, px)
+    }
     .Pending => .Pending
     .Unavailable => .Unavailable
     .Failed => .Failed
@@ -555,22 +620,55 @@ fn RecapNative::waited_out(self : RecapNative, at : Double) -> Bool {
   self.waited_ms >= nr_wait_most_ms
 }
 
-///| Makes the player's scene on the first frame of its mount: false where the player cannot start.
-fn RecapNative::start(self : RecapNative, p : Recap3dPlayer) -> Bool {
+///| Makes the player's scene on the first frame of its mount: false where neither direct nor fallback can start.
+fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) -> Bool {
   if self.disposed {
     return false
   }
-  if self.handle <= 0 {
-    let h = (p.create)(self.dark)
-    if h <= 0 {
-      return false
-    }
-    self.handle = h
+  if self.handle > 0 {
+    return true
   }
-  true
+  if !self.direct_fell_back && ui::gpu3d_supported() {
+    match recap_3d_direct_player() {
+      Some(dp) => {
+        let h = (dp.create)(self.dark)
+        if h > 0 {
+          self.handle = h
+          self.using_direct = true
+          self.bound_direct = Some(dp)
+          self.bound_fallback = None
+          self.drawn_target_rev = -1
+          self.direct_clean_streak = 0
+          return true
+        }
+        self.direct_fell_back = true
+      }
+      None => ()
+    }
+  }
+  match fallback {
+    Some(p) => {
+      let h = (p.create)(self.dark)
+      if h <= 0 {
+        return false
+      }
+      self.handle = h
+      self.using_direct = false
+      self.bound_direct = None
+      self.bound_fallback = Some(p)
+      self.drawn_target_rev = -1
+      self.direct_clean_streak = 0
+      true
+    }
+    None => false
+  }
 }
 
-fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
+fn RecapNative::start(self : RecapNative, p : Recap3dPlayer) -> Bool {
+  self.start_any(Some(p))
+}
+
+fn RecapNative::dispose_with(self : RecapNative, _fallback : Option[Recap3dPlayer]) -> Unit {
   if !self.disposed {
     self.disposed = true
     self.async_in_flight = false
@@ -578,8 +676,23 @@ fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
     self.pump_active.set(false)
     self.audio.close()
     if self.handle > 0 {
-      (p.dispose)(self.handle)
+      if self.using_direct {
+        match self.bound_direct {
+          Some(dp) => (dp.dispose)(self.handle)
+          None => ()
+        }
+      } else {
+        match self.bound_fallback {
+          Some(p) => (p.dispose)(self.handle)
+          None => ()
+        }
+      }
       self.handle = 0
+      self.using_direct = false
+      self.bound_direct = None
+      self.bound_fallback = None
+      self.drawn_target_rev = -1
+      self.direct_clean_streak = 0
     }
     match self.target {
       Some(tg) => tg.destroy()
@@ -589,15 +702,43 @@ fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
   }
 }
 
+fn RecapNative::release_direct_handle(self : RecapNative, dp : Recap3dDirectPlayer) -> Unit {
+  if self.handle > 0 {
+    (dp.dispose)(self.handle)
+  }
+  self.handle = 0
+  self.using_direct = false
+  self.bound_direct = None
+  self.direct_fell_back = true
+  self.fails = 0
+  self.direct_clean_streak = 0
+  self.drawn_target_rev = -1
+}
+
+fn RecapNative::dispose_any(self : RecapNative) -> Unit {
+  self.dispose_with(None)
+}
+
+fn RecapNative::dispose(self : RecapNative, p : Recap3dPlayer) -> Unit {
+  self.dispose_with(Some(p))
+}
+
 ///| The native playback for a session, or `None` where no player is registered. Its scene is made as it is mounted
-///| (`RecapNative::start`), never before: a recap opened in a window with no room yet and closed holds nothing.
+///| (`RecapNative::start_any`), never before: a recap opened in a window with no room yet and closed holds nothing.
 fn recap_native_new(dark : Bool) -> Option[RecapNative] {
-  if recap_3d_player() is None {
+  let has_direct = ui::gpu3d_supported() && recap_3d_direct_player() is Some(_)
+  if recap_3d_player() is None && !has_direct {
     return None
   }
   Some(RecapNative::{
     dark,
     handle: 0,
+    using_direct: false,
+    direct_fell_back: false,
+    bound_direct: None,
+    bound_fallback: None,
+    drawn_target_rev: -1,
+    direct_clean_streak: 0,
     target: None,
     mode: signals::signal("card", same=fn(a, b) { a == b }),
     shown_t: signals::signal(0.0, same=fn(a, b) { a == b }),
@@ -724,9 +865,10 @@ fn nr_icon_button(parent : view::View, icon : () -> String, label : () -> String
 
 ///| Mounts the native recap in `slot` (the whole window): the scene, captions, controls, keys.
 fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSession, nat : RecapNative, sides : () -> (Double, Double)) -> Unit {
-  let p = match recap_3d_player() {
-    Some(p) => p
-    None => return
+  let p_opt = recap_3d_player()
+  let has_direct = ui::gpu3d_supported() && recap_3d_direct_player() is Some(_)
+  if p_opt is None && !has_direct {
+    return
   }
   if nat.disposed {
     return
@@ -804,6 +946,16 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     // (held on its way out of the year view, it stands still there)
     let leaving = fn() { nat.leaving_year && !is_held }
     let cur_sig = nat.still_sig(w_i, h_i, dpr, reduced, gpu_ep)
+    let layer_rev_now = match (nat.using_direct, nat.bound_direct) {
+      (true, Some(dp)) if nat.handle > 0 => (dp.target_rev_sum)(nat.handle, target)
+      _ => target.rev()
+    }
+    if is_paused && is_ready && !leaving() && nat.drawn_target_rev >= 0 && layer_rev_now != nat.drawn_target_rev {
+      nat.paused_dirty = true
+      if !nat.pump_active.untracked() {
+        nat.pump_active.set(true)
+      }
+    }
     if is_paused && is_ready && !leaving() && !nat.paused_dirty && !nat.async_in_flight && nat.paused_sig.matches(cur_sig) {
       if sess.backdrop_pending {
         if !nat.pump_active.untracked() {
@@ -827,16 +979,118 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         return
       }
       if nat.waited_out(at) {
-        nat.dispose(p)
+        nat.dispose_with(p_opt)
         sess.fallback_reason.set("webgl")
         return
       }
     }
-    if !nat.start(p) {
+    if !nat.start_any(p_opt) {
       // (a player that cannot start leaves the recap its summary card, as with none registered)
-      nat.dispose(p)
+      nat.dispose_with(p_opt)
       sess.fallback_reason.set("native")
       return
+    }
+    if nat.using_direct {
+      match nat.bound_direct {
+        Some(dp) => {
+          let now_ready = nat.ready.untracked()
+          let was_leaving = leaving()
+          let f = if now_ready {
+            let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+            nat.last_ms = at
+            nat.sync_audio(dt)
+            let stepped = nat.step(dt)
+            nat.pump_audio()
+            stepped
+          } else {
+            if is_paused {
+              nat.pump_audio()
+            }
+            nat.step(0.0)
+          }
+          let is_paused_target = is_paused && !was_leaving && !leaving() && nat.stands_at(f)
+          match nat.draw_direct_step(dp, w, h, dpr, f) {
+            .DirectDrawn(_, _) | .Ready(_, _, _) => {
+              nat.direct_clean_streak = nat.direct_clean_streak + 1
+              if nat.direct_clean_streak >= 2 {
+                nat.fails = 0
+              }
+              nat.async_in_flight = false
+              nat.drawn_target_rev = (dp.target_rev_sum)(nat.handle, target)
+              if !now_ready {
+                nat.last_ms = at
+                nat.ready.set(true)
+                sess.ready.set(true)
+              }
+              if is_paused && !leaving() && nat.ready.untracked() {
+                if is_paused_target {
+                  nat.paused_sig = cur_sig
+                  nat.paused_dirty = false
+                  if sess.backdrop_pending {
+                    nat.pump_active.set(true)
+                  } else {
+                    nat.pump_active.set(false)
+                  }
+                } else {
+                  nat.paused_dirty = true
+                  nat.pump_active.set(true)
+                }
+              }
+            }
+            .Pending => {
+              nat.pump_active.set(true)
+            }
+            .Unavailable => {
+              nat.release_direct_handle(dp)
+              if p_opt is Some(_) && nat.start_any(p_opt) {
+                nat.pump_active.set(true)
+              } else {
+                nat.dispose_with(p_opt)
+                sess.fallback_reason.set("native")
+              }
+            }
+            .Failed => {
+              nat.direct_clean_streak = 0
+              nat.fails = nat.fails + 1
+              if !now_ready || nat.fails >= nr_fails_max {
+                nat.release_direct_handle(dp)
+                if p_opt is Some(_) && nat.start_any(p_opt) {
+                  nat.pump_active.set(true)
+                } else {
+                  nat.dispose_with(p_opt)
+                  sess.fallback_reason.set("webgl")
+                }
+              } else {
+                nat.pump_active.set(true)
+              }
+            }
+          }
+          return
+        }
+        None => {
+          nat.handle = 0
+          nat.using_direct = false
+          nat.direct_fell_back = true
+          nat.drawn_target_rev = -1
+          if !nat.start_any(p_opt) {
+            nat.dispose_with(p_opt)
+            sess.fallback_reason.set("native")
+            return
+          }
+        }
+      }
+    }
+    let p = match nat.bound_fallback {
+      Some(p) => p
+      None =>
+      match p_opt {
+        Some(p) => p
+        None => {
+          nat.dispose_with(p_opt)
+          sess.fallback_reason.set("native")
+          return
+        }
+      }
     }
     match p.step {
       Some(step_fn) => {
@@ -862,6 +1116,33 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                   return
                 }
                 nat.fails = 0
+                nat.drawn_target_rev = target.rev()
+                nat.shown_t.set(nat.dispatched_t)
+                nat.shown_cover.set(nat.dispatched_cover)
+                nat.year_shown.set(nat.dispatched_year)
+                if !is_ready {
+                  nat.last_ms = at
+                  nat.ready.set(true)
+                  sess.ready.set(true)
+                }
+                if !leaving() && !nat.async_in_flight && nat.dispatched_still(cur_sig) {
+                  nat.paused_sig = nat.dispatched_paused_sig
+                  nat.paused_dirty = false
+                  if sess.backdrop_pending {
+                    nat.pump_active.set(true)
+                  } else {
+                    nat.pump_active.set(false)
+                  }
+                  need_dispatch = false
+                } else {
+                  nat.paused_dirty = true
+                  nat.pump_active.set(true)
+                }
+              }
+              .DirectDrawn(_, _) => {
+                nat.async_in_flight = in_flight_fn(nat.handle)
+                nat.fails = 0
+                nat.drawn_target_rev = target.rev()
                 nat.shown_t.set(nat.dispatched_t)
                 nat.shown_cover.set(nat.dispatched_cover)
                 nat.year_shown.set(nat.dispatched_year)
@@ -941,8 +1222,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           }
         }
         match step_res {
-          .Ready(_, _, _) => {
+          .Ready(_, _, _) | .DirectDrawn(_, _) => {
             nat.fails = 0
+            nat.drawn_target_rev = target.rev()
             nat.async_in_flight = now_in_flight
             if !now_ready {
               nat.last_ms = at
@@ -1013,6 +1295,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
         nat.pump_audio()
         if nat.draw(p, w, h, dpr, f) {
           nat.fails = 0
+          nat.drawn_target_rev = target.rev()
           if !nat.ready.untracked() {
             nat.ready.set(true)
             sess.ready.set(true)
@@ -1046,7 +1329,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
   nat.audio.fetch(src)
   slot.owns(fn() {
     ui::remove_before_frame(hook_id)
-    nat.dispose(p)
+    nat.dispose_with(p_opt)
   })
   |> ignore
   // The scene: the whole window, see-through where the page's night is.

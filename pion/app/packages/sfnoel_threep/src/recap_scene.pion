@@ -65,9 +65,9 @@ fn post(n : Map[String, threep::Uniform]) -> Post {
   }
 }
 
-///| `S()`: targets sized to the drawing buffer.
-fn Post::resize(self : Post, w : Int, h : Int, dpr : Double) -> Unit {
-  self.r.samples = if (w * h).to_double() <= 8.65e6 && dpr < 1.76 { 4 } else { 0 }
+///| `S()`: targets sized to the drawing buffer. Clamps `r.samples` to `0` when `allow_msaa_4x` is false.
+fn Post::resize(self : Post, w : Int, h : Int, dpr : Double, allow_msaa_4x~ : Bool = true) -> Unit {
+  self.r.samples = if allow_msaa_4x && (w * h).to_double() <= 8.65e6 && dpr < 1.76 { 4 } else { 0 }
   self.r.set_size(w, h)
   set_v2(self.step_uv, 1.0 / w.to_double(), 1.0 / h.to_double())
   for tc in [(self.a, 2.5), (self.o, 5.0), (self.l, 12.0)] {
@@ -169,6 +169,8 @@ pub struct RecapScene {
   mut ratio : Double
   ///| The samples of the post's `r` the pipelines were made for (`compile`), -1 before the first frame.
   mut compiled_for : Int
+  ///| Whether the post's `r` may use 4x MSAA (false when `!ui::gpu3d_caps().msaa_4x` on direct backend).
+  mut allow_msaa_4x : Bool
 }
 
 ///| `tu()`: the shared uniforms and the 512 x 512 noise texture.
@@ -406,6 +408,7 @@ fn RecapBuild::finish(
     height: 0,
     ratio: 1.0,
     compiled_for: -1,
+    allow_msaa_4x: true,
   })
 }
 
@@ -462,6 +465,16 @@ fn RecapScene::prepare(self : RecapScene, wait~ : Bool = true) -> Result[Unit, S
   Ok(())
 }
 
+///| Physical pixel size `(bw, bh)` matching `RecapScene::resize` and `threep::compute_target_size`.
+pub fn recap_target_buffer_size(e : Int, r : Int, dpr : Double, max_ratio~ : Double = 2.0) -> (Int, Int) {
+  let w = e.max(1)
+  let h = r.max(1)
+  let ratio = dpr.min(max_ratio).min((3.36e6 / (w * h).to_double()).sqrt())
+  let bw = (w.to_double() * ratio).floor().to_int().max(1)
+  let bh = (h.to_double() * ratio).floor().to_int().max(1)
+  (bw, bh)
+}
+
 ///| `D(w, h, maxRatio)`.
 pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1.0, max_ratio~ : Double = 2.0) -> Result[Unit, String] {
   let w = e.max(1)
@@ -476,7 +489,7 @@ pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1
   cam_of(self.camera).aspect = w.to_double() / h.to_double()
   let (bw, bh) = self.renderer.drawing_buffer_size()
   set_v2(uni(self.u, "uView"), bw.to_double(), bh.to_double())
-  self.post.resize(bw, bh, dpr)
+  self.post.resize(bw, bh, dpr, allow_msaa_4x=self.allow_msaa_4x)
   Ok(())
 }
 

@@ -1,0 +1,605 @@
+// Headless unit tests for `InvarGpuBackend` and `recap_threep_direct_player`.
+// Uses `ui::Tester` + fake `hostapi::set_gpu3d_hooks` (zero native `host` / `host_gpu3d` dependency)
+// so all tests run in milliseconds across headless Linux, macOS, Windows, and CI.
+//
+// Hardware Metal pixel parity and alternating 10-pair A/B benchmark evidence were captured on
+// Apple Silicon Metal and are recorded in PR #18097.
+
+import "gpu"
+import "hostapi"
+import "sfnoel"
+import "threep"
+import "ui"
+
+struct FakeGpu3d {
+  caps : Array[Int]
+  err : Array[Int]
+  pipe_status : Array[Int]
+  waits_on_pass : Array[Bool]
+  pipe_fail_on_pass : Array[Bool]
+  pass_ok : Array[Bool]
+  buf_creates : Array[Int]
+  buf_updates : Array[Int]
+  buf_destroys : Array[Int]
+  tex_creates : Array[Int]
+  tex_destroys : Array[Int]
+  samp_creates : Array[Int]
+  samp_destroys : Array[Int]
+  pipe_creates : Array[Int]
+  batch_creates : Array[Int]
+  pipe_destroys : Array[Int]
+  pass_calls : Array[Int]
+  reset_calls : Array[Int]
+  ext_pass_calls : Array[Int]
+  ext_lid : Array[Int]
+}
+
+fn FakeGpu3d::new(caps~ : Int = 0) -> FakeGpu3d {
+  let c = if caps == 0 {
+    hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets | hostapi::gpu3d_cap_depth_sample
+  } else {
+    caps
+  }
+  FakeGpu3d::{
+    caps: [c],
+    err: [hostapi::gpu3d_err_none],
+    pipe_status: [hostapi::gpu3d_pipeline_ready],
+    waits_on_pass: [false],
+    pipe_fail_on_pass: [false],
+    pass_ok: [true],
+    buf_creates: [0],
+    buf_updates: [0],
+    buf_destroys: [0],
+    tex_creates: [0],
+    tex_destroys: [0],
+    samp_creates: [0],
+    samp_destroys: [0],
+    pipe_creates: [0],
+    batch_creates: [0],
+    pipe_destroys: [0],
+    pass_calls: [0],
+    reset_calls: [0],
+    ext_pass_calls: [0],
+    ext_lid: [0],
+  }
+}
+
+fn FakeGpu3d::install(self : FakeGpu3d) -> Unit {
+  hostapi::set_gpu3d_hooks(
+    fn() { self.caps[0] },
+    fn(_, _, _) {
+      if self.err[0] != hostapi::gpu3d_err_none {
+        return false
+      }
+      self.buf_creates[0] = self.buf_creates[0] + 1
+      true
+    },
+    fn(_, _, _) {
+      if self.err[0] != hostapi::gpu3d_err_none {
+        return false
+      }
+      self.buf_updates[0] = self.buf_updates[0] + 1
+      true
+    },
+    fn(_) { self.buf_destroys[0] = self.buf_destroys[0] + 1 },
+    fn(_, _, _, _, _, _) {
+      if self.err[0] != hostapi::gpu3d_err_none {
+        return false
+      }
+      self.samp_creates[0] = self.samp_creates[0] + 1
+      true
+    },
+    fn(_) { self.samp_destroys[0] = self.samp_destroys[0] + 1 },
+    fn(_, _) {
+      if self.err[0] != hostapi::gpu3d_err_none {
+        return false
+      }
+      self.pipe_creates[0] = self.pipe_creates[0] + 1
+      true
+    },
+    fn(_) { self.pipe_destroys[0] = self.pipe_destroys[0] + 1 },
+    fn(lid, _, _, _, _) {
+      self.pass_calls[0] = self.pass_calls[0] + 1
+      if self.ext_lid[0] > 0 && lid == self.ext_lid[0] {
+        self.ext_pass_calls[0] = self.ext_pass_calls[0] + 1
+        if self.waits_on_pass[0] {
+          if self.pipe_fail_on_pass[0] {
+            self.pipe_status[0] = hostapi::gpu3d_pipeline_failed
+          } else {
+            self.pipe_status[0] = hostapi::gpu3d_pipeline_pending
+          }
+          self.err[0] = hostapi::gpu3d_err_waits
+          return false
+        }
+      }
+      if !self.pass_ok[0] || (self.err[0] != hostapi::gpu3d_err_none && self.err[0] != hostapi::gpu3d_err_waits) {
+        return false
+      }
+      true
+    },
+    fn() { self.reset_calls[0] = self.reset_calls[0] + 1 },
+    pipelines_create=Some(fn(ids, _) {
+      if self.err[0] != hostapi::gpu3d_err_none {
+        return false
+      }
+      self.batch_creates[0] = self.batch_creates[0] + ids.length()
+      true
+    }),
+    pipeline_status=Some(fn(_) { self.pipe_status[0] }),
+    texture_create=Some(fn(_, _, _, _, _, _) {
+      if self.err[0] != hostapi::gpu3d_err_none {
+        return false
+      }
+      self.tex_creates[0] = self.tex_creates[0] + 1
+      true
+    }),
+    texture_destroy=Some(fn(_) { self.tex_destroys[0] = self.tex_destroys[0] + 1 }),
+    backend_name=Some(fn() { "metal" }),
+    last_error=Some(fn() { self.err[0] }),
+  )
+}
+
+fn setup_fake_page(fake : FakeGpu3d) -> (hostapi::HostExt, ui::Tester) {
+  let prev_host = hostapi::host_ext()
+  let page = ui::Tester::tree(fn(_root) { }, w=64.0, h=40.0)
+  fake.install()
+  (prev_host, page)
+}
+
+fn teardown_fake_page(prev_host : hostapi::HostExt, page : ui::Tester) -> Unit {
+  page.dispose()
+  hostapi::set_host_ext(prev_host)
+}
+
+fn test_frame(cover : Bool, year_view : Double, wind : Double) -> sfnoel::Recap3dFrame {
+  sfnoel::Recap3dFrame::{
+    cover,
+    embedded: true,
+    year_view,
+    opacity: 1.0,
+    wind,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+}
+
+fn sample_pipeline_desc() -> (gpu::PipelineDesc, gpu::PipelineOptions) {
+  let desc = gpu::PipelineDesc::{
+    msl_source: "",
+    msl_vertex_entry: "vs",
+    msl_fragment_entry: "fs",
+    glsl_vertex: "#version 300 es\nvoid main(){}",
+    glsl_fragment: "#version 300 es\nvoid main(){}",
+    uniform_blocks: [],
+    texture_bindings: [],
+    vertex_layout: gpu::VertexBufferLayout::{ stride: 8, attrs: [gpu::VertexAttr::{ location: 0, format: .Float32x2, offset: 0 }] },
+    color_format: .Rgba8Unorm,
+    has_depth: false,
+    sample_count: 1,
+    topology: .TriangleList,
+    cull_mode: .None,
+    front_face: .Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: .Always },
+    blend_state: gpu::BlendState::{
+      enabled: false,
+      src_rgb: .One,
+      dst_rgb: .Zero,
+      op_rgb: .Add,
+      src_alpha: .One,
+      dst_alpha: .Zero,
+      op_alpha: .Add,
+    },
+  }
+  let opts = gpu::PipelineOptions::{
+    hlsl: None,
+    wgsl: None,
+    polygon_offset_enabled: false,
+    polygon_offset_factor: 0.0,
+    polygon_offset_units: 0.0,
+    vertex_streams: [],
+  }
+  (desc, opts)
+}
+
+fn wait_direct_ready(
+  page : ui::Tester,
+  r : DirectRecap,
+  target : ui::ShaderTarget,
+  w : Int,
+  h : Int,
+  dpr : Double,
+  t : Double,
+  f : sfnoel::Recap3dFrame,
+) -> sfnoel::Recap3dStep {
+  let mut steps = 0
+  while steps < 2000 {
+    page.frame(ms=16.0)
+    let st = r.step(target, w, h, dpr, t, f)
+    match st {
+      .Pending => {
+        steps = steps + 1
+        continue
+      }
+      other => return other
+    }
+  }
+  panic("direct recap never left Pending after \{steps} steps")
+}
+
+test "invar_backend: error classification, handle_error priority, and Post MSAA clamp" {
+  let st = InvarGpuState::new()
+  recap_check(!st.has_retryable_error() && !st.has_context_lost() && !st.has_hard_error() && !st.has_unsupported_error(), "clean initial state")
+  let e_full = st.record_gpu3d_err(ui::Gpu3dError::QueueFull)
+  recap_check(e_full is gpu::GpuError::IoError(_), "QueueFull maps to IoError")
+  recap_check(st.has_retryable_error() && !st.has_context_lost() && !st.has_hard_error(), "QueueFull latched retryable")
+  st.reset_step_errors()
+  let _ = st.record_gpu3d_err(ui::Gpu3dError::TooManyWaiting)
+  recap_check(st.has_retryable_error(), "TooManyWaiting latched retryable")
+  st.reset_step_errors()
+  let e_lost = st.record_gpu3d_err(ui::Gpu3dError::ContextLost)
+  recap_check(e_lost is gpu::GpuError::DeviceLost(_), "ContextLost maps to DeviceLost")
+  recap_check(st.has_context_lost(), "ContextLost latched")
+  st.reset_step_errors()
+  let _ = st.record_gpu3d_err(ui::Gpu3dError::Invalid)
+  recap_check(st.has_hard_error(), "Invalid latched hard error")
+  st.reset_step_errors()
+  let _ = st.record_gpu_err(gpu::GpuError::Unsupported("no float"))
+  recap_check(st.has_unsupported_error(), "Unsupported latched")
+  // Post MSAA clamp when !msaa_4x.
+  let p = post(shared_uniforms())
+  p.resize(640, 400, 1.0, allow_msaa_4x=false)
+  recap_check(p.r.samples == 0, "samples clamped to 0 when msaa_4x is false")
+  p.resize(640, 400, 1.0, allow_msaa_4x=true)
+  recap_check(p.r.samples == 4, "samples is 4 when msaa_4x is true and dpr < 1.76")
+  p.resize(640, 400, 2.0, allow_msaa_4x=true)
+  recap_check(p.r.samples == 0, "samples is 0 when dpr >= 1.76")
+}
+
+test "invar_backend: closed backend and capability/dimension boundary checks" {
+  let fake = FakeGpu3d::new(caps=hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets)
+  let (prev_host, page) = setup_fake_page(fake)
+  let state = InvarGpuState::new()
+  let backend = invar_gpu_backend(state)
+  // Invalid dimensions rejected.
+  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 0,
+    height: 16,
+    color_format: Some(.Rgba8Unorm),
+    depth_format: None,
+    sample_count: 1,
+    mipmaps: false,
+  }) is Err(gpu::GpuError::InvalidArgument(_)), "width <= 0 rejected")
+  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 16,
+    height: -4,
+    color_format: Some(.Rgba8Unorm),
+    depth_format: None,
+    sample_count: 1,
+    mipmaps: false,
+  }) is Err(gpu::GpuError::InvalidArgument(_)), "height <= 0 rejected")
+  // float16 + 4x MSAA rejected when !caps.float_msaa.
+  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 16,
+    height: 16,
+    color_format: Some(.Rgba16Float),
+    depth_format: None,
+    sample_count: 4,
+    mipmaps: false,
+  }) is Err(gpu::GpuError::Unsupported(_)), "float16 4x MSAA rejected without float_msaa cap")
+  recap_check(state.has_unsupported_error(), "float_msaa rejection latches step_unsupported")
+  // Depth texture sampling rejected without depth_sample cap.
+  let rt_depth = match (backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 16,
+    height: 16,
+    color_format: Some(.Rgba8Unorm),
+    depth_format: Some(.Depth24Stencil8),
+    sample_count: 1,
+    mipmaps: false,
+  }) {
+    Ok(id) => id
+    Err(e) => panic("create depth RT failed: " + e.message())
+  }
+  recap_check((backend.render_target_depth_texture)(rt_depth) is Err(gpu::GpuError::Unsupported(_)), "depth texture rejected without depth_sample")
+  // With depth_sample enabled, 4x depth resolve still rejected without depth_resolve_4x.
+  fake.caps[0] = hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_depth_sample
+  let rt_depth4 = match (backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 16,
+    height: 16,
+    color_format: Some(.Rgba8Unorm),
+    depth_format: Some(.Depth24Stencil8),
+    sample_count: 4,
+    mipmaps: false,
+  }) {
+    Ok(id) => id
+    Err(e) => panic("create 4x depth RT failed: " + e.message())
+  }
+  recap_check((backend.render_target_depth_texture)(rt_depth4) is Err(gpu::GpuError::Unsupported(_)), "4x depth texture rejected without depth_resolve_4x")
+  // Negative viewport rejected.
+  let bad_pass = gpu::RenderPassDesc::{
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    clear_depth: None,
+    viewport_x: 0,
+    viewport_y: 0,
+    viewport_w: -1,
+    viewport_h: 16,
+  }
+  recap_check((backend.render_pass_instanced)(rt_depth, bad_pass, []) is Err(gpu::GpuError::InvalidArgument(_)), "negative viewport rejected")
+  // Closed backend rejects all new resource creations.
+  (backend.close)()
+  let (pd, po) = sample_pipeline_desc()
+  recap_check((backend.create_buffer)(.Uniform, Bytes::new(16)) is Err(_), "closed rejects create_buffer")
+  recap_check((backend.create_texture_2d)(4, 4, .Rgba8Unorm, false, Bytes::new(64)) is Err(_), "closed rejects create_texture_2d")
+  recap_check((backend.create_sampler)(gpu::SamplerDesc::{
+    wrap_s: .ClampToEdge,
+    wrap_t: .ClampToEdge,
+    mag_filter: .Linear,
+    min_filter: .Linear,
+    compare: .None,
+  }) is Err(_), "closed rejects create_sampler")
+  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 8,
+    height: 8,
+    color_format: Some(.Rgba8Unorm),
+    depth_format: None,
+    sample_count: 1,
+    mipmaps: false,
+  }) is Err(_), "closed rejects create_render_target_ex")
+  recap_check((backend.create_pipeline_with)(pd, po) is Err(_), "closed rejects create_pipeline_with")
+  recap_check((backend.create_pipelines_with)([(pd, po)]) is Err(_), "closed rejects create_pipelines_with")
+  recap_check((backend.begin_pipelines_with)([(pd, po)]) is Err(_), "closed rejects begin_pipelines_with")
+  teardown_fake_page(prev_host, page)
+}
+
+test "invar_backend: full resource ops and external target ownership via fake hooks" {
+  let fake = FakeGpu3d::new(
+    caps=hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets | hostapi::gpu3d_cap_depth_sample | hostapi::gpu3d_cap_depth_resolve_4x,
+  )
+  let (prev_host, page) = setup_fake_page(fake)
+  let state = InvarGpuState::new()
+  let backend = invar_gpu_backend(state)
+  recap_check((backend.backend_name)() == ui::gpu3d_backend_name(), "backend_name matches ui::gpu3d_backend_name()")
+  recap_check((backend.backend_name)() == "metal", "fake backend name surfaced")
+  // Buffer create / update / destroy.
+  let buf_data = Bytes::new(16)
+  buf_data.write_f32_le(0, (1.0).to_float())
+  let buf = match (backend.create_buffer)(.Uniform, buf_data) {
+    Ok(b) => b
+    Err(e) => panic("create_buffer failed: " + e.message())
+  }
+  recap_check((backend.update_buffer)(buf, 0, buf_data) is Ok(_), "update_buffer succeeds")
+  // Textures (nomip, mip, Rgba32Float).
+  let tex_nomip = match (backend.create_texture_2d)(4, 4, .Rgba8Unorm, false, Bytes::new(64)) {
+    Ok(t) => t
+    Err(e) => panic("create_texture_2d nomip failed: " + e.message())
+  }
+  let tex_mip = match (backend.create_texture_2d)(4, 4, .Rgba8Unorm, true, Bytes::new(64)) {
+    Ok(t) => t
+    Err(e) => panic("create_texture_2d mip failed: " + e.message())
+  }
+  recap_check((backend.generate_mipmaps)(tex_mip) is Ok(_), "generate_mipmaps ok for mipmapped texture")
+  recap_check((backend.generate_mipmaps)(tex_nomip) is Err(_), "generate_mipmaps rejects non-mipmapped texture")
+  let tex_f32 = match (backend.create_texture_2d)(4, 1, .Rgba32Float, false, Bytes::new(64)) {
+    Ok(t) => t
+    Err(e) => panic("create_texture_2d Rgba32Float failed: " + e.message())
+  }
+  // Sampler.
+  let samp = match (backend.create_sampler)(gpu::SamplerDesc::{
+    wrap_s: .Repeat,
+    wrap_t: .ClampToEdge,
+    mag_filter: .Linear,
+    min_filter: .LinearMipmapLinear,
+    compare: .None,
+  }) {
+    Ok(s) => s
+    Err(e) => panic("create_sampler failed: " + e.message())
+  }
+  // Owned RT + color & depth views.
+  let owned_rt = match (backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+    width: 32,
+    height: 32,
+    color_format: Some(.Rgba8Unorm),
+    depth_format: Some(.Depth24Stencil8),
+    sample_count: 1,
+    mipmaps: true,
+  }) {
+    Ok(rt) => rt
+    Err(e) => panic("create_render_target_ex failed: " + e.message())
+  }
+  let owned_tex = match (backend.render_target_texture)(owned_rt) {
+    Ok(t) => t
+    Err(e) => panic("render_target_texture failed: " + e.message())
+  }
+  let owned_depth = match (backend.render_target_depth_texture)(owned_rt) {
+    Ok(t) => t
+    Err(e) => panic("render_target_depth_texture failed: " + e.message())
+  }
+  recap_check((backend.generate_mipmaps)(owned_tex) is Ok(_), "generate_mipmaps ok for mipmapped target")
+  recap_check((backend.generate_mipmaps)(owned_depth) is Err(_), "generate_mipmaps rejects depth texture")
+  (backend.destroy_texture_2d)(owned_depth)
+  (backend.destroy_texture_2d)(owned_tex)
+  (backend.destroy_render_target)(owned_rt)
+  // External target survives destroy_texture_2d, destroy_render_target, and close.
+  let ext_tgt = ui::ShaderTarget::new(32, 32)
+  let ext_rt = state.bind_external_target(ext_tgt, has_depth=false, sample_count=1)
+  let ext_tex = match (backend.render_target_texture)(ext_rt) {
+    Ok(t) => t
+    Err(e) => panic("external render_target_texture failed: " + e.message())
+  }
+  (backend.destroy_texture_2d)(ext_tex)
+  recap_check(ext_tgt.is_alive(), "external target survives destroy_texture_2d")
+  (backend.destroy_render_target)(ext_rt)
+  recap_check(ext_tgt.is_alive(), "external target survives destroy_render_target")
+  let ext_rt2 = state.bind_external_target(ext_tgt, has_depth=false, sample_count=1)
+  recap_check(state.targets_rev_sum() == ext_tgt.rev(), "targets_rev_sum tracks external target")
+  recap_check((backend.read_rgba8)(ext_rt2) is Err(gpu::GpuError::Unsupported(_)), "read_rgba8 refused")
+  recap_check((backend.read_rgba8_into)(ext_rt2, Bytes::new(4)) is Err(gpu::GpuError::Unsupported(_)), "read_rgba8_into refused")
+  recap_check(state.read_rgba8_calls == 2, "read_rgba8_calls tracked")
+  // Pipeline batch + render_pass_instanced.
+  let (pd, po) = sample_pipeline_desc()
+  let pipes = match (backend.begin_pipelines_with)([(pd, po)]) {
+    Ok(ps) => ps
+    Err(e) => panic("begin_pipelines_with failed: " + e.message())
+  }
+  recap_check(pipes.length() == 1 && (backend.pipeline_ready)(pipes[0]) is Ok(true), "pipeline batch ready")
+  recap_check(state.check_pipelines_status() is Ok(true), "check_pipelines_status true when Ready")
+  let pass = gpu::RenderPassDesc::{
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    clear_depth: None,
+    viewport_x: 0,
+    viewport_y: 0,
+    viewport_w: 32,
+    viewport_h: 32,
+  }
+  recap_check((backend.render_pass_instanced)(ext_rt2, pass, []) is Ok(_), "render_pass_instanced succeeds")
+  recap_check(fake.pass_calls[0] == 1, "pass_run invoked once")
+  (backend.destroy_sampler)(samp)
+  (backend.destroy_texture_2d)(tex_f32)
+  (backend.destroy_texture_2d)(tex_mip)
+  (backend.destroy_texture_2d)(tex_nomip)
+  (backend.destroy_buffer)(buf)
+  (backend.close)()
+  recap_check(ext_tgt.is_alive(), "external target survives close()")
+  ext_tgt.destroy()
+  teardown_fake_page(prev_host, page)
+}
+
+test "invar_backend: backpressure blocks fallback single-pipeline create and preserves handle_error priority" {
+  let fake = FakeGpu3d::new()
+  let (prev_host, page) = setup_fake_page(fake)
+  let state = InvarGpuState::new()
+  let backend = invar_gpu_backend(state)
+  let (pd, po) = sample_pipeline_desc()
+  // Simulate QueueFull during begin_pipelines_with.
+  fake.err[0] = hostapi::gpu3d_err_full
+  let batch_res = (backend.begin_pipelines_with)([(pd, po)])
+  recap_check(batch_res is Err(gpu::GpuError::IoError(_)), "QueueFull batch fails with IoError")
+  recap_check(state.has_retryable_error(), "QueueFull latched")
+  // Even if host clears error, same-step single/batch fallback MUST stay blocked to avoid bypassing compiling.
+  fake.err[0] = hostapi::gpu3d_err_none
+  let single_res = (backend.create_pipeline_with)(pd, po)
+  recap_check(single_res is Err(gpu::GpuError::IoError(_)), "same-step create_pipeline_with blocked during backpressure")
+  let batch2_res = (backend.create_pipelines_with)([(pd, po)])
+  recap_check(batch2_res is Err(gpu::GpuError::IoError(_)), "same-step create_pipelines_with blocked during backpressure")
+  recap_check(fake.pipe_creates[0] == 0 && fake.batch_creates[0] == 0, "no single/batch fallback escaped")
+  // check_pipelines_status reports Pending and Failed accurately.
+  state.reset_step_errors()
+  fake.pipe_status[0] = hostapi::gpu3d_pipeline_pending
+  let pipes = match (backend.begin_pipelines_with)([(pd, po)]) {
+    Ok(ps) => ps
+    Err(e) => panic("create pending pipe failed: " + e.message())
+  }
+  recap_check(pipes.length() == 1 && state.check_pipelines_status() is Ok(false), "Pending pipeline returns Ok(false)")
+  fake.pipe_status[0] = hostapi::gpu3d_pipeline_failed
+  page.frame(ms=16.0)
+  recap_check(state.check_pipelines_status() is Err(gpu::GpuError::ShaderCompile(_)), "Failed pipeline returns ShaderCompile")
+  recap_check(state.has_hard_error(), "Failed pipeline latches step_hard_error")
+  // Verify handle_error priority: ContextLost > Unsupported > Hard > Retryable.
+  let r = DirectRecap::new_session(true)
+  r.state.reset_step_errors()
+  let _ = r.state.record_gpu3d_err(ui::Gpu3dError::QueueFull)
+  recap_check(r.handle_error(r.epoch) is .Pending, "Retryable alone -> Pending")
+  let _ = r.state.record_gpu3d_err(ui::Gpu3dError::Invalid)
+  recap_check(r.handle_error(r.epoch) is .Failed, "Hard overrides Retryable -> Failed")
+  let _ = r.state.record_gpu_err(gpu::GpuError::Unsupported("no cap"))
+  recap_check(r.handle_error(r.epoch) is .Unavailable, "Unsupported overrides Hard -> Unavailable")
+  let _ = r.state.record_gpu3d_err(ui::Gpu3dError::ContextLost)
+  recap_check(r.handle_error(r.epoch) is .Pending && r.stage is .WaitingReset, "ContextLost overrides all -> WaitingReset Pending")
+  r.dispose()
+  (backend.close)()
+  teardown_fake_page(prev_host, page)
+}
+
+test "invar_backend: ContextLost enters WaitingReset until epoch advances and times out after 20s" {
+  let fake = FakeGpu3d::new()
+  let (prev_host, page) = setup_fake_page(fake)
+  let target = ui::ShaderTarget::new(64, 40)
+  let f = test_frame(false, 0.0, 1.0)
+  let r = DirectRecap::new_session(true)
+  let ep0 = r.epoch
+  // ContextLost while epoch is unchanged -> WaitingReset (not immediate rebuild, not Unavailable).
+  r.state.reset_step_errors()
+  let _ = r.state.record_gpu3d_err(ui::Gpu3dError::ContextLost)
+  recap_check(r.handle_error(ep0) is .Pending && r.stage is .WaitingReset, "enters WaitingReset")
+  // Transient !gpu3d_supported() during WaitingReset must NOT permanently discard direct player.
+  fake.caps[0] = 0
+  recap_check(r.step(target, 64, 40, 1.0, 1.0, f) is .Pending && r.stage is .WaitingReset, "stays WaitingReset while caps transiently 0")
+  // Advance epoch -> resets cleanly to Making and recovers.
+  fake.caps[0] = hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets | hostapi::gpu3d_cap_depth_sample
+  ui::view_outside_event(22, 0, 0)
+  page.frame(ms=16.0)
+  recap_check(ui::gpu_surface_epoch() > ep0, "epoch incremented")
+  recap_check(r.step(target, 64, 40, 1.0, 1.0, f) is .Pending && r.stage is .Making, "epoch advance exits WaitingReset into Making")
+  recap_check(target.is_alive(), "external target survives WaitingReset and reset")
+  // Timeout path: stuck in WaitingReset past 20s returns Failed.
+  let ep1 = r.epoch
+  r.state.reset_step_errors()
+  let _ = r.state.record_gpu3d_err(ui::Gpu3dError::ContextLost)
+  recap_check(r.handle_error(ep1) is .Pending && r.stage is .WaitingReset, "re-enters WaitingReset")
+  page.run_for(20001.0)
+  recap_check(r.step(target, 64, 40, 1.0, 1.0, f) is .Failed, "WaitingReset times out after 20s")
+  r.dispose()
+  target.destroy()
+  teardown_fake_page(prev_host, page)
+}
+
+test "invar_backend: queued WAITS draw stays Pending without resubmitting, completes on rev bump, and fails on timeout" {
+  let fake = FakeGpu3d::new()
+  let (prev_host, page) = setup_fake_page(fake)
+  let target = ui::ShaderTarget::new(64, 40)
+  fake.ext_lid[0] = target.layer_id()
+  let f = test_frame(false, 0.0, 1.0)
+  // Case A: pass_run answers gpu3d_err_waits -> queued Pending without resubmitting until rev advances.
+  let r = DirectRecap::new_session(true)
+  // Advance build/compile until Playing, then arm WAITS right before first draw_3d on external target.
+  let mut ready_to_arm = false
+  let mut steps = 0
+  while steps < 2000 && !ready_to_arm {
+    page.frame(ms=16.0)
+    if r.stage is .Compiling && r.scene is Some(_) && r.state.check_pipelines_status() is Ok(true) {
+      fake.waits_on_pass[0] = true
+      ready_to_arm = true
+    }
+    let st = r.step(target, 64, 40, 1.0, 12.5, f)
+    if !ready_to_arm {
+      recap_check(st is .Pending, "expected Pending while making/compiling")
+    } else {
+      recap_check(st is .Pending && r.queued is Some(_), "WAITS must queue and return Pending, not DirectDrawn")
+    }
+    steps = steps + 1
+  }
+  recap_check(ready_to_arm, "reached Playing/Compiling armed state")
+  let calls_after_queue = fake.ext_pass_calls[0]
+  recap_check(calls_after_queue >= 1, "external pass attempted once")
+  // While still waiting, subsequent steps return Pending and DO NOT resubmit.
+  for _ in 0..<5 {
+    page.frame(ms=16.0)
+    recap_check(r.step(target, 64, 40, 1.0, 12.5, f) is .Pending, "queued frame stays Pending")
+  }
+  recap_check(fake.ext_pass_calls[0] == calls_after_queue, "queued frame must not be resubmitted while waiting")
+  // Release pipeline -> Invar's gpu_owed drains at frame start and bumps target.rev().
+  fake.waits_on_pass[0] = false
+  fake.err[0] = hostapi::gpu3d_err_none
+  fake.pipe_status[0] = hostapi::gpu3d_pipeline_ready
+  page.frame(ms=16.0)
+  let drained = r.step(target, 64, 40, 1.0, 12.5, f)
+  recap_check(drained is .DirectDrawn(64, 40) && r.queued is None, "returns DirectDrawn once target.rev() advances")
+  recap_check(r.state.read_rgba8_calls == 0, "zero read_rgba8 calls")
+  // Case B: owed_failed never advances rev -> after 5000ms timeout clears queued, hits Invalid, returns Failed.
+  fake.waits_on_pass[0] = true
+  fake.pipe_fail_on_pass[0] = true
+  let queued_b = r.step(target, 64, 40, 1.0, 12.6, f)
+  recap_check(queued_b is .Pending && r.queued is Some(_), "second WAITS queued")
+  // Next frame runs gpu_owed which sees pipeline Failed and marks target.owed_failed without bumping rev.
+  page.frame(ms=16.0)
+  recap_check(r.step(target, 64, 40, 1.0, 12.6, f) is .Pending, "still Pending before 5s timeout")
+  page.run_for(5001.0)
+  fake.waits_on_pass[0] = false
+  let after_timeout = r.step(target, 64, 40, 1.0, 12.6, f)
+  recap_check(after_timeout is .Failed, "timeout clears queued, hits owed_failed Invalid, and returns Failed")
+  r.dispose()
+  recap_check(target.is_alive(), "external target survives dispose")
+  target.destroy()
+  teardown_fake_page(prev_host, page)
+}
