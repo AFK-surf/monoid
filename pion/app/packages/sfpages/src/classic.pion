@@ -441,7 +441,7 @@ fn classic_stage_esc_stop(stage : view::View, on : () -> Bool) -> Unit {
 }
 
 ///|
-fn classic_working_mini_row(parent : view::View, runtime : String, label : () -> String, subtle : Bool, on : () -> Bool) -> Unit {
+fn classic_working_mini_row(parent : view::View, runtime : String, label : () -> String, on : () -> Bool) -> Unit {
   parent.box(fn(row) {
     row
     .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
@@ -456,7 +456,7 @@ fn classic_working_mini_row(parent : view::View, runtime : String, label : () ->
     sf::maker_mark_node(row, "", runtime, 13.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
     row.box(fn(t) {
       t.grow(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/classic.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/classic.pion@stillfail") |> ignore
-      sf::words_node(t, label, fn() { if subtle { classic_stage_meta_subtle } else { classic_stage_meta } }, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      sf::words_node(t, label, fn() { classic_stage_meta }, loc="src/sfpages/classic.pion@stillfail") |> ignore
     }, loc="src/sfpages/classic.pion@stillfail")
     |> ignore
     row.show(at_once=true, on, fn(slot) {
@@ -481,9 +481,47 @@ fn classic_working_mini_row(parent : view::View, runtime : String, label : () ->
 
 ///|
 fn classic_stage_working_stop(stage : view::View, on : () -> Bool) -> Unit {
-  stage.padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
-  classic_working_mini_row(stage, "claude", fn() { sf::t("web-main.activity.busy") + " 12s" }, false, on)
-  classic_working_mini_row(stage, "codex", fn() { sf::t("web-main.jobs.queued") }, true, on)
+  stage.padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/sfpages/classic.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/classic.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
+  classic_working_mini_row(stage, "claude", fn() { sf::t("web-main.activity.busy") + " 12s" }, on)
+  stage.box(fn(row) {
+    row
+    .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+    .lies_along(.Is(.Start), loc="src/sfpages/classic.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+    row.box(fn(pill) {
+      pill
+      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+      .height(.Is(Some(28.0)), loc="src/sfpages/classic.pion@stillfail")
+      .radius(.Is(14.0), loc="src/sfpages/classic.pion@stillfail")
+      .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/sfpages/classic.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfpages/classic.pion@stillfail")
+      .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfpages/classic.pion@stillfail")
+      |> ignore
+      sf::maker_mark_node(pill, "", "claude", 12.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
+      classic_words(pill, fn() { "Claude" }, classic_stage_meta_on, fn() { sf::theme().p.text }) |> ignore
+      pill.show(at_once=true, on, fn(slot) {
+        slot
+        .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
+        .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        slot.box(fn(div) {
+          div
+          .width(.Is(Some(1.0)), loc="src/sfpages/classic.pion@stillfail")
+          .height(.Is(Some(12.0)), loc="src/sfpages/classic.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/classic.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/classic.pion@stillfail")
+        |> ignore
+        sf::icon_node(slot, "stop", 9.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/classic.pion@stillfail") |> ignore
+      }, loc="src/sfpages/classic.pion@stillfail")
+    }, loc="src/sfpages/classic.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/classic.pion@stillfail")
+  |> ignore
 }
 
 ///|
@@ -792,22 +830,6 @@ fn classic_stage_agent_click_model(stage : view::View, on : () -> Bool) -> Unit 
     |> ignore
     sf::maker_mark_node(pill, "", "claude", 12.0, loc="src/sfpages/classic.pion@stillfail") |> ignore
     classic_words(pill, fn() { "Claude" }, classic_stage_meta_on, fn() { sf::theme().p.text }) |> ignore
-    pill.show(at_once=true, on, fn(slot) {
-      slot
-      .row(.Is(true), loc="src/sfpages/classic.pion@stillfail")
-      .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/classic.pion@stillfail")
-      |> ignore
-      slot.box(fn(div) {
-        div
-        .width(.Is(Some(1.0)), loc="src/sfpages/classic.pion@stillfail")
-        .height(.Is(Some(12.0)), loc="src/sfpages/classic.pion@stillfail")
-        .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/classic.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/classic.pion@stillfail")
-      |> ignore
-      sf::icon_node(slot, "stop", 9.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/classic.pion@stillfail") |> ignore
-    }, loc="src/sfpages/classic.pion@stillfail")
   }, loc="src/sfpages/classic.pion@stillfail")
   |> ignore
 }

@@ -1019,9 +1019,9 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     let sk = station_key()
     let ags = agents()
     if ags.length() > 0 {
-      collections::arr_map(sfpages::group_agents_by_station(ags, collections::opt_map(station_now(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), sk, g.agents.length() == 1 && sfbase::classic_on_station(r.station, "agentClickModel")) })
+      collections::arr_map(sfpages::group_agents_by_station(ags, collections::opt_map(station_now(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), sk, g.agents.length() == 1 && sfbase::classic_on_station(r.station, "agentClickModel"), g.agents.length() == 1 && sfbase::classic_on_station(r.station, "workingStop")) })
     } else if view() is Some(_) && station_now() is Some(_) {
-      [(None, sk, false)]
+      [(None, sk, false, false)]
     } else {
       []
     }
@@ -1029,12 +1029,12 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     match p.0 {
       Some(g) => {
         let sig = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}" }).join("\u{2}")
-        "g\u{1}\{g.station}\u{1}\{sig}\u{1}\{p.1}\u{1}\{p.2}"
+        "g\u{1}\{g.station}\u{1}\{sig}\u{1}\{p.1}\u{1}\{p.2}\u{1}\{p.3}"
       }
       None => "s\u{1}\{p.1}"
     }
   }, fn(slot, p) {
-    let (group_opt, _, click_model) = p.untracked()
+    let (group_opt, _, click_model, working_stop) = p.untracked()
     let station = signals::untracked(station_now)
     // (one segmented capsule per station giving way rather than running past the window's edge, with independent Station and Agent hit zones)
     slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
@@ -1054,9 +1054,9 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         } else {
           collections::arr_map(ags, fn(ag) { ag.who }).join(sf::t("web-main.list.separator"))
         }
-        // The existing group binding owns the preference so an ordinary capsule needs no stop bindings.
+        // The existing group binding owns the preferences so an ordinary capsule needs no stop bindings.
         let key = ags[0].key
-        let stops = fn() { click_model && sfpages::agent_stoppable(src, r, key) }
+        let stops = fn() { working_stop && sfpages::agent_stoppable(src, r, key) }
         let on_press = if click_model {
           fn(at : view::View) {
             let (x, y, w, h) = at.placed_window_now()
@@ -1119,7 +1119,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             .shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
-            .padding(if click_model { .By(fn() { (pl, 0.0, if stops() { 8.0 } else { 10.0 }, 0.0) }) } else { .Is((pl, 0.0, 10.0, 0.0)) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .padding(if working_stop { .By(fn() { (pl, 0.0, if stops() { 8.0 } else { 10.0 }, 0.0) }) } else { .Is((pl, 0.0, 10.0, 0.0)) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
             .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
             |> ignore
@@ -1145,7 +1145,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             }
           }, loc="src/sfapp/chat_bar_node.pion@stillfail")
           |> ignore
-          if click_model {
+          if working_stop {
             pill.show(at_once=true, stops, fn(x) { small_agent_stop_segment(x, src, r, key, segs) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
           }
         }, loc="src/sfapp/chat_bar_node.pion@stillfail")

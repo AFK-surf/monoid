@@ -243,6 +243,14 @@ test "instant picker standalone classic page audit" {
         sf::set_comma_look(true)
       }, host=fn(t) { t.set_font_scale(scale) })
       t.run_for(ui::move_most_ms)
+      let ws_label = sf::t("web-pages.classic.workingStop.title")
+      if t.query(.Switch, label=ws_label).is_none() { panic("missing " + ws_label + " " + t.dump()) }
+      let ws_off = t.audit()
+      if !ws_off.is_empty() { panic(ws_off.join("\n")) }
+      t.click(.Switch, label=ws_label)
+      t.run_for(ui::move_most_ms)
+      let ws_on = t.audit()
+      if !ws_on.is_empty() { panic(ws_on.join("\n")) }
       t.wheel(640.0, 500.0, 3000.0)
       t.run_for(ui::move_most_ms)
       let label = sf::t("web-pages.classic.modelInstant.title")

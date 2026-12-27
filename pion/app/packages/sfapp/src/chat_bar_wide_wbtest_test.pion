@@ -2230,6 +2230,32 @@ fn wide_bar_click_model(on : Bool) -> (String, sfbase::Topic) -> sfbase::Topic {
 }
 
 ///|
+/// 经典模式's 运行中常显停止按钮 (`workingStop`) as the prefs say it: on where `on`.
+fn wide_bar_working_stop(on : Bool) -> (String, sfbase::Topic) -> sfbase::Topic {
+  wide_bar_edit("prefs", fn(v) {
+    let o = match v {
+      Some(codec::Json::Object(m)) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    let c = match collections::ordered_map_get_mapkey(o, "classic") {
+      Some(codec::Json::Object(m)) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    if on {
+      c.set("workingStop", codec::Json::True)
+    } else {
+      c.remove("workingStop")
+    }
+    if c.length() == 0 {
+      o.remove("classic")
+    } else {
+      o.set("classic", codec::Json::Object(c))
+    }
+    Some(codec::Json::Object(o))
+  })
+}
+
+///|
 /// The chat's agents each `status` (running, queued, idle …).
 fn wide_bar_agent_status(status : String) -> (String, sfbase::Topic) -> sfbase::Topic {
   wide_bar_chat_field("agents", fn(was) {
@@ -2310,6 +2336,12 @@ fn wide_bar_any_card(t : ui::Tester) -> Bool {
 }
 
 ///|
+/// Whether a phone's `open_agent` sheet is open (not the model picker).
+fn wide_bar_agent_sheet_open(t : ui::Tester) -> Bool {
+  t.query(.Dialog) is Some(_) && !wide_bar_picker_open(t) && t.find(sfbase::tr("android-chat.agent.history")) is Some(_)
+}
+
+///|
 /// A press in the middle of `r`, let go there.
 fn wide_bar_click_at(t : ui::Tester, r : (Double, Double, Double, Double)) -> Unit {
   let (x, y) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
@@ -2321,40 +2353,58 @@ fn wide_bar_click_at(t : ui::Tester, r : (Double, Double, Double, Double)) -> Un
 }
 
 ///|
-test "agentClickModel on, 大屏 and 中屏: the capsule's agent opens no card at rest; pressed, its model picker above the capsule, clear of it, and no card nor history; at rest, no stop after it" {
+test "agentClickModel on, workingStop off: capsule shows no stop while running, queued or watching; pressing agent still opens model picker" {
   for win in wide_bar_windows {
-    let calls : Array[Made] = []
-    let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status("idle")))
-    let agents = wide_bar_agent_halves(t)
-    if agents.length() != 1 { panic("\{win.0}: one agent's half, \{agents.length()}") }
-    let agent = agents[0]
-    if wide_bar_stops(t) != [] { panic("\{win.0}: at rest, no stop") }
-    t.move_to(agent.0 + agent.2 / 2.0, agent.1 + agent.3 / 2.0)
-    t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
-    if wide_bar_card_under(t, agent) || wide_bar_any_card(t) { panic("\{win.0}: rested on, no card") }
-    if !(wide_bar_lit(t, agent)) { panic("\{win.0}: rested on, lit as ever") }
-    wide_bar_click_at(t, agent)
-    if !(wide_bar_picker_open(t)) { panic("\{win.0}: pressed, its model picker: " + t.semantics_dump()) }
-    if wide_bar_any_card(t) { panic("\{win.0}: pressed, no card") }
-    if collections::arr_iter(calls).any(fn(c) { c.name == "chat.tabs.open" }) { panic("\{win.0}: pressed, no history") }
-    // (the picker above the capsule, 6 clear of it, starting where the agent's half does: the capsule, the agent and
-    // its stop all seen under it, within the window)
-    match t.query(.Dialog) {
-      Some(d) => {
-        let gap = agent.1 - (d.rect.1 + d.rect.3)
-        if gap < 5.5 || gap > 8.5 || (d.rect.0 - agent.0).abs() > 1.0 || d.rect.1 < 0.0 || d.rect.0 + d.rect.2 > win.1 { panic("\{win.0}: the picker above the capsule: \{d.rect.0},\{d.rect.1} \{d.rect.2}×\{d.rect.3}, the agent at \{agent.0},\{agent.1}") }
+    for status in ["idle", "running", "queued"] {
+      let calls : Array[Made] = []
+      let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_both(wide_bar_click_model(true), wide_bar_working_stop(false)), wide_bar_agent_status(status)))
+      let agents = wide_bar_agent_halves(t)
+      if agents.length() != 1 { panic("\{win.0} \{status}: one agent's half, \{agents.length()}") }
+      let agent = agents[0]
+      if wide_bar_stops(t) != [] { panic("\{win.0} \{status}: agentClickModel alone shows no capsule stop") }
+      t.move_to(agent.0 + agent.2 / 2.0, agent.1 + agent.3 / 2.0)
+      t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+      if wide_bar_card_under(t, agent) || wide_bar_any_card(t) { panic("\{win.0} \{status}: rested on, no card") }
+      if !(wide_bar_lit(t, agent)) { panic("\{win.0} \{status}: rested on, lit as ever") }
+      wide_bar_click_at(t, agent)
+      if !(wide_bar_picker_open(t)) { panic("\{win.0} \{status}: pressed, its model picker: " + t.semantics_dump()) }
+      if wide_bar_any_card(t) { panic("\{win.0} \{status}: pressed, no card") }
+      if collections::arr_iter(calls).any(fn(c) { c.name == "chat.tabs.open" }) { panic("\{win.0} \{status}: pressed, no history") }
+      match t.query(.Dialog) {
+        Some(d) => {
+          let gap = agent.1 - (d.rect.1 + d.rect.3)
+          if gap < 5.5 || gap > 8.5 || (d.rect.0 - agent.0).abs() > 1.0 || d.rect.1 < 0.0 || d.rect.0 + d.rect.2 > win.1 { panic("\{win.0} \{status}: the picker above the capsule: \{d.rect.0},\{d.rect.1} \{d.rect.2}×\{d.rect.3}, the agent at \{agent.0},\{agent.1}") }
+        }
+        Option::None => panic("\{win.0} \{status}: the picker a dialog")
       }
-      Option::None => panic("\{win.0}: the picker a dialog")
     }
+  }
+  for win in [("大屏", 1280.0, 800.0, 0), ("中屏", 720.0, 800.0, 0), ("小屏", 390.0, 844.0, 1)] {
+    for status in ["running", "queued"] {
+      let calls : Array[Made] = []
+      let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_both(wide_bar_click_model(true), wide_bar_working_stop(false)), wide_bar_agent_status(status)))
+      if wide_bar_stops(t) != [] { panic("\{win.0} \{status}: agentClickModel alone shows no capsule stop") }
+      if win.3 == 1 {
+        let agent = wide_bar_agent_halves(t)[0]
+        wide_bar_click_at(t, agent)
+        if !wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("小屏 \{status}: agent still opens model picker") }
+      }
+    }
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_both(wide_bar_click_model(true), wide_bar_working_stop(false)), wide_bar_agent_watching()))
+    if wide_bar_watch_stops(t) != [] || wide_bar_stops(t) != [] { panic("\{win.0}: agentClickModel alone shows no watch stop") }
+    let agent = wide_bar_agent_halves(t)[0]
+    wide_bar_click_at(t, agent)
+    if !wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0}: watching agent still opens model picker") }
   }
 }
 
 ///|
-test "agentClickModel on, 大屏 and 中屏: a running or queued agent's stop follows it in the capsule, as tall, its middle on the agent's, the capsule's end after it; pressed, session.stop for that agent alone" {
+test "workingStop on, agentClickModel off, 大屏 and 中屏: running or queued agent shows flat-cut stop, card hover and hold still work" {
   for win in wide_bar_windows {
     for status in ["running", "queued"] {
       let calls : Array[Made] = []
-      let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status(status)))
+      let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(false)), wide_bar_agent_status(status)))
       let agents = wide_bar_agent_halves(t)
       let stops = wide_bar_stops(t)
       if agents.length() != 1 || stops.length() != 1 { panic("\{win.0} \{status}: one agent, one stop: \{agents.length()} \{stops.length()}") }
@@ -2382,16 +2432,21 @@ test "agentClickModel on, 大屏 and 中屏: a running or queued agent's stop fo
       let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
       if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("\{win.0} \{status}: pressed, session.stop for s-c1") }
       if wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0} \{status}: the stop opens nothing") }
+      t.move_to(a.0 + a.2 / 2.0, a.1 + a.3 / 2.0)
+      t.run_for(sf::hover_card_open_ms + ui::move_most_ms)
+      if !(wide_bar_card_under(t, a)) { panic("\{win.0} \{status}: agentClickModel off keeps hover card") }
+      wide_bar_click_at(t, a)
+      if wide_bar_picker_open(t) || !(wide_bar_card_under(t, a)) { panic("\{win.0} \{status}: agentClickModel off holds card instead of picker") }
     }
   }
 }
 
 ///|
-test "agentClickModel on, 大屏, 中屏 and a phone: an agent keeping watch has its stop after it, said 停止监控; pressed, session.stop for that agent alone" {
+test "workingStop on, agentClickModel off, 大屏, 中屏 and a phone: an agent keeping watch has its stop after it, said 停止监控; pressed, session.stop for that agent alone" {
   let wins : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.0, 0), ("中屏", 720.0, 800.0, 0), ("小屏", 390.0, 844.0, 1)]
   for win in wins {
     let calls : Array[Made] = []
-    let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_watching()))
+    let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(false)), wide_bar_agent_watching()))
     let agents = wide_bar_agent_halves(t)
     let stops = wide_bar_watch_stops(t)
     if agents.length() != 1 || stops.length() != 1 || wide_bar_stops(t) != [] { panic("\{win.0}: one agent, one 停止监控: \{agents.length()} \{stops.length()}: " + t.semantics_dump()) }
@@ -2405,9 +2460,9 @@ test "agentClickModel on, 大屏, 中屏 and a phone: an agent keeping watch has
 }
 
 ///|
-test "agentClickModel on, 大屏: three agents at work, each its stop after it, none over another nor past the window; three at rest, none and no hairline left of them" {
+test "workingStop on, agentClickModel off, 大屏: three agents at work, each its stop after it, none over another nor past the window; three at rest, none and no hairline left of them" {
   let calls : Array[Made] = []
-  let t = wide_bar_at(calls, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status("running"))))
+  let t = wide_bar_at(calls, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(false)), wide_bar_agent_status("running"))))
   let agents = wide_bar_agent_halves(t)
   let stops = wide_bar_stops(t)
   if agents.length() != 3 || stops.length() != 3 { panic("three agents, three stops: \{agents.length()} \{stops.length()}") }
@@ -2418,18 +2473,42 @@ test "agentClickModel on, 大屏: three agents at work, each its stop after it, 
     if s.0 + s.2 > 1280.0 { panic("agent \{i}: within the window") }
   }
   let calls_rest : Array[Made] = []
-  let rest = wide_bar_at(calls_rest, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status("idle"))))
+  let rest = wide_bar_at(calls_rest, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(false)), wide_bar_agent_status("idle"))))
   let at_rest = wide_bar_agent_halves(rest)
   if wide_bar_stops(rest) != [] { panic("at rest: no stop") }
   let calls_off : Array[Made] = []
-  let off = wide_bar_at(calls_off, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_click_model(false), wide_bar_agent_status("idle"))))
+  let off = wide_bar_at(calls_off, over=wide_bar_both(wide_bar_agents(3), wide_bar_both(wide_bar_both(wide_bar_working_stop(false), wide_bar_click_model(false)), wide_bar_agent_status("idle"))))
   if wide_bar_agent_halves(off) != at_rest { panic("at rest: laid out as with it off, no room nor hairline left of the stops") }
 }
 
 ///|
-test "agentClickModel off, 大屏: a running agent has no stop in the capsule, its card at rest as ever, a press holding it" {
+test "workingStop and agentClickModel both on: stop segment and click-to-model-picker work independently on 大屏, 中屏 and a phone" {
+  let wins : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.0, 0), ("中屏", 720.0, 800.0, 0), ("小屏", 390.0, 844.0, 1)]
+  for win in wins {
+    for status in ["running", "queued"] {
+      let calls : Array[Made] = []
+      let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(true)), wide_bar_agent_status(status)))
+      let agents = wide_bar_agent_halves(t)
+      let stops = wide_bar_stops(t)
+      if agents.length() != 1 || stops.length() != 1 { panic("\{win.0} \{status}: one agent, one stop: \{agents.length()} \{stops.length()}") }
+      let (a, s) = (agents[0], stops[0])
+      if s.0 < a.0 + a.2 || s.0 > a.0 + a.2 + 4.0 || s.0 + s.2 > win.1 || (s.3 - a.3).abs() > 0.5 { panic("\{win.0} \{status}: stop right after agent inside window") }
+      wide_bar_click_at(t, a)
+      if !wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0} \{status}: agent opens model picker without card") }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+      if wide_bar_picker_open(t) { panic("\{win.0} \{status}: Escape closes picker") }
+      wide_bar_click_at(t, s)
+      let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+      if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" || wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0} \{status}: stop only stops s-c1") }
+    }
+  }
+}
+
+///|
+test "workingStop and agentClickModel both off, 大屏 and a phone: no stop in the capsule, card on wide and agent sheet on phone" {
   let calls : Array[Made] = []
-  let t = wide_bar_at(calls, over=wide_bar_both(wide_bar_click_model(false), wide_bar_agent_status("running")))
+  let t = wide_bar_at(calls, over=wide_bar_both(wide_bar_both(wide_bar_working_stop(false), wide_bar_click_model(false)), wide_bar_agent_status("running")))
   if wide_bar_stops(t) != [] { panic("off: no stop") }
   let agent = wide_bar_agent_halves(t)[0]
   t.move_to(agent.0 + agent.2 / 2.0, agent.1 + agent.3 / 2.0)
@@ -2438,6 +2517,10 @@ test "agentClickModel off, 大屏: a running agent has no stop in the capsule, i
   wide_bar_click_at(t, agent)
   if wide_bar_picker_open(t) { panic("off: pressed, no picker") }
   if !(wide_bar_card_under(t, agent)) { panic("off: pressed, its card held") }
+  let tp = wide_bar_at([], w=390.0, h=844.0, platform=1, over=wide_bar_both(wide_bar_both(wide_bar_working_stop(false), wide_bar_click_model(false)), wide_bar_agent_status("running")))
+  if wide_bar_stops(tp) != [] { panic("phone both off: no stop") }
+  wide_bar_click_at(tp, wide_bar_agent_halves(tp)[0])
+  if wide_bar_picker_open(tp) || !wide_bar_agent_sheet_open(tp) { panic("phone both off: pressed agent opens agent sheet: " + tp.semantics_dump()) }
 }
 
 ///|
@@ -2491,7 +2574,7 @@ test "agentClickModel off: a message's picture takes no press of its own, its na
 }
 
 ///|
-test "agentClickModel on a phone keeps the model and stop separate" {
+test "workingStop on a phone keeps stop and agent sheet separate while review bar keeps radius" {
   for comma in [false, true, false] {
     sf::set_comma_look(comma)
     for style in [review_bar_key(), review_bar_key_on()] {
@@ -2500,23 +2583,23 @@ test "agentClickModel on a phone keeps the model and stop separate" {
   }
   for status in ["idle", "running", "queued"] {
     let calls : Array[Made] = []
-    let t = wide_bar_at(calls, w=390.0, h=844.0, platform=1, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status(status)))
+    let t = wide_bar_at(calls, w=390.0, h=844.0, platform=1, over=wide_bar_both(wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(false)), wide_bar_agent_status(status)))
     let agents = wide_bar_agent_halves(t)
     let stops = wide_bar_stops(t)
     if agents.length() != 1 { panic("missing phone agent: " + t.semantics_dump()) }
     let a = agents[0]
     if status == "idle" {
       if !stops.is_empty() { panic("idle agent has a stop") }
-      wide_bar_click_at(t, a)
-      if !wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("expected the model picker: " + t.semantics_dump()) }
     } else {
       if stops.length() != 1 { panic("expected one phone stop: " + t.semantics_dump()) }
       let s = stops[0]
       if s.0 < a.0 + a.2 || s.0 + s.2 > 390.0 || s.3 != a.3 { panic("stop outside the capsule") }
       wide_bar_click_at(t, s)
       let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
-      if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" || wide_bar_picker_open(t) { panic("stop must only stop s-c1") }
+      if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" || wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("stop must only stop s-c1") }
     }
+    wide_bar_click_at(t, a)
+    if wide_bar_picker_open(t) || !wide_bar_agent_sheet_open(t) { panic("expected open_agent sheet with agentClickModel off: " + t.semantics_dump()) }
   }
 }
 

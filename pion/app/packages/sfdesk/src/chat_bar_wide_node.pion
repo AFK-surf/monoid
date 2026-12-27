@@ -741,8 +741,9 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 ///   touch hold open it held, as the Station's is. Its execution history opens beside the chat from the card's own row
 ///   (`side_tab_open`), which closes the card first.
 /// - With 经典模式's `agentClickModel` on (`sfbase::classic_on_station`): no rest opens an Agent's card, and
-///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`); while it works,
-///   a stop segment follows it in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
+///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`).
+/// - With 经典模式's `workingStop` on (`sfbase::classic_on_station`): while an Agent works, a stop segment follows it
+///   in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
 fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let n = group.agents.length()
@@ -753,6 +754,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   // (the segments by their places: the station 0, each agent 1..n; a hairline hides while an adjacent segment is lit)
   let segs = sf::Segments::new()
   let click_model = fn() { sfbase::classic_on_station(r.station, "agentClickModel") }
+  let working_stop = fn() { sfbase::classic_on_station(r.station, "workingStop") }
   t.show(at_once=true, fn() { station_now() is Some(_) }, fn(p) {
     p.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     p.box(fn(sp) {
@@ -789,10 +791,10 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   // (an agent's stop segment, while it shows: its place among the segments past every agent's)
   let stop_at = fn(i : Int) { n + 1 + i }
   for i, a in group.agents {
-    let stops = fn() { click_model() && sfpages::agent_stoppable(src, r, a.key) }
+    let stops = fn() { working_stop() && sfpages::agent_stoppable(src, r, a.key) }
     if i > 0 {
       let before = group.agents[i - 1].key
-      sf::segment_rule_node(t, segs, fn() { if click_model() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      sf::segment_rule_node(t, segs, fn() { if working_stop() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     // (said by its name and its speed, as its half shows them; one the core names no way yet, by what it runs as)
     let said = fn() {

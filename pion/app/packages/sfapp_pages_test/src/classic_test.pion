@@ -290,7 +290,7 @@ test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individu
 }
 
 test "settings search finds 经典模式 switches and navigates to Route::Classic" {
-  for words in ["空输入时发送键变为停止", "按 Esc 停止当前任务", "运行状态行常显停止按钮", "模型选择器实时生效", "点击 Agent 直接切换模型"] {
+  for words in ["空输入时发送键变为停止", "按 Esc 停止当前任务", "运行中常显停止按钮", "模型选择器实时生效", "点击 Agent 直接切换模型"] {
     let t = cl_search_tester(390.0, 2)
     t.tap_text("搜索设置")
     t.type_text(words)
@@ -543,10 +543,14 @@ test "classic stop dedup: workingStop, stopOnEmpty and escStop share in-flight d
   t.run_for(ui::move_most_ms)
   cl_must(cl_stops(calls) == 1 && pending.length() == 1, "working row issued one in-flight stop")
   cl_must(sfbase::doing(sfpages::agent_stop_key(r, "s-c1")), "shared agent_stop_key marked doing")
-  t.click(.Button, label="停止当前任务")
+  let stop_btns = t.all(.Button, label="停止当前任务")
+  cl_must(stop_btns.length() == 2, "expected capsule and composer stop buttons, got " + stop_btns.length().to_string())
+  for btn in stop_btns {
+    t.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+  }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  cl_must(cl_stops(calls) == 1, "composer stop and Esc do not duplicate in-flight working-row stop")
+  cl_must(cl_stops(calls) == 1, "capsule stop, composer stop and Esc do not duplicate in-flight working-row stop")
   (pending[0])(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.run_for(ui::move_most_ms)
   cl_must(!sfbase::doing(sfpages::agent_stop_key(r, "s-c1")), "doing state clears after stop reply")
@@ -822,7 +826,7 @@ test "classic multi-account: Settings Classic page and station queries isolate A
   on_b.set(true)
   t.run_for(ui::move_most_ms)
   cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "pending owner hides B workingStop")
-  t.click(.Switch, label="运行状态行常显停止按钮")
+  t.click(.Switch, label="运行中常显停止按钮")
   t.run_for(ui::move_most_ms)
   cl_must(prefs_calls.length() == 3, "pending owner disables Classic switch writes")
   sfbase::workspace_owner_set("ws-b", "acct-b")
