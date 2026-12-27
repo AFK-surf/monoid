@@ -32,7 +32,7 @@ struct ScreenRig {
   held : Array[(Result[codec::Json, codec::Json]) -> Unit]
   quality : signals::Signal[String]
   bitrate : signals::Signal[Int]
-  chroma444 : signals::Signal[Bool]
+  chroma444 : signals::Signal[String]
   gamepad_mouse : signals::Signal[Bool]
   hold_menu : signals::Signal[Bool]
   auto_fit : signals::Signal[Bool]
@@ -105,7 +105,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let touch_ = signals::signal(touch)
   let quality_ = signals::signal("")
   let bitrate_ = signals::signal(0)
-  let chroma444_ = signals::signal(false)
+  let chroma444_ = signals::signal("")
   let gamepad_mouse_ = signals::signal(false)
   let hold_menu_ = signals::signal(false)
   let auto_fit_ = signals::signal(false)
@@ -137,7 +137,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     (touch_.get() != "" ||
       quality_.get() != "" ||
       bitrate_.get() != 0 ||
-      chroma444_.get() ||
+      chroma444_.get() != "" ||
       gamepad_mouse_.get() ||
       hold_menu_.get() ||
       auto_fit_.get() ||
@@ -158,8 +158,8 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       if bitrate_.get() != 0 {
         m.set("screenBitrate", codec::Json::Number(bitrate_.get().to_double(), Option::None))
       }
-      if chroma444_.get() {
-        m.set("screenChroma444", codec::Json::String("on"))
+      if chroma444_.get() != "" {
+        m.set("screenChroma444", codec::Json::String(chroma444_.get()))
       }
       if gamepad_mouse_.get() {
         m.set("screenGamepadMouse", codec::Json::String("on"))
@@ -204,8 +204,9 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         _ => ()
       }
       match settings::field(Some(params), "screenChroma444") {
-        Some(codec::Json::String("on")) => chroma444_.set(true)
-        Some(codec::Json::Null) => chroma444_.set(false)
+        Some(codec::Json::String("on")) => chroma444_.set("on")
+        Some(codec::Json::String("off")) => chroma444_.set("off")
+        Some(codec::Json::Null) => chroma444_.set("")
         Some(_) => {
           calls.push((name, params, Option::None))
           done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenChroma444"))]))))

@@ -915,9 +915,46 @@ fn screen_bitrate(src : sfbase::Source) -> Int {
 // moved to 00_init_order.pion: screen_bitrate_choices
 
 ///|
+/// Minimum explicit bitrate (Mbps) for automatic 4:4:4 chroma when `screenChroma444` is unset.
+let screen_chroma444_auto_min_mbps : Int = 6
+
+///|
+/// Raw `screenChroma444` preference: `"on"`, `"off"`, or `""` (unset / automatic).
+fn screen_chroma444_pref(src : sfbase::Source) -> String {
+  match settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenChroma444") {
+    "on" => "on"
+    "off" => "off"
+    _ => ""
+  }
+}
+
+///|
+/// Pure decision for whether 4:4:4 chroma should be requested:
+/// - Requires `decodes_444` (Apple VideoToolbox H.265).
+/// - Explicit `"on"` always enables; explicit `"off"` always disables (never overridden by auto).
+/// - When unset (`""`): enables on high-bandwidth settings (`bitrate >= 6` Mbps, or auto bitrate `0`
+///   with non-`"smooth"` quality), and stays off on low-bitrate (`1..5` Mbps) or `"smooth"` quality
+///   so weak links are not choked.
+fn screen_chroma444_effective(decodes_444 : Bool, pref : String, quality : String, bitrate : Int) -> Bool {
+  if !decodes_444 {
+    return false
+  }
+  match pref {
+    "on" => true
+    "off" => false
+    _ =>
+    if bitrate > 0 {
+      bitrate >= screen_chroma444_auto_min_mbps
+    } else {
+      quality != "smooth"
+    }
+  }
+}
+
+///|
 /// Whether 4:4:4 chroma is enabled on this device (prefs `screenChroma444`, 控制中心's 4:4:4 色彩).
 fn screen_chroma444(src : sfbase::Source) -> Bool {
-  settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "screenChroma444") == "on"
+  screen_chroma444_effective(screen_decodes_444(), screen_chroma444_pref(src), screen_quality(src), screen_bitrate(src))
 }
 
 ///|

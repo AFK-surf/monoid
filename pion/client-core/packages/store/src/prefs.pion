@@ -1200,7 +1200,7 @@ pub fn apply_prefs_patch(
     None => ()
   }
   match prefs.get("screenChroma444") {
-    Some(base_codec::Json::Str("on")) => ()
+    Some(base_codec::Json::Str("on")) | Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:screenChroma444")
     None => ()
   }
