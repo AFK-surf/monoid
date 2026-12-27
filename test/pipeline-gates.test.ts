@@ -4133,7 +4133,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
   assert.match(planJob, /cold_win_x64_pin:\s*\$\{\{\s*steps\.cold-win-pin\.outputs\.cold_win_x64_pin\s*\}\}/);
   assert.match(planJob, /cold_win_arm64_pin:\s*\$\{\{\s*steps\.cold-win-pin\.outputs\.cold_win_arm64_pin\s*\}\}/);
   assert.doesNotMatch(planJob, /pion-ui-cas-host-win/);
-  assert.match(planJob, /id:\s*cold-win-pin[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*ci_plan_pion_ui\.py --probe-win-cas --github-output "\$GITHUB_OUTPUT"/);
+  assert.match(planJob, /id:\s*cold-win-pin\n\s*if:\s*github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*ci_plan_pion_ui\.py --probe-win-cas --github-output "\$GITHUB_OUTPUT"/);
 
   const gate = jobBlock(pionUi, "pion-ui-gate");
   for (const [hostJob, coldJob, arch, cap, gateEnv] of [
@@ -4146,7 +4146,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(cold, new RegExp(`PION_CACHE_MAX_MB:\\s*"${cap}"`), coldJob);
     assert.match(
       cold,
-      new RegExp(`github\\.event_name == 'merge_group' && needs\\.plan\\.result == 'success' && needs\\.plan\\.outputs\\.host_win == 'true' && needs\\.plan\\.outputs\\.cold_win_${arch}_pin == 'true'`),
+      new RegExp(`\\(github\\.event_name == 'merge_group' \\|\\| \\(github\\.event_name == 'push' && github\\.ref == 'refs/heads/main'\\)\\) && needs\\.plan\\.result == 'success' && needs\\.plan\\.outputs\\.host_win == 'true' && needs\\.plan\\.outputs\\.cold_win_${arch}_pin == 'true'`),
       coldJob,
     );
     assert.match(cold, new RegExp(`run:\\s*bash pion/app/scripts/ci_win_cold_cas_prewarm\\.sh ${arch}\\b`), coldJob);
