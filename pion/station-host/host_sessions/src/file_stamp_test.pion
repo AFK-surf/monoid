@@ -597,3 +597,199 @@ test "file_stamp T7b and T9 attach, partial batches and writable temp tables rem
   }
   fst_rm(dir)
 }
+
+test "file_stamp: path aliases unify stamps, open conns, brief reuse, shared schema, and invalidation" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  sql_db::clear_shared_schema_cache()
+  sql_db::drop_brief()
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let is_win = station_sys::os_name() == "win32"
+  let dir = fst_dir("aliases")
+  let p_canon = dir + "/s.db"
+  let p_slash = dir + "//s.db"
+  let p_dot = dir + "/./s.db"
+  let p_win = dir + "\\s.db"
+  let p_link = dir + "/link.db"
+  let setup = match sql_db::Db::create(p_canon, wait_ms=2000) { Ok(d) => d; Err(e) => panic("create s: " + e.message) }
+  fst_ok(setup.set_journal_wal(), "wal")
+  fst_ok(setup.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)"), "create t")
+  fst_ok(setup.run("INSERT INTO t(v) VALUES ('seed')", []), "seed wal")
+  setup.close()
+  let k_canon = match sql_db::file_id_of(p_canon) { Some(k) => k; None => panic("canon file_id") }
+  debug_assert(!k_canon.contains("\u{0}"), "pure file_id contains no NUL")
+  debug_assert(sql_db::file_id_of(p_slash) == Some(k_canon), "slash file_id matches")
+  debug_assert(sql_db::file_id_of(p_dot) == Some(k_canon), "dot file_id matches")
+  if is_win {
+    debug_assert(sql_db::file_id_of(p_win) == Some(k_canon), "backslash file_id matches")
+  } else {
+    debug_assert(station_sys::symlink(p_canon, p_link), "create symlink alias")
+    debug_assert(sql_db::file_id_of(p_link) == Some(k_canon), "link file_id matches")
+  }
+
+  // 1. Cross-alias commits preserve external_write_token with zero mismatch/DMS bumps.
+  let reader = match sql_db::Db::attach(p_canon, wait_ms=2000) { Ok(d) => d; Err(e) => panic("attach reader: " + e.message) }
+  debug_assert(reader.opened_file_id() == Some(k_canon), "reader opened_file_id matches")
+  // Write once after `setup.close()` so SQLite initializes the WAL-index (`-shm`) for `stq_file_stamp`.
+  fst_ok(reader.run("INSERT INTO t(v) VALUES ('open-wal')", []), "open wal shm")
+  let tok = fst_token(reader, "canon")
+  debug_assert(tok.0 == k_canon, "token key is pure file_id")
+  let c0 = sql_db::ext_gen_bump_counts()
+  let aliases = if is_win { [p_slash, p_dot, p_win] } else { [p_slash, p_dot, p_link] }
+  for i in 0..<aliases.length() {
+    let ap = aliases[i]
+    let wr = match sql_db::Db::attach(ap, wait_ms=2000) { Ok(d) => d; Err(e) => panic("attach writer: " + e.message) }
+    debug_assert(wr.opened_file_id() == Some(k_canon), "writer alias opened_file_id matches: " + ap)
+    fst_ok(wr.run("INSERT INTO t(v) VALUES (?1)", [base_codec::json_str("v" + i.to_string())]), "alias insert")
+    if !is_win && ap == p_link {
+      // Checking the token via the file symlink must fall back to verified packed alias paths instead of bumping ext_gen.
+      debug_assert(wr.external_unchanged(tok.0, tok.1), "symlink wr.external_unchanged stays true")
+    }
+    debug_assert(reader.external_unchanged(tok.0, tok.1), "unchanged after alias write: " + ap)
+    // 2. Closing alias writer while reader stays open shares FILE_OPEN_CONNS so no mWaveDms occurs.
+    wr.close()
+  }
+  fst_ok(reader.run("INSERT INTO t(v) VALUES ('after-close')", []), "reader insert after alias closes")
+  debug_assert(reader.external_unchanged(tok.0, tok.1), "unchanged after reader write post-close")
+  let c1 = sql_db::ext_gen_bump_counts()
+  debug_assert(
+    c1.mismatch_token == c0.mismatch_token &&
+    c1.mismatch_wave_pre == c0.mismatch_wave_pre &&
+    c1.mismatch_delta_commit == c0.mismatch_delta_commit &&
+    c1.mismatch_wave_dms == c0.mismatch_wave_dms,
+    "alias writes and closes caused zero mismatch/dms bumps",
+  )
+
+  // 3. SHARED_SCHEMA shares tables, columns, and SQL across aliases with zero extra sqlite_master/pragma queries.
+  sql_db::clear_shared_schema_cache()
+  let r_master = [0]
+  reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _m : Int) -> Unit {
+    if sql.contains("sqlite_master") { r_master[0] = r_master[0] + 1 }
+  }))
+  debug_assert(reader.has_schema("table", "t").unwrap_or(false), "reader warms shared schema")
+  debug_assert(r_master[0] > 0, "reader queried sqlite_master")
+  debug_assert(reader.has_columns([("t", "v")]).unwrap_or([]) == [true], "reader warms shared cols")
+  debug_assert(reader.sqlite_master_sql("table", "t").unwrap_or(None).is_some(), "reader warms shared sql")
+  let a_dot = match sql_db::Db::attach(p_dot, wait_ms=2000) { Ok(d) => d; Err(e) => panic("attach dot: " + e.message) }
+  let dot_scans = [0]
+  a_dot.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _m : Int) -> Unit {
+    if sql.contains("sqlite_master") || sql.contains("pragma_table_info") { dot_scans[0] = dot_scans[0] + 1 }
+  }))
+  debug_assert(a_dot.has_schema("table", "t").unwrap_or(false), "dot has_schema hit")
+  debug_assert(a_dot.has_columns([("t", "v")]).unwrap_or([]) == [true], "dot has_columns hit")
+  debug_assert(a_dot.sqlite_master_sql("table", "t").unwrap_or(None).is_some(), "dot sqlite_master_sql hit")
+  debug_assert(dot_scans[0] == 0, "dot schema/col/sql lookups issued zero sqlite_master/pragma queries")
+  a_dot.close()
+  if !is_win {
+    let a_link = match sql_db::Db::attach(p_link, wait_ms=2000) { Ok(d) => d; Err(e) => panic("attach link: " + e.message) }
+    let link_scans = [0]
+    a_link.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _m : Int) -> Unit {
+      if sql.contains("sqlite_master") || sql.contains("pragma_table_info") { link_scans[0] = link_scans[0] + 1 }
+    }))
+    debug_assert(a_link.has_schema("table", "t").unwrap_or(false), "link has_schema hit")
+    debug_assert(a_link.has_columns([("t", "v")]).unwrap_or([]) == [true], "link has_columns hit")
+    debug_assert(a_link.sqlite_master_sql("table", "t").unwrap_or(None).is_some(), "link sqlite_master_sql hit")
+    debug_assert(link_scans[0] == 0, "link schema/col/sql lookups issued zero sqlite_master/pragma queries")
+    a_link.close()
+  }
+  reader.close()
+
+  // 4. attach_brief reuses the same raw connection for matching normalized paths, not symlinks; drop_brief via alias closes all matching parked conns.
+  sql_db::drop_brief()
+  let b1 = match sql_db::Db::attach_brief(p_canon, wait_ms=2000) { Ok(d) => d; Err(e) => panic("brief canon: " + e.message) }
+  fst_ok(b1.run("INSERT INTO t(v) VALUES ('b1')", []), "brief insert")
+  let tc1 = match b1.first("SELECT total_changes() AS tc", []) {
+    Ok(Some(r)) => r.get("tc").unwrap_or(base_codec::json_null())
+    _ => panic("b1 total_changes")
+  }
+  debug_assert(base_codec::json_eq(tc1, base_codec::json_int(1)), "b1 total_changes == 1")
+  let live_with_b1 = sql_db::table_use().0
+  b1.close()
+  let b2 = match sql_db::Db::attach_brief(p_dot, wait_ms=2000) { Ok(d) => d; Err(e) => panic("brief dot: " + e.message) }
+  debug_assert(sql_db::table_use().0 == live_with_b1, "dot reused raw conn without growing table_use")
+  let tc2 = match b2.first("SELECT total_changes() AS tc", []) {
+    Ok(Some(r)) => r.get("tc").unwrap_or(base_codec::json_null())
+    _ => panic("b2 total_changes")
+  }
+  debug_assert(base_codec::json_eq(tc2, base_codec::json_int(1)), "dot preserved total_changes == 1")
+  b2.close()
+  if !is_win {
+    let b3 = match sql_db::Db::attach_brief(p_link, wait_ms=2000) { Ok(d) => d; Err(e) => panic("brief link: " + e.message) }
+    debug_assert(sql_db::table_use().0 == live_with_b1 + 1L, "link did not reuse parked canonical brief conn")
+    let tc3 = match b3.first("SELECT total_changes() AS tc", []) {
+      Ok(Some(r)) => r.get("tc").unwrap_or(base_codec::json_null())
+      _ => panic("b3 total_changes")
+    }
+    debug_assert(base_codec::json_eq(tc3, base_codec::json_int(0)), "link got fresh conn with total_changes == 0")
+    b3.close()
+  }
+  sql_db::drop_brief(path=p_slash)
+  debug_assert(sql_db::table_use().0 == live_with_b1 - 1L, "drop_brief via alias closed parked conn(s)")
+
+  // 5. Db::create via alias invalidates FILE_STAMPS and SHARED_SCHEMA even at the same inode/cookie.
+  let p_u = dir + "/u.db"
+  let p_u_dot = dir + "/./u.db"
+  let u_db = match sql_db::Db::create(p_u, wait_ms=2000) { Ok(d) => d; Err(e) => panic("create u: " + e.message) }
+  fst_ok(u_db.exec("CREATE TABLE u(k INTEGER)"), "create u table")
+  debug_assert(u_db.has_schema("table", "u").unwrap_or(false), "warm u schema")
+  let u_tok = fst_token(u_db, "u token")
+  u_db.close()
+  let f0 = sql_db::ext_gen_bump_counts().forget
+  let u_re = match sql_db::Db::create(p_u_dot, wait_ms=2000) { Ok(d) => d; Err(e) => panic("recreate u via alias: " + e.message) }
+  debug_assert(sql_db::ext_gen_bump_counts().forget == f0 + 1, "Db::create via alias invalidated FILE_STAMPS")
+  debug_assert(!u_re.external_unchanged(u_tok.0, u_tok.1), "old u token invalid after Db::create via alias")
+  let u_scans = [0]
+  u_re.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _m : Int) -> Unit {
+    if sql.contains("sqlite_master") { u_scans[0] = u_scans[0] + 1 }
+  }))
+  debug_assert(u_re.has_schema("table", "u").unwrap_or(false), "u table still present after reopen")
+  debug_assert(u_scans[0] > 0, "Db::create via alias cleared SHARED_SCHEMA")
+  u_re.close()
+
+  if !is_win {
+    // Post-unlink drop_brief via alias closes a parked brief conn using norm_path fallback.
+    let u2 = match sql_db::Db::attach_brief(p_u, wait_ms=2000) { Ok(d) => d; Err(e) => panic("brief u: " + e.message) }
+    let live_with_u2 = sql_db::table_use().0
+    u2.close()
+    debug_assert(station_sys::unlink(p_u), "raw unlink u")
+    sql_db::drop_brief(path=p_u_dot)
+    debug_assert(sql_db::table_use().0 == live_with_u2 - 1L, "drop_brief via alias closed unlinked parked conn")
+  }
+
+  // 6. unlink_file via symlink/slash alias invalidates both FILE_STAMPS and SHARED_SCHEMA for the target file.
+  let s_re = match sql_db::Db::attach(p_canon, wait_ms=2000) { Ok(d) => d; Err(e) => panic("reattach s: " + e.message) }
+  fst_ok(s_re.run("INSERT INTO t(v) VALUES ('rewarm-wal')", []), "rewarm wal shm")
+  debug_assert(s_re.has_schema("table", "t").unwrap_or(false), "rewarm s schema")
+  let s_tok = fst_token(s_re, "s token")
+  let s_tok_final = if !is_win {
+    let f1 = sql_db::ext_gen_bump_counts().forget
+    debug_assert(sql_db::unlink_file(p_link), "unlink symlink alias")
+    debug_assert(sql_db::ext_gen_bump_counts().forget == f1 + 1, "unlink_file via symlink alias invalidated FILE_STAMPS")
+    debug_assert(!s_re.external_unchanged(s_tok.0, s_tok.1), "s token invalidated by unlink_file via symlink alias")
+    s_re.close()
+    let s_after = match sql_db::Db::attach(p_canon, wait_ms=2000) { Ok(d) => d; Err(e) => panic("reattach s after symlink unlink: " + e.message) }
+    let s_scans = [0]
+    s_after.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _m : Int) -> Unit {
+      if sql.contains("sqlite_master") { s_scans[0] = s_scans[0] + 1 }
+    }))
+    debug_assert(s_after.has_schema("table", "t").unwrap_or(false), "s table intact")
+    debug_assert(s_scans[0] > 0, "unlink_file via symlink alias cleared SHARED_SCHEMA")
+    fst_ok(s_after.run("INSERT INTO t(v) VALUES ('after-link-unlink')", []), "reopen wal shm")
+    let s_tok2 = fst_token(s_after, "s token 2")
+    s_after.close()
+    s_tok2
+  } else {
+    s_re.close()
+    s_tok
+  }
+  let f2 = sql_db::ext_gen_bump_counts().forget
+  debug_assert(sql_db::unlink_file(p_slash), "unlink s via double-slash alias")
+  debug_assert(sql_db::ext_gen_bump_counts().forget == f2 + 1, "unlink_file via slash alias invalidated FILE_STAMPS")
+  debug_assert(s_tok_final.0 == k_canon && sql_db::file_id_of(p_canon).is_none(), "s.db removed via slash alias")
+
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
+  sql_db::clear_shared_schema_cache()
+  sql_db::clear_file_stamp_cache()
+  sql_db::drop_brief()
+  fst_rm(dir)
+}

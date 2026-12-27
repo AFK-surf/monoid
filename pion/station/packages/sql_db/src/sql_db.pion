@@ -501,6 +501,9 @@ pub struct Db {
   table_gens : Map[String, Int64]
   /// Process-level file commit stamp tracking (file_stamp.pion).
   opened_file_key : Option[String]
+  /// Normalized path and packed NUL-delimited needle computed once at open time.
+  norm_path : String
+  path_needle : String
   /// Process-unique connection id that never exposes `raw.handle` or sets `conn_has_untrusted_temp`.
   conn_seq : Int64
   mut conn_has_temp : Bool
@@ -1002,6 +1005,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
       }
     }
   }
+  let norm_path = if file_stamp_eligible_path(path) { normalize_db_path(path) } else { "" }
+  let path_needle = file_stamp_path_needle(norm_path)
   if kept is None {
     match opened_key {
       Some(k) => file_open_conns_inc(k)
@@ -1130,6 +1135,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: opened_key,
+    norm_path,
+    path_needle,
     conn_seq: next_conn_seq(),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
@@ -1185,10 +1192,11 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
 /// What other connections knew of a file once at `path` is let go (a file made again there may take its inode).
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let pre_id = file_stamp_key_for_path(path)
   drop_brief(path=path)
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
-  shared_schema_forget_path(path)
-  file_stamp_forget_path(path)
+  shared_schema_forget_path_with_id(path, pre_id)
+  file_stamp_forget_path_with_id(path, pre_id)
   bump_all_shared_writes(src=OUTFLOW_SHARED_CREATE)
   Ok(db)
 }
@@ -1203,11 +1211,12 @@ pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
 
 /// Create or reopen a separate file, invalidating only its own schema and file stamp.
 pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  let pre_id = file_stamp_key_for_path(path)
   drop_brief(path=path)
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   db.isolated_shared_writes = true
-  shared_schema_forget_path(path)
-  file_stamp_forget_path(path)
+  shared_schema_forget_path_with_id(path, pre_id)
+  file_stamp_forget_path_with_id(path, pre_id)
   Ok(db)
 }
 
@@ -1226,8 +1235,14 @@ pub fn file_stat_of(path : String) -> Option[(String, Int64, Int64)] {
 /// Unlinks a file if present; returns `true` when deleted or already absent. A connection kept on it for later jobs is
 /// closed first: Windows removes no file one is open on.
 pub fn unlink_file(path : String) -> Bool {
+  let pre_id = file_stamp_key_for_path(path)
   drop_brief(path=path)
-  sqlite_ffi::unlink_file(path)
+  let ok = sqlite_ffi::unlink_file(path)
+  if ok {
+    shared_schema_forget_path_with_id(path, pre_id)
+    file_stamp_forget_path_with_id(path, pre_id)
+  }
+  ok
 }
 
 /// Flushes a file's contents and metadata to durable storage.
@@ -1370,6 +1385,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: None,
+    norm_path: "",
+    path_needle: "",
     conn_seq: next_conn_seq(),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
@@ -1466,7 +1483,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
-  let parked = brief && keep_brief(self.raw, self.opened_file_key)
+  let parked = brief && keep_brief(self.raw, self.opened_file_key, self.path, self.norm_path)
   let closing_key = if !parked { self.opened_file_key } else { None }
   let lost_dms = match closing_key {
     Some(key) => file_open_conns_begin_close(key, no_ckpt_on_close=self.no_ckpt_on_close || self.raw_handle_exposed || NO_CKPT_ON_CLOSE_ALL.load() != 0)
@@ -1927,7 +1944,7 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
       self.cols.set(a.0, a.1)
     }
     match file_key {
-      Some(fk) => shared_schema_col_put(fk, cookie, asked)
+      Some(fk) => shared_schema_col_put(fk, cookie, asked, path=self.path)
       None => ()
     }
   }
