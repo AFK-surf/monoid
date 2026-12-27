@@ -1,5 +1,16 @@
 // The sessions actor's threads, named as they run (sessions_threads.pion).
 
+test "sessions threads: a pool job on an unnamed thread leaves no pool name behind" (w : World) {
+  let t = sessions_threads()
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(t.still_running().length() == 0, "no worker before the job")
+    sessions_pool_job(s, "pool", "Job", fn(_ : Scope) -> Unit {
+      debug_assert(t.still_running() == ["pool:Job"], "only the job while it runs")
+    })
+    debug_assert(t.still_running().length() == 0, "no worker after the job: " + t.still_running().join(","))
+  })
+}
+
 test "sessions threads: a pool's worker is its job's kind while it runs one, and only the thread that never ends is left" (w : World) {
   let t = sessions_threads()
   let hang : Channel[Unit] = Channel::new(1)
