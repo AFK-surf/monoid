@@ -126,9 +126,13 @@ fn written_steers_taken_up(db : sql_db::Db, notices : InboxNotices, key : String
   for u in unread {
     if let Some(r) = db.first("SELECT w.kind, w.thread, w.n, " + named + " FROM (SELECT ?1 AS session, ?2 AS turn, ?3 AS kind, ?4 AS thread, ?5 AS n) w", [whose[0], whose[1], base_codec::json_int(u.0), u.1, u.2])? { rows.push(r) }
   }
+  // (one kept already may be owed still: `settle_owed_given` keeps it in a write of its own)
+  let seen : Map[String, Bool] = Map::new()
   for r in rows {
     let kind = int_column(r, "kind").to_int()
-    if in_flight_row(Some(run), r, kind == 1, choice=kind == 2) { continue }
+    let ref_key = written_ref_key(whose[0], kind, r)
+    if seen.contains(ref_key) || in_flight_row(Some(run), r, kind == 1, choice=kind == 2) { continue }
+    seen.set(ref_key, true)
     let names = text_column(r, "names")
     // (those with no name were not one write for that: each may be found to have one yet: `written_ids_mend`)
     if writes.length() == 0 || names == "" || taken[taken.length() - 1].id != names {

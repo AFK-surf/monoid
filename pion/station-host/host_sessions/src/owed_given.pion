@@ -22,14 +22,31 @@ fn PendingInput::is_nothing(self : PendingInput) -> Bool {
   self.deliveries.length() == 0 && self.choices.length() == 0 && self.widgets.length() == 0 && !self.moved
 }
 
-// Both, but for their notices.
+// Which message, letter or choice of its chat it is (`written_refs`).
+fn written_ref_name(r : (Int, base_codec::Json, base_codec::Json)) -> String {
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2]))
+}
+
+// Both, each thing once, but for their notices.
 fn PendingInput::and_input(self : PendingInput, other : PendingInput) -> PendingInput {
   let out = PendingInput::{ ..no_input(), moved: self.moved || other.moved }
+  let seen : Map[String, Bool] = Map::new()
   for p in [self, other] {
-    for m in p.deliveries { out.deliveries.push(m) }
-    for c in p.choices { out.choices.push(c) }
-    for x in p.widgets { out.widgets.push(x) }
+    for r in written_refs(p) {
+      let name = written_ref_name(r)
+      if !seen.contains(name) { seen.set(name, true); out.hold(r) }
+    }
+    for x in p.widgets { if !out.widgets.contains(x) { out.widgets.push(x) } }
   }
+  out
+}
+
+// But for the messages, letters and choices of `other`, and its own notices.
+fn PendingInput::but_for(self : PendingInput, other : PendingInput) -> PendingInput {
+  let had : Map[String, Bool] = Map::new()
+  for r in written_refs(other) { had.set(written_ref_name(r), true) }
+  let out = PendingInput::{ ..no_input(), widgets: self.widgets, moved: self.moved }
+  for r in written_refs(self) { if !had.contains(written_ref_name(r)) { out.hold(r) } }
   out
 }
 
@@ -55,8 +72,15 @@ fn given_unnoted(owner : TurnOwner, key : String, run : Running, at : Int64, lef
   GivenInput::{ key, turn: run.turn, at, given, unread }
 }
 
+// With what is owed of the turn already: a station that stops on a store locked since it was handed the turn owes what the
+// one before did and what its agent read since, which is unread no more.
 fn OwedEnds::owe_given(self : OwedEnds, g : GivenInput) -> Unit {
-  if !self.given.contains(g.turn) && !(g.given.is_nothing() && g.unread.is_nothing()) { self.given.set(g.turn, g) }
+  let all = match self.given.get(g.turn) {
+    Some(o) => GivenInput::{ ..g, at: if o.at > g.at { o.at } else { g.at }, given: o.given.and_input(g.given), unread: o.unread.and_input(g.unread) }
+    None => g
+  }
+  let owed = GivenInput::{ ..all, unread: all.unread.but_for(all.given) }
+  if !(owed.given.is_nothing() && owed.unread.is_nothing()) { self.given.set(g.turn, owed) }
 }
 
 fn input_json(p : PendingInput) -> base_codec::Json {
@@ -108,8 +132,9 @@ fn settle_owed_given(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
     let g = owed.given[turn]
     let log = fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, "what turn " + turn + " of " + g.key + " was given is not noted" + why); None => () } }
     let noted = station_store::try_now_db(db, fn() -> Result[Option[Int64], sql_db::SqlError] {
-      // (of a turn over by now it is given again: kept then, nothing would let go of it)
-      if db.first("SELECT 1 FROM turns WHERE id=?1 AND ended_at IS NULL", [base_codec::json_str(turn)])?.is_some() { written_steers_keep(db, g.key, turn, g.unread)? }
+      // (of a turn over by now, its end written or owed, it is given again: kept then, nothing would let go of it)
+      let over = match owed.by.get(g.key) { Some(o) => o.turn == turn; None => false }
+      if !over && db.first("SELECT 1 FROM turns WHERE id=?1 AND ended_at IS NULL", [base_codec::json_str(turn)])?.is_some() { written_steers_keep(db, g.key, turn, g.unread)? }
       commit_pending_input(db, owner.notices, g.key, g.given, g.at, turn~, written=true)
     })
     match noted {
