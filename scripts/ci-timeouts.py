@@ -126,6 +126,8 @@ LONGER = {
     # The same schedule's rounds of the client core's tests, which run them all: one on x86_64 compiles what changed in the
     # 8 hours since the last (43-53 s from nothing, 2026-12-26), then takes 135-163 s for the tests.
     ("pion-ui.yml", "pion-client-core-test"): 5,
+    # On PRs, the Linux and Android host builds reached the last symbol check after 175 and 178 seconds.
+    ("pion-ui.yml", "pion-app-host-build"): 5,
 }
 
 

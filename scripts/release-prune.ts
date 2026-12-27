@@ -84,7 +84,12 @@ const READER_NATIVE_SECONDS = 14 * 24 * 3600;
 /** Web WASM binary deltas and compressed base snapshots (`scripts/web-deltas.ts`), pruned after 14 days unless still listed in `web-deltas/bases.json` or `web.json`. */
 const WEB_DELTA_BASES_KEY = "web-deltas/bases.json";
 const WEB_RELEASE_FEED_KEY = "web.json";
-const WEB_DELTA_OBJECT = /^web-deltas\/(?:(?:stillfail_web|core)-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta|bases\/(stillfail_web|core)-([0-9a-f]{16})\.wasm\.zst)$/;
+// Each file has its own history. Try the parts that start the app first, then the fallbacks, then the cold parts.
+export const WEB_WASM_NAMES = ["stillfail_web.hot", "core.hot", "stillfail_web", "core", "stillfail_web.cold", "core.cold"] as const;
+export type WebWasmName = (typeof WEB_WASM_NAMES)[number];
+export type WebDeltaBasesManifest = { stillfail_web: string[]; core: string[] } & Partial<Record<WebWasmName, string[]>>;
+const wasmNames = WEB_WASM_NAMES.map(name => name.replace(".", "\\.")).join("|");
+const WEB_DELTA_OBJECT = new RegExp(String.raw`^web-deltas/(?:(?:${wasmNames})-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta|bases/(${wasmNames})-([0-9a-f]{16})\.wasm\.zst)$`);
 const WEB_DELTA_SECONDS = 14 * 24 * 3600;
 const WEB_DELTA_HASH16 = /^[0-9a-f]{16}$/;
 /** The station's archives under their own names, and their deltas (scripts/release-deltas.ts). */
@@ -181,22 +186,17 @@ function tuiRetention(keys: string[], feeds: Record<string, string>) {
   return { named, oldest, newest };
 }
 
-/** Strictly parses `web-deltas/bases.json`: both `stillfail_web` and `core` must be arrays of 16-hex hashes. */
-export function parseWebDeltaBasesManifest(text: string): { stillfail_web: string[]; core: string[] } | null {
+/** Both whole builds are required. Older manifests and unsplit releases can omit the parts. */
+export function parseWebDeltaBasesManifest(text: string): WebDeltaBasesManifest | null {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     if (!Array.isArray(parsed.stillfail_web) || !Array.isArray(parsed.core)) return null;
-    const out: { stillfail_web: string[]; core: string[] } = { stillfail_web: [], core: [] };
-    for (const name of ["stillfail_web", "core"] as const) {
-      const seen = new Set<string>();
-      for (const h of parsed[name] as unknown[]) {
-        if (typeof h !== "string" || !WEB_DELTA_HASH16.test(h)) return null;
-        if (!seen.has(h)) {
-          seen.add(h);
-          out[name].push(h);
-        }
-      }
+    const out: WebDeltaBasesManifest = { stillfail_web: [], core: [] };
+    for (const [key, hashes] of Object.entries(parsed)) {
+      const name = WEB_WASM_NAMES.find(n => n === key);
+      if (!name || !Array.isArray(hashes) || !hashes.every(h => typeof h === "string" && WEB_DELTA_HASH16.test(h))) return null;
+      out[name] = [...new Set(hashes)];
     }
     return out;
   } catch {
@@ -208,32 +208,37 @@ export function parseWebDeltaBases(text: string): Set<string> | null {
   const manifest = parseWebDeltaBasesManifest(text);
   if (!manifest) return null;
   const kept = new Set<string>();
-  for (const name of ["stillfail_web", "core"] as const) {
-    for (const h of manifest[name]) kept.add(`${name}-${h}`);
+  for (const name of WEB_WASM_NAMES) {
+    for (const h of manifest[name] ?? []) kept.add(`${name}-${h}`);
   }
   return kept;
 }
 
-/** Extracts active stable WASM base ids (`<name>-<16hex>`) from `web.json`'s `wasmHashes` when present. */
-export function parseWebFeedWasmBases(text: string): Set<string> | null {
+/** Read the same stable hashes for generation and pruning. A broken feed must not unpin snapshots. */
+export function webFeedWasmHashes(text: string): Partial<Record<WebWasmName, string>> | null {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const kept = new Set<string>();
-    const hashes = parsed.wasmHashes;
-    if (hashes && typeof hashes === "object" && !Array.isArray(hashes)) {
-      const map = hashes as Record<string, unknown>;
-      for (const [file, name] of [["stillfail_web.wasm", "stillfail_web"], ["core.wasm", "core"]] as const) {
-        const val = map[file] ?? map[name];
-        if (typeof val === "string" && /^[0-9a-f]{16,}$/.test(val)) {
-          kept.add(`${name}-${val.slice(0, 16)}`);
-        }
-      }
+    const hashes = parsed.wasmHashes === undefined ? parsed : parsed.wasmHashes;
+    if (!hashes || typeof hashes !== "object" || Array.isArray(hashes)) return null;
+    const map = hashes as Record<string, unknown>;
+    const out: Partial<Record<WebWasmName, string>> = {};
+    for (const name of WEB_WASM_NAMES) {
+      const file = `${name}.wasm`;
+      const hash = Object.hasOwn(map, file) ? map[file] : map[name];
+      if (hash === undefined) continue;
+      if (typeof hash !== "string" || !/^(?:[0-9a-f]{16}|[0-9a-f]{64})$/.test(hash)) return null;
+      out[name] = hash.slice(0, 16);
     }
-    return kept;
+    return out;
   } catch {
     return null;
   }
+}
+
+export function parseWebFeedWasmBases(text: string): Set<string> | null {
+  const hashes = webFeedWasmHashes(text);
+  return hashes && new Set(Object.entries(hashes).map(([name, hash]) => `${name}-${hash}`));
 }
 
 /**

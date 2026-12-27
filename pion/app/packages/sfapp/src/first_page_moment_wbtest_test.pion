@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core"
 import "dmath"
 import "motion"
 import "sf"
@@ -411,6 +412,36 @@ test "cached host theme pref applies before prefs arrive and persists changes on
   let again = sfbase::appearance_from_prefs(Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("appearance", codec::Json::String("light"))]; collections::ordered_map_from_array(pairs) }))), false)
   if again { panic("assertion failed at first_page_moment_wbtest.mbt:416: expected false") }
   if !(saved == ["light"]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:417") }
+}
+
+///|
+test "the splash translates only an exhausted core download and clears it on restart" {
+  fresh_app()
+  sf::set_words(sfbase::fill)
+  let client = core::Client::new(fn(_) { })
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, fatal: fn() { client.fatal } }
+  if !client.receive("{\"fatal\":\"core-download\"}") { panic("missing failure") }
+  if app_is(src) != Failed { panic("expected the failed splash") }
+  for product in ["still.fail", "monoid"] {
+    sf::set_product(product)
+    let seen : Array[String] = []
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      sf::set_language(Some(lang))
+      let label = splash_label(src, app_is(src)).unwrap_or("")
+      if !label.contains(product) || label != sfbase::tr("web-boot.boot.failed", args=[("product", product)]) {
+        panic("wrong download message for \{lang} and \{product}: \{label}")
+      }
+      if collections::arr_iter(seen).any(fn(previous) { previous == label }) { panic("missing translation for \{lang}") }
+      seen.push(label)
+    }
+  }
+  sf::set_language(Option::None)
+  sf::set_product("")
+  client.restarted()
+  if app_is(src) == Failed || splash_label(src, app_is(src)) != Option::None { panic("left a download failure after restart") }
+  if !client.receive("{\"fatal\":\"core-download failed\"}") { panic("missing other failure") }
+  if splash_label(src, app_is(src)) != Some("core-download failed") { panic("changed another failure") }
 }
 
 ///|
