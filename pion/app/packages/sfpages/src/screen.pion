@@ -160,6 +160,10 @@ struct ScreenSess {
   mut asked_fps : Int
   mut asked_bitrate : Int
   mut asked_chroma444 : Bool
+  mut chroma444_fallback : Bool
+  mut asked_h265 : Bool
+  mut h265_broken : Int
+  mut h265_fallback : Bool
   mut asked_bounds : (Int, Int)
   mut stage_px : (Int, Int)
   fill_step : signals::Signal[String]
@@ -333,6 +337,10 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         asked_fps: 0,
         asked_bitrate: 0,
         asked_chroma444: false,
+        chroma444_fallback: false,
+        asked_h265: false,
+        h265_broken: 0,
+        h265_fallback: false,
         asked_bounds: (0, 0),
         stage_px: (0, 0),
         fill_step: signals::signal(""),
@@ -373,9 +381,7 @@ fn ScreenSess::part_stream(self : ScreenSess) -> ui::Stream {
         screen_ack(self.src, self, ts, wait_us=wait_us)
         self.shown_told()
       }, broken=fn() {
-        if self.is_active_principal() && self.call != 0 {
-          screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
-        }
+        self.on_stream_broken()
       }, layer=true, quiet=Some(fn(ts) {
         match self.part_shown() {
           Some(now) => self.part_at(ts) == Some(now)
@@ -471,6 +477,7 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
   self.stream = Some(ui::Stream::new(shown=fn(ts) {
     let first = !self.shown_any
     self.shown_any = true
+    self.h265_broken = 0
     let wait_us = collections::opt_map(self.stream, fn(s) { s.wait_us() }).unwrap_or(0.0)
     screen_ack(self.src, self, ts, wait_us=wait_us)
     if first {
@@ -478,11 +485,45 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
     }
     self.shown_told()
   }, broken=fn() {
-    if self.is_active_principal() && self.call != 0 {
-      screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
-    }
+    self.on_stream_broken()
   }, layer=true, quiet=Some(fn(_) { self.part_shown() is Option::None }), latched=Some(fn(_) { self.shown_told() })),)
   self.streams_told.set(self.streams_told.untracked() + 1)
+}
+
+///|
+/// Consecutive decoder `broken` callbacks with 0 frames shown before excluding H.265 for this session.
+let screen_h265_broken_limit : Int = 3
+
+///|
+/// Handles a host video decoder failure (`broken`) with two-level session-only fallback (never mutating prefs):
+/// 1. If 4:4:4 was requested and no frame has displayed yet, fall back once to 4:2:0 (keeping H.265) via `screen.bounds`.
+/// 2. If 4:4:4 is already off, H.265 was negotiated, and `broken` fires `screen_h265_broken_limit` times with 0 frames
+///    displayed, exclude `h265` for this session and reopen `screen.view` to fall back to H.264/JPEG.
+/// Otherwise request a normal keyframe.
+fn ScreenSess::on_stream_broken(self : ScreenSess) -> Unit {
+  if !self.is_active_principal() || self.call == 0 {
+    return
+  }
+  if !self.shown_any {
+    if self.asked_chroma444 && !self.chroma444_fallback {
+      self.chroma444_fallback = true
+      self.h265_broken = 0
+      match self.stream { Some(st) => st.flush(drain=false); Option::None => () }
+      match self.part { Some(st) => st.flush(drain=false); Option::None => () }
+      self.asked_again(self.src)
+      return
+    }
+    if !self.asked_chroma444 && self.asked_h265 && !self.h265_fallback {
+      self.h265_broken += 1
+      if self.h265_broken >= screen_h265_broken_limit {
+        self.h265_fallback = true
+        self.pause(self.src)
+        self.open(self.src)
+        return
+      }
+    }
+  }
+  screen_tell(self.src, "screen.keyframe", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
@@ -952,6 +993,19 @@ fn screen_chroma444_effective(decodes_444 : Bool, pref : String, quality : Strin
 }
 
 ///|
+/// Whether the remote host OS can encode H.265 4:4:4 (macOS / Darwin, or unknown until stations topic loads).
+fn screen_host_supports_444(src : sfbase::Source, station : String) -> Bool {
+  let low = utf16::to_lower(screen_os(src, station))
+  low == "" || low.starts_with("mac") || low.starts_with("darwin")
+}
+
+///|
+/// Whether this session should currently request 4:4:4 chroma (respects session-level fallbacks and host OS filter).
+fn ScreenSess::wants_chroma444(self : ScreenSess, src : sfbase::Source) -> Bool {
+  !self.chroma444_fallback && !self.h265_fallback && screen_host_supports_444(src, self.station) && screen_chroma444(src)
+}
+
+///|
 /// Whether 4:4:4 chroma is enabled on this device (prefs `screenChroma444`, 控制中心's 4:4:4 色彩).
 fn screen_chroma444(src : sfbase::Source) -> Bool {
   screen_chroma444_effective(screen_decodes_444(), screen_chroma444_pref(src), screen_quality(src), screen_bitrate(src))
@@ -1084,19 +1138,22 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   let quality = screen_quality(src)
   let fps = screen_fps(src)
   let bitrate = screen_bitrate(src)
-  let chroma444 = screen_decodes_444() && screen_chroma444(src)
+  let chroma444 = self.wants_chroma444(src)
   self.asked = quality
   self.asked_fps = fps
   self.asked_bitrate = bitrate
   self.asked_chroma444 = chroma444
   let (mw, mh) = self.bounds(quality)
   self.asked_bounds = (mw, mh)
+  let use_h265 = ui::h265_here() && !self.h265_fallback
+  self.asked_h265 = use_h265
+  self.h265_broken = 0
   let codecs = if ui::h264_here() {
     [codec::Json::String("h264"), codec::Json::String("jpeg")]
   } else {
     [codec::Json::String("jpeg")]
   }
-  if ui::h265_here() {
+  if use_h265 {
     collections::arr_insert(codecs, 0, codec::Json::String("h265"))
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(self.station)), ("screen", codec::Json::String(self.screen)), ("view", codec::Json::String(view)), ("codecs", codec::Json::Array(codecs)), ("maxWidth", codec::Json::Number(mw.to_double(), Option::None)), ("maxHeight", codec::Json::Number(mh.to_double(), Option::None)), ("passkeys", (if hostapi::passkeys() { codec::Json::True } else { codec::Json::False })), (// (its pointer may be said on its own, `cursor`, rather than in a whole state each time it moves)
@@ -1178,7 +1235,7 @@ fn ScreenSess::asked_again(self : ScreenSess, src : sfbase::Source) -> Unit {
   let quality = screen_quality(src)
   let fps = screen_fps(src)
   let bitrate = screen_bitrate(src)
-  let chroma444 = screen_decodes_444() && screen_chroma444(src)
+  let chroma444 = self.wants_chroma444(src)
   let (mw, mh) = self.bounds(quality)
   let fit_now = fit_rounded(self.fit)
   let fit_changed = self.is_browser() && fit_now != self.asked_fit

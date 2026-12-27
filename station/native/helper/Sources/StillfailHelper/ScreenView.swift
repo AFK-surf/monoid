@@ -176,6 +176,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// and allows 2 in-flight frames to keep the hardware pipeline fed.
   static let highResPixelThreshold = 2560 * 1440
   var sessionLowLatency = false
+  var sessionHardware = false
   var sessionPreferAve = false
   var sessionRelaxedVBV = false
 
@@ -187,42 +188,50 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     let full444: Bool
   }
 
-  /// Whether `(width, height, fps)` should skip `EnableLowLatencyRateControl` (`rtvc`) and target `ave`.
+  /// Whether `(width, height, fps)` should prefer `ave` before low-latency `rtvc`.
   static func prefersAvePath(width: Int, height: Int, fps: Int) -> Bool {
     fps > 60 && width > 0 && height > 0 && Int64(width) * Int64(height) > Int64(highResPixelThreshold)
   }
 
-  /// Effective in-flight frame limit: 1 on `rtvc` / ≤60 fps paths (avoiding +10.6–11.5 ms queueing latency),
-  /// 2 only when running on the high-resolution high-refresh `ave` path.
-  static func effectiveMaxInFlight(width: Int, height: Int, fps: Int, lowLatency: Bool) -> Int {
-    (!lowLatency && prefersAvePath(width: width, height: height, fps: fps)) ? 2 : defaultMaxInFlight
+  /// Effective in-flight frame limit: 1 on `rtvc`, software fallback, or ≤60 fps paths (avoiding +10.6–11.5 ms
+  /// queueing latency); 2 only on the hardware high-resolution high-refresh `ave` path.
+  static func effectiveMaxInFlight(width: Int, height: Int, fps: Int, lowLatency: Bool, hardware: Bool) -> Int {
+    (hardware && !lowLatency && prefersAvePath(width: width, height: height, fps: fps)) ? 2 : defaultMaxInFlight
   }
 
   var maxInFlight: Int {
-    ScreenView.effectiveMaxInFlight(width: size.0, height: size.1, fps: fps, lowLatency: sessionLowLatency)
+    ScreenView.effectiveMaxInFlight(
+      width: size.0, height: size.1, fps: fps, lowLatency: sessionLowLatency, hardware: sessionHardware)
   }
 
-  /// Ordered encoder creation attempts for `makeSession`. When `preferAve` is true, low-latency `rtvc` attempts
-  /// are omitted so VideoToolbox selects `ave.hevc`/`ave.avc` directly.
-  static func encoderAttempts(h265: Bool, try444: Bool, preferAve: Bool) -> [EncoderAttempt] {
+  /// Ordered encoder creation attempts for `makeSession`.
+  /// - When `preferAve` is true, hardware `ave` is tried before low-latency `rtvc` (which remains as a same-codec
+  ///   fallback rather than being dropped).
+  /// - When `lockedCodec` is non-nil (rebuilding an active session), only candidates matching that negotiated codec
+  ///   are returned so a resize never silently switches H.265 -> H.264 (`avcC` into an HEVC decoder).
+  static func encoderAttempts(h265: Bool, try444: Bool, preferAve: Bool, lockedCodec: String? = nil) -> [EncoderAttempt] {
     var attempts: [EncoderAttempt] = []
-    if try444 {
-      if !preferAve {
-        attempts.append(EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: true))
+    let allowH265 = lockedCodec == nil ? h265 : (lockedCodec == "h265")
+    let allowH264 = lockedCodec == nil || lockedCodec == "h264"
+    func appendHardwarePair(kind: String, full444: Bool) {
+      let rtvc = EncoderAttempt(kind: kind, name: "hardware, low latency", lowLatency: true, hardware: true, full444: full444)
+      let ave = EncoderAttempt(kind: kind, name: "hardware", lowLatency: false, hardware: true, full444: full444)
+      if preferAve {
+        attempts.append(ave)
+        attempts.append(rtvc)
+      } else {
+        attempts.append(rtvc)
+        attempts.append(ave)
       }
-      attempts.append(EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: true))
     }
-    if h265 {
-      if !preferAve {
-        attempts.append(EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: false))
-      }
-      attempts.append(EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: false))
+    if allowH265 {
+      if try444 { appendHardwarePair(kind: "h265", full444: true) }
+      appendHardwarePair(kind: "h265", full444: false)
     }
-    if !preferAve {
-      attempts.append(EncoderAttempt(kind: "h264", name: "hardware, low latency", lowLatency: true, hardware: true, full444: false))
+    if allowH264 {
+      appendHardwarePair(kind: "h264", full444: false)
+      attempts.append(EncoderAttempt(kind: "h264", name: "software", lowLatency: false, hardware: false, full444: false))
     }
-    attempts.append(EncoderAttempt(kind: "h264", name: "hardware", lowLatency: false, hardware: true, full444: false))
-    attempts.append(EncoderAttempt(kind: "h264", name: "software", lowLatency: false, hardware: false, full444: false))
     return attempts
   }
 
@@ -908,14 +917,15 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     // session made anew keeps the codec it had).
     let lowLatency: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let hardware: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
-    let h265 = hevc && (encoder.isEmpty || codec == "h265")
+    let lockedCodec: String? = encoder.isEmpty ? nil : codec
+    let h265 = hevc && (lockedCodec == nil || lockedCodec == "h265")
     // Once 4:4:4 falls back to 4:2:0, keep 4:2:0 for subsequent resizes of this view, matching the h265 latch above.
     let try444 = h265 && chroma444 && (encoder.isEmpty || full)
     let preferAve = ScreenView.prefersAvePath(width: width, height: height, fps: fps)
     // hevc.rtvc returns noErr for HEVC_Main444_AutoLevel when imageBufferAttributes is nil yet silently outputs 4:2:0;
     // explicit 444v imageBufferAttributes is required for true 4:4:4 output.
     let fullAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange]
-    let tries = ScreenView.encoderAttempts(h265: h265, try444: try444, preferAve: preferAve)
+    let tries = ScreenView.encoderAttempts(h265: h265, try444: try444, preferAve: preferAve, lockedCodec: lockedCodec)
     for attempt in tries {
       let kind = attempt.kind
       let name = attempt.name
@@ -969,6 +979,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       session = made
       size = (width, height)
       sessionLowLatency = attempt.lowLatency
+      sessionHardware = attempt.hardware
       sessionPreferAve = preferAve
       sessionRelaxedVBV = relaxedVBV
       codec = kind

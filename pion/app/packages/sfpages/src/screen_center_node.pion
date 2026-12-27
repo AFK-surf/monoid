@@ -204,11 +204,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     })
     // 4:4:4 chroma: independent toggle when Apple VideoToolbox can decode H.265 4:4:4 from an Apple host
     g.show(fn() {
-      if !screen_decodes_444() {
-        return false
-      }
-      let low = utf16::to_lower(screen_os(src, s.station))
-      low == "" || low.starts_with("mac") || low.starts_with("darwin")
+      screen_decodes_444() && screen_host_supports_444(src, s.station)
     }, fn(c) {
       sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_chosen(s, "screenChroma444", if on { "on" } else { "off" }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
     }, loc="src/sfpages/screen_center_node.pion@stillfail")

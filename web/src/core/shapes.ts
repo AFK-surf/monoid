@@ -810,7 +810,7 @@ export interface PrefsView {
 	 * or (none) automatic.
 	 */
 	screenBitrate?: number;
-	/** Whether full-chroma 4:4:4 encoding is requested on Apple H.265 hosts: `on`, or (none) standard 4:2:0. */
+	/** Whether full-chroma 4:4:4 encoding is requested on Apple H.265 hosts: `on`, `off`, or (none) automatic on high-bandwidth links. */
 	screenChroma444?: string;
 	/**
 	 * Whether a connected game controller emulates the remote desktop mouse and keyboard instead of native virtual

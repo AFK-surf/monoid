@@ -5,45 +5,74 @@ import VideoToolbox
 @testable import StillfailHelper
 
 @Test
-func maxInFlightDefaultsToOneAndOnlyAllowsTwoOnHighResHighRefreshAve() {
+func maxInFlightDefaultsToOneAndOnlyAllowsTwoOnHighResHighRefreshHardwareAve() {
   #expect(ScreenView.defaultMaxInFlight == 1)
 
   // <= 60 fps always stays at 1, even above 2560x1440 or on non-low-latency paths.
-  #expect(ScreenView.effectiveMaxInFlight(width: 1920, height: 1080, fps: 60, lowLatency: true) == 1)
-  #expect(ScreenView.effectiveMaxInFlight(width: 2560, height: 1440, fps: 60, lowLatency: true) == 1)
-  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 60, lowLatency: false) == 1)
-  #expect(ScreenView.effectiveMaxInFlight(width: 3840, height: 2160, fps: 60, lowLatency: false) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 1920, height: 1080, fps: 60, lowLatency: true, hardware: true) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 2560, height: 1440, fps: 60, lowLatency: true, hardware: true) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 60, lowLatency: false, hardware: true) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 3840, height: 2160, fps: 60, lowLatency: false, hardware: true) == 1)
 
   // <= 2560x1440 at > 60 fps still uses rtvc with maxInFlight = 1.
-  #expect(ScreenView.effectiveMaxInFlight(width: 1920, height: 1080, fps: 120, lowLatency: true) == 1)
-  #expect(ScreenView.effectiveMaxInFlight(width: 2560, height: 1440, fps: 120, lowLatency: false) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 1920, height: 1080, fps: 120, lowLatency: true, hardware: true) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 2560, height: 1440, fps: 120, lowLatency: false, hardware: true) == 1)
 
-  // > 2560x1440 at > 60 fps allows 2 only on the non-low-latency ave path.
-  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 120, lowLatency: true) == 1)
-  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 120, lowLatency: false) == 2)
-  #expect(ScreenView.effectiveMaxInFlight(width: 3840, height: 2160, fps: 90, lowLatency: false) == 2)
+  // Software fallback never gets maxInFlight = 2 even at high resolution and high refresh.
+  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 120, lowLatency: false, hardware: false) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 3840, height: 2160, fps: 90, lowLatency: false, hardware: false) == 1)
+
+  // > 2560x1440 at > 60 fps allows 2 only on the hardware non-low-latency ave path.
+  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 120, lowLatency: true, hardware: true) == 1)
+  #expect(ScreenView.effectiveMaxInFlight(width: 3522, height: 1980, fps: 120, lowLatency: false, hardware: true) == 2)
+  #expect(ScreenView.effectiveMaxInFlight(width: 3840, height: 2160, fps: 90, lowLatency: false, hardware: true) == 2)
 }
 
 @Test
-func prefersAvePathAndEncoderAttemptsSkipLowLatencyAbove1440pAnd60Fps() {
+func prefersAvePathAndEncoderAttemptsOrderAveBeforeRtvcAndLockNegotiatedCodec() {
   #expect(!ScreenView.prefersAvePath(width: 2560, height: 1440, fps: 120))
   #expect(!ScreenView.prefersAvePath(width: 3522, height: 1980, fps: 60))
   #expect(ScreenView.prefersAvePath(width: 2562, height: 1440, fps: 61))
   #expect(ScreenView.prefersAvePath(width: 3522, height: 1980, fps: 120))
   #expect(ScreenView.prefersAvePath(width: 3840, height: 2160, fps: 90))
 
+  // Default (rtvc preferred): lowLatency before ave, with h264 fallback on initial open.
   let rtvcAttempts = ScreenView.encoderAttempts(h265: true, try444: true, preferAve: false)
-  #expect(rtvcAttempts.first?.lowLatency == true)
-  #expect(rtvcAttempts.contains { $0.kind == "h265" && $0.lowLatency && $0.full444 })
-  #expect(rtvcAttempts.contains { $0.kind == "h265" && $0.lowLatency && !$0.full444 })
+  #expect(rtvcAttempts.first == ScreenView.EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: true))
+  #expect(rtvcAttempts[1] == ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: true))
   #expect(rtvcAttempts.contains { $0.kind == "h264" && $0.lowLatency })
 
+  // High-res high-refresh initial open: ave first, same-codec rtvc retained as fallback.
   let aveAttempts = ScreenView.encoderAttempts(h265: true, try444: true, preferAve: true)
-  #expect(!aveAttempts.contains { $0.lowLatency })
-  #expect(aveAttempts.first == ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: true))
-  #expect(aveAttempts.contains(ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: false)))
-  #expect(aveAttempts.contains(ScreenView.EncoderAttempt(kind: "h264", name: "hardware", lowLatency: false, hardware: true, full444: false)))
-  #expect(aveAttempts.last == ScreenView.EncoderAttempt(kind: "h264", name: "software", lowLatency: false, hardware: false, full444: false))
+  #expect(aveAttempts == [
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: true),
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: true),
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h264", name: "hardware", lowLatency: false, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h264", name: "hardware, low latency", lowLatency: true, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h264", name: "software", lowLatency: false, hardware: false, full444: false),
+  ])
+
+  // Rebuilding an already-negotiated h265 session across the ave threshold prefers ave, falls back to
+  // same-codec rtvc, and NEVER emits h264 candidates (preventing avcC into an HEVC decoder).
+  let lockedH265Ave = ScreenView.encoderAttempts(h265: true, try444: true, preferAve: true, lockedCodec: "h265")
+  #expect(lockedH265Ave == [
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: true),
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: true),
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware", lowLatency: false, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h265", name: "hardware, low latency", lowLatency: true, hardware: true, full444: false),
+  ])
+  #expect(!lockedH265Ave.contains { $0.kind == "h264" })
+
+  // Rebuilding an already-negotiated h264 session stays on h264 only.
+  let lockedH264Ave = ScreenView.encoderAttempts(h265: false, try444: false, preferAve: true, lockedCodec: "h264")
+  #expect(lockedH264Ave == [
+    ScreenView.EncoderAttempt(kind: "h264", name: "hardware", lowLatency: false, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h264", name: "hardware, low latency", lowLatency: true, hardware: true, full444: false),
+    ScreenView.EncoderAttempt(kind: "h264", name: "software", lowLatency: false, hardware: false, full444: false),
+  ])
+  #expect(!lockedH264Ave.contains { $0.kind == "h265" })
 }
 
 @Test
