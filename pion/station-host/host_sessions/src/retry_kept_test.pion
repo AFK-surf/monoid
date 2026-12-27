@@ -85,12 +85,12 @@ fn rk_stopped(db : sql_db::Db, owner : TurnOwner, says~ : String = "aborted") ->
   !rn_own_try(owner) && text_column(last, "outcome") == says && text_column(last, "declared") == "" && text_column(last, "detail") == "other: stopped while waiting"
 }
 
-// "add this too" said in s1's chat since its turn ended.
-fn rk_said_since(db : sql_db::Db, clock : ActorClock) -> Unit {
+// `text` said in s1's chat since its turn ended.
+fn rk_said_since(db : sql_db::Db, clock : ActorClock, text~ : String = "add this too") -> Unit {
   // (after all that was said there)
   let last = int_column(ma_row(db, "SELECT MAX(n) AS n FROM entries WHERE thread=1"), "n").to_int()
   let n = if last < 30 { 30 } else { last + 1 }
-  hs_say(db, n, "add this too")
+  hs_say(db, n, text)
   jno_must_run(db, "UPDATE entries SET at=?1 WHERE thread=1 AND n=?2", [sql_db::int64_to_json(clock.now_wall() + 1L), base_codec::json_int(n)])
 }
 

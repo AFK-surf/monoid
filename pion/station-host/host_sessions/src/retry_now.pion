@@ -11,13 +11,14 @@ import "station_store"
 //   a turn given up on left is handed in the turn the press takes up again, as its prompt is written
 //   (`held_unanswered`, held_said.pion). On a turn that waits the press makes the station's own try now instead
 //   (`retry_wait_now`, net_retry.pion).
-// - What a turn that waits left in the inbox, or one stopped while it waited, is held before a person's action goes by it,
-//   and as a compaction is over (`hold_now`): no mark stands as the station starts, or once a try gave what was held and no
-//   turn began. Not marked, it would go before its time, by itself after 取消, or keep 重试 from being offered or taken.
+// - What a turn that waits left in the inbox is held before a person's action goes by it, and as a compaction is over
+//   (`hold_now`): no mark stands as the station starts, or once a try gave what was held and no turn began. Not marked, it
+//   would go before its time, or keep 重试 from being offered or taken.
 // - What 取消 left is a person's to give. What was said is put aside in the store with it (`stop_wait_in_db`), out of the
 //   inbox: nothing that goes by what waits (a notice's turn, what an agent may post, the chat's state, the station it goes
-//   to) takes it for that. All that is aside waits again with the next thing a person says, and neither is given without the
-//   other (`pending_batches_read`): so a 取消 after that puts all of it aside, looked at since or not (`ASIDE_ALONG_SQL`).
+//   to) takes it for that. All that is aside waits again with the next thing a person says, no thread's command, and neither
+//   is given without the other (`pending_batches_read`): so a 取消 after that puts all of it aside, looked at since or not
+//   (`put_waiting_aside`).
 //   Their 重试 on the notice of a turn 取消 ended brings back what that one 取消 put aside, no other's. It is refused before
 //   anything of it is written, or taken for good (`left_asked`): where no turn begins at once what it brought back goes by
 //   itself from then on, by the next process too, and one more press gives it again (`was_asked`). Where none of it can be
@@ -32,17 +33,23 @@ import "station_store"
 // - Where that try ends for good, with the chat's context or the chat archived, what was held for it is given with the next
 //   look at the inbox, but for what a turn given up on left (`held_as_wait_ends`).
 
-// What waits for `key` held now, its last turn waiting for the station's own try, or stopped while it did: what was said
-// before that turn ended, what a turn given up on may have read among it (held_said.pion). Something come since gives it all.
+// What the next look at the inbox would find there for `key`.
+fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[InputBatch], sql_db::SqlError] {
+  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners)?
+  for b in batches { if text_column(b.session, "key") == key { return Ok(Some(b)) } }
+  Ok(None)
+}
+
+// What waits for `key` held now, its last turn waiting for the station's own try: what was said before that turn ended, what
+// a turn given up on may have read among it (held_said.pion). Something come since gives it all.
 fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   if owner.active.contains(key) || owner.failed_input.contains(key) { return }
   // (not read now: what waits stays as the next look at the inbox will find it)
-  let since = match standing_turn(db, key) { Ok(Some(last)) if waits_own_try(last) || was_left(last) => int_column(last, "ended_at"); _ => return }
+  let since = match standing_turn(db, key) { Ok(Some(last)) if waits_own_try(last) => int_column(last, "ended_at"); _ => return }
   // (only read: it is asked for one chat after another, and none waits here for another's write to let go of the store)
-  let batches = match inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners) { Ok((rows, _)) => rows; Err(_) => return }
+  let batch = match waiting_batch(db, owner, key) { Ok(b) => b; Err(_) => return }
   let _ = owner.failover.restored_retry_waits.remove(key)
-  for b in batches {
-    if text_column(b.session, "key") != key { continue }
+  if let Some(b) = batch {
     // (held too where it is not read whether more was said since: a person's action goes by all of it, and that try gives it)
     if only_held(owner, key, b) { hold_unanswered(owner, key, b.newest()) } else if !(pending_input_arrived_after(db, owner, key, since) is Ok(true)) { fail_input(owner, key, b.newest()) }
   }
@@ -54,6 +61,38 @@ fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) 
   if owner.active.contains(key) || owner.failed_input.get(key) == Some(newest) { return Ok(()) }
   if left_since(db, key)? is Some(since) && !pending_input_arrived_after(db, owner, key, since)? { fail_input(owner, key, newest) }
   Ok(())
+}
+
+// What was said to `key` and waits, put aside as the wait it was held for is given up, that turn's end being `ended`: as it
+// would be had each look at its inbox come before that, one taking what the next no longer finds. So what a person said brings
+// back what was aside before, which goes along, and a `-stop` lets go of what came before it and is done with that wait: given
+// back later, it would let go of what nobody read. Any other command keeps its place.
+fn put_waiting_aside(t : sql_db::Db, owner : TurnOwner, key : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
+  let now = owner.wall_ms_opt(None)
+  let mark = fn(m : InputMark, at : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_thread_entry_json("UPDATE " + (if m.letter { "letter_deliveries" } else { "deliveries" }) + " SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4", [at, base_codec::json_str(key), m.thread, m.n], m.thread)?
+    Ok(())
+  }
+  // (what a look would give, which waits again after them)
+  let taken : Array[InputMark] = []
+  while true {
+    let b = match waiting_batch(t, owner, key)? { Some(b) => b; None => break }
+    if b.person.is_some() { let _ = station_store::put_back(t, key)? }
+    for c in b.commands {
+      let (m, cmd) = c
+      mark(m, sql_db::int64_to_json(now))?
+      match (cmd, station_store::json_i64(m.thread), station_store::json_i64(m.n)) {
+        (Stop, Some(thread), Some(n)) => { let _ = drop_pending_in_tx(t, key, now, upto=thread_command_bound(t, thread, n))? }
+        _ => taken.push(m)
+      }
+    }
+    if b.commands.length() > 0 { continue }
+    // (a person's word has brought all of it back already: no look after that brings more)
+    if b.person.is_some() || b.deliveries.length() == 0 { break }
+    for m in b.deliveries { mark(m, sql_db::int64_to_json(now))?; taken.push(m) }
+  }
+  for m in taken { mark(m, base_codec::json_null())? }
+  station_store::put_aside_in_tx(t, key, ended)
 }
 
 // What is held for `key` as its wait ends with its context, or with the chat archived. (true, _): a turn given up on left
@@ -132,7 +171,7 @@ fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
 // That `key` waits ended in the store. What is `held` for it is put aside there, so no mark here holds it any more. A move of
 // it that is not settled yet is called off: the station it goes to was told that it waits, and would go on with it.
 fn wait_stopped(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool) -> Result[Bool, sql_db::SqlError] {
-  let stopped = stop_wait_in_db(db, key, held~)?
+  let stopped = stop_wait_in_db(db, key, held=if held { Some(owner) } else { None })?
   if !stopped { return Ok(false) }
   cancel_in_flight_handoff(owner, key)
   if held {

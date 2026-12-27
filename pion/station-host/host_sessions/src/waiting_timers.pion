@@ -426,19 +426,19 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 }
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
-// resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
-// failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside till then
-// in the same write (retry_now.pion).
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+// resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, by whom, so its turn
+// stays a failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside
+// till then in the same write (retry_now.pion).
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None) -> Result[Bool, sql_db::SqlError] {
   // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
   crash_wait_over(db, key)?
   let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    Ok(t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0)
+    Ok(t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0)
   }
-  if !held { return ends(db) }
+  let owner = match held { Some(o) => o; None => return ends(db) }
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if !ends(t)? { return Ok(false) }
-    station_store::put_aside_in_tx(t, key, match standing_turn(t, key)? { Some(last) => int_column(last, "ended_at"); None => 0L })?
+    put_waiting_aside(t, owner, key, match standing_turn(t, key)? { Some(last) => int_column(last, "ended_at"); None => 0L })?
     // (nor is it given back as its process ends)
     written_steers_let_go(t, key)?
     Ok(true)

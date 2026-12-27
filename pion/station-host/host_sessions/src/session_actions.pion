@@ -291,15 +291,15 @@ fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, job
   }, upto=upto)
 }
 
-fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
+fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [k])? {
     Some(_) => ()
     None => return Ok((false, None))
   }
-  let handed = station_store::pending_handed_db(t, key, limit=DROPPED_MOST)?
+  let handed = station_store::pending_handed_db(t, key, limit=DROPPED_MOST, upto=upto)?
   if handed.is_empty() {
-    written_steers_let_go(t, key)?
+    written_steers_let_go(t, key, upto=upto)?
     return Ok((false, None))
   }
   let now = sql_db::int64_to_json(at)
@@ -313,7 +313,7 @@ fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool,
     let params = [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), k]
     marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }
   }
-  written_steers_let_go(t, key)?
+  written_steers_let_go(t, key, upto=upto)?
   let left = station_store::count_pending_in_tx(t, key)?
   Ok((marked > 0, Some(left)))
 }

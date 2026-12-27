@@ -37,6 +37,15 @@ fn ln_look(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
   if sent.length() == 1 { sent[0] } else { "" }
 }
 
+// "over there" said to s1 a moment later, in another thread of it.
+fn ln_elsewhere(db : sql_db::Db, clock : ActorClock) -> Unit {
+  clock.advance(10L)
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(3,'chat','CHAT','s1.3','There','s1',1)", [])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s1','ember',1)", [])
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(3,1,'message','1.1','person','lin@example.com','over there',?1)", [sql_db::int64_to_json(clock.now_wall())])
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(3,1,'s1')", [])
+}
+
 // The notice, or `what`, begins a turn, alone: what that was begun with.
 fn ln_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, told : Channel[String], at : String, what~ : String = "the late job ended") -> String {
   let sent = ln_look(w, s, engine, db, owner, told, at)
@@ -428,16 +437,9 @@ test "left: what was left in a thread put away or left since comes back to nobod
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = when + ", " + gone
-      let elsewhere = fn() -> Unit {
-        clock.advance(10L)
-        jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(3,'chat','CHAT','s1.3','There','s1',1)", [])
-        jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s1','ember',1)", [])
-        jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(3,1,'message','1.1','person','lin@example.com','over there',?1)", [sql_db::int64_to_json(clock.now_wall())])
-        jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(3,1,'s1')", [])
-      }
       if when == "after" {
         ln_left(w, s, engine, db, owner, at)
-        elsewhere()
+        ln_elsewhere(db, clock)
         debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && owner.borrow.slot_asking.contains("s1") && ln_aside(db) == 0L, at + ": both back, their place is asked")
         jno_must_run(db, gone, [])
         let sent = ln_look(w, s, engine, db, owner, told, at)
@@ -450,7 +452,7 @@ test "left: what was left in a thread put away or left since comes back to nobod
         ln_told(w, db, owner, clock)
         let _ = ln_alone(w, s, engine, db, owner, told, at)
         ln_over(w, s, engine, db, owner, clock, true, "network")
-        elsewhere()
+        ln_elsewhere(db, clock)
         lg_cancel(w, db, owner, at)
         ln_waits(w, s, engine, db, owner, told, at, aside=2L)
         jno_must_run(db, gone, [])
@@ -460,7 +462,7 @@ test "left: what was left in a thread put away or left since comes back to nobod
       }
       jno_must_run(db, "UPDATE entries SET text='hi, the first ask' WHERE thread=1 AND n=1", [])
       rn_hold(w, s, engine, db, owner, "network")
-      elsewhere()
+      ln_elsewhere(db, clock)
       lg_cancel(w, db, owner, at)
       ln_waits(w, s, engine, db, owner, told, at, aside=2L)
       ln_told(w, db, owner, clock)
@@ -576,6 +578,59 @@ test "left: a command said since is done past what 取消 left; one given up wit
       let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, ["the first ask", "add this too"])
     })
   } }
+}
+
+test "left: a command is nothing a person said to a 取消 before any look at it, and a stop lets go of nothing 取消 left after that" (w : World) {
+  // (what was said since a notice's turn waits for its own try: "there" in a thread put away as that try was cancelled too.
+  // So many put aside by then, and what the press on that one's notice gives, or does: a "command" alone, or its turn "alone")
+  for scene in [
+    (["-clear"], 2L, "command"),
+    (["-compact"], 2L, "command"),
+    (["-clear", "there", "-stop"], 2L, "command"),
+    (["<@U1> -stop"], 1L, "alone"),
+    (["-clear", "there"], 3L, "the first ask"),
+    (["an agent", "-clear", "there"], 4L, "the first ask"),
+    (["-stop", "there"], 2L, "the first ask"),
+    // (as a look at both before that would have let go of them)
+    (["there", "-stop"], 0L, "alone"),
+  ] {
+    let (said, aside, gives) = scene
+    // (what is said after a command that keeps its place waits for that)
+    for by in (if said.contains("-clear") || said.contains("-compact") { ["pressed"] } else { ["pressed", "said"] }) {
+      bpr_run(w, "left-command-again", ["s1", "s2"], fn(s, engine, db, base, told) {
+        let clock = ActorClock::new(1700000000000L, 0L)
+        let owner = br_clock_owner(base, clock)
+        let at = said.join(", ") + ", " + by
+        ln_left(w, s, engine, db, owner, at)
+        ln_told(w, db, owner, clock)
+        let _ = ln_alone(w, s, engine, db, owner, told, at)
+        ln_over(w, s, engine, db, owner, clock, true, "network")
+        for text in said {
+          if text == "there" { ln_elsewhere(db, clock); continue }
+          clock.advance(10L)
+          rk_said_since(db, clock, text~)
+          if text == "an agent" { jno_must_run(db, "UPDATE entries SET author_kind='agent',author='s2' WHERE text='an agent'", []) }
+        }
+        lg_cancel(w, db, owner, at)
+        ln_waits(w, s, engine, db, owner, told, at, aside~)
+        debug_assert(lg_commands(w, s, engine, db, owner) == 0, at + ": none done after that")
+        if said.contains("there") { jno_must_run(db, "UPDATE threads SET hidden_by='manual' WHERE id=3", []) }
+        let mut then = if aside == 0L { ["add this too"] } else { ["the first ask", "add this too"] }
+        if by == "pressed" && gives == "command" {
+          br_ready(owner)
+          let refused = rn_press(w, s, engine, db, owner, rn_notice(db))
+          debug_assert(refused == "" && lg_commands(w, s, engine, db, owner) == 1, at + ": the command, done: " + refused)
+          if owner.active.contains("s1") { lg_compaction_over(w, s, engine, db, owner, told) }
+          ln_waits(w, s, engine, db, owner, told, at + ", done")
+        } else if by == "pressed" {
+          let _ = ln_asked(w, s, engine, db, owner, clock, told, by, at, if gives == "alone" { [] } else { [gives] })
+          debug_assert(lg_commands(w, s, engine, db, owner) == (if said.contains("-clear") { 1 } else { 0 }), at + ": in its place after it")
+          if gives != "alone" { then = ["add this too"] }
+        }
+        let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, then)
+      })
+    }
+  }
 }
 
 test "left: a stop since, or the end of the process that held it, leaves it to its own 重试" (w : World) {

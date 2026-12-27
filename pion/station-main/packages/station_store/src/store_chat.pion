@@ -111,14 +111,6 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
 
 pub let PUT_ASIDE_SQL : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL"
 
-/// What was put aside before, by another wait given up, put aside by this one (`?2`) where a person said more since that can be
-/// given: with that it waits again, though no look at the inbox put it back yet, and neither is given without the other.
-pub let ASIDE_ALONG_SQL : String = "UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at<0 AND EXISTS (" +
-"SELECT 1 FROM deliveries d INDEXED BY deliveries_pending JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' " +
-"JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL " +
-"JOIN entries m ON m.thread=d.thread AND m.n=d.n AND m.author_kind='person' AND COALESCE(m.from_bot,0)=0 " +
-"WHERE d.session=?1 AND d.delivered_at IS NULL)"
-
 pub let ASIDE_SQL : String = "SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at<0 LIMIT 1"
 
 pub let PUT_BACK_SQL : String = "UPDATE deliveries SET delivered_at=NULL WHERE session=?1 AND delivered_at<0"
@@ -135,10 +127,9 @@ pub let ASIDE_GONE_SQL : String = "UPDATE deliveries SET delivered_at=?2 WHERE s
 
 fn aside_since(ended : Int64) -> base_codec::Json { sql_db::int64_to_json(if ended > 1L { 0L - ended } else { -1L }) }
 
-/// Puts aside what was said to `session` and waits, by the wait of its turn that ended at `ended`, and with it what was aside
-/// before where a person said more since (`ASIDE_ALONG_SQL`). Its letters wait on.
+/// Puts aside what was said to `session` and waits, by the wait of its turn that ended at `ended`. Its letters wait on.
 pub fn put_aside_in_tx(t : sql_db::Db, session : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
-  for sql in [ASIDE_ALONG_SQL, PUT_ASIDE_SQL] { let _ = t.run(pending_read_sql(t, sql)?, [base_codec::json_str(session), aside_since(ended)])? }
+  let _ = t.run(pending_read_sql(t, PUT_ASIDE_SQL)?, [base_codec::json_str(session), aside_since(ended)])?
   Ok(())
 }
 
