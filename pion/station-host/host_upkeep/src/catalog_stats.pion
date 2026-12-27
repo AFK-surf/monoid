@@ -19,6 +19,8 @@ struct CatalogCommitStats {
   mut fence_ms : Int64
   mut delete_ms : Int64
   mut flush_delete_ms : Int64
+  mut head_bytes_calls : Int
+  mut refs_calls : Int
 }
 
 fn CatalogCommitStats::new() -> CatalogCommitStats {
@@ -41,6 +43,8 @@ fn CatalogCommitStats::new() -> CatalogCommitStats {
     fence_ms: 0L,
     delete_ms: 0L,
     flush_delete_ms: 0L,
+    head_bytes_calls: 0,
+    refs_calls: 0,
   }
 }
 

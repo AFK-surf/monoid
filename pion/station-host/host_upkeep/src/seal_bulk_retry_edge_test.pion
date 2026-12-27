@@ -93,7 +93,7 @@ test "wave8d: seal_batch repacks missing carried bundle on bulk-stale retry with
   debug_assert(r2_bundle_puts >= 1, "round 2 must repack missing bundle, got " + r2_bundle_puts.to_string())
   debug_assert(r2_cas_puts == 0 && r2_chat_puts == 0,
     "round 2 must not re-upload cas/chat, got cas=" + r2_cas_puts.to_string() + " chat=" + r2_chat_puts.to_string())
-  debug_assert(r2_locked_idx_puts == 1, "expected 1 locked C1 PUT in round 2, got " + r2_locked_idx_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 0, "expected 0 locked C1 PUTs in round 2 (pw_root=hit), got " + r2_locked_idx_puts.to_string())
   w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "missing bundle")
   sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
   sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
@@ -300,7 +300,7 @@ test "wave8d: seal_batch re-uploads missing swept carried streamed chat on bulk-
   debug_assert(r2_chat_puts == r1_chat_paths.length(), "round 2 must re-upload only missing chat, got " + r2_chat_puts.to_string())
   debug_assert(r2_cas_puts == 0 && r2_bundle_puts == 0,
     "round 2 must not re-upload cas/bundle, got cas=" + r2_cas_puts.to_string() + " bundle=" + r2_bundle_puts.to_string())
-  debug_assert(r2_locked_idx_puts == 1, "expected 1 locked C1 PUT in round 2, got " + r2_locked_idx_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 0, "expected 0 locked C1 PUTs in round 2 (pw_root=hit), got " + r2_locked_idx_puts.to_string())
   w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "missing chat")
   sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
   sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
@@ -375,7 +375,7 @@ test "wave8d: seal_batch re-uploads missing swept carried CAS on bulk-stale retr
   debug_assert(r2_cas_puts == 1, "round 2 must re-upload only the 1 missing CAS, got " + r2_cas_puts.to_string())
   debug_assert(r2_bundle_puts == 0 && r2_chat_puts == 0,
     "round 2 must not re-upload bundle/chat, got bundle=" + r2_bundle_puts.to_string() + " chat=" + r2_chat_puts.to_string())
-  debug_assert(r2_locked_idx_puts == 1, "expected 1 locked C1 PUT in round 2, got " + r2_locked_idx_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 0, "expected 0 locked C1 PUTs in round 2 (pw_root=hit), got " + r2_locked_idx_puts.to_string())
   w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "missing cas")
   sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
   sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)

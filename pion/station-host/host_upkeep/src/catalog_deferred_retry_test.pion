@@ -468,13 +468,20 @@ test "deferred-delete: concurrent writer B reservation with lost fence PUT survi
   let run_at = rig.now_ref[0]
   let base_send = rig.bucket.send("kept")
   let mut interleaved = false
+  let mut a_committed = false
   let mut b_ran_unlocked = false
   let mut b_fence_status = 0
   let mut b_err = false
   let mut pin_a = ""
 
   let cloud_a = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
-    if !interleaved && catalog_write_locks_held() == 0 && clm_is_delete(method, url) {
+    let key = dcu_url_key("kept", url)
+    if method == "PUT" && key.ends_with("/fence.enc") {
+      let r = base_send(method, url, headers, body)
+      a_committed = true
+      return r
+    }
+    if !interleaved && a_committed && catalog_write_locks_held() == 0 && clm_is_delete(method, url) {
       interleaved = true
       b_ran_unlocked = catalog_write_locks_held() == 0
       pin_a = cdr_pin_hash(rig.db, t, "ws", CA_ORIGIN)
