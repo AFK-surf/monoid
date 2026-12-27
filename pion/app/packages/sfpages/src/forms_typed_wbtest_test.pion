@@ -419,3 +419,31 @@ test "a custom ACP command pasted in two lines is shown as it is and cannot be s
   t.run_for(ui::move_most_ms)
   if t.get(.Button, label=save).disabled { panic("one line cannot be saved") }
 }
+
+///|
+test "a profile's variables: a PEM key pasted as one's value is saved with its line breaks" {
+  let pem = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----\n"
+  let calls : Array[(String, codec::Json)] = []
+  let core = form_core(fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  })
+  let t = station_part_tester(fn(p) { env_editor_node(p, core, "ws1/st1", "p1", fn() { None }) }, w=390.0, h=600.0, platform=1)
+  t.tap_text(sf::t("web-pages.profiles.envAdd"))
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="NAME")
+  t.frame()
+  t.type_text("MADE_UP_KEY")
+  t.click(.TextField, label=sf::t("web-pages.profiles.envValue"))
+  t.frame()
+  t.paste(pem)
+  t.frame()
+  t.tap_text(sf::t("common.save"))
+  t.frame()
+  let put = collections::arr_filter(calls, fn(c) { c.0 == "profile.put" })
+  if !(put.length() == 1) { panic("saved \{put.length()} times") }
+  let env = settings::field(settings::field(Some(put[0].1), "input"), "env")
+  if !(settings::text(env, "MADE_UP_KEY") == pem) { panic("another key saved: " + put[0].1.stringify()) }
+}
