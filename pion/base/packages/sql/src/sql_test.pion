@@ -2278,3 +2278,75 @@ test "soon + Burst: rollback failure while tx stays active rolls back whole soon
     db.close()
   }
 }
+
+fn test_soon_flush_due_false(_db : Sql) -> Bool { false }
+fn test_soon_flush_due_true(_db : Sql) -> Bool { true }
+
+test "on_soon_flush_due triggers early commit outside steps and clears on commit, rollback, and close" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct_flush_due"))
+  let cancelled = [0]
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) {
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+
+  // Predicate returning false keeps batch open; replacing with true waits until outside step/savepoint.
+  let _ = unwrap_sql(db.run_soon("INSERT a", [], schedule, deadline_ms=Some(5000L)))
+  db.on_soon_flush_due("cap", test_soon_flush_due_false)
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !db.has_soon_open() || db.soon_commit_count() != 0L { panic("false check must not commit") }
+
+  db.on_soon_flush_due("other", test_soon_flush_due_false)
+  db.on_soon_flush_due("cap", test_soon_flush_due_true)
+  if db.soon_flush_checks.length() != 2 || db.soon_flush_checks[0].0 != "cap" {
+    panic("replace must keep key order")
+  }
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT b"))
+    let _ = unwrap_sql(db.flush_due_soon())
+    if !db.has_soon_open() || db.soon_commit_count() != 0L { panic("must not commit inside in_soon_tx") }
+    let sp = Burst::new(db)
+    let _ = unwrap_sql(sp.begin())
+    let _ = unwrap_sql(db.flush_due_soon())
+    if !db.has_soon_open() || db.soon_commit_count() != 0L { panic("must not commit inside savepoint") }
+    sp.commit()
+  }))
+  let _ = unwrap_sql(db.flush_due_soon())
+  if db.has_soon_open() || db.soon_commit_count() != 1L || db.soon_flush_checks.length() != 0 || cancelled[0] != 1 {
+    panic("true check must commit, cancel timer, and clear checks")
+  }
+
+  // clear_soon_flush_due removes only the named key.
+  let _ = unwrap_sql(db.run_soon("INSERT c", [], schedule, deadline_ms=Some(5000L)))
+  db.on_soon_flush_due("cap", test_soon_flush_due_true)
+  db.on_soon_flush_due("keep", test_soon_flush_due_false)
+  db.clear_soon_flush_due("cap")
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !db.has_soon_open() || db.soon_flush_checks.length() != 1 || db.soon_flush_checks[0].0 != "keep" {
+    panic("clear_soon_flush_due must remove only named key")
+  }
+
+  // rollback_soon clears registered flush checks.
+  db.rollback_soon()
+  if db.soon_flush_checks.length() != 0 { panic("rollback_soon must clear checks") }
+
+  // Burst::in_soon_tx error on a newly opened batch clears registered flush checks.
+  let failing = Burst::new(db)
+  match failing.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT d"))
+    db.on_soon_flush_due("cap", test_soon_flush_due_true)
+    SqlResult::Err(shell::ShellError::{ message: "boom" })
+  }) {
+    SqlResult::Ok(_) => panic("expected err")
+    SqlResult::Err(_) => ()
+  }
+  if db.has_soon_open() || db.soon_flush_checks.length() != 0 {
+    panic("failed newly-opened soon_tx must clear checks")
+  }
+
+  // close clears checks.
+  let _ = unwrap_sql(db.run_soon("INSERT e", [], schedule, deadline_ms=Some(5000L)))
+  db.on_soon_flush_due("cap", test_soon_flush_due_false)
+  db.close()
+  if db.soon_flush_checks.length() != 0 { panic("close must clear checks") }
+}

@@ -457,3 +457,86 @@ test "w193 AB/BA 5-round real SQLite WAL benchmark" {
     }
   }
 }
+
+test "w193 option 3: history_raise_last and notice.bring coalesce into soon_tx without flushing pending letter or thread json" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (core, sh, _) = gap_core(rt, remote)
+  let st = ch_st("st1")
+  // gap_core seeds thread 7 via cr_thread; replace it with the columns this test checks before attaching the watch.
+  prb_exec(core.db, "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('" + st + "', 7, 1, 10, 0, 0, 1000, 1000, 'chat', 's1', '{\"k\":1}')")
+  let watch = match store::watch_thread_list(core.db, st) {
+    Some(w) => w
+    None => panic("expected thread watch")
+  }
+
+  // Stage both LETTER_PENDING and THREAD_PENDING inside one deferred batch.
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, st, 7, [(1, "{\"m\":\"staged\"}")]), "stage letter")
+    let _ = wpk_ok(store::put_thread_json_soon(b, st, 7, "{\"k\":2}"), "stage thread json")
+    sql::SqlResult::Ok(())
+  }), "stage pending")
+  // Warm thread_lasts after staging thread json so history_raise_last updates the cached entry in place.
+  wpk_must(core.thread_position_read(st, 7) == Some((10, false)), "seed cached last=10")
+  let commits0 = core.db.soon_commit_count()
+  let ran0 = sh.ran.length()
+
+  // Direct ClientCore::history_raise_last must not flush either pending bucket or emit UPDATE thread SET json.
+  core.history_raise_last(st, 7, 25)
+  wpk_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits0, "history_raise_last kept soon_tx open")
+  wpk_must(store::letter_pending_count(core.db) == 1 && store::thread_json_is_pending(core.db, st, 7), "pending buckets untouched")
+  wpk_must(w193_count_substr(sh, ran0, "UPDATE thread SET json") == 0, "no UPDATE thread SET json")
+  wpk_must(w193_count_substr(sh, ran0, "INSERT OR REPLACE INTO letter") == 0, "no letter flush")
+  wpk_must(core.thread_last_cached(st, 7) == Some(25) && core.thread_last_read(st, 7) == Some(25), "raised last readable immediately (cached)")
+  wpk_must(store::history_thread_position_read(core.db, st, 7) == Some((25, false)), "raised last readable immediately (same conn)")
+
+  // notice_bring_entries calling history_raise_last behaves identically.
+  let _ = core.notice_bring_entries(1L, st, 7, Some(40), (core.account_epoch, CH_WS, core.auth.workspace_auth_gen(CH_WS)))
+  wpk_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits0, "notice_bring kept soon_tx open")
+  wpk_must(store::letter_pending_count(core.db) == 1 && store::thread_json_is_pending(core.db, st, 7), "notice_bring left pending buckets untouched")
+  wpk_must(w193_count_substr(sh, ran0, "UPDATE thread SET json") == 0, "notice_bring emitted no UPDATE thread SET json")
+  wpk_must(w193_count_substr(sh, ran0, "INSERT OR REPLACE INTO letter") == 0, "notice_bring emitted no letter flush")
+  wpk_must(core.thread_last_cached(st, 7) == Some(40) && store::history_thread_position_read(core.db, st, 7) == Some((40, false)), "notice_bring raise readable on same conn")
+
+  // Under 512 KiB and before deadline, flush_due_soon must not commit.
+  wpk_ok(core.db.flush_due_soon(), "flush_due under cap")
+  wpk_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits0, "still open under cap")
+
+  // Savepoint rollback after history_raise_last leaves no stale high watermark in thread_lasts.
+  let sp = sql::Burst::new(core.db)
+  wpk_ok(sp.begin(), "sp raise begin")
+  core.history_raise_last(st, 7, 120)
+  wpk_must(core.thread_last_cached(st, 7) == Some(120), "raised inside sp")
+  sp.rollback()
+  wpk_must(core.thread_last_cached(st, 7).is_none(), "sp rollback invalidated thread_lasts")
+  wpk_must(core.thread_last_read(st, 7) == Some(40), "sp rollback restored last=40")
+
+  // Commit persists last=40, staged thread json, and staged letter together in one commit.
+  wpk_ok(core.db.flush_soon(), "flush combined")
+  wpk_must(!core.db.has_soon_open() && core.db.soon_commit_count() == commits0 + 1L, "one commit persisted all")
+  wpk_must(sql::col_int(mt_rows(core.db, "SELECT last FROM thread WHERE station='" + st + "' AND id=7")[0], 0) == 40, "last persisted")
+  wpk_must(sql::col_text(mt_rows(core.db, "SELECT json FROM thread WHERE station='" + st + "' AND id=7")[0], 0) == "{\"k\":2}", "json persisted")
+  wpk_must(sql::col_text(mt_rows(core.db, "SELECT json FROM letter WHERE station='" + st + "' AND thread=7 AND n=1")[0], 0) == "{\"m\":\"staged\"}", "letter persisted")
+
+  // Outer soon_tx rollback leaves no stale high watermark in thread_lasts.
+  watch.release()
+  let watch2 = match store::watch_thread_list(core.db, st) {
+    Some(w) => w
+    None => panic("expected thread watch 2")
+  }
+  wpk_must(core.thread_position_read(st, 7) == Some((40, false)), "warm cache at 40")
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, st, 7, [(2, "{\"m\":\"dropped\"}")]), "stage drop")
+    sql::SqlResult::Ok(())
+  }), "open rollback batch")
+  core.history_raise_last(st, 7, 99)
+  wpk_must(core.thread_last_cached(st, 7) == Some(99), "raised to 99 before rollback")
+  core.db.rollback_soon()
+  wpk_must(core.thread_last_cached(st, 7).is_none(), "rollback_soon invalidated thread_lasts")
+  wpk_must(core.thread_last_read(st, 7) == Some(40), "disk and read both back at 40")
+  wpk_must(mt_rows(core.db, "SELECT json FROM letter WHERE station='" + st + "' AND thread=7 AND n=2").length() == 0, "letter rolled back")
+
+  watch2.release()
+  core.stop()
+  sh.dispose()
+}
