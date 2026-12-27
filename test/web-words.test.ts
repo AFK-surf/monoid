@@ -70,7 +70,12 @@ test("each core file and the built-in literals cover all selected keys and plura
   const catalog = loadCatalog();
   const expected = new Set([...clientCoreKeys(catalog, clientCoreSources()), ...stationCodeKeys(catalog, noticeCodes(catalog))]);
   const src = readFileSync(join(root, "pion/client-core/packages/i18n/src/catalog_gen_0.pion"), "utf8");
-  const literals = [...src.matchAll(/^    "([^"]+)" => return Some\(LangEntries/gm)].map(m => m[1]!);
+  const literals = new Set([...src.matchAll(/^    "([^"]+)" => return Some\(LangEntries/gm)].map(m => m[1]!));
+  for (const key of ["core-misc.device.web", "station.notice.cleared", "core-views.notice.overageUnlimited",
+    "core-logic.accounts.signed_out", "core-misc.call.auth_confirm_pending", "core-misc.wake.gone",
+    "core-views.present.trouble.codex_blocked"]) {
+    assert.ok(literals.has(key), key);
+  }
   const files: Map<string, string> = coreWords(join(root, "pion/app"));
   assert.deepEqual([...files.keys()], WEB_LANGS.map(([, lang]: string[]) => `core-words-${lang}.txt`));
   for (const [name, text] of files) {
@@ -82,6 +87,7 @@ test("each core file and the built-in literals cover all selected keys and plura
     for (const row of rows) {
       const [key, field] = row.split("\x1f");
       assert.ok(key && !keys.has(key), name);
+      assert.ok(!literals.has(key), `${name} repeats the built-in key ${key}`);
       keys.add(key);
       const v = catalog.merged[lang]![key]!;
       const packed = typeof v === "string" ? v : (v.one === undefined ? "\x1c" : v.one + "\x1d") + v.other;

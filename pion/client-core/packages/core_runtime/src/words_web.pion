@@ -1,4 +1,4 @@
-// Only the core worker can suspend for a catalog. The page shares i18n through words but has no core imports.
+// The worker suspends the core until it has checked the requested catalog.
 import "i18n"
 
 extern "C" fn pion_core_words(lang : Ptr, len : Int64, out_len : Ptr) -> Ptr

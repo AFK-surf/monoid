@@ -39,12 +39,14 @@ export function webWords(app) {
 }
 
 /**
- * Split the core's packed records by language. The native generator leaves multiline and hot entries
- * as Pion literals in both targets. Read only the generated files so sparse web builds need no JSON catalogs.
+ * Split the core's packed records by language. Skip the words the web core needs in all languages.
+ * Read only the generated files so sparse web builds need no JSON catalogs.
  */
 export function coreWords(app) {
   const dir = path.resolve(app, "../client-core/packages/i18n/src");
   const files = fs.readdirSync(dir).filter(name => /^catalog_gen(?:_[1-9][0-9]*)?\.pion$/.test(name)).sort();
+  const web = fs.readFileSync(path.join(dir, "catalog_gen_0.pion"), "utf8");
+  const literals = new Set([...web.matchAll(/^    "([^"]+)" => return Some\(LangEntries/gm)].map(m => m[1]));
   const columns = WEB_LANGS.map(() => []);
   const seen = new Set();
   for (const file of files) {
@@ -55,11 +57,12 @@ export function coreWords(app) {
         throw new Error(`${file}: invalid or duplicate core catalog row for ${key}`);
       }
       seen.add(key);
+      if (literals.has(key)) continue;
       words.forEach((word, i) => columns[i].push(`\x1e${key}\x1f${word}\x1f`));
     }
   }
-  if (!seen.size) throw new Error(`${dir}: missing packed core catalog`);
-  return new Map(WEB_LANGS.map(([, lang], i) => [`core-words-${lang}.txt`, `${lang} ${seen.size}\n${columns[i].join("")}`]));
+  if (!columns[0].length) throw new Error(`${dir}: missing packed core catalog`);
+  return new Map(WEB_LANGS.map(([, lang], i) => [`core-words-${lang}.txt`, `${lang} ${columns[i].length}\n${columns[i].join("")}`]));
 }
 
 if (import.meta.main) {

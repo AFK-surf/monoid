@@ -635,10 +635,18 @@ export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources
         ];
     return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), ranges, hot), ""].join("\n") };
   });
-  // Sparse web builds read just the #| rows of the native catalog. Keep its other entries in Wasm.
-  // The page also calls words without a core. The shell compares wake errors in Chinese in every locale.
-  const pageKeys = new Set(["core-logic.refs.untitled", "core-logic.drive.name.empty", "core-logic.drive.name.bad"]);
-  const literals = keys.filter(k => hot.has(k) || pageKeys.has(k) || k.startsWith("core-misc.wake.") || packedRow(k, catalog.merged).includes("\n"));
+  // Device labels and notices from before codes can arrive in any language. The core checks each
+  // language to recognize them. Some older notices also keep the language in which they were sent.
+  const matchSources = sources.filter(({ path, test }) => !test &&
+    /\/packages\/views\/src\/(lock_view_devices|notice_code_view|notice_view)\.pion$/.test(path.replaceAll("\\", "/")));
+  const matched = new Set(clientCoreKeys(catalog, matchSources).filter(k =>
+    k.startsWith("core-misc.device.") || k.startsWith("station.notice.") || k.startsWith("core-views.notice.")));
+  // The shell compares wake errors in Chinese. Sign-out and permission checks can report errors in English.
+  // Comparing plan names in overview_fit and overview_profile_readings can format legacy quota errors
+  // in Chinese. Keep these and every entry outside the native #| rows available without a second fetch.
+  const literals = keys.filter(k => hot.has(k) || matched.has(k) || k.startsWith("core-misc.wake.") ||
+    k === "core-logic.accounts.signed_out" || k === "core-misc.call.auth_confirm_pending" ||
+    k.startsWith("core-views.present.trouble.codex_") || packedRow(k, catalog.merged).includes("\n"));
   parts.push({
     out: clientCorePartOut(0),
     text: [
