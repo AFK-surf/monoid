@@ -19,7 +19,6 @@ pub fn words_title_at(u : Array[Int], p : Int, hi : Int) -> Int { words::words_t
 pub fn words_mark_at(u : Array[Int], s : Int, hi : Int) -> Int { words::words_mark_at(u, s, hi) }
 pub fn words_item_at(u : Array[Int], s : Int, hi : Int, star : Bool) -> Option[(Int, Int, Int)] { words::words_item_at(u, s, hi, star) }
 pub fn chat_of_link(href : String) -> Option[(String, String, String, String)] { words::chat_of_link(href) }
-pub fn name_problem(name : String, lang : String) -> Option[String] { words::name_problem(name, lang) }
 pub fn wd_trimmed(u : Array[Int], from : Int, to : Int) -> (Int, Int) { words::wd_trimmed(u, from, to) }
 pub fn is_cloud_host(h : String) -> Bool { words::is_cloud_host(h) }
 pub fn is_cloud_origin_url(origin : String) -> Bool { words::is_cloud_origin_url(origin) }

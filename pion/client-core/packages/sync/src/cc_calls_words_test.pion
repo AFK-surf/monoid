@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "present"
 import "protocol"
 import "views"
@@ -77,6 +78,21 @@ test "4H-18 words: each question answered as words.ts answers it, the caret floo
   ww_must(good == "{\"problem\":null}", "a good name: " + good)
   let bad = ww_now(core, "{\"id\":12,\"call\":\"ref.at\",\"params\":{\"text\":3}}")
   ww_must(ww_code(bad) == "invalid_params", "text not a string: " + base_codec::json_stringify(bad))
+}
+
+test "drive.check uses the core's current language for both name problems" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let expected = fn(message : String) {
+    base_codec::json_stringify(base_codec::json_obj([("problem", base_codec::json_str(message))]))
+  }
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    core.lang = lang
+    let blank = ww_ok(ww_now(core, "{\"id\":1,\"call\":\"drive.check\",\"params\":{\"text\":\"\u{3000} \"}}"))
+    let bad = ww_ok(ww_now(core, "{\"id\":2,\"call\":\"drive.check\",\"params\":{\"text\":\" .. \"}}"))
+    ww_must(blank == expected(i18n::tr(lang, "core-logic.drive.name.empty")), lang + " blank: " + blank)
+    ww_must(bad == expected(i18n::tr(lang, "core-logic.drive.name.bad")), lang + " bad: " + bad)
+  }
 }
 
 test "client.shown accepts a page for older apps, client.network takes a bool" {

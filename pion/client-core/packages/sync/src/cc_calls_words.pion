@@ -39,6 +39,13 @@ fn ClientCore::call_words(self : ClientCore, id : Int64, name : String, params :
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   let text = param_str(p, "text")
+  if name == "drive.check" {
+    let problem = match views::name_problem(text, self.lang) {
+      Some(p) => base_codec::json_str(p)
+      None => base_codec::json_null()
+    }
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("problem", problem)]), None))
+  }
   let len = views::utf16_len(text)
   let caret = match p.get("caret") {
     Some(base_codec::Json::Num(n, _)) => {
@@ -47,5 +54,5 @@ fn ClientCore::call_words(self : ClientCore, id : Int64, name : String, params :
     }
     _ => len
   }
-  Some(protocol::CoreEvent::Ok(id, words::words_answer(name, text, caret, param_str(p, "here"), self.lang, origin=self.cloud_origin), None))
+  Some(protocol::CoreEvent::Ok(id, words::words_answer(name, text, caret, param_str(p, "here"), origin=self.cloud_origin), None))
 }

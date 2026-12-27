@@ -420,12 +420,29 @@ test "mention_s11: atomic backspace, undo/redo, copy serialization, and same-nam
 }
 
 ///|
+test "mention_s11: an empty reference takes its title from the app's current language" {
+  fresh_app()
+  let src = sffixture::fixture("chat")
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let key = "core-logic.refs.untitled"
+    let title = sfbase::tr(key)
+    let mark = signals::ref_new("")
+    sfbase::refs_make_mark(src, "ws1/st1", "ws1/st1", "c2", " [] ", fn(s) { mark.v = s }, fn(e) { panic(e) })
+    if title == key || title == "" || !mark.v.starts_with("[" + title + "](") {
+      panic(lang + " untitled reference: " + mark.v)
+    }
+  }
+  sf::set_language(Option::None)
+}
+
+///|
 test "mention_s11: edge cases (brackets/emoji/long title, ?history, literal @[name], inline code, bare URL paste)" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   t.tap_text("发消息")
   // 1) Title with `]`, backtick, backslash normalized cleanly by ref_title
-  let norm = words::ref_title("zh", "修复 [BUG] `a` \\ b 🚀")
+  let norm = words::ref_title("修复 [BUG] `a` \\ b 🚀", fn() { panic("unexpected empty title") })
   if norm.contains("[") || norm.contains("]") || norm.contains("`") || norm.contains("\\") {
     panic("ref_title left unsafe syntax chars: " + norm)
   }
