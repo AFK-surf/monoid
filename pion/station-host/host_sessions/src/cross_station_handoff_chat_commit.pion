@@ -376,7 +376,7 @@ fn handle_native_chat_handoff_prepared(
           )
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         } else if outcome.reason == "pre_turn_exhausted" {
-          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, false, now_ms)
+          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, false, now_ms, stopped~)
         } else if outcome.reason == "manual" {
           told_rows(owner, [comma_session_row(outcome.key)])
         }
@@ -391,8 +391,9 @@ fn handle_native_chat_handoff_prepared(
     fail_cleanup(s, "the move was stopped before it committed")
     return
   }
-  // (a turn a person stopped while its chat was staged: nothing is committed, the turn ended as stopped)
-  if stopped {
+  // (a turn a person stopped while its chat was staged, or what one was to begin with: nothing is committed, the turn ended as
+  // stopped. A move they asked for goes on)
+  if stopped && (outcome.turn != "" || outcome.reason == "pre_turn_exhausted") {
     fail_cleanup(s, "the turn was stopped before the handoff was committed")
     return
   }
@@ -487,8 +488,7 @@ fn handle_native_chat_handoff_prepared(
 /// Off-actor Phase 3 native chat activation job (`session.handoff.chat.activate`).
 fn run_native_chat_activate_job(job : NativeChatActivateJob) -> Unit {
   let deltas = match base_codec::json_parse(job.deltas_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, handoff_chat_activate_request(job.ws, job.handoff_id, job.session, deltas), None)
-  let ok = match rep.result { Ok(_) => true; Err(e) => handoff_is_forgotten(e) }
+  let ok = handoff_took(job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, handoff_chat_activate_request(job.ws, job.handoff_id, job.session, deltas), None).result)
   if job.box.send(Request::HandoffChatActivateDone(
     job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, ok, job.pending_reply, job.token,
   )) {

@@ -42,6 +42,19 @@ fn handoff_unkeep_staged(data : String, session_key : String, handoff_id : Strin
   let _ = station_sys::unlink(handoff_id_path(data, handoff_id))
 }
 
+/// Holds what is staged here as session `session_key` silent, and kept, for as long as its last station may take to say more
+/// of it: told by this process's own time, as a clock set back or on would end that early, or never. What was staged before
+/// this station started again has all of it anew.
+fn handoff_lease(owner : TurnOwner, session_key : String) -> Unit {
+  let until = owner.mono_ms() + HANDOFF_PREPARED_TTL_MS
+  owner.failover.handoff_prepared.set(session_key, until)
+  handoff_arm_prepared_sweep(owner, until)
+}
+
+fn handoff_lease_over(owner : TurnOwner, session_key : String) -> Bool {
+  match owner.failover.handoff_prepared.get(session_key) { Some(until) => owner.mono_ms() >= until; None => true }
+}
+
 /// Session `session_key` waits for no hand-over any more: it was activated, or let go of.
 fn handoff_settle_prepared(owner : TurnOwner, session_key : String) -> Unit {
   let _ = owner.failover.handoff_prepared.remove(session_key)
@@ -113,13 +126,6 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
   }, fn(e : sql_db::SqlError) -> String { e.message })
   if cleanup.is_ok() { enqueue_usage_maintenance() }
   handoff_let_go_of_staged(owner, data, session_key, handoff_id, ws_dir, cleanup)
-}
-
-/// Whether what `meta` staged is here past its time. (it is never good for longer than that, whatever the clock said as it
-/// was written)
-fn handoff_staged_too_long(meta : base_codec::Json, now_ms : Int64) -> Bool {
-  let exp = handoff_json_i64(meta, "expiresAt", 0L)
-  now_ms >= exp || exp > now_ms + HANDOFF_PREPARED_TTL_MS
 }
 
 /// Lets go of native chat `session_key` as its record `meta` staged it here. One this station had handed on before

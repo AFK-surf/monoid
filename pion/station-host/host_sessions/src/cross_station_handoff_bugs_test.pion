@@ -349,6 +349,23 @@ test "handoff_bugs: Bug 3 directory-claim-only resolve feeds handoff_handle_prep
   debug_assert(field(desc, "botImage") == "https://img.example.com/dir.png", "desc botImage mismatch")
   debug_assert(base_codec::json_stringify(prop(desc, "stations")) == "[\"station-b\",\"station-c\"]", "desc stations mismatch: " + base_codec::json_stringify(desc))
 
+  // Whose a thread of it is, asked again later: of the station that the hand-over's record says runs the connect, or, where
+  // one from before does not say, of this one, which has none of it and says so, and then of the one the directory names.
+  let routes = HandoffRoutes::{
+    data: dir, here: "station-a", plane: host_mesh::PlaneInbox::new(), stop: host_runtime::CancelToken::new(),
+    box: csh_make_job(dir, "s-dir-only", "manual", [], 1L).box, cas: Map::new(),
+  }
+  let before = base_codec::json_obj([("connect", base_codec::json_str("dir-only@station-b"))])
+  let now = base_codec::json_obj(handoff_connect_kept(HandoffConnectAt::{ cid: "dir-only@station-b", host, hub_id, known_id: kid, known_origin: korg }))
+  for one in [(before, "station-a dir-only@station-b, station-b dir-only@station-b"), (now, "station-b dir-only@station-b")] {
+    let asked : Array[String] = []
+    let whose = routes.at_its_host("ws-1", handoff_connect_at(dir, "station-a", one.0), fn(at : HandoffConnectAt) -> Result[String, String] {
+      asked.push(at.host + " " + at.known_id + "@" + at.known_origin)
+      if at.host == "station-a" { Err("no such connect") } else { Ok("station-c") }
+    })
+    debug_assert(whose.unwrap_or("nobody's") == "station-c" && asked.join(", ") == one.1, "asked: " + asked.join(", "))
+  }
+
   let dir_b = csh_test_dir("bug3-dir-only-target")
   csh_write_config(dir_b, true)
   let db_b = csh_test_db(dir_b)

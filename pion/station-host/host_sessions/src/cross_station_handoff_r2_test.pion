@@ -340,6 +340,12 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 a switch 
   debug_assert(owner.failover.handoff_prepared.contains(sv2), "P2-A: partial-owner expired S_B must NOT be deleted")
   debug_assert(owner.failover.handoff_sweep_next_mono > mono_before, "R4: inconclusive verify must arm backoff sweep deadline")
   scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
+  debug_assert(owner.failover.handoff_prepared.contains(sv2), "no thread here yet: it is kept for its time")
+  owner.failover.handoff_prepared.set(sv2, owner.mono_ms())
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
+  debug_assert(owner.failover.handoff_prepared.contains(sv2) && owner.failover.handoff_sweep_next_mono > 0L, "a switch of its thread may be on its way still: it is kept, and looked at again")
+  owner.failover.handoff_prepared.set(sv2, owner.mono_ms() - HANDOFF_SWITCHED_MS)
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
   debug_assert(!owner.failover.handoff_prepared.contains(sv2) && handoff_read_json(handoff_in_path(dir, sv2)).is_none(), "P2-A: verified none_on_here expired orphan must be cleaned")
 
   // P0-A: recovery skips sessions with an active Start/Activate job with ZERO RPCs and preserves out-*.json!

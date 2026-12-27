@@ -96,6 +96,36 @@ test "handoff_call_off: a chat whose move ends half-way goes on here at once, an
   }
 }
 
+test "handoff_call_off: a chat its person stops while it moves by itself stays here, whether its turn had begun or not; one they move goes" (w : World) {
+  station_sys::set_world(w)
+  for row in [("pre_turn_exhausted", ""), ("rate_limit", "t-1"), ("manual", "")] {
+    let (reason, turn) = row
+    let a = lr_first("call-off-stop")
+    let b = lr_station("call-off-stop", "station-b")
+    let owner = hs_owner(a.dir)
+    let engine = r2_test_engine(a.dir, owner.events)
+    if turn != "" { lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('" + turn + "',?1,'message',9000)") }
+    let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L, reason~), token: 7L, turn }
+    owner.failover.handoff_in_flight.set(LR_KEY, 7L)
+    owner.failover.handoff_active_jobs.set(LR_KEY, true)
+    debug_assert(stop_session_at(a.db, owner, LR_KEY, waiting_jobs(a.dir), 10500L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), reason + ": stopped")
+    scope(w, fn(s : Scope) -> Unit { handle_native_chat_handoff_prepared(w, s, engine, a.db, owner, a.dir, None, out) })
+    let went = lr_one(a, "SELECT 'went' AS v FROM handed_over WHERE session=?1") == "went"
+    debug_assert(went == (reason == "manual"), reason + ": went " + went.to_string())
+    if !went {
+      let asked = hco_asked_back(owner)
+      debug_assert(!moving_here(owner, LR_KEY) && asked == "station-b " + out.handoff_id + " " + LR_KEY, reason + ": here, and asked back: " + asked)
+    }
+    if turn != "" {
+      let end = lr_one(a, "SELECT outcome || ', ' || detail AS v FROM turns WHERE session_key=?1")
+      debug_assert(end == "aborted, other: stopped", reason + ": its turn: " + end)
+    }
+    engine.close()
+    a.db.close()
+    b.db.close()
+  }
+}
+
 test "handoff_call_off: a move a restart cut short is called off as the station starts; one that went, or cannot be told, is held" (w : World) {
   station_sys::set_world(w)
   let a = lr_first("call-off-start")

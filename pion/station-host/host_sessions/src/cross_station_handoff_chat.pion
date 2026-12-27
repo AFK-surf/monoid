@@ -946,7 +946,6 @@ fn execute_native_chat_handoff_with(
     if job.defer_transfer {
       return NativeChatHandoffOutcome::{..fail(""),deferred:true,to:to_id,to_name,resolved_runtime:job.runtime,pending_reply:job.pending_reply}
     }
-    if handoff_owed_yet(prev_meta, job.now_ms) { return fail(HANDOFF_OWED) }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
       None => {

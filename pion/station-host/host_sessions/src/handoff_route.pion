@@ -1,0 +1,133 @@
+// Whose a platform's thread is, as the station its connect runs on keeps it: read and switched off the sessions actor, by both
+// ends of a hand-over. Its record says where that was as it began, so its recovery asks there too: what this station has
+// written down of the connect may name another place, or none. A station that does not run the connect says so, and never
+// whose the thread would be: then it is asked where this one finds it now.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_mesh"
+
+/// Where connect `cid` runs (`station_mesh::HUB_PEER`: on the Hub), and its names there.
+struct HandoffConnectAt {
+  cid : String
+  host : String
+  hub_id : String
+  known_id : String
+  known_origin : String
+}
+
+/// As this station has it written down, itself where nothing is.
+fn handoff_connect_noted(data : String, here : String, cid : String) -> HandoffConnectAt {
+  let (known_id, known_origin) = connect_known_of(cid, here)
+  let host = match remote_connect_of(data, cid) { Some((station, _)) => station; None => here }
+  HandoffConnectAt::{ cid, host, hub_id: if host == station_mesh::HUB_PEER { remote_hub_wire_id(data, cid) } else { "" }, known_id, known_origin }
+}
+
+/// As it was found for hand-over `job`.
+fn handoff_connect_of(job : CrossStationHandoffJob) -> HandoffConnectAt {
+  HandoffConnectAt::{ cid: job.connect, host: job.connect_host, hub_id: job.hub_connect_id, known_id: job.known_id, known_origin: job.known_origin }
+}
+
+/// `at` as the record of a hand-over keeps it.
+fn handoff_connect_kept(at : HandoffConnectAt) -> Array[(String, base_codec::Json)] {
+  [
+    ("connect", base_codec::json_str(at.cid)), ("connectHost", base_codec::json_str(at.host)), ("hubConnectId", base_codec::json_str(at.hub_id)),
+    ("knownConnect", base_codec::json_obj([("id", base_codec::json_str(at.known_id)), ("origin", base_codec::json_str(at.known_origin))])),
+  ]
+}
+
+/// As record `rec` keeps it. One that a station from before left does not say.
+fn handoff_connect_at(data : String, here : String, rec : base_codec::Json) -> HandoffConnectAt {
+  let (cid, known) = (field(rec, "connect"), prop(rec, "knownConnect"))
+  match field(rec, "connectHost") {
+    "" => handoff_connect_noted(data, here, cid)
+    host => HandoffConnectAt::{ cid, host, hub_id: field(rec, "hubConnectId"), known_id: field(known, "id"), known_origin: field(known, "origin") }
+  }
+}
+
+struct HandoffRoutes {
+  data : String
+  here : String
+  plane : host_mesh::PlaneInbox
+  stop : host_runtime::CancelToken
+  box : host_runtime::Mailbox[Request]
+  // The stations asked whether they switch a route only as it was read (`connectRouteCas`), and what they said.
+  cas : Map[String, Bool]
+}
+
+/// `ask` of the station that runs the connect: the one `at` says, or where this one finds it now, once that has it no more.
+fn HandoffRoutes::at_its_host[T](self : HandoffRoutes, ws : String, at : HandoffConnectAt, ask : (HandoffConnectAt) -> Result[T, String]) -> Result[T, String] {
+  match ask(at) {
+    Err(e) if e.contains("no such connect") || at.host == station_mesh::HUB_PEER => match resolve_handoff_connect_host(self.data, ws, self.here, at.cid, "") {
+      Ok((host, hub_id, known_id, known_origin, _)) if host != at.host => ask(HandoffConnectAt::{ cid: at.cid, host, hub_id, known_id, known_origin })
+      _ => Err(e)
+    }
+    said => said
+  }
+}
+
+/// What the Hub says of the thread's route: `station`, `found` and `revision`.
+fn HandoffRoutes::of_hub(self : HandoffRoutes, ws : String, at : HandoffConnectAt, ch : String, tts : String) -> Result[base_codec::Json, String] {
+  self.plane.connector_ask(self.stop, ws, "connect.route", base_codec::json_obj([
+    ("connectId", base_codec::json_str(at.hub_id)), ("channel", base_codec::json_str(ch)),
+    ("threadTs", base_codec::json_str(tts)), ("read", base_codec::json_bool(true)),
+  ]))
+}
+
+/// Asks the station that runs the connect of the thread's route, to do `what` with it.
+fn HandoffRoutes::of_station(self : HandoffRoutes, ws : String, at : HandoffConnectAt, ch : String, tts : String, what : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let ask = fn(request : base_codec::Json) -> Result[base_codec::Json, String] {
+    match self.plane.ask_cancel_reply(self.stop, Some(ws), at.host, request, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+  }
+  if !self.cas.contains(at.host) { self.cas.set(at.host, prop(ask(build_connect_describe_request(ws))?, "connectRouteCas") is Bool(true)) }
+  if !self.cas.get(at.host).unwrap_or(false) { return Err("connect host " + at.host + " does not support connectRouteCas") }
+  let request : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("connect.route")), ("workspace", base_codec::json_str(ws)),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str(at.known_id)), ("origin", base_codec::json_str(at.known_origin))])),
+    ("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts)),
+  ]
+  for w in what { request.push(w) }
+  ask(base_codec::json_obj(request))
+}
+
+/// The station that thread (`ch`, `tts`) of the connect is routed to.
+fn HandoffRoutes::read(self : HandoffRoutes, ws : String, at : HandoffConnectAt, ch : String, tts : String) -> Result[String, String] {
+  self.at_its_host(ws, at, fn(at : HandoffConnectAt) -> Result[String, String] {
+    if at.host == station_mesh::HUB_PEER { return Ok(field(self.of_hub(ws, at, ch, tts)?, "station")) }
+    if at.host != self.here { return Ok(field(self.of_station(ws, at, ch, tts, [("read", base_codec::json_bool(true))])?, "station")) }
+    if local_connect_entry(self.data, at.cid).is_none() { return Err("no such connect") }
+    handoff_read_store(self.data, fn(db : sql_db::Db) -> Result[String, String] {
+      match db.first(
+        "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+        [base_codec::json_str(at.cid), base_codec::json_str(ch), base_codec::json_str(tts)],
+      ) {
+        Ok(Some(r)) => { let s = text_column(r, "station"); Ok(if s == "" { self.here } else { s }) }
+        Ok(None) => Ok(self.here)
+        Err(e) => Err(e.message)
+      }
+    })
+  })
+}
+
+/// Routes that thread to `station`, where it is `expected`'s still. Asked again, it answers as the first time.
+fn HandoffRoutes::switch(self : HandoffRoutes, ws : String, at : HandoffConnectAt, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] {
+  self.at_its_host(ws, at, fn(at : HandoffConnectAt) -> Result[Unit, String] {
+    if at.host == station_mesh::HUB_PEER {
+      let cur = self.of_hub(ws, at, ch, tts)?
+      if field(cur, "station") == station { return Ok(()) }
+      if field(cur, "station") != expected || !(prop(cur, "found") is Bool(true)) { return Err("This station no longer owns the Hub connector thread") }
+      return hub_thread_set(self.stop, self.plane, ws, at.hub_id, ch, tts, station, prop(cur, "revision"))
+    }
+    if at.host != self.here {
+      let _ = self.of_station(ws, at, ch, tts, [("station", base_codec::json_str(station)), ("expectedStation", base_codec::json_str(expected))])?
+      return Ok(())
+    }
+    if local_connect_entry(self.data, at.cid).is_none() { return Err("no such connect") }
+    // (the sessions actor alone writes the store)
+    let answer : Channel[Result[Unit, String]] = Channel::new(1)
+    if !self.box.send(Request::HandoffLocalRouteCas(at.cid, ch, tts, station, expected, answer)) { return Err("station stopping") }
+    wake()
+    match answer.recv_timeout(5000L) { Ok(Some(res)) => res; _ => Err("timed out waiting for local route CAS") }
+  })
+}

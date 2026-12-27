@@ -700,11 +700,10 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   let _ = csh_chat_seed_native(db, dir, "chat:c-future", "coming:ws-1", 1)
   let _ = csh_chat_seed_native(db, dir, "chat:c-expired", "coming:ws-1", 1)
   // 1. Only future `prepared` session: sweep must re-arm `handoff_sweep_next_mono > 0L` (not leave it 0L!).
-  owner.failover.handoff_prepared.set("chat:c-future", true)
+  owner.failover.handoff_prepared.set("chat:c-future", owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
   let _ = handoff_write_json(handoff_in_path(dir, "chat:c-future"), base_codec::json_obj([
     ("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-future")),
     ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("prepared")),
-    ("expiresAt", sql_db::int64_to_json(50000L)),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ]))
   owner.failover.handoff_sweep_next_mono = 0L
@@ -712,11 +711,10 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   debug_assert(owner.failover.handoff_sweep_next_mono > 0L, "sweep must re-arm for future prepared session")
 
   // 2. Expired `prepared` session when pool unavailable (`handoff_submit_verify_prepared` returns false) -> backoff!
-  owner.failover.handoff_prepared.set("chat:c-expired", true)
+  owner.failover.handoff_prepared.set("chat:c-expired", owner.mono_ms())
   let _ = handoff_write_json(handoff_in_path(dir, "chat:c-expired"), base_codec::json_obj([
     ("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-expired")),
     ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("prepared")),
-    ("expiresAt", sql_db::int64_to_json(5000L)),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ]))
   owner.failover.handoff_sweep_next_mono = 0L
@@ -726,7 +724,7 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   db.close()
 }
 
-test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commit, and chat.rows refreshes expiresAt" (w : World) {
+test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commit, and what each page brings is good for its whole time again" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("r1-p0-a")
   let dir_b = csh_chat_dir("r1-p0-b")
@@ -761,7 +759,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     Err(e) => debug_assert(e.contains("abandoned"), "commit after abandoned must fail with abandoned: " + e)
     Ok(_) => panic("commit must be refused after abandoned")
   }
-  // 3. `handoff_handle_chat_rows` refreshes `expiresAt` on B.
+  // 3. `handoff_handle_chat_rows` gives what is staged on B its whole time anew.
   let cloud_b = base_codec::json_obj([("station", base_codec::json_str("station-b")), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
   let prep = base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-ttl")),
@@ -777,12 +775,11 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     ("session", base_codec::json_str(key)), ("page", base_codec::json_str("p-1")),
     ("tables", base_codec::json_arr([base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([]))])])),
   ])
+  owner_b.failover.handoff_prepared.set(key, owner_b.mono_ms())
+  debug_assert(handoff_lease_over(owner_b, key), "its time is over")
+  let asked = owner_b.mono_ms()
   debug_assert(handoff_handle_chat_rows(db_b, owner_b, dir_b, "station-a", "ws-1", rows_req, 50000L).is_ok(), "rows ok")
-  let exp_after = match handoff_read_json(handoff_in_path(dir_b, key)) {
-    Some(m) => handoff_json_i64(m, "expiresAt", 0L)
-    None => 0L
-  }
-  debug_assert(exp_after == 50000L + HANDOFF_PREPARED_TTL_MS, "chat.rows must refresh expiresAt")
+  debug_assert(owner_b.failover.handoff_prepared.get(key).unwrap_or(0L) >= asked + HANDOFF_PREPARED_TTL_MS, "chat.rows must give it its whole time anew")
   db_a.close()
   db_b.close()
 }

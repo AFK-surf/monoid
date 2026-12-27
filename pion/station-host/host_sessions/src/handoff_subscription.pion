@@ -115,13 +115,16 @@ fn take_parked_rate_limit_run(owner : TurnOwner, key : String, token : Int64) ->
   }
 }
 
-/// A person's stop of session `key` while its rate-limited turn is held for a handoff: the turn is not taken up again
-/// here, and the handoff's end settles it as stopped (`rate_limit_handoff_failed_settle`).
-fn stop_parked_rate_limit_run(owner : TurnOwner, key : String) -> Unit {
-  match owner.failover.handoff_rate_limit_runs.get(key) {
-    Some(p) => {
-      let _ = owner.failover.handoff_rate_limit_runs.remove(key)
-      owner.failover.handoff_stopped_tokens.set(key, p.token)
+/// A person's stop of session `key` while it is on its way to another station: the turn that is held for that, or that the
+/// handoff goes on with, is not taken up again here, and the handoff's end settles it as stopped
+/// (`rate_limit_handoff_failed_settle`). That it is over is written down too: what it was given goes along no more
+/// (`handoff_connect_given`), though this station starts again first.
+fn stop_moving_turn(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  let _ = owner.failover.handoff_rate_limit_runs.remove(key)
+  match owner.failover.handoff_in_flight.get(key) {
+    Some(token) => {
+      if token > 0L { owner.failover.handoff_stopped_tokens.set(key, token) }
+      let_cut_off_be(db, [key], now_ms)
     }
     None => ()
   }
@@ -135,8 +138,8 @@ fn take_stopped_handoff(owner : TurnOwner, key : String, token : Int64) -> Bool 
   }
 }
 
-/// A failed rate-limit handoff that asked for subscriptions alone: a turn a person stopped meanwhile ends as stopped;
-/// otherwise it goes on here on a billed-per-use key if one is left. False: it ends as rate-limited, as before.
+/// A failed rate-limit handoff: a turn a person stopped meanwhile ends as stopped; one that asked for subscriptions alone
+/// otherwise goes on here on a billed-per-use key if one is left. False: it ends as rate-limited, as before.
 fn rate_limit_handoff_failed_settle(
   w : World,
   s : Scope,
@@ -153,14 +156,13 @@ fn rate_limit_handoff_failed_settle(
   error_msg : String,
   now_ms : Int64,
 ) -> Bool {
-  if !subscription_only { return false }
   // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
-  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
+  if subscription_only && !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
     match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
-  if retain_in_flight { return false }
+  if !subscription_only || retain_in_flight { return false }
   match parked {
     Some(p) => rate_limit_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.leaving_id, error_msg, now_ms, p.on_start)
     None => false

@@ -438,7 +438,6 @@ fn handoff_handle_chat_prepare(
       ("prevSession", prev_session),
       ("lastPage", base_codec::json_str("")),
       ("receivedAt", sql_db::int64_to_json(now_ms)),
-      ("expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS)),
       ("reason", base_codec::json_str(reason)),
       ("resumeUnanswered", base_codec::json_bool(prop(request, "resumeUnanswered") is Bool(true))),
       ("note", base_codec::json_str(note)),
@@ -475,8 +474,7 @@ fn handoff_handle_chat_prepare(
     Err(e) => { handoff_unkeep_staged(data, session_key, handoff_id, before); return Err(e) }
   }
   enqueue_usage_maintenance()
-  owner.failover.handoff_prepared.set(session_key, true)
-  handoff_arm_prepared_sweep(owner, owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
+  handoff_lease(owner, session_key)
   refused_keep(owner, session_key, refused, now_ms)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
@@ -487,7 +485,7 @@ fn handoff_handle_chat_prepare(
 }
 
 /// Target-side paginated row staging (`session.handoff.chat.rows`): `<= 500` rows & `<= 4 MiB` wire bytes per page,
-/// idempotent by `page`, and refreshes `expiresAt` TTL on every written page (P0-1).
+/// idempotent by `page`, each written page good for the whole of `HANDOFF_PREPARED_TTL_MS` again (P0-1).
 fn handoff_handle_chat_rows(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -538,10 +536,8 @@ fn handoff_handle_chat_rows(
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })
   write_res?
-  let mut updated = with_key(meta, "expiresAt", sql_db::int64_to_json(now_ms + HANDOFF_PREPARED_TTL_MS))
-  if page != "" { updated = with_key(updated, "lastPage", base_codec::json_str(page)) }
-  let _ = handoff_write_json(handoff_in_path(data, session_key), updated)
-  handoff_arm_prepared_sweep(owner, owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
+  if page != "" { let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "lastPage", base_codec::json_str(page))) }
+  handoff_lease(owner, session_key)
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
@@ -683,17 +679,12 @@ fn handoff_handle_chat_activate(
   if ws == "" || (req_ws != "" && req_ws != ws) { return Err("not a station of this workspace") }
   let handoff_id = field(request, "handoffId").trim()
   let session_key = field(request, "session").trim()
-  if session_key == "" { return Err("unknown handoff session") }
-  let meta = match handoff_record(handoff_in_path(data, session_key))? {
-    Some(m) => m
-    None => return Err("handoff metadata mismatch")
+  let meta = match (if session_key == "" { None } else { handoff_record(handoff_in_path(data, session_key))? }) {
+    Some(m) if field(m, "kind") == "chat" && (handoff_id == "" || field(m, "handoffId") == handoff_id) && field(m, "workspace") == ws => m
+    _ => return Err(HANDOFF_NOT_HERE)
   }
-  if field(meta, "kind") != "chat" { return Err("handoff metadata mismatch") }
   let expected_origin = field(prop(meta, "origin"), "station")
   if expected_origin != "" && expected_origin != peer { return Err("origin station mismatch") }
-  if (handoff_id != "" && field(meta, "handoffId") != handoff_id) || field(meta, "workspace") != ws {
-    return Err("handoff metadata mismatch")
-  }
   let tid = handoff_json_i64(meta, "thread", 0L)
   let ok_reply = fn(woke : Bool, cleared_moved : Bool) -> base_codec::Json {
     base_codec::json_obj([
@@ -707,7 +698,7 @@ fn handoff_handle_chat_activate(
     return Ok(ok_reply(false, false))
   }
   let settled = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
-  let row_ws = match handoff_ws_of(db, session_key)? { Some(at) => at; None => return Err("unknown handoff session") }
+  let row_ws = match handoff_ws_of(db, session_key)? { Some(at) => at; None => return Err(HANDOFF_NOT_HERE) }
   let staged = row_ws == "coming:" + ws
   if !staged && handoff_ws_is_inactive(row_ws) {
     let _ = handoff_write_json(handoff_in_path(data, session_key), settled)
@@ -760,8 +751,7 @@ fn handoff_handle_chat_activate(
 }
 
 /// Target-side self-activation after `session.handoff.chat.status` confirms `"committed"` on origin A, whose `answer` says the
-/// `HANDOFF_DELTAS` too. Where it says none, as a station from before, `activatedByOrigin` stays false: its late `activate`
-/// still delivers them.
+/// `HANDOFF_DELTAS` too. Where it says none, `activatedByOrigin` stays false: its late `activate` still delivers them.
 fn handoff_chat_self_activate(
   w : World,
   s : Scope,

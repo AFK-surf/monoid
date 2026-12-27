@@ -41,13 +41,14 @@ fn handoff_connect_scope(job : CrossStationHandoffJob) -> Array[String] {
   }
 }
 
-/// Whether what its last station still has to say to the session that record `meta` staged here has not come yet: said to one
-/// gone from here, it would be lost.
+/// Whether what its last station still has to say to the session that record `meta` staged here for a platform's threads has not
+/// come yet: said to one gone from here, it would be lost.
 fn handoff_owed_yet(meta : Option[base_codec::Json], now_ms : Int64) -> Bool {
   match meta {
     Some(m) => {
       let since = now_ms - handoff_json_i64(m, "receivedAt", 0L)
-      !(prop(m, "activatedByOrigin") is Bool(true)) && since >= 0L && since < HANDOFF_OWED_MS
+      // (as long after it, should the clock have been set back since)
+      !(prop(m, "activatedByOrigin") is Bool(true)) && since > 0L - HANDOFF_OWED_MS && since < HANDOFF_OWED_MS
     }
     None => false
   }
@@ -305,50 +306,18 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
   } else {
     None
   }
+  let at = handoff_connect_of(effective_job)
+  let routes = HandoffRoutes::{ data: effective_job.data, here: effective_job.here, plane, stop: effective_job.stop, box: effective_job.box, cas: Map::new() }
+  // (it is asked that below, before any route is switched)
+  routes.cas.set(at.host, true)
   let outcome = execute_cross_station_handoff_with(
     effective_job,
     fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None)
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
-    fn(cid : String, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] {
-      if effective_job.connect_host == station_mesh::HUB_PEER {
-        let read = base_codec::json_obj([
-          ("connectId", base_codec::json_str(effective_job.hub_connect_id)),
-          ("channel", base_codec::json_str(ch)),
-          ("threadTs", base_codec::json_str(tts)),
-          ("read", base_codec::json_bool(true)),
-        ])
-        let cur = plane.connector_ask(effective_job.stop, effective_job.ws, "connect.route", read)?
-        if field(cur, "station") == station { return Ok(()) }
-        if field(cur, "station") != expected || !(prop(cur, "found") is Bool(true)) {
-          return Err("This station no longer owns the Hub connector thread")
-        }
-        hub_thread_set(effective_job.stop, plane, effective_job.ws, effective_job.hub_connect_id, ch, tts, station, prop(cur, "revision"))
-      } else if effective_job.connect_host == effective_job.here {
-        // Single SQLite writer invariant: route local CAS write back to sessions actor via typed Request.
-        let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
-        if !effective_job.box.send(Request::HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) {
-          return Err("station stopping")
-        }
-        wake()
-        match reply_ch.recv_timeout(5000L) {
-          Ok(Some(res)) => res
-          _ => Err("timed out waiting for local route CAS")
-        }
-      } else {
-        let req = base_codec::json_obj([
-          ("method", base_codec::json_str("connect.route")),
-          ("workspace", base_codec::json_str(effective_job.ws)),
-          ("connect", base_codec::json_obj([("id", base_codec::json_str(effective_job.known_id)), ("origin", base_codec::json_str(effective_job.known_origin))])),
-          ("channel", base_codec::json_str(ch)),
-          ("threadTs", base_codec::json_str(tts)),
-          ("station", base_codec::json_str(station)),
-          ("expectedStation", base_codec::json_str(expected)),
-        ])
-        let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), effective_job.connect_host, req, None)
-        match rep.result { Ok(_) => Ok(()); Err(e) => Err(e) }
-      }
+    fn(_cid : String, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] {
+      routes.switch(effective_job.ws, at, ch, tts, station, expected)
     },
     plugins=sched_plugins,
   )
@@ -362,6 +331,7 @@ fn execute_cross_station_handoff_with(
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
   route_fn : (String, String, String, String, String) -> Result[Unit, String],
   plugins~ : Option[host_plugins::SchedPlugins] = None,
+  mono_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
 ) -> CrossStationHandoffOutcome {
   let fail = fn(err : String, retain : Bool) -> CrossStationHandoffOutcome {
     CrossStationHandoffOutcome::{
@@ -577,17 +547,19 @@ fn execute_cross_station_handoff_with(
     // (each station asked is given a hand-over of its own)
     let handoff_id = handoff_new_id(job.here, job.key, job.token, job.now_ms)
     let record = fn(state : String, t_sess : String, t_link : String) -> base_codec::Json {
-      base_codec::json_obj([
+      let said : Array[(String, base_codec::Json)] = [
         ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
         ("workspace", base_codec::json_str(job.ws)), ("to", base_codec::json_str(to_id)),
         ("toName", base_codec::json_str(to_name)),
         ("targetSession", if t_sess != "" { base_codec::json_str(t_sess) } else { base_codec::json_null() }),
         ("targetLink", if t_link != "" { base_codec::json_str(t_link) } else { base_codec::json_null() }),
-        ("connect", base_codec::json_str(job.connect)), ("threads", base_codec::json_arr(threads_json)),
+        ("threads", base_codec::json_arr(threads_json)),
         ("state", base_codec::json_str(state)), ("startedAt", sql_db::int64_to_json(job.now_ms)),
         ("workspaceAnchor", anchor), ("chain", base_codec::json_arr(trimmed_chain)),
-        ("reason", base_codec::json_str(job.reason)),
-      ])
+        ("reason", base_codec::json_str(job.reason)), ("turn", base_codec::json_str(job.turn)),
+      ]
+      for kept in handoff_connect_kept(handoff_connect_of(job)) { said.push(kept) }
+      base_codec::json_obj(said)
     }
     if !handoff_write_json(out_path, record("preparing", "", "")) { return fail("the handoff could not be kept on this station", false) }
     let wire_speed = handoff_wire_speed_for(probed, to_id, job.runtime, job.reason, job.speed, job.fast, strip_stale_mar_fast)
@@ -629,6 +601,7 @@ fn execute_cross_station_handoff_with(
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)
+    let asked_at = mono_ms()
     let prep_ans = match ask_fn(to_id, prep_req) {
       Ok(v) => v
       Err(e) => {
@@ -658,11 +631,13 @@ fn execute_cross_station_handoff_with(
     }
     // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), forward only. One thread that is the
     // target's by now takes the session there; one that is another station's was this session's no more. An answer that says
-    // neither leaves it to the recovery, which reads whose each is.
+    // neither leaves it to the recovery, which reads whose each is. The target lets go of what it staged once that is good no
+    // more and no thread came: the first is switched in time for that, or none is.
     let mut unsure = if handoff_write_json(out_path, record("routing", target_session, target_link)) { "" } else { "the handoff could not be kept on this station" }
     let mut there = false
     if unsure == "" {
       for t in job.threads {
+        if !there && mono_ms() - asked_at > HANDOFF_PREPARED_TTL_MS - HANDOFF_SWITCH_MS { last_err = "its answer came too late"; break }
         match route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) {
           Ok(_) => there = true
           Err(e) if e.contains("owned by " + to_id) => there = true
@@ -698,10 +673,8 @@ fn execute_cross_station_handoff_with(
 /// Phase 3 off-actor activation job (`session.handoff.activate`); always notifies actor with `HandoffActivateDone`.
 fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let messages = match base_codec::json_parse(job.messages_json) { Ok(j) => values(j); Err(_) => [] }
-  let ask = fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-    match job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, req, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
-  }
-  let ok = handoff_connect_tell(ask, job.ws, job.handoff_id, job.session, messages).is_ok()
+  let request = handoff_connect_activate_request(job.ws, job.handoff_id, job.session, messages)
+  let ok = handoff_took(job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, request, None).result)
   if ok { let _ = station_sys::unlink(job.out_file) }
   if job.box.send(Request::HandoffActivateDone(job.source_session, ok)) { wake() }
 }
@@ -762,7 +735,7 @@ fn try_submit_cross_station_handoff(
     Err(e) => return Err("scheduling policy unavailable: " + e)
   }
   // (there it would begin nothing, and what woke the chat would be lost with this session: it waits here for its account)
-  if reason != "manual" && reason != "model_change" && handoff_connect_owed(db, key, reason)?.length() == 0 {
+  if reason != "manual" && reason != "model_change" && handoff_connect_owed(db, key, reason, turn~)?.length() == 0 {
     return Err("no message here for another station to go on with")
   }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
@@ -920,7 +893,7 @@ fn handle_cross_station_handoff_done(
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {
-        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms)
+        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms, stopped~)
       }
     }
   }
@@ -946,6 +919,8 @@ fn handle_pre_turn_exhausted_failed(
   fallback_tid : Int64,
   retain_in_flight : Bool,
   now_ms : Int64,
+  // (its person stopped it meanwhile: it is neither gone on with nor said to have failed)
+  stopped~ : Bool = false,
 ) -> Unit {
   owner.failover.handoff_failed_at.set(key, now_ms)
   owner.failover.handoff_skip_preturn.set(key, "skip")
@@ -961,7 +936,7 @@ fn handle_pre_turn_exhausted_failed(
     }
     return
   }
-  if turn == "" || owner.active.contains(key) { return }
+  if turn == "" || stopped || owner.active.contains(key) { return }
   match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(full_srow)) if sql_db::row_val(full_srow, "archived_at") is Null && !handoff_ws_is_inactive(text_column(full_srow, "ws")) => {
       let _ = owner.failover.handoff_skip_preturn.remove(key)

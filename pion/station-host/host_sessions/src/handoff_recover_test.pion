@@ -7,6 +7,7 @@ import "base_codec"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
+import "station_mesh"
 import "station_store"
 import "station_sys"
 
@@ -110,8 +111,10 @@ test "handoff_recover: a platform's threads go forward alone, and a move is sett
     ("activating", false, ["?"], done, hrc_ok(), "went"),
     ("activating", true, ["?"], done, hrc_ok(), "completed: activate"),
     ("activating", true, ["b"], done, offline, "left: activate"),
-    ("activating", true, ["c"], done, Err("handoff metadata mismatch"), "completed: activate"),
-    ("activating", true, ["b"], done, Err("handoff metadata mismatch"), "left: activate"),
+    // (it began there, and is none of that station's by now. One from before says less, of a record it could not read too)
+    ("activating", true, ["b"], done, Err(HANDOFF_NOT_HERE), "completed: activate"),
+    ("activating", true, ["c"], done, Err("handoff metadata mismatch"), "left: activate"),
+    ("activating", true, ["c"], done, Err("unknown handoff session"), "left: activate"),
   ] {
     let (state, gone, at, switched, answer, want) = row
     let threads : Array[base_codec::Json] = []
@@ -163,48 +166,40 @@ test "handoff_recover: moves that cannot be listed, or asked about yet, are held
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_recover: all that waits goes with a thread, in as many asks as it takes, and its agent begins with the last" (w : World) {
+test "handoff_recover: all that waits goes with a thread in one ask, cut only as far as that does not hold it" (w : World) {
   station_sys::set_world(w)
-  let dir = csh_test_dir("rec-pages")
+  let dir = csh_test_dir("rec-whole")
   csh_write_config(dir, true)
   let db = csh_test_db(dir)
   csh_chat_seed_profile_ok(db)
   let owner = wt_test_owner(dir)
-  // (40 of them, each of 25810 letters: more than one ask takes)
-  csh_seed_session(db, "s-1", "feishu-1", "feishu:feishu-1", "oc_1", "om_from", 0, 0)
-  jno_must_run(db, "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<40) INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT t.id,i.n,'message','m-'||i.n,'person','lin@example.com',hex(zeroblob(12905)),8000+i.n FROM i, threads t", [])
-  jno_must_run(db, "INSERT INTO deliveries(thread,n,session) SELECT thread,n,'s-1' FROM entries", [])
-  let owed = match handoff_connect_owed(db, "s-1", "manual") { Ok(ms) => ms; Err(e) => panic(e) }
-  let all : Array[String] = []
-  for i in 1..<41 { all.push("m-" + i.to_string()) }
-  let has = fn(key : String) -> String {
-    chr_text(db, "SELECT COALESCE(group_concat(ts,' '),'') AS v FROM (SELECT e.ts AS ts FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session='" + key + "' AND d.delivered_at IS NULL ORDER BY d.n)", [])
-  }
-  debug_assert(has("s-1") == all.join(" ") && owed.length() == 40, "all of it is owed: " + owed.length().to_string())
-  // ("cut short": its second ask is not answered, and all of it is asked again; "before": a station that knows of one ask alone)
-  for how in ["whole", "cut short", "before"] {
-    let id = "ho-" + how
-    let there = chr_prepare(db, owner, dir, chr_prepare_req(id, "om_" + how, "", ""), 10000L)
+  // (how many wait, how long each is and the first of them; which are had there, and which of those are cut)
+  for row in [
+    (40, 25810, 25810, "40: 1 to 40", ""),
+    (12, 25810, 2000000, "12: 1 to 12", "1"),
+    // (even their first words are more than one ask holds)
+    (2600, 400, 400, "1300: 1301 to 2600", ""),
+  ] {
+    let (many, long, first, had, cut) = row
+    let from = "s-" + many.to_string()
+    csh_seed_session(db, from, "feishu-1", "feishu:feishu-1", "oc_1", "om_from" + many.to_string(), 0, 0)
+    let args = [base_codec::json_int(many), base_codec::json_str(from), base_codec::json_int(long / 2), base_codec::json_int(first / 2)]
+    jno_must_run(db, "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<?1) INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT m.thread,i.n,'message','m-'||i.n,'person','lin@example.com',hex(zeroblob(CASE WHEN i.n=1 THEN ?4 ELSE ?3 END)),8000+i.n FROM i, thread_sessions m WHERE m.session=?2", args)
+    jno_must_run(db, "INSERT INTO deliveries(thread,n,session) SELECT e.thread,e.n,m.session FROM entries e JOIN thread_sessions m ON m.thread=e.thread WHERE m.session=?1", [base_codec::json_str(from)])
+    let to = "om_there" + many.to_string()
     let messages : Array[base_codec::Json] = []
-    for m in owed { messages.push(with_key(m, "threadTs", base_codec::json_str("om_" + how))) }
-    let mut asks = 0
-    let mut first = ""
-    let ask = fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-      asks = asks + 1
-      debug_assert(base_codec::json_stringify(req).to_bytes().length() < 1024 * 1024, "it fits a request")
-      debug_assert(owner.failover.handoff_prepared.contains(there), how + ": it does not begin before it has the last")
-      if how == "cut short" && asks == 2 { return Err("timed out") }
-      let answer = handoff_handle_activate(db, owner, dir, "station-a", "ws-1", if how == "before" { without_key(req, "more") } else { req }, 10001L)
-      if asks == 1 { first = csh_given(req) }
-      answer
+    match handoff_connect_owed(db, from, "manual") { Ok(ms) => { for m in ms { messages.push(with_key(m, "threadTs", base_codec::json_str(to))) } }; Err(e) => panic(e) }
+    debug_assert(messages.length() == many, "all of it is owed: " + messages.length().to_string())
+    let there = chr_prepare(db, owner, dir, chr_prepare_req("ho-" + from, to, "", ""), 10000L)
+    let ask = handoff_connect_activate_request("ws-1", "ho-" + from, there, messages)
+    debug_assert(station_mesh::encode_peer_request(station_mesh::PeerRequestEnvelope::{ workspace: "ws-1", request: ask, has_bytes: false }, true).is_ok(), from + ": it is one ask")
+    debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", ask, 10001L).is_ok() && !owner.failover.handoff_prepared.contains(there), from + ": it begins there")
+    let has = fn(which : String) -> String {
+      chr_text(db, "SELECT COALESCE(" + which + ",'') AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL", [base_codec::json_str(there)])
     }
-    let told = handoff_connect_tell(ask, "ws-1", id, there, messages)
-    if how == "cut short" {
-      debug_assert(told.is_err() && has(there) == first && owner.failover.handoff_prepared.contains(there), "not all of it was told")
-      debug_assert(handoff_connect_tell(ask, "ws-1", id, there, messages).is_ok(), "told again")
-    } else { debug_assert(told.is_ok(), how + ": told") }
-    debug_assert(asks == (match how { "whole" => 2; "cut short" => 4; _ => 1 }), how + ": asks: " + asks.to_string())
-    debug_assert(has(there) == (if how == "before" { first } else { all.join(" ") }) && !owner.failover.handoff_prepared.contains(there), how + ": it has: " + has(there))
+    let got = has("COUNT(*)||': '||MIN(CAST(substr(e.ts,3) AS INTEGER))||' to '||MAX(CAST(substr(e.ts,3) AS INTEGER))")
+    let shorter = has("group_concat(CASE WHEN e.text LIKE '%Cut here%' THEN substr(e.ts,3) END)")
+    debug_assert(got == had && shorter == cut, from + ": there: " + got + ", cut: " + shorter)
   }
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -286,7 +281,7 @@ fn hrc_told(w : World, at : LrStation, id : String, said : base_codec::Json) -> 
 test "handoff_recover: a chat that begins by what its last station answers has all that waited, once, and moves on with it" (w : World) {
   station_sys::set_world(w)
   // ("kept": in that station's record as it went; "not kept": it went down between the two; "from before": it answers that
-  // the chat went alone; "never says more": and nothing after that)
+  // the chat went alone, and says the rest as it asks this one to begin; "never says more": and never does)
   for how in ["kept", "not kept", "from before", "never says more"] {
     let a = lr_first("rec-word")
     let b = lr_station("rec-word", "station-b")
@@ -304,22 +299,25 @@ test "handoff_recover: a chat that begins by what its last station answers has a
     let answer = match handoff_handle_chat_status(a.db, a.dir, "ws-1", b.id, "ws-1", ask, 12000L) { Ok(v) => v; Err(e) => panic(e) }
     // (no turn begins with it here)
     host_runtime::cancel(b.owner.stop)
-    hn_hears(w, b, id, "here", answer=base_codec::json_stringify(if whole { answer } else { base_codec::json_obj([("status", prop(answer, "status"))]) }))
-    debug_assert(hn_has(b) == "ws-1, active " + id && ha_state(b) == (if whole { "4 waits" } else { "" }), how + ": there: " + hn_has(b) + ", " + ha_state(b))
+    let hears = fn(after : Int64) -> Unit {
+      hn_hears(w, b, id, "here", answer=base_codec::json_stringify(if whole { answer } else { base_codec::json_obj([("status", prop(answer, "status"))]) }), after~)
+    }
+    hears(0L)
+    if !whole {
+      // (begun without them, it would give their numbers to what is said there next)
+      debug_assert(hn_has(b) == "coming:ws-1, prepared " + id + ", held" && b.owner.failover.handoff_sweep_next_mono > 0L, how + ": it does not begin without them: " + hn_has(b))
+      if how == "from before" { debug_assert(hrc_told(w, b, id, said).is_ok(), how + ": said late") } else { hears(HANDOFF_OWED_MS) }
+    }
+    let waits = if how == "never says more" { "" } else { "4 waits" }
+    debug_assert(hn_has(b) == "ws-1, active " + id && ha_state(b) == waits, how + ": there: " + hn_has(b) + ", " + ha_state(b))
     let read_again = hn_unread(handoff_in_path(b.dir, LR_KEY))
     let unread = lr_ask(w, b, [c], 13000L)
-    debug_assert(!unread.ok && unread.error == "a record of the handoff could not be read", how + ": not known what is still to come: " + unread.error)
+    debug_assert(!unread.ok && unread.error == "a record of the handoff could not be read", how + ": its record not read: " + unread.error)
     read_again()
-    if !whole {
-      let early = lr_ask(w, b, [c], 14000L)
-      debug_assert(!early.ok && early.error == HANDOFF_OWED, how + ": it does not move on without it: " + early.error)
-      if how == "from before" { debug_assert(hrc_told(w, b, id, said).is_ok() && ha_state(b) == "4 waits", how + ": said late: " + ha_state(b)) }
-    }
-    lr_move(w, b, c, if how == "never says more" { 10000L + HANDOFF_OWED_MS } else { 15000L })
-    if how != "never says more" {
-      let left = ha_state(b)
-      debug_assert(hrc_told(w, b, id, said).is_ok() && ha_state(b) == left && ha_state(c) == "4 waits", how + ": said again: " + ha_state(b) + ", gone on: " + ha_state(c))
-    }
+    lr_move(w, b, c, 15000L)
+    let left = ha_state(b)
+    if how != "never says more" { debug_assert(hrc_told(w, b, id, said).is_ok(), how + ": said again") }
+    debug_assert(ha_state(b) == left && ha_state(c) == waits, how + ": said again: " + ha_state(b) + ", gone on: " + ha_state(c))
     for s in [a, b, c] { s.db.close() }
   }
 }

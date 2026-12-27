@@ -10,93 +10,167 @@
 import "base_codec"
 import "host_upkeep"
 import "sql_db"
+import "station_mesh"
 import "station_store"
 
 let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 /// Its person's messages it was not given yet, the first first.
 let HANDOFF_CONNECT_WAITING : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.at, d.thread, d.n"
-/// Those its turns were given, the last first. One marked while none was under way was given to nobody: a stop let go of it.
-let HANDOFF_CONNECT_GIVEN : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments, d.thread AS thread, d.n AS n, d.delivered_at AS given FROM deliveries d CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at>=0 AND e.kind='message' AND e.author_kind='person' AND (SELECT COALESCE(u.ended_at,d.delivered_at)>=d.delivered_at FROM turns u WHERE u.session_key=?1 AND u.started_at<=d.delivered_at AND u.kind<>'title' ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) ORDER BY d.delivered_at DESC, d.n DESC LIMIT 20"
-/// What became of one given at ?2: whether a turn answered it, one that does not wait, and whether its person stopped one.
-/// (`failed`, 'other: stopped' is one its person asked for again.)
-let HANDOFF_CONNECT_SINCE : String = "SELECT COALESCE(MAX(outcome='completed' AND kind<>'title' AND COALESCE(declared,'')<>'waiting'),0) AS answered, COALESCE(MAX((outcome='aborted' AND detail LIKE 'other: stopped%') OR detail='other: stopped while waiting'),0) AS stopped FROM turns WHERE session_key=?1 AND ended_at>=?2"
-let HANDOFF_CONNECT_ASIDE_SINCE : String = "SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at<0 AND thread=?2 AND n>?3 LIMIT 1"
-let HANDOFF_CONNECT_LET_BE : String = "SELECT 1 FROM cut_off_let_be WHERE session=?1 AND at>=?2 LIMIT 1"
+/// Its turns, the last first, but for those that gave it a title or shortened what it knew.
+let HANDOFF_CONNECT_TURNS : String = "SELECT kind, started_at, ended_at, outcome, declared, detail FROM turns WHERE session_key=?1 AND kind NOT IN ('title','compact') ORDER BY started_at DESC, rowid DESC LIMIT 200"
+/// Its person's messages marked as given since ?2, the last first.
+let HANDOFF_CONNECT_GIVEN : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments, d.delivered_at AS given FROM deliveries d INDEXED BY deliveries_taken CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at>=?2 AND e.kind='message' AND e.author_kind='person' ORDER BY d.delivered_at DESC, e.at DESC, d.thread DESC, d.n DESC LIMIT 500"
+/// When the turn began that its person let be (`let_cut_off_be`): that one is over, and all before it.
+let HANDOFF_CONNECT_LET_BE : String = "SELECT t.started_at FROM cut_off_let_be l JOIN turns t ON t.id=l.turn WHERE l.session=?1"
 let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 
-/// What session `key`, handed over for `reason`, still owes the station its threads go to, as `session.handoff.activate`
-/// takes it: its own person's messages it was not given yet, all of them, and before them the last its turns were given, unless
-/// one of them answered it (none waits for anything any more), its person stopped it or took back a later one, or its model
-/// is changed. A move that begins by itself, with nothing else to begin with there, says that one though it was answered: what
-/// its turn was on is lost with this session.
-fn handoff_connect_owed(t : sql_db::Db, key : String, reason : String) -> Result[Array[base_codec::Json], String] {
-  let k = base_codec::json_str(key)
-  let say = fn(r : Map[String, base_codec::Json]) -> base_codec::Json {
-    let said = base_codec::json_obj([
-      ("channel", sql_db::row_val(r, "channel")), ("threadTs", sql_db::row_val(r, "thread_ts")), ("ts", sql_db::row_val(r, "ts")),
-      ("author", base_codec::json_str(text_column(r, "author"))), ("authorKind", base_codec::json_str("person")),
-      ("text", base_codec::json_str(text_column(r, "text"))),
-    ])
-    if text_column(r, "attachments") != "" { with_key(said, "attachments", sql_db::row_val(r, "attachments")) } else { said }
-  }
-  let rows = fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], String] {
-    match t.all(sql, args) { Ok(rs) => Ok(rs); Err(e) => Err(e.message) }
-  }
+fn handoff_rows(t : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], String] {
+  match t.all(sql, args) { Ok(rows) => Ok(rows); Err(e) => Err(e.message) }
+}
+
+/// A person's message as `session.handoff.activate` takes it.
+fn handoff_connect_said(r : Map[String, base_codec::Json]) -> base_codec::Json {
+  let said = base_codec::json_obj([
+    ("channel", sql_db::row_val(r, "channel")), ("threadTs", sql_db::row_val(r, "thread_ts")), ("ts", sql_db::row_val(r, "ts")),
+    ("author", base_codec::json_str(text_column(r, "author"))), ("authorKind", base_codec::json_str("person")),
+    ("text", base_codec::json_str(text_column(r, "text"))),
+  ])
+  if text_column(r, "attachments") != "" { with_key(said, "attachments", sql_db::row_val(r, "attachments")) } else { said }
+}
+
+/// What session `key` was not given yet, the first said first.
+fn handoff_connect_waiting(t : sql_db::Db, key : String) -> Result[Array[base_codec::Json], String] {
   let sql = match station_store::pending_read_sql(t, HANDOFF_CONNECT_WAITING) { Ok(q) => q; Err(e) => return Err(e.message) }
-  let owed : Array[base_codec::Json] = []
-  if reason != "model_change" {
-    for r in rows(HANDOFF_CONNECT_GIVEN, [k])? {
-      // (a word to the station, `-stop`, was given to no turn)
-      if thread_command(text_column(r, "text")).is_some() { continue }
-      let given = sql_db::row_val(r, "given")
-      let since = rows(HANDOFF_CONNECT_SINCE, [k, given])?[0]
-      let let_be = match t.first(HANDOFF_CONNECT_LET_BE, [k, given]) {
-        Ok(found) => found.is_some()
-        Err(e) if e.message.contains("no such table") => false
-        Err(e) => return Err(e.message)
-      }
-      let over = int_column(since, "stopped") != 0L || let_be || rows(HANDOFF_CONNECT_ASIDE_SINCE, [k, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")])?.length() > 0
-      let waits = match standing_turn(t, key) { Ok(Some(last)) => text_column(last, "declared") == "waiting"; Ok(None) => false; Err(e) => return Err(e.message) }
-      let answered = int_column(since, "answered") != 0L && !waits
-      if !over && (!answered || (reason != "manual" && rows(sql, [k])?.length() == 0)) { owed.push(say(r)) }
+  let out : Array[base_codec::Json] = []
+  for r in handoff_rows(t, sql, [base_codec::json_str(key)])? { out.push(handoff_connect_said(r)) }
+  Ok(out)
+}
+
+/// What the turns of session `key` were given since the last that is over, the last first. Over is one that completed, where
+/// `done` takes what it declared for an end, one its person stopped, and one they let be. A message marked as given while
+/// none of the turns since was at work was given to none, but let go of by a stop: with it, or with their word to the
+/// station itself, all that was said before is over too. So is all of it while something is put aside: they cancelled last.
+fn handoff_connect_given(t : sql_db::Db, key : String, done : (String) -> Bool) -> Result[Array[Map[String, base_codec::Json]], String] {
+  let k = base_codec::json_str(key)
+  match t.first(station_store::ASIDE_SQL, [k]) { Ok(None) => (); Ok(Some(_)) => return Ok([]); Err(e) => return Err(e.message) }
+  let let_be = match t.first(HANDOFF_CONNECT_LET_BE, [k]) {
+    Ok(Some(r)) => int_column(r, "started_at")
+    Ok(None) => -1L
+    // (a bare core schema has none)
+    Err(e) if e.message.contains("no such table") => -1L
+    Err(e) => return Err(e.message)
+  }
+  let turns = handoff_rows(t, HANDOFF_CONNECT_TURNS, [k])?
+  let mut since = 0L
+  // (those that began after it are the first `after` of them)
+  let mut after = 0
+  for r in turns {
+    let (outcome, detail) = (text_column(r, "outcome"), text_column(r, "detail"))
+    // (a stop to change its account, or what it knows, is followed at once by the turn that goes on with it)
+    let stopped = (detail == "other: stopped while waiting" || (outcome == "aborted" && detail.starts_with("other: stopped"))) &&
+    !(after > 0 && text_column(turns[after - 1], "kind") == "resume")
+    if stopped || int_column(r, "started_at") <= let_be || (outcome == "completed" && done(text_column(r, "declared"))) {
+      if sql_db::row_val(r, "ended_at") is Null { return Ok([]) }
+      since = int_column(r, "ended_at")
       break
     }
+    after += 1
   }
-  for r in rows(sql, [k])? { owed.push(say(r)) }
+  let given : Array[Map[String, base_codec::Json]] = []
+  // (a store from before has that index once it is built)
+  let sql = match t.has_schema("index", "deliveries_taken") {
+    Ok(true) => HANDOFF_CONNECT_GIVEN
+    Ok(false) => HANDOFF_CONNECT_GIVEN.replace(" INDEXED BY deliveries_taken", "")
+    Err(e) => return Err(e.message)
+  }
+  for r in handoff_rows(t, sql, [k, sql_db::int64_to_json(since)])? {
+    match thread_command(text_column(r, "text")) { Some(Compact) => continue; Some(_) => break; None => () }
+    let at = int_column(r, "given")
+    let mut taken = false
+    for i in 0..<after {
+      if int_column(turns[i], "started_at") <= at && (sql_db::row_val(turns[i], "ended_at") is Null || at <= int_column(turns[i], "ended_at")) { taken = true; break }
+    }
+    if !taken { break }
+    given.push(r)
+  }
+  Ok(given)
+}
+
+/// The last of `rows` in each thread, in their order (the last first).
+fn handoff_last_of_each(rows : Array[Map[String, base_codec::Json]]) -> Array[Map[String, base_codec::Json]] {
+  let seen : Map[String, Bool] = Map::new()
+  let last : Array[Map[String, base_codec::Json]] = []
+  for r in rows {
+    let at = text_column(r, "channel") + " " + text_column(r, "thread_ts")
+    if !seen.contains(at) { seen.set(at, true); last.push(r) }
+  }
+  last
+}
+
+/// What session `key`, handed over for `reason`, still owes the station its threads go to, as `session.handoff.activate`
+/// takes it, the first said first: its person's messages that no turn finished, and those it was not given yet. What a chat
+/// that waits was given ends with this session, wait and all: the last word of each thread goes, but for what it was done
+/// with before. A move that begins by itself hands `turn` on, and that may have been given nothing: with nothing else to
+/// begin with there, the last word of each thread goes. A change of its model takes along what waits alone.
+fn handoff_connect_owed(t : sql_db::Db, key : String, reason : String, turn~ : String = "") -> Result[Array[base_codec::Json], String] {
+  let waiting = handoff_connect_waiting(t, key)?
+  if reason == "model_change" { return Ok(waiting) }
+  let waits = match standing_turn(t, key) { Ok(Some(last)) => text_column(last, "declared") == "waiting"; Ok(None) => false; Err(e) => return Err(e.message) }
+  let mut given = if waits {
+    handoff_last_of_each(handoff_connect_given(t, key, fn(declared : String) -> Bool { declared != "" && declared != "waiting" })?)
+  } else {
+    handoff_connect_given(t, key, fn(_ : String) -> Bool { true })?
+  }
+  if given.length() + waiting.length() == 0 && turn != "" { given = handoff_last_of_each(handoff_connect_given(t, key, fn(_ : String) -> Bool { false })?) }
+  let owed : Array[base_codec::Json] = []
+  for i in 0..<given.length() { owed.push(handoff_connect_said(given[given.length() - 1 - i])) }
+  for m in waiting { owed.push(m) }
   Ok(owed)
 }
 
-/// Asks a station (`ask`) to go on with `session`, its session of hand-over `handoff_id`, given `messages`: what that is owed,
-/// the first said first, in as many asks as it takes (each is one peer request). It begins as it has the last of them.
-fn handoff_connect_tell(
-  ask : (base_codec::Json) -> Result[base_codec::Json, String],
-  ws : String,
-  handoff_id : String,
-  session : String,
-  messages : Array[base_codec::Json],
-) -> Result[Unit, String] {
-  let say = fn(page : Array[base_codec::Json], more : Bool) -> Result[base_codec::Json, String] {
-    ask(base_codec::json_obj([
-      ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", base_codec::json_str(ws)),
-      ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(session)),
-      ("triggeringMessages", base_codec::json_arr(page)), ("more", base_codec::json_bool(more)),
-    ]))
-  }
-  let mut page : Array[base_codec::Json] = []
-  let mut size = 0
-  for m in messages {
-    let bytes = base_codec::json_stringify(m).to_bytes().length() + 1
-    if page.length() > 0 && size + bytes > HANDOFF_CHAT_DELTA_MAX_BYTES {
-      // (a station from before began with these, and takes no others)
-      if !(prop(say(page, true)?, "more") is Bool(true)) { return Ok(()) }
-      page = []
-      size = 0
+/// The same by record `rec` of a station from before, which names what is to go and not why: that, without what its person
+/// stopped or cancelled since. One that station wrote as the other was asked to begin stands as it is.
+fn handoff_connect_owed_before(t : sql_db::Db, key : String, rec : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let named = values(prop(rec, "triggeringMessages"))
+  let owed : Array[base_codec::Json] = []
+  let left = if field(rec, "state") == "activating" { [] } else { handoff_connect_given(t, key, fn(_ : String) -> Bool { false })? }
+  for m in named {
+    let mut goes = field(rec, "state") == "activating"
+    for r in left {
+      if field(m, "ts") == text_column(r, "ts") && field(m, "threadTs") == text_column(r, "thread_ts") && field(m, "channel") == text_column(r, "channel") { goes = true; break }
     }
-    page.push(m)
-    size = size + bytes
+    if goes { owed.push(m) }
   }
-  let _ = say(page, false)?
-  Ok(())
+  for m in handoff_connect_waiting(t, key)? { owed.push(m) }
+  Ok(owed)
+}
+
+let HANDOFF_CUT_HERE : String = "\n(Cut here: too long to be handed over whole. All of it is in the earlier conversation.)"
+
+/// The ask to go on with `session`, its session of hand-over `handoff_id`, given `messages`. It is one peer request, for the
+/// station begins with what it brings: where they do not fit in one, the longest texts are cut shorter and shorter (`most`:
+/// their most bytes, 0: whole), and of too many even so the last go.
+fn handoff_connect_activate_request(ws : String, handoff_id : String, session : String, messages : Array[base_codec::Json], most~ : Int = 0) -> base_codec::Json {
+  let mut cut = false
+  let said : Array[base_codec::Json] = []
+  for m in messages {
+    let text = field(m, "text")
+    let long = most > 0 && text.to_bytes().length() > most + HANDOFF_CUT_HERE.length()
+    if long { cut = true }
+    said.push(if long { with_key(m, "text", base_codec::json_str(utf8_prefix_bytes(text, most) + HANDOFF_CUT_HERE)) } else { m })
+  }
+  let request = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", base_codec::json_str(ws)),
+    ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(session)),
+    ("triggeringMessages", base_codec::json_arr(said)),
+  ])
+  if messages.length() == 0 { return request }
+  // (none cut: it is the one that did not fit)
+  if (most == 0 || cut) && station_mesh::encode_peer_request(station_mesh::PeerRequestEnvelope::{ workspace: ws, request, has_bytes: false }, true).is_ok() { return request }
+  if most == 0 || most > 256 { return handoff_connect_activate_request(ws, handoff_id, session, messages, most=if most == 0 { 128 * 1024 } else { most / 2 }) }
+  let last : Array[base_codec::Json] = []
+  for i in (messages.length() + 1) / 2..<messages.length() { last.push(messages[i]) }
+  handoff_connect_activate_request(ws, handoff_id, session, last)
 }
 
 /// Whether session `key` is none of this station's any more: handed on, or gone.
@@ -203,9 +277,11 @@ fn handoff_connect_go(db : sql_db::Db, owner : TurnOwner, key : String, rec : ba
       Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
       Err(e) => return Err(e.message)
     }
-    // (a record a station from before kept says no reason, but whether there was something to begin with there)
-    let reason = match field(rec, "reason") { "" => if values(prop(rec, "triggeringMessages")).length() > 0 { "rate_limit" } else { "manual" }; said => said }
-    messages = base_codec::json_arr(handoff_connect_owed(t, key, reason)?)
+    let owed = match field(rec, "reason") {
+      "" => handoff_connect_owed_before(t, key, rec)?
+      reason => handoff_connect_owed(t, key, reason, turn=field(rec, "turn"))?
+    }
+    messages = base_codec::json_arr(owed)
     let moved = handoff_connect_retire_in_tx(t, key, ws, now_ms)?
     let went = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", messages)
     if handoff_write_json(out_file, went) { Ok(moved) } else { Err("its record could not be written") }

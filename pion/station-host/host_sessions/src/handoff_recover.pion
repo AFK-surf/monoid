@@ -8,7 +8,6 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
-import "station_mesh"
 import "station_sys"
 
 /// A move on its way from here, by its record. `gone`: its session is none of this station's any more, and the record says
@@ -136,10 +135,13 @@ struct HandoffsRecovered {
   mut remaining : Int
 }
 
-/// Whether a station answers `err` that began what it is asked to go on with and has no record of it any more: it was handed
-/// on from there, came again by another move, or was deleted.
-fn handoff_is_forgotten(err : String) -> Bool {
-  err.contains("unknown handoff session") || err.contains("handoff metadata mismatch") || err.contains("origin station mismatch")
+/// What a station answers that knows nothing of the hand-over it is asked to go on with, its records read: that began there, and
+/// was handed on, deleted or come again by another since. One from before says less, of a record it could not read too.
+let HANDOFF_NOT_HERE : String = "unknown handoff session: this station has no such hand-over any more"
+
+/// Whether a station that answers so has all it was asked to take, now or before.
+fn handoff_took[T](answer : Result[T, String]) -> Bool {
+  match answer { Ok(_) => true; Err(e) => e.contains(HANDOFF_NOT_HERE) }
 }
 
 /// How the move of a platform's threads that `rec` says stands. `gone`: its session is retired here.
@@ -187,15 +189,7 @@ fn handoff_recover_threads(
   }
   // (what it owes is in its record only once it is retired here)
   if !gone { return Went }
-  let tell = fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(ws, to, req) }
-  match handoff_connect_tell(tell, ws, handoff_id, target_session, values(prop(rec, "triggeringMessages"))) {
-    Ok(_) => Completed
-    Err(e) if handoff_is_forgotten(e) => match routes() {
-      Ok(at) => { for r in at { if r.2 != to { return Completed } }; Left }
-      Err(_) => Left
-    }
-    Err(_) => Left
-  }
+  if handoff_took(ask_fn(ws, to, handoff_connect_activate_request(ws, handoff_id, target_session, values(prop(rec, "triggeringMessages"))))) { Completed } else { Left }
 }
 
 /// Unified Fence 5 recovery core (shared by `run_handoff_recover_job` and unit tests; never reads a record nor writes anything).
@@ -212,10 +206,7 @@ fn handoff_recover_outgoing_core(
     let name = (field(rec, "session"), field(rec, "handoffId"))
     let stands = if field(rec, "kind") == "chat" {
       let ws = field(rec, "workspace")
-      match ask_fn(ws, field(rec, "to"), handoff_chat_activate_request(ws, name.1, name.0, rec)) {
-        Ok(_) => HandoffFound::Completed
-        Err(e) => if handoff_is_forgotten(e) { HandoffFound::Completed } else { HandoffFound::Left }
-      }
+      if handoff_took(ask_fn(ws, field(rec, "to"), handoff_chat_activate_request(ws, name.1, name.0, rec))) { HandoffFound::Completed } else { HandoffFound::Left }
     } else {
       handoff_recover_threads(here, rec, m.gone, read_route_fn, switch_route_fn, ask_fn)
     }
@@ -231,47 +222,17 @@ fn handoff_recover_outgoing_core(
 
 /// Off-actor startup/backoff recovery job (Fence 5).
 fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
-  let cas_checked : Map[String, Bool] = Map::new()
+  let routes = HandoffRoutes::{ data: job.data, here: job.here, plane: job.plane, stop: job.stop, box: job.box, cas: Map::new() }
+  // (each connect by its name here)
+  let hosts : Map[String, HandoffConnectAt] = Map::new()
+  for m in job.moves { match base_codec::json_parse(m.record) { Ok(rec) => hosts.set(field(rec, "connect"), handoff_connect_at(job.data, job.here, rec)); Err(_) => () } }
+  let at = fn(cid : String) -> HandoffConnectAt { match hosts.get(cid) { Some(at) => at; None => handoff_connect_noted(job.data, job.here, cid) } }
   let found = handoff_recover_outgoing_core(
     job.here,
     job.moves,
-    fn(ws : String, cid : String, ch : String, tts : String) -> Result[String, String] {
-      handoff_read_route_owner_off_actor(job.data, job.here, job.plane, job.stop, cas_checked, ws, cid, ch, tts)
-    },
+    fn(ws : String, cid : String, ch : String, tts : String) -> Result[String, String] { routes.read(ws, at(cid), ch, tts) },
     fn(ws : String, cid : String, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] {
-      match remote_connect_of(job.data, cid) {
-        Some((st, _)) if st == station_mesh::HUB_PEER => {
-          let hub_cid = remote_hub_wire_id(job.data, cid)
-          let cur = job.plane.connector_ask(job.stop, ws, "connect.route", base_codec::json_obj([
-            ("connectId", base_codec::json_str(hub_cid)), ("channel", base_codec::json_str(ch)),
-            ("threadTs", base_codec::json_str(tts)), ("read", base_codec::json_bool(true)),
-          ]))?
-          if field(cur, "station") == station { return Ok(()) }
-          if field(cur, "station") != expected { return Err("thread route conflict") }
-          hub_thread_set(job.stop, job.plane, ws, hub_cid, ch, tts, station, prop(cur, "revision"))
-        }
-        Some((st, _)) => {
-          if !cas_checked.get(st).unwrap_or(false) { return Err("remote connect host lacks connectRouteCas") }
-          let (kid, korg) = match cid.index_of("@") {
-            i if i > 0 => (cid.slice(0, i), cid.slice(i + 1, cid.length()))
-            _ => (cid, st)
-          }
-          let req = base_codec::json_obj([
-            ("method", base_codec::json_str("connect.route")), ("workspace", base_codec::json_str(ws)),
-            ("connect", base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])),
-            ("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts)),
-            ("station", base_codec::json_str(station)), ("expectedStation", base_codec::json_str(expected)),
-          ])
-          let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), st, req, None)
-          match rep.result { Ok(_) => Ok(()); Err(e) => Err(e) }
-        }
-        None => {
-          let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
-          if !job.box.send(Request::HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) { return Err("station stopping") }
-          wake()
-          match reply_ch.recv_timeout(5000L) { Ok(Some(res)) => res; _ => Err("timed out waiting for local route CAS") }
-        }
-      }
+      routes.switch(ws, at(cid), ch, tts, station, expected)
     },
     fn(ws : String, to_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None)
