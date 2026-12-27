@@ -94,9 +94,9 @@ DRILL_TEMPLATE_BASE_CONFIG: dict[str, Any] = {
 }
 
 DRILL_ENTRY_JS = """\
-import inner, { UserDO, ChannelDO, DirectoryDO, WsConnDO, RelayRoomDO } from "./dist/index.js";
+import inner, { UserDO, ChannelDO, DirectoryDO, WsConnDO, RelayRoomDO, AccountDO } from "./dist/index.js";
 
-export { UserDO, ChannelDO, DirectoryDO, WsConnDO, RelayRoomDO };
+export { UserDO, ChannelDO, DirectoryDO, WsConnDO, RelayRoomDO, AccountDO };
 
 function constantTimeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length === 0 || b.length === 0) {
