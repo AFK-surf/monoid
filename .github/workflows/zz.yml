@@ -1,0 +1,36 @@
+name: zz-win-sq (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-sq]
+permissions: { contents: read, actions: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-2025, p: win32-x64 }, { os: windows-11-arm, p: win32-arm64 }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env: { GH_TOKEN: "${{ github.token }}" }
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - run: |
+          clang -O2 -municode zz/hold.c -o hold.exe || clang -O2 zz/hold.c -o hold.exe
+          node scripts/app-station.ts "$(cygpath -w "$RUNNER_TEMP/st")" ${{ matrix.p }} beta
+          mkdir -p "$RUNNER_TEMP/old" && (cd "$RUNNER_TEMP/old" && 7z x -y ../st/station.zip > /dev/null)
+          ls -la "$RUNNER_TEMP/old/stillfail/station/stillfail-station-pion.exe"
+      - name: before
+        if: false
+        env: { HELD: 2 }
+        run: node zz/kill.mjs before "$(cygpath -w "$RUNNER_TEMP/old/stillfail")" "$(cygpath -w "$PWD/hold.exe")" 2>&1
+      - name: after
+        if: ${{ !cancelled() }}
+        run: |
+          run=$(cat zz/run.txt); sha=$(cat zz/sha.txt); [ -n "$run" ] || { echo "RESULT after: not yet"; exit 0; }
+          bash scripts/download-artifact.sh --merge "$run" "$RUNNER_TEMP/natives" "natives-${{ matrix.p }}-$sha" "natives-${{ matrix.p }}-*-$sha"
+          git fetch -q --depth 1 origin "$sha" && git worktree add -q ../nw "$sha" && export STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives"
+          (cd ../nw && node scripts/native-handoff.mjs get "$RUNNER_TEMP/natives" "$sha" --targets ${{ matrix.p }})
+          f=$(cd ../nw && node scripts/native.ts file station-pion ${{ matrix.p }}); ls -la "$f"
+          cp -r "$RUNNER_TEMP/old" "$RUNNER_TEMP/new"; cp "$f" "$RUNNER_TEMP/new/stillfail/station/stillfail-station-pion.exe"
+          node zz/kill.mjs after "$(cygpath -w "$RUNNER_TEMP/new/stillfail")" "$(cygpath -w "$PWD/hold.exe")" 2>&1
