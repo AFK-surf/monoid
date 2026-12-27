@@ -69,7 +69,7 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
-"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','entry_person_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
+"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','entry_person_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept chat_gpus_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
 CHAT_COUNTS_REMAKE +
 "') UNION ALL SELECT 'made', '', 'station', 'made' FROM pragma_table_info('station') WHERE name = 'made' " +
 "UNION ALL SELECT 'query_only', '', '', 'query_only' FROM pragma_query_only WHERE query_only"
