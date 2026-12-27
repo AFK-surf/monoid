@@ -264,6 +264,11 @@ pub fn act(src : Source, what : String, key : String, call : String, params : co
         ok(v)
       }
       Err(e) => {
+        // Settle the shared jump without warning another window.
+        if call == "chat.latest" && settings::answer_window_gone.v {
+          failed()
+          return
+        }
         let code = settings::text(Some(e), "code")
         ui::haptic(.Reject)
         toast_later(sf::t(if code == "unconfirmed" { "android-misc.act.unconfirmed" } else { "android-misc.act.failed" }, args=[("what", what), ("error", error_words(e))]))

@@ -1805,6 +1805,9 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, s
   }
   guard (v.newer || pending) && v.thread is Some(th) else { return false }
   rd.begin_page(chat, latest) |> ignore
+  // The main window can take the same reading back before this jump finishes.
+  let was = settings::answer_process.v
+  settings::answer_process.v = true
   let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))]))
   act(src, what, "", "chat.latest", params, ok=fn(_) {
     rd.end_page(chat, latest, gen) |> ignore
@@ -1812,6 +1815,7 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, s
     let intent = rd.latest_intent
     if rd.end_page(chat, latest, gen) && chat_generation(chat) == intent { take_latest(chat) |> ignore }
   })
+  settings::answer_process.v = was
   true
 }
 

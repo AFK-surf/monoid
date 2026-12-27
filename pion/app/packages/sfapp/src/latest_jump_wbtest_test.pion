@@ -92,6 +92,92 @@ test "the page before asked for as the reader nears the chat's top (chat.older),
 }
 
 ///|
+/// Hold only the first jump. The main window keeps the chat, and the core
+/// answers the ordinary pages and the retry.
+fn retry_latest_back_in_main(after_close : Bool) -> Unit {
+  new_run()
+  let chat = folded_chat(0, 500, before=0, opens=(50, 149, 100))
+  let base = folded_source(chat)
+  let jumps : Array[Made] = []
+  let src = sfbase::shell_answers(sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.latest" {
+      jumps.push(Made::{ name, params, bytes: Option::None, done })
+      if jumps.length() == 1 { return }
+    }
+    (base.call)(name, params, done)
+  } })
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true, loc="src/sfapp/latest_jump_wbtest_test.pion:110@stillfail")
+  t.set_window_beside_size(1, 960.0, 780.0)
+  let settle = fn() { folded_run(t, chat, ui::move_most_ms) }
+  let latest = sf::t("web-main.chat.toLatest")
+  folded_run(t, chat, long_opened_ms)
+  if !cw_open_in_window(t, 0) { panic("cannot open the chat in its own window") }
+  settle()
+  if t.windows_beside().length() != 1 || !cw_held_here(t) { panic("main window lost the chat") }
+  let wid = t.windows_beside()[0].0
+  if !jumps.is_empty() || !cw_press(t, wid, latest) { panic("cannot start the jump") }
+  settle()
+  if jumps.length() != 1 { panic("expected one jump from the chat window") }
+
+  let main_toasts = sfbase::app.toast.untracked().n
+  let rejects = fn() { collections::arr_filter(t.haptics(), fn(h) { h == ui::Haptic::Reject }).length() }
+  let before = rejects()
+  let timeout = fn() {
+    ui::came_from_outside()
+    (jumps[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("timeout"))]))))
+    settle()
+  }
+  if !after_close {
+    let n = signals::ref_new(0)
+    t.in_window(wid, fn() { n.v = sfbase::app.toast.untracked().n })
+    timeout()
+    t.in_window(wid, fn() {
+      let toast = sfbase::app.toast.untracked()
+      if toast.n != n.v + 1 || toast.words == "" { panic("missing timeout warning in the open chat window") }
+    })
+    if rejects() != before + 1 { panic("expected one rejection in the open window") }
+  }
+  if !cw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("cannot move back") }
+  settle()
+  if !t.window_ids_closed().contains(wid) || ui::window_tree_of(wid).is_some() ||
+  sfbase::app.nav.top() != .Chat(long_ref) || cw_composers(t, 0) != 1 { panic("chat did not move back") }
+  if after_close {
+    if chat.last.untracked() != 199 { panic("expected the main window to read through 199") }
+    timeout()
+  }
+  folded_run(t, chat, long_rest_ms)
+  let expected = if after_close { before } else { before + 1 }
+  let quiet = fn() { sfbase::app.toast.untracked().n == main_toasts && rejects() == expected }
+  guard sfbase::chat_view_now(src, long_ref) is Some(page) && page.newer &&
+  jumps.length() == 1 && chat.held.is_empty() && quiet() else { panic("unexpected jump or warning in main") }
+  if after_close && (page.first_entry != Some(50.0) || page.last_entry != Some(199.0) || page.room != Some(0) ||
+    chat.asked.length() != 1 || chat.asked[0].0 != "newer") { panic("expected one page up to 199 of 500") }
+
+  let enabled = t.query(.Button, label=latest) is Some(b) && !b.disabled
+  if !cw_press(t, 0, latest) { panic("missing Jump to latest in main") }
+  folded_run(t, chat, long_rest_ms)
+  if !enabled || jumps.length() != 2 || page_route(jumps[1].params) != page_route(jumps[0].params) {
+    panic("expected one retry in main for the same chat")
+  }
+  guard sfbase::chat_view_now(src, long_ref) is Some(end) && !end.newer &&
+  long_drawn(t, 500, 900.0) else { panic("retry did not show message 500") }
+  settle()
+  if chat.last.untracked() != 500 || !long_drawn(t, 500, 900.0) || jumps.length() != 2 ||
+  !chat.held.is_empty() || !quiet() { panic("lost the end, jumped again or warned the main window") }
+}
+
+///|
+test "Jump to latest times out in the chat window and succeeds on retry back in main" {
+  retry_latest_back_in_main(false)
+}
+
+///|
+test "Jump to latest times out after the chat window closes and succeeds on retry in main without a warning" {
+  retry_latest_back_in_main(true)
+}
+
+///|
 /// A chat short of its end (3 new messages waiting there) on its page made as nodes, its calls kept in `calls`; the
 /// core's `doing` saying its latest page is under way while `coming` does. Opened, at rest.
 fn latest_nodes_open(calls : Array[Made], coming : signals::Ref[Bool]) -> ui::Tester {
