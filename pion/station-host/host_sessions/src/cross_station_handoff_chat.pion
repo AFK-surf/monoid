@@ -685,7 +685,7 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
   } else {
     let q = host_mesh::ReplyQueue::new(1)
     let _ = plane.roster_to(Some(job.ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
-    let roster_j = match q.recv_until(job.stop, 50L) {
+    let roster_j = match q.recv_until(job.stop, 2000L) {
       Got(r) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
       Closed | Stopped | Late => base_codec::json_null()
     }
