@@ -207,18 +207,19 @@ pub fn HostSampleCache::await_info(
   }
 }
 
-/// Attaches `gpus` and optional `egress` onto a sampled host info JSON object.
+/// Attaches current GPU, egress and sensor readings onto a sampled host info object.
 pub fn host_sample_attach(
   info : base_codec::Json,
   gpus : base_codec::Json,
   egress : Option[Egress],
+  sensors : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
   match info {
     Obj(kvs) => {
       for kv in kvs {
         let (k, v) = kv
-        if k != "gpus" && k != "egress" {
+        if k != "gpus" && k != "egress" && k != "sensors" {
           fields.push((k, v))
         }
       }
@@ -230,5 +231,6 @@ pub fn host_sample_attach(
     Some(eg) => fields.push(("egress", eg.json()))
     None => ()
   }
+  match sensors { Some(Obj(entries)) if entries.length() > 0 => fields.push(("sensors", base_codec::json_obj(entries))); _ => () }
   base_codec::json_obj(fields)
 }

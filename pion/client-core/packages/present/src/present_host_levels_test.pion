@@ -174,3 +174,42 @@ test "host_shaped_typed: NaN / Inf / -0.0 match old as_shaped(Host, present_host
   phl_must(z.load.to_bits() == 0L && z.uptime_sec.to_bits() == 0L, "-0.0 sign bit cleared")
   match z.cpu_busy { Some(b) => phl_must(b.to_bits() == 0L, "cpuBusy -0.0 sign bit cleared"); None => panic("cpuBusy missing") }
 }
+
+fn phl_with_sensors(raw : String) -> Option[core_bus::TypedHost] {
+  let host = phl_base_host()
+  if host is Obj(fields) { base_codec::json_obj_set(fields, "sensors", phl_parse(raw)) }
+  host_shaped_typed(host, "en", "still.fail")
+}
+
+test "host sensors preserve old hosts and reject invalid types on the strict path" {
+  guard host_shaped_typed(phl_base_host(), "en", "still.fail") is Some(old) else { panic("old host rejected") }
+  phl_must(old.sensors.is_none() && old.sensor_items.is_none(), "legacy readings")
+  for valid in ["null", "{}", "{\"cpuTempC\":0,\"fans\":[]}"] {
+    guard phl_with_sensors(valid) is Some(host) else { panic("optional sensors rejected") }
+    phl_must(host.sensors.is_none() && host.sensor_items.is_none(), "invalid measurements are omitted")
+  }
+  for invalid in ["[]", "false", "{\"cpuTempC\":\"59\"}", "{\"gpuTempC\":75.5}", "{\"fans\":[{\"rpm\":true}]}"] {
+    phl_must(phl_with_sensors(invalid).is_none(), "ill-typed sensors accepted")
+  }
+}
+
+test "host sensors project threshold boundaries and format one or more fans" {
+  guard phl_with_sensors("{\"cpuTempC\":80,\"gpuTempC\":95,\"memoryTempC\":65,\"diskTempC\":75,\"fans\":[{\"rpm\":1514},{\"rpm\":1518}]}") is Some(host) else {
+    panic("full sensors rejected")
+  }
+  guard host.sensor_items is Some(projected) else { panic("missing sensor items") }
+  let items = projected.items
+  phl_must(items.length() == 5, "five kinds")
+  phl_must(items[0].kind == "cpu" && items[0].value == "80°C" && items[0].level == "amber", "CPU amber")
+  phl_must(items[1].kind == "gpu" && items[1].value == "95°C" && items[1].level == "red", "GPU red")
+  phl_must(items[2].kind == "memory" && items[2].value == "65°C" && items[2].level == "amber", "memory amber")
+  phl_must(items[3].kind == "disk" && items[3].value == "75°C" && items[3].level == "red", "disk red")
+  phl_must(items[4].label == "Fan" && items[4].value == "1514, 1518 RPM" && items[4].level == "ok", "fan speeds")
+  guard phl_with_sensors("{\"cpuTempC\":79,\"gpuTempC\":94,\"memoryTempC\":64,\"diskTempC\":74,\"fans\":[{\"rpm\":0}]}") is Some(single) else {
+    panic("partial sensors rejected")
+  }
+  guard single.sensor_items is Some(projected_single) else { panic("missing single fan") }
+  let lower = projected_single.items
+  phl_must(lower[0].level == "ok" && lower[1].level == "amber" && lower[2].level == "ok" && lower[3].level == "amber", "below threshold")
+  phl_must(lower[4].value == "0 RPM", "stopped fan is a reading")
+}

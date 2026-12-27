@@ -55,19 +55,22 @@ flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0
 fs = { workspace = true }
 
 [link.linux]
-c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/sensors.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread", "dl"]
 
 [link.macos]
-c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/sensors.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/sensors.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["ws2_32", "iphlpapi"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c"]
+
+[link.test.windows]
+c_sources = ["native/sensors_test.c"]

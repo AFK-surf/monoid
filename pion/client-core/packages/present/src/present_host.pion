@@ -271,6 +271,77 @@ fn ph_big(bytes : Double) -> String {
   if s.ends_with(" GB") { s.slice(0, s.length() - 3) } else { s }
 }
 
+fn ph_sensor_int(value : base_codec::Json) -> Option[Int64] {
+  match value {
+    Num(n, r) if ph_i64_fits(n) => Some(ph_i64(n, r))
+    _ => None
+  }
+}
+
+fn ph_sensor_readings(raw : base_codec::Json) -> Result[Option[core_bus::TypedHostSensors], Unit] {
+  if raw is Null { return Ok(None) }
+  if !cj_is_obj(raw) { return Err(()) }
+  let temperatures : Array[Option[Int64]] = []
+  for key in ["cpuTempC", "gpuTempC", "memoryTempC", "diskTempC"] {
+    let value = cj_at(raw, key)
+    let reading = ph_sensor_int(value)
+    if !(value is Null) && reading.is_none() { return Err(()) }
+    temperatures.push(match reading { Some(n) if n >= 5L && n <= 125L => Some(n); _ => None })
+  }
+  let fans = match cj_at(raw, "fans") {
+    Null => None
+    Arr(values) => {
+      let out : Array[core_bus::TypedHostFan] = []
+      for fan in values {
+        if !cj_is_obj(fan) { return Err(()) }
+        guard ph_sensor_int(cj_at(fan, "rpm")) is Some(rpm) else { return Err(()) }
+        if rpm >= 0L && rpm <= 20000L && out.length() < 8 {
+          out.push(core_bus::TypedHostFan::{ rpm })
+        }
+      }
+      if out.length() > 0 { Some(core_bus::Rows::of(out)) } else { None }
+    }
+    _ => return Err(())
+  }
+  let cpu_temp_c = temperatures[0]
+  let gpu_temp_c = temperatures[1]
+  let memory_temp_c = temperatures[2]
+  let disk_temp_c = temperatures[3]
+  if cpu_temp_c.is_none() && gpu_temp_c.is_none() && memory_temp_c.is_none() && disk_temp_c.is_none() && fans.is_none() {
+    return Ok(None)
+  }
+  Ok(Some(core_bus::TypedHostSensors::{ cpu_temp_c, gpu_temp_c, memory_temp_c, disk_temp_c, fans }))
+}
+
+fn ph_sensor_items(sensors : Option[core_bus::TypedHostSensors], lang : String) -> Option[core_bus::Rows[core_bus::TypedHostSensorItem]] {
+  guard sensors is Some(s) else { return None }
+  let items : Array[core_bus::TypedHostSensorItem] = []
+  for item in [
+    ("cpu", "CPU", s.cpu_temp_c, 80L, 95L),
+    ("gpu", "GPU", s.gpu_temp_c, 80L, 95L),
+    ("memory", i18n::tr(lang, "core-views.present.host.memory_short"), s.memory_temp_c, 65L, 75L),
+    ("disk", i18n::tr(lang, "core-views.present.host.disk_short"), s.disk_temp_c, 65L, 75L),
+  ] {
+    let (kind, label, reading, amber, red) = item
+    if reading is Some(n) {
+      let level = if n >= red { "red" } else if n >= amber { "amber" } else { "ok" }
+      items.push(core_bus::TypedHostSensorItem::{ kind, label, value: n.to_string() + "°C", level })
+    }
+  }
+  if s.fans is Some(fans) {
+    let speeds : Array[String] = []
+    for fan in fans.items {
+      if speeds.length() == 4 { break }
+      speeds.push(fan.rpm.to_string())
+    }
+    items.push(core_bus::TypedHostSensorItem::{
+      kind: "fan", label: i18n::tr(lang, "core-views.present.host.fan"),
+      value: ph_join(speeds, ", ") + " RPM", level: "ok",
+    })
+  }
+  if items.length() == 0 { None } else { Some(core_bus::Rows::of(items)) }
+}
+
 /// Single-source typed `Host` builder matching `present.ts` `host` and `shared/shapes/station.ts`'s `Host` contract.
 /// With `strict = true`, missing required fields, wrong types, non-i64 integers, or `NaN` entering `Meter.percent`
 /// return `None`.
@@ -414,6 +485,11 @@ fn ph_build_typed_host(h : base_codec::Json, lang : String, name : String, stric
     }
     None => ""
   }
+  let sensors = match ph_sensor_readings(cj_at(h, "sensors")) {
+    Ok(value) => value
+    Err(_) => if strict { return None } else { None }
+  }
+  let sensor_items = ph_sensor_items(sensors, lang)
   Some(core_bus::TypedHost::{
     hostname, os, arch, cpus: cpus_i, cpu_model,
     load: ph_fin(raw_load).unwrap_or(0.0),
@@ -426,7 +502,7 @@ fn ph_build_typed_host(h : base_codec::Json, lang : String, name : String, stric
     identity: ph_join(identity_parts, " · "), uptime_text, made_of: ph_join(made, " · "),
     usage: memory_meter.label + " " + memory_meter.value + " · " + disk_meter.label + " " + disk_meter.value,
     station_text: name + " " + ch_num_text(js_round(rss_raw / 1048576.0)) + " MB",
-    egress, egress_text,
+    sensors, sensor_items, egress, egress_text,
   })
 }
 

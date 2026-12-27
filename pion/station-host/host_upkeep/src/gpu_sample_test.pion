@@ -3,8 +3,8 @@ import "station_sys"
 
 test "NVIDIA readings replace its DRM entry and leave AMD cards" {
   let nvidia = nvidia_gpus("NVIDIA RTX 4090, 24576, 1024, 20\n")
-  let amd = GpuReading::{name:"AMD GPU",cores:None,total:None,used:None,busy:None}
-  let drm_nvidia = GpuReading::{name:"NVIDIA GPU",cores:None,total:None,used:None,busy:None}
+  let amd = GpuReading::{name:"AMD GPU",cores:None,total:None,used:None,busy:None, temperature: None}
+  let drm_nvidia = GpuReading::{name:"NVIDIA GPU",cores:None,total:None,used:None,busy:None, temperature: None}
   let drm = [GpuCard::{vendor:"nvidia",value:drm_nvidia},GpuCard::{vendor:"amd",value:amd}]
   let sample = base_codec::json_stringify(combine_gpus(None, nvidia, drm))
   debug_assert(sample == "[{\"name\":\"NVIDIA RTX 4090\",\"memoryTotalBytes\":25769803776,\"memoryUsedBytes\":1073741824,\"busy\":0.2},{\"name\":\"AMD GPU\"}]", sample)
@@ -129,4 +129,18 @@ test "parity(load): probe_nvidia_with marks ENOENT permanently absent (probed on
   debug_assert(t1.length() == 1 && t1[0].busy == Some(0.1), "first probe 0.1")
   debug_assert(t2.length() == 0, "failed probe returns empty")
   debug_assert(t3.length() == 1 && t3[0].busy == Some(0.7), "recovered probe 0.7")
+}
+
+test "NVIDIA five-column CSV reports Celsius, keeping unknown values optional" {
+  let gpus = nvidia_gpus("GPU A, 24576, 1024, 20, 75\nGPU B, [N/A], 0, 29.7, [N/A]\nGPU C, 4096, 0, 0, 79\nGPU D, 4096, 0, 0, [Not Supported]\n")
+  if gpus.length() != 4 || gpus[0].temperature != Some(75L) || gpus[1].temperature.is_some() ||
+  gpus[2].temperature != Some(79L) || gpus[3].temperature.is_some() {
+    panic("unexpected NVIDIA sensors")
+  }
+  let readings = with_gpu_temperature(base_codec::json_null(), combine_gpus(None, gpus, []))
+  guard readings is Some(value) else { panic("NVIDIA fallback missing") }
+  if base_codec::json_stringify(value) != "{\"gpuTempC\":79}" { panic("expected hottest NVIDIA GPU") }
+  let original = base_codec::json_obj([("gpuTempC", base_codec::json_int(61))])
+  guard with_gpu_temperature(original, combine_gpus(None, gpus, [])) is Some(native) else { panic("native reading missing") }
+  if base_codec::json_stringify(native) != "{\"gpuTempC\":61}" { panic("native GPU sensor takes precedence") }
 }

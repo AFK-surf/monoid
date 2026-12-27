@@ -88,7 +88,7 @@ fn measured_drm_cards(cards : Array[DrmCard], names : Map[String, String]) -> Ar
       Some(n) => Some(n.to_double())
       _ => None
     }
-    result.push(GpuCard::{vendor:card.vendor,value:GpuReading::{name,cores:None,total,used,busy}})
+    result.push(GpuCard::{vendor:card.vendor,value:GpuReading::{name,cores:None,total,used,busy, temperature: None}})
   }
   result
 }
