@@ -156,7 +156,7 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
             let id = match base_codec::json_get(b,"id") { Some(Str(s)) => s; _ => "" }
             let targets : Array[String] = []
             match base_codec::json_get(b,"targets") {
-              Some(Arr(items)) => for item in items { match item { Str(s) if s != "" => targets.push(s); _ => () } }
+              Some(Arr(items)) => { for item in items { match item { Str(s) if s != "" => targets.push(s); _ => () } } }
               _ => ()
             }
             if id == "" || targets.length() == 0 {
