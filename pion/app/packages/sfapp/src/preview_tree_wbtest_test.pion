@@ -5181,12 +5181,13 @@ test "viewer on the tree, marking: a trackpad sweep stops at once if it has not 
 }
 
 ///|
-/// Leave marking before the next wheel event. The tail turns down far enough
-/// to close the viewer if it starts a new pull.
-fn diagonal_through_marking(native : Bool, direction : Double) -> ui::Tester {
+/// Leave marking before the next wheel event.
+fn interrupt_sweep(native : Bool, direction : Double, wobble? : Double, lift? : Bool) -> ui::Tester {
   let t = desk_viewer_three()
-  t.advance(ui::input_step_ms)
-  t.wheel_phase(640.0, 400.0, -21.0, if native { 1 } else { 0 }, dx=direction * 22.0)
+  let phase = if native { 1 } else { 0 }
+  mac_wheel(t, direction * 22.0, -21.0, phase)
+  if wobble is Some(dx) { mac_wheel(t, dx, -21.0, phase) }
+  if lift == Some(true) { mac_wheel(t, 0.0, 0.0, 2) }
   t.draw()
   if sfbase::pv_strip.wheel.state != .Paging || viewed_name() != "对照草图.png" {
     panic("expected a horizontal sweep short of a page turn")
@@ -5201,6 +5202,13 @@ fn diagonal_through_marking(native : Bool, direction : Double) -> ui::Tester {
     panic("expected Escape to leave marking on the first picture")
   }
   t.run_for(next - t.time())
+  t
+}
+
+///|
+/// The tail turns down far enough to close the viewer if it starts a new pull.
+fn diagonal_through_marking(native : Bool, direction : Double) -> ui::Tester {
+  let t = interrupt_sweep(native, direction)
   for d in [19.0, 18.0, 17.0, 16.0, 15.0, 14.0] {
     t.wheel_phase(640.0, 400.0, -d - 1.0, if native { 3 } else { 0 }, dx=direction * d)
     t.advance(ui::input_step_ms)
@@ -5248,4 +5256,62 @@ test "viewer on the tree, marking: a diagonal native sweep allows fingers down d
 ///|
 test "viewer on the tree, marking: a diagonal web sweep allows a reversal at the same speed" {
   sweep_again_after_marking(diagonal_through_marking(false, -1.0), 0, 14.0)
+}
+
+///|
+fn finish_sweep(t : ui::Tester, phase : Int) -> Unit {
+  for d in [6.0, 5.0, 4.0, 3.0, 2.0, 1.0] {
+    t.wheel_phase(640.0, 400.0, -d - 14.0, phase, dx=d)
+    t.advance(ui::input_step_ms)
+  }
+  t.run_for(sfbase::wheel_rest_ms + ui::move_most_ms)
+  if viewed_name() == "" { panic("the tail closed the viewer") }
+  if viewed_name() != "对照草图.png" { panic("the tail turned the page to \{viewed_name()}") }
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep with a web wobble" {
+  finish_sweep(interrupt_sweep(false, 1.0, wobble=-1.0), 0)
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep with a web rebound while moving down" {
+  finish_sweep(interrupt_sweep(false, 1.0, wobble=1.0), 0)
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep with a native wobble" {
+  finish_sweep(interrupt_sweep(true, 1.0, wobble=-1.0, lift=true), 3)
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep with native momentum going the other way" {
+  let t = interrupt_sweep(true, 1.0, lift=true)
+  t.wheel_phase(640.0, 400.0, 0.0, 3, dx=-6.0)
+  t.advance(ui::input_step_ms)
+  finish_sweep(t, 3)
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep lets a new touch start a page turn" {
+  let t = interrupt_sweep(true, 1.0, lift=true)
+  t.wheel_phase(640.0, 400.0, 0.0, 5)
+  t.advance(ui::input_step_ms)
+  sweep_again_after_marking(t, 1, 14.0)
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep lets a moving touch start a page turn" {
+  let t = interrupt_sweep(true, 1.0, lift=true)
+  t.wheel_phase(640.0, 400.0, 0.0, 5, dx=14.0)
+  t.advance(ui::input_step_ms)
+  sweep_again_after_marking(t, 1, 14.0)
+}
+
+///|
+test "viewer on the tree, marking: interrupted sweep lets a new pull close the viewer" {
+  let t = interrupt_sweep(true, 1.0, lift=true)
+  t.wheel_phase(640.0, 400.0, -50.0, 5)
+  mac_wheel(t, 0.0, -50.0, 1)
+  if viewed_name() != "" { panic("a new pull did not close the viewer") }
 }

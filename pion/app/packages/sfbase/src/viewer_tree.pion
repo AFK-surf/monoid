@@ -1410,19 +1410,20 @@ fn Viewer::wheel_arm(self : Viewer, canvas : view::View, due : Double, on_rest :
 // moved to 00_init_order.pion: wheel_page_rebound_jump
 
 ///|
-/// Whether a wheel arriving while `pv_strip.wheel` is `Spent` starts a new gesture (native momentum -> finger
-/// transition, direction reversal, or phase-0 |dx| rebound after decay).
-fn strip_wheel_starts_new(sw : StripWheel, dx : Double, is_mom : Bool) -> Bool {
-  if sw.last_momentum && !is_mom {
+/// Fresh fingers can move in any direction. Without a phase, only a horizontal
+/// movement can reverse a page turn or speed up enough to start another.
+fn strip_wheel_starts_new(sw : StripWheel, w : view::Wheel) -> Bool {
+  if (w.mods & view::wheel_momentum) != 0 { return false }
+  if sw.last_momentum || (w.mods & view::wheel_touch) != 0 {
     return true
   }
+  let dx = -w.dx
   let abs_dx = dx.abs()
-  if dx != 0.0 && (dx > 0.0) != (sw.spent_dir > 0.0) && abs_dx >= wheel_page_rebound_min {
+  if abs_dx <= w.dy.abs() || abs_dx < wheel_page_rebound_min { return false }
+  if (dx > 0.0) != (sw.spent_dir > 0.0) {
     return true
   }
-  !is_mom &&
   sw.spent_min_dx > 0.0 &&
-  abs_dx >= wheel_page_rebound_min &&
   abs_dx >= sw.spent_min_dx * wheel_page_rebound_ratio &&
   abs_dx - sw.spent_min_dx >= wheel_page_rebound_jump
 }
@@ -1462,9 +1463,8 @@ fn Viewer::wheel_pull(self : Viewer, canvas : view::View, w : view::Wheel) -> Bo
   if !self.wheel_pulling {
     // Mutual exclusion with an in-flight horizontal paging gesture or its spent momentum tail.
     if sw.state != StripWheelState::Idle {
-      let is_mom = (w.mods & view::wheel_momentum) != 0
       let rested = sw.last_at >= 0.0 && w.at - sw.last_at >= wheel_rest_ms
-      if !rested && (sw.state == .Paging || !strip_wheel_starts_new(sw, dx, is_mom)) {
+      if !rested && (sw.state == .Paging || !strip_wheel_starts_new(sw, w)) {
         return false
       }
       sw.reset()
@@ -1513,8 +1513,12 @@ fn Viewer::wheel_page(self : Viewer, canvas : view::View, src : Source, w : view
   z.zoomed_at(w.at) {
     return false
   }
-  // (the fingers set down or lifted: no page turned by it, and a spent sweep's tail told from the next as if unsaid)
+  // A touch can start the next sweep before the fingers move. A lift can still have momentum.
   if fingers_said(w) {
+    if sw.state == .Spent && (w.mods & view::wheel_touch) != 0 {
+      sw.reset()
+      return true
+    }
     return sw.state != StripWheelState::Idle
   }
   let (dx, dy) = (-w.dx, -w.dy)
@@ -1523,7 +1527,7 @@ fn Viewer::wheel_page(self : Viewer, canvas : view::View, src : Source, w : view
     sw.reset()
   }
   if sw.state == .Spent {
-    if strip_wheel_starts_new(sw, dx, is_mom) {
+    if strip_wheel_starts_new(sw, w) {
       sw.reset()
       if dx.abs() <= dy.abs() {
         return false
@@ -1573,9 +1577,9 @@ fn Viewer::wheel_page(self : Viewer, canvas : view::View, src : Source, w : view
     self.go_tree(src, step, vx * 1000.0)
     return true
   }
-  // Marking can stop a sweep before the page turns. Keep its last horizontal motion for the next wheel event.
+  // Marking can stop a sweep here. A small wobble need not change the direction of the strip.
   if dx != 0.0 {
-    sw.spent_dir = if dx > 0.0 { 1.0 } else { -1.0 }
+    sw.spent_dir = if delta > 0.0 { 1.0 } else { -1.0 }
     sw.spent_min_dx = dx.abs()
   }
   let due = w.at + wheel_rest_ms
