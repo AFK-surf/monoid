@@ -345,16 +345,6 @@ fn s3_replica_bytes(path : String) -> Result[Bytes, S3Failure] {
   }
 }
 
-fn s3_file_bytes(path : String, hash : String) -> Result[Option[Bytes], S3Failure] {
-  match read_verified_own(path, hash, PLACE_MOST) {
-    Ok(Some(bytes)) => Ok(Some(bytes))
-    Ok(None) => Ok(None)
-    Err(e) if e == "too large" || e.starts_with("a link") || e.starts_with("not a file") || e.starts_with("hash mismatch") => Ok(None)
-    Err(e) if e.starts_with("unreadable:") => Err(s3_failed("Cannot read a file from the local copy (reason=unreadable)"))
-    Err(_) => Err(s3_failed("Cannot read a file from the local copy (reason=read_error)"))
-  }
-}
-
 fn level_s3(
   level : S3Level, data : String, input : station_replica::Head, known : S3Holding,
   sources : (Array[String]) -> Result[Map[String,String], String],

@@ -533,6 +533,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     pace=Some(pace_cfg),
     conditions_checked=conditions_checked,
     retry_sleep=(if send is None { match w { Some(ww) => Some(fn(ms : Int) -> Bool { s3_pace_sleep(ww, stop, ms.to_double()) }); None => None } } else { None }),
+    can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }),
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       match send {
         Some(f) => f(method, url, headers, body)

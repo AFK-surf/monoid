@@ -313,7 +313,7 @@ test "live_publish replaces broken prior c:<stored> entry for compressed attachm
   let files = rig.parts("%PDF-compressible-attachment-", 1)
   let mut orig_hash = ""
   for h in files.keys() { orig_hash = h }
-  let raw_bytes = match s3_file_bytes(rig.paths[orig_hash], orig_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let raw_bytes = match s3_try_read_chunk(rig.paths[orig_hash], orig_hash) { Ok((Some(b), _)) => b; _ => Bytes::new(0) }
   let (packed_meta, _) = cas_pack(raw_bytes)
   let stored = packed_meta.stored_sha256
   debug_assert(stored != orig_hash, "expected cas_pack to produce stored_sha256 != orig_sha256")
@@ -350,8 +350,8 @@ test "live_publish retries when concurrent archive release deletes unreferenced 
   for h in att_files.keys() { att_hash = h }
   let mut chunk_hash = ""
   for h in chunk_files.keys() { chunk_hash = h }
-  let att_bytes = match s3_file_bytes(rig.paths[att_hash], att_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
-  let chunk_bytes = match s3_file_bytes(rig.paths[chunk_hash], chunk_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let att_bytes = match s3_try_read_chunk(rig.paths[att_hash], att_hash) { Ok((Some(b), _)) => b; _ => Bytes::new(0) }
+  let chunk_bytes = match s3_try_read_chunk(rig.paths[chunk_hash], chunk_hash) { Ok((Some(b), _)) => b; _ => Bytes::new(0) }
   let seed_cat = lpu_open(plain_level.client)
   let att_key = seed_cat.allocate("cas")
   let chunk_key = seed_cat.allocate("cas")
@@ -601,7 +601,7 @@ test "live_publish contended Phase 2 skips bulk S3 LIST/HEAD under lock and retr
   let reused_files = rig.parts("p2b-reused-", 1)
   let mut reused_hash = ""
   for h in reused_files.keys() { reused_hash = h }
-  let reused_bytes = match s3_file_bytes(rig.paths[reused_hash], reused_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let reused_bytes = match s3_try_read_chunk(rig.paths[reused_hash], reused_hash) { Ok((Some(b), _)) => b; _ => Bytes::new(0) }
   let seed_b = lpu_open(plain_level.client)
   let reused_key = seed_b.allocate("cas")
   live_ok(seed_b.upload(reused_key, live_ok(station_replica::sfb1_seal(seed_b.key, seed_b.ctx("cas/" + reused_hash), reused_bytes, live_ok(ca_nonce())))))

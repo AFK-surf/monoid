@@ -320,7 +320,7 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
     }
     None => ()
   }
-  let c = station_replica::S3Client::new(t,self.cfg.now,self.cfg.send,pace=(self.cfg.pace)(),abort_send=self.cfg.abort_send)
+  let c = station_replica::S3Client::new(t,self.cfg.now,self.cfg.send,pace=(self.cfg.pace)(),abort_send=self.cfg.abort_send,retry_max=0,can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }))
   self.clients.set(t.id,c)
   c
 }

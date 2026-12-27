@@ -406,3 +406,53 @@ test "convergence testbench: hot mutations, cache eviction, 503 retries, oversiz
   host_native::release_shell()
   rig.close()
 }
+
+test "S3Backup::reach never retries S3 requests while holding a catalog write lock; cloud_archive disables unbacked retries" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-conv-lock-retry")
+  let handle = rw3_make_handle(rig.root)
+  let target = station_replica::NormalizedS3Target::{ ..rig.target, ws: "w1" }
+  let mut calls = 0
+  let mut mode = "503"
+  let send_fn = fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    calls += 1
+    if mode == "503" {
+      Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+    } else {
+      Err("connection reset")
+    }
+  }
+  let reach = handle.s3.reach(Some(w), host_runtime::CancelToken::new(), target, 0.0, UploadPace::new(), fn() { None }, send=Some(send_fn))
+  // Outside lock: retries idempotent GET up to 1 + S3_IDEMPOTENT_RETRIES times for both 503 and transport failure.
+  calls = 0
+  mode = "503"
+  let _ = reach.client.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+  debug_assert(calls == 1 + station_replica::S3_IDEMPOTENT_RETRIES, "unlocked 503 retries, got " + calls.to_string())
+  calls = 0
+  mode = "net"
+  let _ = reach.client.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+  debug_assert(calls == 1 + station_replica::S3_IDEMPOTENT_RETRIES, "unlocked net error retries, got " + calls.to_string())
+  // Inside catalog write lock: strictly 1 attempt (never turns a 15s timeout into 4x15s=60s lock hold).
+  let _ = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    debug_assert(catalog_write_locks_held() > 0, "write lock held")
+    calls = 0
+    mode = "503"
+    let _ = reach.client.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+    debug_assert(calls == 1, "locked 503 must not retry, got " + calls.to_string())
+    calls = 0
+    mode = "net"
+    let _ = reach.client.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+    debug_assert(calls == 1, "locked net error must not retry, got " + calls.to_string())
+    Ok(())
+  }))
+  // CloudArchive client has retry_max=0 (no 0ms tight-loop retries without cancel-aware retry_sleep).
+  let crig = CaRig::new()
+  let ca_client = ca_archive(CloudArchiveConfig::{ ..crig.cloud().cfg, send: send_fn }).client_of(target)
+  calls = 0
+  mode = "503"
+  let _ = ca_client.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+  debug_assert(calls == 1, "cloud_archive must not spin-retry 503, got " + calls.to_string())
+  crig.db.close()
+  ca_cleanup(crig.root)
+  rig.close()
+}

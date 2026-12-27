@@ -245,6 +245,7 @@ fn Exporter::chunk_used(self : Exporter, h : String) -> Unit {
 
 /// `h`'s file is gone from `chunks/` (removed by the chunk GC, or found not there).
 fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
+  let _ = self.mutable_chunks.remove(h)
   match self.chunk_cache {
     Some(cache) => cache.forget(h)
     None => ()

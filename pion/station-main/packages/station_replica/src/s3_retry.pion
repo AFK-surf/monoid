@@ -29,6 +29,13 @@ pub fn s3_is_retryable_status(status : Int) -> Bool {
   status == 429 || status == 500 || status == 502 || status == 503 || status == 504
 }
 
+fn S3Client::can_retry_now(self : S3Client) -> Bool {
+  match self.can_retry {
+    Some(f) => f()
+    None => true
+  }
+}
+
 fn S3Client::sleep_before_retry(self : S3Client, attempt : Int) -> Bool {
   match self.retry_sleep {
     Some(f) => f(s3_retry_backoff_ms(attempt))
@@ -57,7 +64,7 @@ fn S3Client::send_with_retry(
     if limit > 0 { signed.headers.set(":response-limit", limit.to_string()) }
     match (self.send)(method_name, signed.url, signed.headers, body) {
       Ok(res) => {
-        if attempt < max_retries && s3_is_retryable_status(res.status) {
+        if attempt < max_retries && s3_is_retryable_status(res.status) && self.can_retry_now() {
           if !self.sleep_before_retry(attempt) {
             return Err(S3ErrorKind::Cancelled)
           }
@@ -71,7 +78,7 @@ fn S3Client::send_with_retry(
         if msg == "S3 request cancelled" {
           return Err(S3ErrorKind::Cancelled)
         }
-        if attempt < max_retries {
+        if attempt < max_retries && self.can_retry_now() {
           if !self.sleep_before_retry(attempt) {
             return Err(S3ErrorKind::Cancelled)
           }
