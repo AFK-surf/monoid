@@ -1120,7 +1120,9 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
           let lh = left_hold_state()
           let l = foot_round_node(cap, pg, "mouse-left", fn() { sf::t("android-misc.screen.key.mouseLeft") }, lit=fn() { u.left_locked.get() }, felt=btn_primary, fn(_) { left_pressed_on(s, u, lh) })
           left_hold_node(l, s, u, lh)
-          foot_round_node(cap, pg, "mouse-right", fn() { sf::t("android-misc.screen.key.mouseRight") }, felt=btn_secondary, fn(_) { button_clicked(s, u, btn_secondary) }) |> ignore
+          let rp = right_press_state()
+          let rb = foot_round_node(cap, pg, "mouse-right", fn() { sf::t("android-misc.screen.key.mouseRight") }, felt=btn_secondary, fn(_) { right_pressed_on(s, u, rp) })
+          right_press_node(rb, u, rp)
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -1249,11 +1251,14 @@ fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> 
   let locked : Option[() -> Bool] = if k.mod_ != 0 { Some(fn() { u.held.is_locked(k.mod_) }) } else { Option::None }
   let took = signals::ref_new(false)
   let lh = left_hold_state()
+  let rp = right_press_state()
   let cap = sf::key_cap_node(slot, k.label, fn() { k.name }, fn() {
     if k.mod_ != 0 {
       u.held.press(k.mod_)
     } else if k.button == btn_primary {
       left_pressed_on(s, u, lh)
+    } else if k.button == btn_secondary {
+      right_pressed_on(s, u, rp)
     } else if k.button != 0 {
       button_clicked(s, u, k.button)
     } else if took.v {
@@ -1265,6 +1270,8 @@ fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> 
   // (左键 held down holds it for a finger to drag with; an arrow held goes on as a keyboard's does)
   if k.button == btn_primary {
     left_hold_node(cap, s, u, lh)
+  } else if k.button == btn_secondary {
+    right_press_node(cap, u, rp)
   } else if arrow_repeats(k.key) {
     arrow_hold_node(cap, s, u, k.key, k.code, took)
   }
@@ -1344,14 +1351,82 @@ fn button_felt(button : Int) -> Option[ui::Haptic] {
 }
 
 ///|
+/// Per-button press state for `mouseRight` so a pointer press started before a newer hold/takeover (`u.input_gen`)
+/// is skipped on release while accessibility, keyboard, and synthetic `Tree::press` activations stay direct.
+struct RightPress {
+  mut active : Bool
+  mut down_gen : Int
+  mut has_release : Bool
+  mut released_at : Double
+  mut node : Option[view::View]
+}
+
+///|
+fn right_press_state() -> RightPress {
+  RightPress::{ active: false, down_gen: 0, has_release: false, released_at: 0.0, node: Option::None }
+}
+
+///|
+fn right_press_node(v : view::View, u : ScreenUi, st : RightPress) -> Unit {
+  st.node = Some(v)
+  v.reacts(fn() { v.pressed() }, fn(down) {
+    if !down {
+      if st.active {
+        st.active = false
+        if signals::untracked(fn() { v.window_held() }) {
+          st.has_release = false
+        } else {
+          st.has_release = true
+          st.released_at = v.cause_at()
+        }
+      }
+      return
+    }
+    if !signals::untracked(fn() { v.window_held() }) {
+      return
+    }
+    st.active = true
+    st.has_release = false
+    st.down_gen = u.input_gen
+  }, at_start=false)
+  v.owns(fn() {
+    st.active = false
+    st.has_release = false
+  })
+  |> ignore
+}
+
+///|
+fn right_pressed_on(s : ScreenSess, u : ScreenUi, st : RightPress) -> Unit {
+  let pointer = match st.node {
+    Some(v) =>
+    v.tree.press_by_now() == Some(view::MenuBy::Pointer) && (
+      (st.active && !signals::untracked(fn() { v.pressed() }) && !signals::untracked(fn() { v.window_held() })) ||
+      (st.has_release && st.released_at == v.cause_at())
+    )
+    Option::None => false
+  }
+  if pointer {
+    let stale = st.down_gen != u.input_gen
+    st.active = false
+    st.has_release = false
+    if stale {
+      return
+    }
+  }
+  let at = match st.node { Some(v) => v.logic_at(), Option::None => u.deck.seen_at }
+  button_clicked(s, u, btn_secondary, at=at)
+}
+
+///|
 /// Mouse button `button` clicked where the pointer is (the trackpad's, else the screen's own; the station saying none,
 /// where a finger last pressed on the picture, else the trackpad's), the modifiers the keys row holds round it.
-fn button_clicked(s : ScreenSess, u : ScreenUi, button : Int) -> Unit {
+fn button_clicked(s : ScreenSess, u : ScreenUi, button : Int, at? : Double) -> Unit {
   if button == btn_primary {
-    left_pressed(s, u)
+    left_pressed(s, u, at?=at)
     return
   }
-  screen_primary_preempt(s, u, u.deck.seen_at)
+  screen_primary_preempt(s, u, at.unwrap_or(u.deck.seen_at))
   let mods = u.held.consume_once()
   click(fn(j) { s.input(s.src, j) }, button_at(s, u), button, mods)
 }
@@ -1393,6 +1468,7 @@ struct LeftHold {
   mut has_release : Bool
   mut released_at : Double
   mut down_at : Double
+  mut down_gen : Int
   mut down_pt : (Double, Double)
   mut last_pt : (Double, Double)
   mut down_in_rect : Bool
@@ -1412,6 +1488,7 @@ fn left_hold_state() -> LeftHold {
     has_release: false,
     released_at: 0.0,
     down_at: 0.0,
+    down_gen: 0,
     down_pt: (0.0, 0.0),
     last_pt: (0.0, 0.0),
     down_in_rect: false,
@@ -1458,7 +1535,8 @@ fn left_pressed_on(s : ScreenSess, u : ScreenUi, st : LeftHold) -> Unit {
       Some(v) => v.cause_at() - st.down_at >= screen_hold_ms
       Option::None => false
     }
-    let skip = st.locked_here || st.left_btn || (st.hold_off && held_past)
+    let stale = st.down_gen != u.input_gen
+    let skip = st.locked_here || st.left_btn || (st.hold_off && held_past) || stale
     st.active = false
     left_hold_clear(st)
     if skip {
@@ -1524,6 +1602,8 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -
     left_hold_clear(st)
     let at = v.cause_at()
     st.down_at = at
+    st.down_gen = u.input_gen
+    let gen = st.down_gen
     let (x0, y0) = signals::untracked(fn() { v.window_down_point() })
     st.down_pt = (x0, y0)
     st.last_pt = (x0, y0)
@@ -1535,7 +1615,7 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -
         st.hold_stop = fn() { }
         st.arming = false
         let ft = v.finger_target(st.last_pt.0, st.last_pt.1)
-        if st.active && !st.moved_slop && !st.left_btn && ft && !u.left_locked.untracked() && s.driving() && !s.simulator() {
+        if st.active && st.down_gen == u.input_gen && gen == u.input_gen && !st.moved_slop && !st.left_btn && ft && !u.left_locked.untracked() && s.driving() && !s.simulator() {
           st.locked_here = true
           left_hold(s, u, owner=Some(v.tree_id()), at=v.logic_at())
         }
@@ -1626,10 +1706,11 @@ fn mouse_float_node(row : view::View, pg : ScreenPage) -> Unit {
       sf::style_node(cap, fn() { mouse_pair_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
       u.mouse_pair = Some(cap)
       mouse_left_round_node(cap, s, u)
-      sf::tool_round_node(cap, "mouse-right", fn() { sf::t("android-misc.screen.key.mouseRight") }, fn() {
-        button_clicked(s, u, btn_secondary)
+      let rp = right_press_state()
+      let rb = sf::tool_round_node(cap, "mouse-right", fn() { sf::t("android-misc.screen.key.mouseRight") }, fn() {
+        right_pressed_on(s, u, rp)
       }, look=.Floating, felt?=button_felt(btn_secondary), loc="src/sfpages/screen_bars_node.pion@stillfail")
-      |> ignore
+      right_press_node(rb, u, rp)
       afloat_node(cap, u.mouse_moved, fn() { u.tray_over() }, lifted=true)
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore

@@ -400,10 +400,9 @@ struct DeckTouch {
   mut menu_off : () -> Unit
   mut linger_off : () -> Unit
   mut linger_owner : Option[Int]
-  mut geom : DeckGeom
-  mut keys : Array[DeckKey]
   mut owner : Option[(Int, view::NodeId)]
   mut mounts : Int
+  mut gen : Int
 }
 
 ///|
@@ -447,18 +446,17 @@ fn deck_touch_new() -> DeckTouch {
     menu_off: fn() { },
     linger_off: fn() { },
     linger_owner: Option::None,
-    geom: deck_geom_none(),
-    keys: [],
     owner: Option::None,
     mounts: 0,
+    gen: 0,
   }
 }
 
 ///|
-/// Key `at` (DeckGeom::hit's) of the deck as it is now.
-fn DeckTouch::key_at(self : DeckTouch, at : Int) -> Option[DeckKey] {
-  if at >= 0 && at < self.keys.length() {
-    Some(self.keys[at])
+/// Key `at` (DeckGeom::hit's) of a deck mount's laid-out `keys`.
+fn deck_key_slot(keys : Array[DeckKey], at : Int) -> Option[DeckKey] {
+  if at >= 0 && at < keys.length() {
+    Some(keys[at])
   } else {
     Option::None
   }
@@ -607,7 +605,7 @@ fn deck_repeat_from(n : view::View, s : ScreenSess, u : ScreenUi, id : Int, k : 
 ///|
 /// The keys under the fingers that went down up to finger `id`, not sent yet, sent in the order they went down (two
 /// thumbs' keys overlapping, as one types fast: each its own, in turn); the one going on as it is held already sent.
-fn deck_send_through(s : ScreenSess, u : ScreenUi, id : Int) -> Unit {
+fn deck_send_through(s : ScreenSess, u : ScreenUi, id : Int, keys : Array[DeckKey]) -> Unit {
   let d = u.deck
   for f in d.fingers {
     if !f.sent {
@@ -617,7 +615,7 @@ fn deck_send_through(s : ScreenSess, u : ScreenUi, id : Int) -> Unit {
         deck_repeat_stop(u)
       }
       if !took {
-        match d.key_at(f.key) {
+        match deck_key_slot(keys, f.key) {
           Some(k) => deck_send(s, u, k)
           Option::None => ()
         }
@@ -798,7 +796,7 @@ fn deck_pad_step(n : view::View, s : ScreenSess, u : ScreenUi, x : Double, y : D
   }
   if d.mode == deck_drag_mode || d.mode == deck_menu_open_mode || (d.mode == deck_pad_mode && d.moved) {
     let buttons = if d.mode == deck_drag_mode || (d.mode == deck_pad_mode && same_locked) { btn_primary } else { 0 }
-    if d.mode != deck_drag_mode && !same_locked && u.shown_at(at).w > 0.0 && (x != d.lx || y != d.ly) {
+    if d.mode != deck_drag_mode && !same_locked && u.shown_at(at).w > 0.0 && (x != d.lx || y != d.ly) && screen_other_button_held(u, keep_deck=true) {
       screen_primary_preempt(s, u, at, keep_deck=true)
     }
     d.speed = pad_finger_moved(u, d.speed, x - d.lx, y - d.ly, at - d.last_at, at, buttons, send)
@@ -860,7 +858,7 @@ fn deck_two_from(u : ScreenUi, at : Double) -> Unit {
 
 ///|
 /// A finger's event `e` on the deck's keys `n`.
-fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> Unit {
+fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag, geom : DeckGeom, keys : Array[DeckKey]) -> Unit {
   let d = u.deck
   let me = stage_owner(n)
   let send = fn(j : codec::Json) { s.input(s.src, j) }
@@ -878,6 +876,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         d.linger_off = fn() { }
         d.linger_owner = Option::None
         deck_timers_stop(u)
+        d.gen = u.input_gen
         d.down_at = at
         d.driver = e.finger
         d.moved = false
@@ -896,10 +895,10 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
           d.hold_off = n.at_moment(at + screen_hold_ms, fn() { deck_pad_held(n, s, u) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
         } else {
           d.mode = deck_keys_mode
-          let key = d.geom.hit(e.x, e.y)
+          let key = geom.hit(e.x, e.y)
           d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: key, sent: false })
           ui::haptic(.KeyboardTap)
-          match d.key_at(key) {
+          match deck_key_slot(keys, key) {
             Some(k) if k.repeats => deck_repeat_from(n, s, u, e.finger, k, at)
             _ => ()
           }
@@ -912,7 +911,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
           d.rep_off = fn() { }
           d.rep_finger = -1
         }
-        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: d.geom.hit(e.x, e.y), sent: false })
+        d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: geom.hit(e.x, e.y), sent: false })
         ui::haptic(.KeyboardTap)
         deck_down_shown(u)
       } else if d.mode == deck_drag_mode {
@@ -946,7 +945,14 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       let far = ((e.x - f.sx) * (e.x - f.sx) + (e.y - f.sy) * (e.y - f.sy)).sqrt()
       if d.mode == deck_keys_mode {
         if far > deck_slop {
-          if d.fingers.length() == 1 {
+          if d.gen != u.input_gen {
+            deck_repeat_stop(u)
+            for df in d.fingers {
+              df.sent = true
+            }
+            d.mode = deck_done_mode
+            u.deck_down.set(-1)
+          } else if d.fingers.length() == 1 {
             // slid on: no key, the trackpad from here (where the finger is now: no jump)
             deck_repeat_stop(u)
             f.sent = true
@@ -1035,7 +1041,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
             deck_repeat_stop(u)
           }
         } else {
-          deck_send_through(s, u, e.finger)
+          deck_send_through(s, u, e.finger, keys)
         }
       } else if d.mode == deck_two_mode && !called_off {
         // (the first of two let go: a tap of both the right button, a scroll let go still moving going on by itself)
@@ -1301,8 +1307,10 @@ fn deck_head_node(deck : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
 fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   deck.by_room(fn(host, room) {
     host.box(fn(area) {
+      let mount_geom : signals::Ref[DeckGeom] = signals::ref_new(deck_geom_none())
+      let mount_keys : signals::Ref[Array[DeckKey]] = signals::ref_new([])
       area.grow(.Is(1.0), loc="src/sfpages/screen_input_deck_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
-      area.on_drag(fingers=2, whole=true, fn(e) { deck_finger(area, s, u, e) }) |> ignore
+      area.on_drag(fingers=2, whole=true, fn(e) { deck_finger(area, s, u, e, mount_geom.v, mount_keys.v) }) |> ignore
       area.pick(at_once=true, fn() {
         let narrow = deck_narrow(u)
         let outer_r = deck_outer_radius()
@@ -1319,8 +1327,8 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
             flat.push(k)
           }
         }
-        u.deck.keys = flat
-        u.deck.geom = geom
+        mount_keys.v = flat
+        mount_geom.v = geom
         keys.box(fn(faded) {
           faded.over(.Is(true), loc="src/sfpages/screen_input_deck_node.pion@stillfail").alpha(.By(fn() { 1.0 - (1.0 - deck_pad_alpha) * deck_level_on(faded, u) }), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
           // (a trackpad's: its keys only outlines where the finger is, none of them a key, read out so)

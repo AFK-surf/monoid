@@ -119,6 +119,7 @@ struct ScreenUi {
   deck_down : signals::Signal[Int]
   deck : DeckTouch
   mut deck_node : Option[view::View]
+  mut input_gen : Int
 }
 
 ///|
@@ -209,6 +210,7 @@ fn screen_ui(key : String) -> ScreenUi {
         deck_down: signals::signal(-1, same=fn(a, b) { a == b }),
         deck: deck_touch_new(),
         deck_node: Option::None,
+        input_gen: 0,
       }
       screen_uis.set(key, u)
       u

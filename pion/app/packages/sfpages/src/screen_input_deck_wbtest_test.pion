@@ -156,6 +156,29 @@ fn deck_level_now(r : ScreenRig) -> Double {
 }
 
 ///|
+/// Compute the mounted deck's current `(DeckGeom, Array[DeckKey])` from `u` and its rendered width.
+fn deck_layout_now(r : ScreenRig) -> (DeckGeom, Array[DeckKey]) {
+  let u = r.ui()
+  let s = r.sess()
+  let narrow = signals::untracked(fn() { deck_narrow(u) })
+  let outer_r = signals::untracked(deck_outer_radius)
+  let kh = signals::untracked(fn() { deck_key_h(u, narrow) })
+  let w = collections::opt_unwrap(u.deck_node).rect().2.round()
+  let mac = combos_mac(screen_os(s.src, s.station))
+  let rows = deck_rows(narrow, mac)
+  let gx = if narrow { deck_gap_x_narrow } else { deck_gap_wide }
+  let gy = if narrow { deck_gap_y_narrow } else { deck_gap_wide }
+  let geom = deck_geom(rows, w, kh, gx, gy, outer_r)
+  let flat : Array[DeckKey] = []
+  for row in rows {
+    for k in row {
+      flat.push(k)
+    }
+  }
+  (geom, flat)
+}
+
+///|
 test "全键盘 from 控制中心: up over the stage's foot, 按键's tray and the system's keyboard down, the picture's foot clear of it; its × down" {
   let r = deck_rig()
   r.tap_label(tr("web-pages.screen.panel"))
@@ -319,7 +342,7 @@ test "a computer's board whatever the room: six ANSI rows of the same width, the
     let (_, sy) = at(tr("web-pages.screen.deck.space"))
     { if !(f1y < y1 && y1 < qy && qy < ay && ay < zy && zy < sy && x1 < qx && qx < ax && ax < zx) { panic("rows out of an ANSI board's order at \{w}") } }
     // (each row as wide as the others: its first key's left and its last's right the same)
-    let g = r.ui().deck.geom
+    let (g, flat) = deck_layout_now(r)
     let (l0, _, _, _, _) = g.slots[0]
     let (_, _, r0, _, _) = g.slots[13]
     let (l1, _, _, _, _) = g.slots[14]
@@ -328,7 +351,7 @@ test "a computer's board whatever the room: six ANSI rows of the same width, the
     // the inverted T: ↑ over ↓ in one column between ← and →, each half the row; ← and → the whole of it
     let find = fn(name : String) {
       let mut i = -1
-      for j, k in r.ui().deck.keys {
+      for j, k in flat {
         if k.name == name {
           i = j
         }
@@ -368,7 +391,7 @@ test "the keys at the deck's foot's two ends round as the deck at their outer co
     let (w, h) = size
     let r = deck_rig(w=w, h=h, os="Windows 11 Pro")
     deck_up(r)
-    let g = r.ui().deck.geom
+    let (g, _) = deck_layout_now(r)
     let n = g.slots.length()
     let k = deck_key_radius
     let o = deck_outer_radius()
@@ -852,7 +875,7 @@ fn deck_words_held(r : ScreenRig, at : String) -> Unit {
     }
   }
   // (all of them but the space, the two tabs and 系统键盘)
-  { let all = r.ui().deck.geom.slots.length() - 1 + 3; if keys != all { panic("\{at}: \{keys} of \{all} with words") } }
+  { let all = deck_layout_now(r).0.slots.length() - 1 + 3; if keys != all { panic("\{at}: \{keys} of \{all} with words") } }
 }
 
 ///|
@@ -870,7 +893,7 @@ test "narrow phones in Comma and still.fail looks keep every key's words whole i
         let o = deck_outer_radius()
         let want_o = if comma { 16.0 } else { 18.0 }
         { if (o - want_o).abs() > 0.01 { panic(at + " outer radius: \{o} vs \{want_o}") } }
-        let g = r.ui().deck.geom
+        let (g, _) = deck_layout_now(r)
         let first = 14 + 14 + 14 + 13 + 12
         let (_, _, kw0, kh0) = collections::opt_unwrap(g.rect(first))
         let (_, _, kw1, kh1) = collections::opt_unwrap(g.rect(g.slots.length() - 1))
@@ -2276,23 +2299,24 @@ test "stationary input deck trackpad touch sample does not release a newer W1 ho
     let w1 = collections::opt_unwrap(u.stage_node).tree_id()
     left_hold(r.sess(), u, owner=Some(w1), at=r.t.time())
   })
-  let ready = u.input_deck.untracked() && u.deck.mode == deck_pad_mode && u.deck.fingers.length() == 1 && u.left_locked.untracked()
+  let ready = u.input_deck.untracked() && u.deck.mode == deck_done_mode && u.deck.fingers.length() == 1 && u.left_locked.untracked()
   let before = u.deck.last_at
   r.t.run_for(4.0)
   finger_move(r, 440, gx + 60.0, gy)
-  let entered = u.deck.last_at > before
+  finger_move(r, 440, gx + 90.0, gy)
+  let unchanged = u.deck.last_at == before
   let held = u.left_locked.untracked()
   let ev = collections::arr_map(collections::arr_filter(r.inputs_since(f0), fn(j) {
     settings::text(Some(j), "t") == "pointer"
   }), fn(j) {
     kind_of_input(j) + settings::number(Some(j), "buttons").to_int().to_string()
   }).join(" ")
-  finger_up(r, 440, gx + 60.0, gy)
+  finger_up(r, 440, gx + 90.0, gy)
   r.t.close_window_beside(wid)
   r.t.draw()
   screen_done(r.t)
-  if !ready || !entered || !held || ev != "down1" {
-    panic("stationary mounted deck touch released W1 lock: ready=\{ready} entered=\{entered} held=\{held} ev=" + ev)
+  if !ready || !unchanged || !held || ev != "down1" {
+    panic("older W0 deck touch interfered with W1 lock: ready=\{ready} unchanged=\{unchanged} held=\{held} ev=" + ev)
   }
 }
 
@@ -2331,4 +2355,279 @@ test "mouse hover during active deck drag emits zero move0 packets" {
   r.t.draw()
   screen_done(r.t)
   if err != "" { panic(err) }
+}
+
+///|
+test "stale deck_keys_mode finger types on stationary lift and ignores 1-finger and 2-finger slides after takeover" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let ev_trace = fn(r : ScreenRig, from : Int) {
+    collections::arr_map(r.inputs_since(from), fn(j) {
+      let t = settings::text(Some(j), "t")
+      if t == "pointer" {
+        kind_of_input(j) + settings::number(Some(j), "buttons").to_int().to_string()
+      } else if t == "key" {
+        settings::text(Some(j), "code") + "/" + kind_of_input(j)
+      } else {
+        t
+      }
+    })
+  }
+  // (a) Stationary hold on G -> W1 left_hold -> lift G still types KeyG and keeps W1 left_locked
+  let r1 = deck_rig()
+  deck_up(r1)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let (gx1, gy1) = deck_key_at(r1, "G")
+  finger_down(r1, 600, gx1, gy1)
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  r1.t.in_window(wid1, fn() {
+    let w1 = collections::opt_unwrap(u1.stage_node).tree_id()
+    left_hold(r1.sess(), u1, owner=Some(w1), at=r1.t.time())
+  })
+  let f1 = r1.inputs().length()
+  finger_up(r1, 600, gx1, gy1)
+  let tr1 = ev_trace(r1, f1)
+  let locked1 = u1.left_locked.untracked()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+  if tr1 != ["KeyG/down", "KeyG/up"] || !locked1 {
+    panic("stale keys stationary lift failed: tr=" + tr1.join(",") + " locked=\{locked1}")
+  }
+
+  // (b) Single-finger hold on G -> W1 left_hold (keeping deck mounted) -> slide +25/+50/+75 and lift -> 0 packets, lock stays held
+  let r2 = deck_rig()
+  deck_up(r2)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let (gx2, gy2) = deck_key_at(r2, "G")
+  finger_down(r2, 601, gx2, gy2)
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  r2.t.in_window(wid2, fn() {
+    let w2 = collections::opt_unwrap(u2.stage_node).tree_id()
+    left_hold(r2.sess(), u2, owner=Some(w2), at=r2.t.time())
+  })
+  let f2 = r2.inputs().length()
+  finger_move(r2, 601, gx2 + 25.0, gy2)
+  finger_move(r2, 601, gx2 + 50.0, gy2)
+  finger_move(r2, 601, gx2 + 75.0, gy2)
+  let done2 = u2.deck.mode == deck_done_mode && u2.input_deck.untracked()
+  finger_up(r2, 601, gx2 + 75.0, gy2)
+  let tr2 = ev_trace(r2, f2)
+  let locked2 = u2.left_locked.untracked()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  screen_done(r2.t)
+  if !done2 || !tr2.is_empty() || !locked2 {
+    panic("stale keys 1-finger slide leaked: done=\{done2} tr=" + tr2.join(",") + " locked=\{locked2}")
+  }
+
+  // (c) Two-finger hold on G & J -> W1 left_hold (keeping deck mounted) -> slide both fingers up -> 0 wheel/remote packets
+  let r3 = deck_rig()
+  deck_up(r3)
+  windows_of_run(r3)
+  let u3 = r3.ui()
+  let (gx3, gy3) = deck_key_at(r3, "G")
+  let (jx3, jy3) = deck_key_at(r3, "J")
+  finger_down(r3, 602, gx3, gy3)
+  finger_down(r3, 603, jx3, jy3)
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  r3.t.in_window(wid3, fn() {
+    let w3 = collections::opt_unwrap(u3.stage_node).tree_id()
+    left_hold(r3.sess(), u3, owner=Some(w3), at=r3.t.time())
+  })
+  let f3 = r3.inputs().length()
+  finger_move(r3, 602, gx3, gy3 - 30.0)
+  finger_move(r3, 603, jx3, jy3 - 30.0)
+  finger_move(r3, 602, gx3, gy3 - 60.0)
+  finger_move(r3, 603, jx3, jy3 - 60.0)
+  finger_move(r3, 602, gx3, gy3 - 90.0)
+  finger_move(r3, 603, jx3, jy3 - 90.0)
+  let done3 = u3.deck.mode == deck_done_mode && u3.input_deck.untracked()
+  finger_up(r3, 602, gx3, gy3 - 90.0)
+  finger_up(r3, 603, jx3, jy3 - 90.0)
+  let tr3 = ev_trace(r3, f3)
+  let locked3 = u3.left_locked.untracked()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r3.t)
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  screen_done(r3.t)
+  if !done3 || !tr3.is_empty() || !locked3 {
+    panic("stale keys 2-finger slide leaked: done=\{done3} tr=" + tr3.join(",") + " locked=\{locked3}")
+  }
+
+  // (d) Fresh post-takeover key-then-slide still morphs to trackpad normally
+  let r4 = deck_rig()
+  deck_up(r4)
+  windows_of_run(r4)
+  let u4 = r4.ui()
+  let wid4 = open_window_beside_rig(r4, "browser:tab-1", w=390.0, h=844.0)
+  r4.t.in_window(wid4, fn() {
+    let w4 = collections::opt_unwrap(u4.stage_node).tree_id()
+    left_hold(r4.sess(), u4, owner=Some(w4), at=r4.t.time())
+  })
+  let (gx4, gy4) = deck_key_at(r4, "G")
+  finger_down(r4, 604, gx4, gy4)
+  finger_move(r4, 604, gx4 + 40.0, gy4)
+  let morphed4 = u4.deck.mode == deck_pad_mode && u4.deck.live
+  finger_up(r4, 604, gx4 + 40.0, gy4)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r4.t)
+  r4.t.close_window_beside(wid4)
+  r4.t.draw()
+  screen_done(r4.t)
+  if !morphed4 {
+    panic("fresh post-takeover key-then-slide did not morph to trackpad")
+  }
+}
+
+///|
+test "W0 pending deck trackpad hold timer and lift emit zero packets after W1 left_hold while deck stays mounted" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let ev_trace = fn(r : ScreenRig, from : Int) {
+    collections::arr_map(r.inputs_since(from), fn(j) {
+      let t = settings::text(Some(j), "t")
+      if t == "pointer" {
+        kind_of_input(j) + settings::number(Some(j), "buttons").to_int().to_string()
+      } else if t == "key" {
+        settings::text(Some(j), "code") + "/" + kind_of_input(j)
+      } else {
+        t
+      }
+    })
+  }
+  // (a) hold_menu=false: W0 finger down in deck_pad_mode -> W1 left_hold -> wait past 400ms + lift
+  let r1 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let (gx1, gy1) = deck_key_at(r1, "G")
+  finger_down(r1, 450, gx1, gy1)
+  r1.t.run_for(190.0)
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  r1.t.in_window(wid1, fn() {
+    let w1 = collections::opt_unwrap(u1.stage_node).tree_id()
+    left_hold(r1.sess(), u1, owner=Some(w1), at=r1.t.time())
+  })
+  let downgraded1 = u1.deck.mode == deck_done_mode
+  let f1 = r1.inputs().length()
+  r1.t.run_for(310.0)
+  finger_up(r1, 450, gx1, gy1)
+  let pkts1 = ev_trace(r1, f1)
+  let locked1 = u1.left_locked.untracked()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+  if !downgraded1 || !pkts1.is_empty() || !locked1 {
+    panic("deck pending 400ms hold leaked: down=\{downgraded1} pkts=" + pkts1.join(",") + " locked=\{locked1}")
+  }
+
+  // (b) hold_menu=true: W0 enters deck_menu_wait_mode (grab ring up) -> W1 left_hold -> wait past 850ms + lift
+  let r2 = deck_pad_rig(hold_menu=true)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let (gx2, gy2) = deck_key_at(r2, "G")
+  finger_down(r2, 451, gx2, gy2)
+  r2.t.run_for(420.0)
+  let wait2 = u2.deck.mode == deck_menu_wait_mode && u2.grab.untracked().0
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  r2.t.in_window(wid2, fn() {
+    let w2 = collections::opt_unwrap(u2.stage_node).tree_id()
+    left_hold(r2.sess(), u2, owner=Some(w2), at=r2.t.time())
+  })
+  let downgraded2 = u2.deck.mode == deck_done_mode && !u2.grab.untracked().0
+  let f2 = r2.inputs().length()
+  r2.t.run_for(480.0)
+  finger_up(r2, 451, gx2, gy2)
+  let pkts2 = ev_trace(r2, f2)
+  let locked2 = u2.left_locked.untracked()
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  screen_done(r2.t)
+  if !wait2 || !downgraded2 || !pkts2.is_empty() || !locked2 {
+    panic("deck pending 850ms menu leaked: wait=\{wait2} down=\{downgraded2} pkts=" + pkts2.join(",") + " locked=\{locked2}")
+  }
+}
+
+///|
+test "per-mount input deck geometry survives cross-window resize, W0 close, and linger exit" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let find_key_in_cur_window = fn(r : ScreenRig, label : String) -> (Double, Double) {
+    let mut dy = 0.0
+    let mut dh = 0.0
+    let mut has_bar = false
+    for s in r.t.semantics() {
+      if !s.hidden && s.role is view::Role::Toolbar && s.label == tr("web-pages.screen.deck") {
+        let (_, y, _, h) = s.rect
+        dy = y
+        dh = h
+        has_bar = true
+      }
+    }
+    if !has_bar {
+      halt::saying("no deck toolbar in window")
+    }
+    for s in r.t.semantics() {
+      if !s.hidden && s.role is view::Role::Button && s.label == label {
+        let (x, y, w, h) = s.rect
+        if y >= dy && y + h <= dy + dh + 0.5 {
+          return (x + w / 2.0, y + h / 2.0)
+        }
+      }
+    }
+    halt::saying("no key " + label + " in window")
+  }
+  for w1_size in [(640.0, 900.0), (390.0, 844.0)] {
+    let (w1w, w1h) = w1_size
+    let r = deck_rig(w=390.0, h=844.0)
+    deck_up(r)
+    windows_of_run(r)
+    let u = r.ui()
+    let wid = open_window_beside_rig(r, "browser:tab-1", w=w1w, h=w1h)
+    r.t.in_window(wid, fn() {
+      r.t.draw()
+      let (gx, gy) = find_key_in_cur_window(r, "G")
+      finger_down(r, 500, gx, gy)
+      r.t.run_for(16.0)
+      finger_move(r, 500, gx + 20.0, gy)
+      r.t.run_for(16.0)
+      finger_move(r, 500, gx + 40.0, gy)
+      finger_up(r, 500, gx + 40.0, gy)
+      r.t.draw()
+    })
+    let mounts_before = u.deck.mounts
+    // Resize W0 to 480x844 (triggering W0's area.pick relayout), then close W0.
+    r.t.resize(480.0, 844.0)
+    r.t.draw()
+    sfbase::close_page(at_scr) |> ignore
+    nav_rested(r.t)
+    // Wait for W1 linger to expire back to keys mode.
+    r.t.in_window(wid, fn() {
+      r.t.run_for(deck_linger_ms + deck_morph_out_ms + 500.0)
+    })
+    let from = r.inputs().length()
+    let g_pt = signals::ref_new((0.0, 0.0))
+    r.t.in_window(wid, fn() {
+      g_pt.v = find_key_in_cur_window(r, "G")
+      finger_down(r, 501, g_pt.v.0, g_pt.v.1)
+      r.t.run_for(40.0)
+      finger_up(r, 501, g_pt.v.0, g_pt.v.1)
+      r.t.draw()
+    })
+    let said = deck_keys_said(r, from)
+    r.t.close_window_beside(wid)
+    r.t.draw()
+    screen_done(r.t)
+    if mounts_before != 2 || said != ["down KeyG 0", "up KeyG 0"] {
+      panic("T2/T3 w1=\{w1w}x\{w1h}: mounts=\{mounts_before} at=(\{g_pt.v.0},\{g_pt.v.1}) said=" + said.join(","))
+    }
+  }
 }

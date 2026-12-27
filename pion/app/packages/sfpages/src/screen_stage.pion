@@ -1319,6 +1319,19 @@ fn lock_is_same(tree_id : Int, u : ScreenUi) -> Bool {
 }
 
 ///|
+/// Whether another input source currently holds a remote button/lock down (excluding the caller's own source when
+/// `keep_gesture` or `keep_deck` is true).
+fn screen_other_button_held(u : ScreenUi, keep_gesture? : Bool, keep_deck? : Bool) -> Bool {
+  let keep_gesture = keep_gesture.unwrap_or(false)
+  let keep_deck = keep_deck.unwrap_or(false)
+  u.left_locked.untracked() ||
+  u.mouse.down ||
+  u.mouse.held() != 0 ||
+  (!keep_gesture && u.gesture.holds_remote()) ||
+  (!keep_deck && u.deck.mode == deck_drag_mode)
+}
+
+///|
 /// Releases any other active primary-button holder (stage touch drag/hold, input deck drag,
 /// floating left-lock, or physical mouse) and its paired modifiers before a new holder emits remote input.
 fn screen_primary_preempt(
@@ -1334,11 +1347,48 @@ fn screen_primary_preempt(
   let keep_mouse = keep_mouse.unwrap_or(false)
   let keep_gesture = keep_gesture.unwrap_or(false)
   let keep_deck = keep_deck.unwrap_or(false)
-  if !keep_gesture && u.gesture.holds_remote() {
-    screen_gesture_active_let_go(s, u)
+  u.input_gen = u.input_gen + 1
+  if !keep_gesture {
+    if u.gesture.holds_remote() {
+      screen_gesture_active_let_go(s, u)
+    } else if !u.gesture.fingers.is_empty() && u.gesture.drives {
+      let g = u.gesture
+      if g.second is Some(_) {
+        second_to_two(u, at)
+      }
+      (g.hold_off)()
+      g.hold_off = fn() { }
+      (g.menu_off)()
+      g.menu_off = fn() { }
+      (g.second_off)()
+      g.second_off = fn() { }
+      (g.two_off)()
+      g.two_off = fn() { }
+      u.edge_pan.stop()
+      g.second = Option::None
+      g.drives = false
+      g.pad = false
+      g.two_held = true
+      g.two_scrolls = false
+      g.two_v = Option::None
+      if g.mode == 5 {
+        grab_to(u, false, at)
+      }
+      if g.mode != 3 {
+        g.mode = 4
+      }
+    }
   }
-  if !keep_deck && u.deck.mode == deck_drag_mode {
-    deck_drag_release(s, u, at)
+  if !keep_deck {
+    if u.deck.mode == deck_drag_mode {
+      deck_drag_release(s, u, at)
+    } else if !u.deck.fingers.is_empty() && u.deck.mode != deck_keys_mode {
+      deck_timers_stop(u)
+      if u.deck.mode == deck_menu_wait_mode {
+        grab_to(u, false, at)
+      }
+      u.deck.mode = deck_done_mode
+    }
   }
   if !keep_lock && u.left_locked.untracked() {
     left_let_go(s, u, Option::None)
@@ -1513,7 +1563,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
     u.edge_pan.told.get() |> ignore
     stage.drawn_while(fn(_) { u.edge_pan.on })
   }, fn(t) {
-    if u.edge_pan.on && s.driving() && edge_panned(u, t) {
+    if u.edge_pan.on && s.driving() && !u.gesture.pad && u.gesture.drives && u.gesture.mode == 1 && edge_panned(u, t) {
       direct_dragged(u, u.gesture.lx, u.gesture.ly, u.shown_at(t), fn(j) { s.input(s.src, j) })
     }
   }, at_start=false)
@@ -1640,6 +1690,9 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
   edge_panned(u, at) |> ignore
   match d.kind {
     view::DragIs::Down => {
+      if g.owner != Some(me) && !g.fingers.is_empty() && !s.pad(s.src) && screen_frame_at(x, y, shown(), false) is Option::None {
+        return
+      }
       if g.owner != Some(me) && !g.fingers.is_empty() {
         screen_gesture_active_let_go(s, u)
       }
@@ -2324,7 +2377,7 @@ fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Doubl
       if g.mode == 6 && !g.menu_moved {
         g.menu_moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt() > screen_slop
       }
-      if g.mode != 2 && !same_locked && shown.w > 0.0 && (x != g.lx || y != g.ly) {
+      if g.mode != 2 && !same_locked && shown.w > 0.0 && (x != g.lx || y != g.ly) && screen_other_button_held(u, keep_gesture=true) {
         screen_primary_preempt(s, u, at, keep_gesture=true)
       }
       g.speed = pad_finger_moved(u, g.speed, x - g.lx, y - g.ly, at - g.last_at, at, if g.mode == 2 || same_locked { btn_primary } else { 0 }, send)
