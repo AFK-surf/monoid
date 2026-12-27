@@ -2772,6 +2772,7 @@ fn actor_handle_ended_with(
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
   working_over(db, owner, key, run)
+  let stops = stop_yet_to_do(db, owner, key, run, error)
   settle_completed_switch(db, owner, key, turn, error)
   if !is_compact { link_turn_over(owner, key) }
   // (a turn a person's afresh stopped that said a state first ends as it said, never as stopped: its wait kept, its
@@ -2987,7 +2988,7 @@ fn actor_handle_ended_with(
         clear_no_mcp_runtime_turn(owner, key, run.turn)
       }
     }
-  } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
+  } else if !is_compact && !stops && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     if has_suspended_turn(owner, key) { on_suspended() }
     return true
   } else if !is_compact {

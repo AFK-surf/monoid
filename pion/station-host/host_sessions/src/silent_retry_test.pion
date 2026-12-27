@@ -279,24 +279,29 @@ test "silent retry handover: preserves silentRetries and netWaiting=false across
 
 test "silent retry: a station that was handed no count goes by what its chat was told, how often it was silent too" (w : World) {
   station_sys::set_world(w)
-  for tries in [1, 2] {
+  // (how its turns ended, one after the other, and how many of them were silent since its model was last reached)
+  for told in [(["silent"], 1), (["silent", "silent"], 2), (["silent", "not reached", "silent"], 2), (["silent", "silent", "not reached"], 2), (["not reached", "silent"], 1), (["silent", "well", "silent"], 1), (["silent", "well", "not reached"], 0)] {
+    let (ends, silent) = told
+    let of = ends.join(", ") + ": "
     let (dir, db, owner, engine) = nr_setup("silent-told")
     let now : Int64 = 1_800_000_000_000L
-    let end_kind = fn(o : TurnOwner, key : String, turn : String, error : Option[String], at : Int64) -> Bool {
+    let ended = fn(o : TurnOwner, key : String, turn : String, how : String, at : Int64) -> Bool {
       r2_seed_turn(db, key, turn, "cc1", "message", now + at)
       o.active.set(key, r2_make_run("cc1", turn, ["cc1"]))
-      actor_handle_ended_with(None, None, engine, db, o, key, turn, error, dir, now + at, at, fail_kind=if error is Some(_) { TurnFailKind::Silent } else { TurnFailKind::Other })
+      let (error, kind) = if how == "silent" { (Some("silent"), TurnFailKind::Silent) } else if how == "well" { (None, TurnFailKind::Other) } else { (Some("API Error: Can't reach the API server (EAI_AGAIN)"), TurnFailKind::Network) }
+      actor_handle_ended_with(None, None, engine, db, o, key, turn, error, dir, now + at, at, fail_kind=kind)
     }
     for k in ["s1", "s2"] { fo_seed_session(db, k, "agy", "cc1", 0, "NULL", "gemini-4-neon") }
-    for i in 0..<tries { debug_assert(end_kind(owner, "s1", "t" + i.to_string(), Some("silent"), 100_000L * i.to_int64()), "tried again") }
+    for i in 0..<ends.length() { debug_assert(ended(owner, "s1", "t" + i.to_string(), ends[i], 100_000L * i.to_int64()) == (ends[i] != "well"), of + "tried again") }
     let next = wt_test_owner(dir)
-    let at = 100_000L * tries.to_int64() - 60_000L
+    let at = 100_000L * ends.length().to_int64() - 60_000L
     restore_waiting_timers(db, next, Map::new(), now + at, at)
-    debug_assert(silent_retries_of(next, "s1") == tries && is_silent_wait(next, "s1") && net_failures_of(next, "s1") == 0, "silent " + silent_retries_of(next, "s1").to_string() + " times, not " + tries.to_string())
+    let last = ends[ends.length() - 1] == "silent"
+    debug_assert(silent_retries_of(next, "s1") == silent && is_silent_wait(next, "s1") == last && net_failures_of(next, "s1") == (if last { 0 } else { 1 }), of + "silent " + silent_retries_of(next, "s1").to_string() + " times, not " + silent.to_string())
     let due = next.waiting["s1"].due_mono_ms
-    let _ = end_kind(next, "s2", "well", None, at)
-    debug_assert(next.waiting["s1"].due_mono_ms == due, "by no other turn's word sooner")
-    debug_assert(end_kind(next, "s1", "next", Some("silent"), at + 60_000L) == (tries < 2), "left for a person after two")
+    let _ = ended(next, "s2", "u", "well", at)
+    debug_assert(!last || next.waiting["s1"].due_mono_ms == due, of + "by no other turn's word sooner")
+    debug_assert(ended(next, "s1", "next", "silent", at + 60_000L) == (silent < 2), of + "left for a person after two")
     engine.close()
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

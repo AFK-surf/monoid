@@ -176,7 +176,7 @@ test "parity(pending-legacy-bounded): init_schema installs legacy_edit_meta on >
   debug_assert(!(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => true }), "legacy DB starts merged_read_ready = false")
 
   // Directly inspect the production PENDING_SAID_SQL query plan: entries is only sought by PK (thread, n), never scanned via x/ed.
-  let plan = p_plan_text(db, PENDING_SAID_SQL, [base_codec::json_str("")])
+  let plan = p_plan_text(db, PENDING_SAID_SQL, [])
   debug_assert(plan.contains("SEARCH m USING INDEX sqlite_autoindex_entries_1 (thread=? AND n=?)"), "production PENDING_SAID_SQL must seek entries PK: " + plan)
   debug_assert(!plan.contains("SCAN m") && !plan.contains("SCAN x") && !plan.contains("SEARCH x") && !plan.contains(" ed "), "production PENDING_SAID_SQL must not scan entries or join correlated edit subquery: " + plan)
 

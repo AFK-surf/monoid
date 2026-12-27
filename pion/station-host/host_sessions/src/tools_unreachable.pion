@@ -152,6 +152,13 @@ fn ToolsReachState::cancel_retry(self : ToolsReachState, key : String) -> Bool {
   had
 }
 
+// The next try of `key` is no more, in the store: between two tries its chat is at work. Whoever writes it lets go of that
+// try then (`cancel_retry`).
+fn tools_retry_over(t : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit, sql_db::SqlError] {
+  if owner.failover.tools.retry_due.contains(key) && !owner.active.contains(key) { let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])? }
+  Ok(())
+}
+
 fn ToolsReachState::next_retry_delay_ms(self : ToolsReachState, now_mono_ms : Int64, is_held~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Int64 {
   let mut best = -1L
   for k in self.retry_due.keys() {

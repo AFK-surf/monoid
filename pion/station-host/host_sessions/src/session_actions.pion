@@ -204,6 +204,15 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
   }
 }
 
+// A person's stop is a stop: a change of `key`'s run or an afresh asked before it takes nothing up again
+// (`stop_for_switch_now`, `stop_for_afresh`).
+fn goes_on_no_more(owner : TurnOwner, key : String) -> Unit {
+  cancel_model_switch(owner,key)
+  let _ = owner.switching.remove(key)
+  match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
+  let _ = owner.afresh_pending.remove(key)
+}
+
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
 // taken is let go, said in the chat where something was. `ended`: that is over in the store already, as what asked for it
 // was taken (a thread's `-stop`: `stop_in_store`).
@@ -241,12 +250,7 @@ fn stop_session_at(
     post_notice()?
     return Ok(())
   }
-  // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `stop_for_switch_now`,
-  // `stop_for_afresh`)
-  cancel_model_switch(owner,key)
-  let _ = owner.switching.remove(key)
-  match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
-  let _ = owner.afresh_pending.remove(key)
+  goes_on_no_more(owner,key)
   // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
   // its login or its folder has none yet: their chat stands by its wait still)
   let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
@@ -548,10 +552,7 @@ fn stop_remote_connect_sessions(
           if stopped_wait { told_session(owner, key) }
         }
         None => {
-          cancel_model_switch(owner, key)
-          let _ = owner.switching.remove(key)
-          match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
-          let _ = owner.afresh_pending.remove(key)
+          goes_on_no_more(owner, key)
           wait_let_go(owner, key)
           // (as `wait_stopped` does)
           if stopped_wait { cancel_in_flight_handoff(owner, key) }

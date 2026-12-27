@@ -135,8 +135,7 @@ struct StoppedInStore {
 // that went on, or a message before it that began a turn, would do what was stopped, and nobody be told.
 fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, n : Int64, at : Int64) -> Result[StoppedInStore, sql_db::SqlError] {
   let waited = stop_wait_in_db(t, key)?
-  // (one between two tries of its own is at work till the next: there is none now)
-  if owner.failover.tools.retry_due.contains(key) && !owner.active.contains(key) { let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])? }
+  tools_retry_over(t, owner, key)?
   let kept = !waited && rests_here(owner, key) && keeps_failed(t, owner, key)?
   let dropped = if kept { false } else { drop_pending_in_tx(t, key, at, upto=Some(thread_command_came(t, thread, n)?))?.0 }
   Ok(StoppedInStore::{ waited, dropped, kept })

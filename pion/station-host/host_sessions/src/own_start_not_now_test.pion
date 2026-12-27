@@ -69,23 +69,28 @@ fn nn_at_work(db : sql_db::Db) -> Bool { int_column(ma_row(db, "SELECT running F
 // Whether nothing goes on by itself in `chat` any more, and it stands at work no longer.
 fn nn_over(db : sql_db::Db, owner : TurnOwner) -> Bool { !goes_on_here(owner, "chat") && !owner.failover.tools.retry_due.contains("chat") && !nn_at_work(db) }
 
-test "own start, not now: a command that the store alone has goes before what is due in its chat: a -stop ends it for good, one refused leaves it to go on, once" (w : World) {
+test "own start, not now: a command that the store alone has goes before what is due in its chat: a -stop or a -clear ends it for good, one refused leaves it to go on, once" (w : World) {
   station_sys::set_world(w)
   // ("not come to": no look at the inbox since it was said. "not read": one was, which did not read it. "not read yet": nor is
-  // it as what is due comes. "not taken": the actor was asked for it, and the store refused it)
-  for hourly in [true, false] { for has in nn_dues() { for command in ["-stop", "-compact"] { for how in ["not come to", "not read", "not read yet", "not taken"] {
+  // it as what is due comes. "not taken": the actor was asked for it, and the store refused it. "done": it was done by then)
+  for hourly in [true, false] { for has in nn_dues() { for command in ["-stop", "-clear", "-compact"] { for how in ["not come to", "not read", "not read yet", "not taken", "done"] {
+    // (a turn stopped for something else goes on as it ends, and one that is not compacted goes on at once; one kept for its
+    // folder is at work, its context not cleared)
+    if how == "done" && (command == "-compact" || has == "switched" || has == "afresh" || (command == "-clear" && has == "its folder")) { continue }
     let at = cr_at(hourly) + has + ", " + command + " " + how + ": "
     let (dir, engine, db) = cr_station("not-now" + command + "-" + (has + "-" + how).replace(" ", "-"), hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = nn_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
-      os_no_context(db)
+      if command == "-compact" { os_no_context(db) }
       hcr_says(db, command)
       let read_again = if how.starts_with("not read") { os_unread(db, dir, "entries") } else { fn() -> Unit { } }
       if how == "not taken" { sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "refuses it") }
       if how != "not come to" { let _ = deliver_pending(w, s, engine, db, owner); cr_commands(w, s, engine, db, owner, dir) }
       if how != "not read yet" { read_again() }
-      sched_must(has_pending_delivery(db, "chat") && !owner.rooms.thread_command_waits("chat"), at + "the store alone has it")
+      sched_must(has_pending_delivery(db, "chat") == (how != "done") && !owner.rooms.thread_command_waits("chat"), at + (if how == "done" { "done" } else { "the store alone has it" }))
+      // (one kept for its folder is let go of as that was looked at)
+      if how == "done" && has != "its folder" { sched_must(nn_over(db, owner), at + "at once: " + cr_stands(db, owner)) }
       nn_comes(w, s, engine, db, owner, clock, has)
       if how == "not read yet" { read_again() }
       // (nor does the actor come round for it again and again till then)
@@ -95,7 +100,12 @@ test "own start, not now: a command that the store alone has goes before what is
       if how == "not come to" && has == "in its place" { owner.inbox_changed = true }
       nn_alone(w, s, engine, db, owner, clock, dir)
       let went = bpr_launched(launched)
-      sched_must(!has_pending_delivery(db, "chat") && (if command == "-stop" { went.length() == 0 && nn_over(db, owner) } else { nn_went(went, has) }), at + "then: " + cr_stands(db, owner) + ", " + went.join("|"))
+      sched_must(!has_pending_delivery(db, "chat") && (if command == "-compact" { nn_went(went, has) } else { went.length() == 0 && nn_over(db, owner) }), at + "then: " + cr_stands(db, owner) + ", " + went.join("|"))
+      if command == "-compact" { return }
+      let next = cr_start(db, dir, clock, launches)
+      nn_alone(w, s, engine, db, next, clock, dir)
+      let context = text_column(ma_row(db, "SELECT runtime_session_id FROM sessions WHERE key='chat'"), "runtime_session_id")
+      sched_must(bpr_launched(launched).length() == 0 && nn_over(db, next) && (context == "") == (command == "-clear"), at + "for good: " + cr_stands(db, next) + ", " + context)
     })
     engine.close()
   } } } }
@@ -289,6 +299,17 @@ test "own start, not now: what waits for one chat is read as that of no other, a
     only("a notice", "UPDATE letter_deliveries SET delivered_at=30")
     hcr_says(db, "And this.")
     sched_must(whose("b") == "b" && whose("chat") == "chat", "each its own: " + whose("b") + ", " + whose("chat"))
+    let steps = fn() -> Int {
+      let mut taken = 0
+      db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit { if sql.contains("deliveries d JOIN") { taken += vm } }))
+      let _ = whose("chat")
+      db.set_query_observer(None)
+      taken
+    }
+    let before = steps()
+    sched_must(db.exec("WITH RECURSIVE v(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM v WHERE n<1009) INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 2,n,'message','9.'||n,'person','lin@example.com','More.',40 FROM v; INSERT INTO deliveries(thread,n,session) SELECT 2,n,'b' FROM entries WHERE thread=2 AND n>=10; INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT 2,n,'10.'||n,'agent','a','Done.',41,'{}' FROM entries WHERE thread=2 AND n>=10; INSERT INTO letter_deliveries(thread,n,session) SELECT 2,n,'b' FROM letters WHERE thread=2 AND n>=10").is_ok(), "much for another")
+    let after = steps()
+    sched_must(before > 0 && after <= before + 200, "as soon read, however much waits for another: " + before.to_string() + " steps, then " + after.to_string())
   })
   engine.close()
 }
