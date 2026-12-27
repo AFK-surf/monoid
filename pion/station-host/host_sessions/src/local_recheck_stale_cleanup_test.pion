@@ -302,3 +302,124 @@ test "local_recheck cleanup: ProfileDoor.done settles borrowers when last stale 
 
   rl_rm_tree(dir)
 }
+
+test "local_recheck cleanup: AGY re-login queued CheckAny and CheckAnyByPerson rejected by full pool settle parked borrowers" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-agy-fullpool")
+  let agy_p = base_codec::json_obj([
+    ("id", base_codec::json_str("agy-p")),
+    ("name", base_codec::json_str("agy-p")),
+    ("runtime", base_codec::json_str("agy")),
+    ("home", base_codec::json_str("homes/agy-p")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([agy_p]))])
+  lrc_expect(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write agy config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let db = store.db
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let overview = clq_overview
+  let ok_chk = "{\"state\":\"ok\",\"detail\":\"signed in\",\"checkedAt\":4000100}"
+
+  // Sub-case A: Queued CheckAny (automatic) rejected by full pool after re-login settles parked borrowers.
+  let p1 = host_mesh::PlaneInbox::new()
+  let p2 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "agy-p", true, "", host_mesh::PeerRequest::local("ws1", "st-a1", "{}", p1), 4000000L, owner_opt=Some(owner))
+  let _ = door.handle_host_status_ask(Some(w), db, "agy-p", true, "", host_mesh::PeerRequest::local("ws1", "st-a2", "{}", p2), 4000001L, owner_opt=Some(owner))
+  let jobs_a1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  lrc_expect(jobs_a1.length() == 1, "sub-case A: T1 active on AGY lane")
+  let t1_ask = jobs_a1[0].ask
+  let t1 = match jobs_a1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("sub-case A: expected CheckAny for T1")
+  }
+  // Re-login clears local_recheck and queues a new automatic CheckAny T2 behind active T1 on the AGY lane.
+  let _ = door.tokens.bump_login_generation("agy-p")
+  lrc_expect(door.submit_check_any("agy-p", "", false, "", ""), "sub-case A: T2 queued on AGY lane")
+  lrc_expect(door.tokens.agy.waiting.length() == 1, "sub-case A: T2 sitting in agy.waiting")
+  // Fill WaitPool BEFORE T1 finishes so release_agy dequeues T2 and pool.submit rejects it!
+  pool.held.store(pool.most)
+  let _ = door.done(w, db, owner, Checked(t1_ask, "agy-p", ok_chk, false, t1, "gen:1", ""), overview)
+  lrc_expect(door.tokens.checks.get("agy-p").is_none(), "sub-case A: checks[agy-p] empty after T2 failed to submit")
+  lrc_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "sub-case A: parked borrowers must be settled, not stranded")
+  lrc_expect(ssr_take_answer(p1) is Some(Ok(_)) && ssr_take_answer(p2) is Some(Ok(_)), "sub-case A: both borrowers received answers")
+
+  // Sub-case B: Queued CheckAnyByPerson (manual) rejected by full pool after re-login settles parked borrowers.
+  pool.held.store(0)
+  let p3 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "agy-p", true, "", host_mesh::PeerRequest::local("ws1", "st-b1", "{}", p3), 4001000L, owner_opt=Some(owner))
+  let jobs_b1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  lrc_expect(jobs_b1.length() == 1, "sub-case B: T3 active on AGY lane")
+  let t3_ask = jobs_b1[0].ask
+  let t3 = match jobs_b1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("sub-case B: expected CheckAny for T3")
+  }
+  let _ = door.tokens.bump_login_generation("agy-p")
+  let (t4, _) = door.tokens.begin_check("agy-p")
+  lrc_expect(door.submit(CheckAnyByPerson("agy-p", "", true, t4, "gen:3", "", false), None, from="test"), "sub-case B: manual CheckAnyByPerson T4 queued on AGY lane")
+  pool.held.store(pool.most)
+  let _ = door.done(w, db, owner, Checked(t3_ask, "agy-p", ok_chk, false, t3, "gen:2", ""), overview)
+  lrc_expect(door.tokens.checks.get("agy-p").is_none(), "sub-case B: checks[agy-p] empty after manual T4 failed to submit")
+  lrc_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "sub-case B: manual CheckAnyByPerson full-pool failure settles parked borrower")
+  lrc_expect(ssr_take_answer(p3) is Some(Ok(_)), "sub-case B: borrower p3 received answer")
+
+  // Sub-case C: When a newer check T6 IS still in flight, fail_agy_job for superseded T5 must NOT settle borrowers early.
+  pool.held.store(0)
+  let p4 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "agy-p", true, "", host_mesh::PeerRequest::local("ws1", "st-c1", "{}", p4), 4002000L, owner_opt=Some(owner))
+  let jobs_c1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  let t5_ask = jobs_c1[0].ask
+  let t5 = match jobs_c1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("sub-case C: expected CheckAny for T5")
+  }
+  let (t6, _) = door.tokens.begin_check("agy-p")
+  door.release_agy(db, t5_ask, 4002100L, Some((503, "busy")))
+  lrc_expect(door.tokens.check_current("agy-p", t6), "sub-case C: newer T6 still active")
+  lrc_expect(ssr_take_answer(p4) is None, "sub-case C: superseded T5 failure must not settle borrower early while T6 is in flight")
+  let _ = door.tokens.finish_check("agy-p", t6, 4002200L)
+  door.settle_lent_health_for(db, "agy-p", true, 4002200L)
+  lrc_expect(ssr_take_answer(p4) is Some(Ok(_)), "sub-case C: borrower settled when T6 finishes")
+
+  rl_rm_tree(dir)
+}
+
+test "local_recheck cleanup: full-pool undo_check preserves older check plan_at_start snapshot" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-undo-plan")
+  let host_p = base_codec::json_obj([
+    ("id", base_codec::json_str("max")),
+    ("name", base_codec::json_str("max")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str("homes/max")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([host_p]))])
+  lrc_expect(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let db = store.db
+  let (door, pool) = br_make_door(dir)
+  // Older check T2 is already running with a recorded plan_at_start snapshot ("pro").
+  let (t2, _) = door.tokens.begin_check("max")
+  door.tokens.plan_at_start.set("max", "pro")
+  // Fill pool so handle_host_status_ask begins T3, fails submit, and rolls back via undo_check.
+  pool.held.store(pool.most)
+  let p = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-u1", "{}", p), 5000000L)
+  lrc_expect(ssr_take_answer(p) is Some(Ok(_)), "full-pool borrower answered immediately")
+  lrc_expect(door.tokens.check_current("max", t2), "undo_check restored older ticket T2")
+  lrc_expect(door.tokens.plan_at_start.get("max") == Some("pro"), "undo_check must restore older check plan_at_start snapshot")
+
+  rl_rm_tree(dir)
+}
