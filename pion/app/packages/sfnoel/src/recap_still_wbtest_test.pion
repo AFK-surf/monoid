@@ -45,7 +45,6 @@ fn recap_unseen(stage : String) -> Unit {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
-  let prev_host = hostapi::host_ext()
   for shown in [true, false] {
     let at = "\{stage}, \{if shown { "not in front" } else { "not shown" }}"
     recap_reset()
@@ -112,7 +111,6 @@ fn recap_unseen(stage : String) -> Unit {
     recap_unregister_3d_player()
     recap_reset()
     t.dispose()
-    hostapi::set_host_ext(prev_host)
   }
   sfbase::christmas_recap_feature.set(prev_feat)
 }
@@ -164,7 +162,6 @@ test "recap: a scene drawn by a worker stands still at its last frame once its w
       got
     }),
   })
-  let prev_host = hostapi::host_ext()
   let src = recap_test_source([])
   let t = ui::Tester::new(
     fn(_) { },
@@ -201,7 +198,6 @@ test "recap: a scene drawn by a worker stands still at its last frame once its w
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
@@ -242,7 +238,6 @@ fn recap_counted(renders : Array[Int], behind~ : Bool = false) -> (ui::Tester, R
 
 test "recap: the film stops where it is while its window is not shown, longer than it has left, and goes on from there, its sound too" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   let renders = [0]
   let (t, nat) = recap_counted(renders)
   nat.play(20.0)
@@ -290,13 +285,11 @@ test "recap: the film stops where it is while its window is not shown, longer th
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: where the host does not tell its windows apart, every frame is drawn while the app is in front, none while it is not" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   let renders = [0]
   let (t, nat) = recap_counted(renders)
   if (hostapi::window_state_id(0) & 8) != 0 {
@@ -326,13 +319,11 @@ test "recap: where the host does not tell its windows apart, every frame is draw
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: in a window never said to be in front it moves as long as it is shown, and stands still once in front and then not" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   let renders = [0]
   let (t, _) = recap_counted(renders, behind=true)
   let r0 = renders[0]
@@ -359,7 +350,6 @@ test "recap: in a window never said to be in front it moves as long as it is sho
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
@@ -380,7 +370,6 @@ fn recap_fake_gpu3d_caps(supported : Bool) -> Unit {
 
 test "recap: direct player performs zero upload_rgba, settles paused at 0Hz, and wakes on gpu_surface_epoch" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   recap_reset()
@@ -480,13 +469,11 @@ test "recap: direct player performs zero upload_rgba, settles paused at 0Hz, and
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: !gpu3d_supported seamlessly falls back to Recap3dPlayer, and direct Unavailable falls back too" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   recap_reset()
@@ -553,13 +540,11 @@ test "recap: !gpu3d_supported seamlessly falls back to Recap3dPlayer, and direct
   recap_unregister_3d_player()
   recap_reset()
   t1.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: direct player WAITS keeps waits_unseen unshown until DirectDrawn" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   recap_reset()
@@ -610,13 +595,11 @@ test "recap: direct player WAITS keeps waits_unseen unshown until DirectDrawn" {
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: paused 0Hz direct player wakes on outside_layer_lost(27), redraws, and settles back to 0Hz" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   recap_reset()
@@ -673,13 +656,11 @@ test "recap: paused 0Hz direct player wakes on outside_layer_lost(27), redraws, 
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_max and falls back" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   // Case 1: With fallback Recap3dPlayer -> switches to fallback instead of summary card.
@@ -701,12 +682,12 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
     create: fn(_) { 97 },
     step: fn(_, _, w, ht, dpr, _, _) {
       step_n[0] = step_n[0] + 1
-      // First 2 frames succeed cleanly so session becomes ready; thereafter alternate Failed / DirectDrawn
-      // (simulating accepted frame followed by late outside_layer_lost(27)).
+      // First 2 frames succeed cleanly so session becomes ready; thereafter 1 Failed every 2 clean frames
+      // (simulating 2-frame delayed outside_layer_lost(27) within the stability window).
       if step_n[0] <= 2 {
         return .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
       }
-      if step_n[0] % 2 == 1 {
+      if (step_n[0] - 3) % 3 == 0 {
         .Failed
       } else {
         .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
@@ -732,9 +713,9 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
   hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
   t1.draw()
   let nat1 = recap_at_stage(t1, src, "card")
-  t1.frames(8)
+  t1.frames(12)
   if direct_disposes[0] != 1 || nat1.using_direct || fb_creates[0] != 1 {
-    panic("expected fallback after 3 alternating late failures: dd=\{direct_disposes[0]} using=\{nat1.using_direct} fbc=\{fb_creates[0]}")
+    panic("expected fallback after 3 delayed failures: dd=\{direct_disposes[0]} using=\{nat1.using_direct} fbc=\{fb_creates[0]}")
   }
   recap_unregister_3d_player()
   recap_reset()
@@ -748,7 +729,7 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
       if step_n2[0] <= 2 {
         return .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
       }
-      if step_n2[0] % 2 == 1 {
+      if (step_n2[0] - 3) % 3 == 0 {
         .Failed
       } else {
         .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
@@ -768,7 +749,7 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
   recap_fake_gpu3d_caps(true)
   t2.draw()
   let _ = recap_at_stage(t2, src, "card")
-  t2.frames(8)
+  t2.frames(12)
   let reason = match recap_session.untracked() {
     Some(s) => s.fallback_reason.untracked()
     None => ""
@@ -779,13 +760,11 @@ test "recap: repeated late outside_layer_lost(27) accumulates fails to nr_fails_
   recap_unregister_3d_player()
   recap_reset()
   t2.dispose()
-  hostapi::set_host_ext(prev_host)
   sfbase::christmas_recap_feature.set(prev_feat)
 }
 
 test "recap: direct player stays bound to provider captured at start even after registry replacement" {
   let prev_feat = sfbase::christmas_recap_feature.untracked()
-  let prev_host = hostapi::host_ext()
   sfbase::christmas_recap_feature.set(true)
   sf::set_words(sfbase::fill)
   recap_reset()
@@ -838,6 +817,223 @@ test "recap: direct player stays bound to provider captured at start even after 
   recap_unregister_3d_player()
   recap_reset()
   t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: Tester::dispose restores outer sentinel hooks without set_host_ext clobber" {
+  let prev_host = hostapi::host_ext()
+  let sentinel_hits = [0]
+  hostapi::set_gpu3d_hooks(
+    fn() {
+      sentinel_hits[0] = sentinel_hits[0] + 1
+      hostapi::gpu3d_cap_supported
+    },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { },
+    fn(_, _) { true },
+    fn(_) { },
+    fn(_, _, _, _, _) { true },
+    fn() { },
+  )
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(_root) { },
+    w=320.0,
+    h=200.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:830@stillfail",
+  )
+  recap_fake_gpu3d_caps(false)
+  t.draw()
+  t.dispose()
+  let _ = ui::gpu3d_supported()
+  if sentinel_hits[0] < 1 {
+    panic("outer sentinel hook was clobbered after Tester::dispose")
+  }
   hostapi::set_host_ext(prev_host)
+}
+
+test "recap: ready direct player freezes film clock and audio during Pending, and paused Failed keeps pump dirty" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let return_pending = [false]
+  let fail_once = [false]
+  recap_register_3d_direct_player(Recap3dDirectPlayer::{
+    create: fn(_) { 101 },
+    step: fn(_, _, w, ht, dpr, _, _) {
+      if return_pending[0] {
+        return .Pending
+      }
+      if fail_once[0] {
+        fail_once[0] = false
+        return .Failed
+      }
+      .DirectDrawn((w.to_double() * dpr).to_int().max(1), (ht.to_double() * dpr).to_int().max(1))
+    },
+    target_rev_sum: fn(_, tg) { tg.rev() },
+    dispose: fn(_) { },
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:875@stillfail",
+  )
+  recap_fake_gpu3d_caps(true)
+  t.draw()
+  let nat = recap_at_stage(t, src, "card")
+  nat.play(10.0)
+  t.frames(2)
+  // Enter Pending while already ready: film clock must freeze and direct_pending must be true.
+  return_pending[0] = true
+  t.frames(1)
+  let film_frozen = nat.film
+  t.frames(5)
+  if !nat.direct_pending || nat.film != film_frozen {
+    panic("expected film frozen during direct Pending: pending=\{nat.direct_pending} from=\{film_frozen} now=\{nat.film}")
+  }
+  // Exit Pending -> resumes smoothly and clears direct_pending.
+  return_pending[0] = false
+  t.frames(3)
+  if nat.direct_pending || nat.film <= film_frozen {
+    panic("expected film to resume after Pending cleared: pending=\{nat.direct_pending} from=\{film_frozen} now=\{nat.film}")
+  }
+  // Paused + Failed must keep paused_dirty=true and pump_active=true so next frame retries.
+  nat.toggle()
+  t.frames(3)
+  fail_once[0] = true
+  nat.paused_dirty = true
+  nat.pump_active.set(true)
+  t.frames(1)
+  if !nat.paused_dirty || !nat.pump_active.untracked() {
+    panic("paused direct Failed must keep paused_dirty and pump_active true")
+  }
+  t.frames(2)
+  if nat.paused_dirty {
+    panic("paused direct player should settle after retry succeeds")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
+  sfbase::christmas_recap_feature.set(prev_feat)
+}
+
+test "recap: replacing async player with same handle preserves old session poll and in_flight hooks" {
+  let prev_feat = sfbase::christmas_recap_feature.untracked()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  recap_reset()
+  let old_polls = [0]
+  let old_in_flight = [false]
+  let old_ready = [false]
+  let old_disposes = [0]
+  let new_polls = [0]
+  let new_disposes = [0]
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(
+        7,
+        fn(_) {
+          old_polls[0] = old_polls[0] + 1
+          if old_ready[0] {
+            old_in_flight[0] = false
+            .Ready(2, 2, Bytes::new(16))
+          } else {
+            .Pending
+          }
+        },
+        in_flight=fn(_) { old_in_flight[0] },
+        owner=11,
+      )
+      7
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) {
+      if h == 7 {
+        recap_unregister_3d_poll(h, owner=11)
+        old_disposes[0] = old_disposes[0] + 1
+      }
+    },
+    step: Some(fn(_, _, _, _, _, _) {
+      old_in_flight[0] = true
+      .Pending
+    }),
+  })
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=640.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/recap_still_wbtest_test.pion:945@stillfail",
+  )
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  // Replace global player with a new provider that ALSO uses handle=7 under owner=22.
+  recap_register_3d_player(Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(
+        7,
+        fn(_) {
+          new_polls[0] = new_polls[0] + 1
+          .Pending
+        },
+        in_flight=fn(_) { false },
+        owner=22,
+      )
+      7
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) {
+      recap_unregister_3d_poll(h, owner=22)
+      new_disposes[0] = new_disposes[0] + 1
+    },
+    step: Some(fn(_, _, _, _, _, _) { .Pending }),
+  })
+  recap_register_3d_poll(
+    7,
+    fn(_) {
+      new_polls[0] = new_polls[0] + 1
+      .Pending
+    },
+    in_flight=fn(_) { false },
+    owner=22,
+  )
+  let nat = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => n
+      None => panic("expected native")
+    }
+    None => panic("expected session")
+  }
+  nat.mode.set("paused")
+  t.frames(1)
+  old_ready[0] = true
+  t.frames(2)
+  if old_polls[0] < 1 || new_polls[0] != 0 || !nat.ready.untracked() {
+    panic("old session poll hook violated: old_p=\{old_polls[0]} new_p=\{new_polls[0]} ready=\{nat.ready.untracked()}")
+  }
+  recap_close(src=Some(src), mark_seen=false)
+  t.frames(1)
+  if old_disposes[0] != 1 || new_disposes[0] != 0 || !recap_has_3d_poll(7) {
+    panic("old session dispose must not clobber new owner poll: old_d=\{old_disposes[0]} new_d=\{new_disposes[0]} has7=\{recap_has_3d_poll(7)}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+  t.dispose()
   sfbase::christmas_recap_feature.set(prev_feat)
 }

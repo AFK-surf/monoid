@@ -125,10 +125,15 @@ struct RecapNative {
   ///| Providers captured at `start_any` so later global registry changes never orphan/cross-dispose handles.
   mut bound_direct : Option[Recap3dDirectPlayer]
   mut bound_fallback : Option[Recap3dPlayer]
+  mut bound_fallback_hooks : Option[((Int) -> Recap3dStep, (Int) -> Bool)]
   ///| Revision sum across external + internal targets after the last completed draw (`-1` before first draw).
   mut drawn_target_rev : Int
-  ///| Consecutive clean direct draws since the last `.Failed`; `fails` resets once this reaches 2.
+  ///| Consecutive clean direct draws since the last `.Failed`; clears `fails` after stability window.
   mut direct_clean_streak : Int
+  ///| Freezes playback/audio clock while an already-ready direct player waits in `.Pending`.
+  mut direct_pending : Bool
+  ///| Frame clock (ms) of the last direct `.Failed` (`-1.0` when none).
+  mut last_direct_fail_ms : Double
   mut target : Option[ui::ShaderTarget]
   ///| card / opening / playing / paused / finished / year
   mode : signals::Signal[String]
@@ -637,8 +642,11 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
           self.using_direct = true
           self.bound_direct = Some(dp)
           self.bound_fallback = None
+          self.bound_fallback_hooks = None
           self.drawn_target_rev = -1
           self.direct_clean_streak = 0
+          self.direct_pending = false
+          self.last_direct_fail_ms = -1.0
           return true
         }
         self.direct_fell_back = true
@@ -656,8 +664,11 @@ fn RecapNative::start_any(self : RecapNative, fallback : Option[Recap3dPlayer]) 
       self.using_direct = false
       self.bound_direct = None
       self.bound_fallback = Some(p)
+      self.bound_fallback_hooks = recap_3d_async_hooks(h)
       self.drawn_target_rev = -1
       self.direct_clean_streak = 0
+      self.direct_pending = false
+      self.last_direct_fail_ms = -1.0
       true
     }
     None => false
@@ -691,8 +702,11 @@ fn RecapNative::dispose_with(self : RecapNative, _fallback : Option[Recap3dPlaye
       self.using_direct = false
       self.bound_direct = None
       self.bound_fallback = None
+      self.bound_fallback_hooks = None
       self.drawn_target_rev = -1
       self.direct_clean_streak = 0
+      self.direct_pending = false
+      self.last_direct_fail_ms = -1.0
     }
     match self.target {
       Some(tg) => tg.destroy()
@@ -712,6 +726,8 @@ fn RecapNative::release_direct_handle(self : RecapNative, dp : Recap3dDirectPlay
   self.direct_fell_back = true
   self.fails = 0
   self.direct_clean_streak = 0
+  self.direct_pending = false
+  self.last_direct_fail_ms = -1.0
   self.drawn_target_rev = -1
 }
 
@@ -737,8 +753,11 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     direct_fell_back: false,
     bound_direct: None,
     bound_fallback: None,
+    bound_fallback_hooks: None,
     drawn_target_rev: -1,
     direct_clean_streak: 0,
+    direct_pending: false,
+    last_direct_fail_ms: -1.0,
     target: None,
     mode: signals::signal("card", same=fn(a, b) { a == b }),
     shown_t: signals::signal(0.0, same=fn(a, b) { a == b }),
@@ -996,12 +1015,37 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           let now_ready = nat.ready.untracked()
           let was_leaving = leaving()
           let f = if now_ready {
-            let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
-            nat.last_ms = at
-            nat.sync_audio(dt)
-            let stepped = nat.step(dt)
-            nat.pump_audio()
-            stepped
+            if nat.direct_pending {
+              // Freeze film/year clocks and silence audio progression while recovering in `.Pending`.
+              if nat.last_ms >= 0.0 {
+                let freeze_dt = ((at - nat.last_ms) / 1000.0).max(0.0)
+                let cur_mode = nat.mode.untracked()
+                if cur_mode == "playing" || cur_mode == "opening" {
+                  nat.play_at = nat.play_at + freeze_dt
+                } else if cur_mode == "year" {
+                  nat.year_at = nat.year_at + freeze_dt
+                }
+              }
+              nat.last_ms = at
+              nat.audio.pump("", 0.0, nat.muted.untracked())
+              let cur_mode = nat.mode.untracked()
+              let cover_now = cur_mode == "card" || ((cur_mode == "year" || nat.leaving_year) && nat.year_from_card)
+              let t_now = if cover_now {
+                nat.idle
+              } else if cur_mode == "finished" || cur_mode == "year" || nat.leaving_year {
+                nat.after
+              } else {
+                nat.film
+              }
+              (t_now, cover_now, 1.0)
+            } else {
+              let dt = if nat.last_ms < 0.0 || is_held { 0.0 } else { (at - nat.last_ms) / 1000.0 }
+              nat.last_ms = at
+              nat.sync_audio(dt)
+              let stepped = nat.step(dt)
+              nat.pump_audio()
+              stepped
+            }
           } else {
             if is_paused {
               nat.pump_audio()
@@ -1011,9 +1055,11 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
           let is_paused_target = is_paused && !was_leaving && !leaving() && nat.stands_at(f)
           match nat.draw_direct_step(dp, w, h, dpr, f) {
             .DirectDrawn(_, _) | .Ready(_, _, _) => {
+              nat.direct_pending = false
               nat.direct_clean_streak = nat.direct_clean_streak + 1
-              if nat.direct_clean_streak >= 2 {
+              if nat.direct_clean_streak >= 30 && (nat.last_direct_fail_ms < 0.0 || at - nat.last_direct_fail_ms >= 1000.0) {
                 nat.fails = 0
+                nat.last_direct_fail_ms = -1.0
               }
               nat.async_in_flight = false
               nat.drawn_target_rev = (dp.target_rev_sum)(nat.handle, target)
@@ -1038,6 +1084,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
             }
             .Pending => {
+              if now_ready {
+                nat.direct_pending = true
+              }
               nat.pump_active.set(true)
             }
             .Unavailable => {
@@ -1050,7 +1099,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
               }
             }
             .Failed => {
+              nat.direct_pending = false
               nat.direct_clean_streak = 0
+              nat.last_direct_fail_ms = at
               nat.fails = nat.fails + 1
               if !now_ready || nat.fails >= nr_fails_max {
                 nat.release_direct_handle(dp)
@@ -1061,6 +1112,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
                   sess.fallback_reason.set("webgl")
                 }
               } else {
+                if is_paused && now_ready {
+                  nat.paused_dirty = true
+                }
                 nat.pump_active.set(true)
               }
             }
@@ -1094,7 +1148,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     }
     match p.step {
       Some(step_fn) => {
-        let hooks_opt = recap_3d_async_hooks(nat.handle)
+        let hooks_opt = nat.bound_fallback_hooks
         let mut need_dispatch = true
         if is_paused && nat.async_in_flight {
           nat.pump_audio()

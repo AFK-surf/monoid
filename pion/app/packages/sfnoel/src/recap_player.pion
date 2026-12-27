@@ -63,14 +63,13 @@ let recap_direct_players : Array[Recap3dDirectPlayer] = []
 ///| Whether the registered player leaves the app usable until its first frame (`recap_register_3d_player`).
 let recap_player_waits_unseen : Array[Bool] = [false]
 
-let recap_poll_slots : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+let recap_poll_slots : Array[(Int, Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
 
 ///| Registers the recap's player (every host, at start). `waits_unseen` where its first frame can be seconds away (a
 ///| page compiles the scene's shaders beside the app): until it comes, the app under the recap takes every press and key.
 pub fn recap_register_3d_player(p : Recap3dPlayer, waits_unseen~ : Bool = false) -> Unit {
   recap_player_waits_unseen[0] = waits_unseen
   recap_players.clear()
-  recap_poll_slots.clear()
   recap_players.push(p)
 }
 
@@ -101,16 +100,17 @@ pub fn recap_register_3d_poll(
   handle : Int,
   poll : (Int) -> Recap3dStep,
   in_flight~ : (Int) -> Bool = fn(_) { false },
+  owner~ : Int = 0,
 ) -> Unit {
-  recap_unregister_3d_poll(handle)
-  recap_poll_slots.push((handle, poll, in_flight))
+  recap_unregister_3d_poll(handle, owner~)
+  recap_poll_slots.push((owner, handle, poll, in_flight))
 }
 
-///| Removes the poll hook paired with `handle`.
-pub fn recap_unregister_3d_poll(handle : Int) -> Unit {
-  let kept : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+///| Removes the poll hook paired with `(owner, handle)`.
+pub fn recap_unregister_3d_poll(handle : Int, owner~ : Int = 0) -> Unit {
+  let kept : Array[(Int, Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
   for entry in recap_poll_slots {
-    if entry.0 != handle {
+    if !(entry.0 == owner && entry.1 == handle) {
       kept.push(entry)
     }
   }
@@ -123,7 +123,7 @@ pub fn recap_unregister_3d_poll(handle : Int) -> Unit {
 ///| Whether a production poll hook is currently registered for `handle` (tests).
 pub fn recap_has_3d_poll(handle : Int) -> Bool {
   for entry in recap_poll_slots {
-    if entry.0 == handle {
+    if entry.1 == handle {
       return true
     }
   }
@@ -131,10 +131,13 @@ pub fn recap_has_3d_poll(handle : Int) -> Bool {
 }
 
 fn recap_3d_async_hooks(handle : Int) -> Option[((Int) -> Recap3dStep, (Int) -> Bool)] {
-  for entry in recap_poll_slots {
-    if entry.0 == handle {
-      return Some((entry.1, entry.2))
+  let mut i = recap_poll_slots.length() - 1
+  while i >= 0 {
+    let entry = recap_poll_slots[i]
+    if entry.1 == handle {
+      return Some((entry.2, entry.3))
     }
+    i = i - 1
   }
   None
 }

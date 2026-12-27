@@ -22,8 +22,8 @@ struct InvarTargetEntry {
 }
 
 ///| Tracks resources, external targets, and per-step error classification for one `InvarGpuBackend`.
-pub struct InvarGpuState {
-  buffers : Map[Int64, ui::Gpu3dBuffer]
+struct InvarGpuState {
+  buffers : Map[Int64, (ui::Gpu3dBuffer, gpu::BufferUsage, Int)]
   textures : Map[Int64, InvarTexEntry]
   samplers : Map[Int64, ui::Gpu3dSampler]
   targets : Map[Int64, InvarTargetEntry]
@@ -35,11 +35,12 @@ pub struct InvarGpuState {
   mut step_context_lost : Bool
   mut step_hard_error : Bool
   mut step_unsupported : Bool
+  mut step_failed_rt_id : Int64
   mut read_rgba8_calls : Int
   mut closed : Bool
 }
 
-pub fn InvarGpuState::new() -> InvarGpuState {
+fn InvarGpuState::new() -> InvarGpuState {
   InvarGpuState::{
     buffers: Map::new(),
     textures: Map::new(),
@@ -53,6 +54,7 @@ pub fn InvarGpuState::new() -> InvarGpuState {
     step_context_lost: false,
     step_hard_error: false,
     step_unsupported: false,
+    step_failed_rt_id: 0L,
     read_rgba8_calls: 0,
     closed: false,
   }
@@ -65,32 +67,33 @@ fn InvarGpuState::alloc_id(self : InvarGpuState) -> Int64 {
 }
 
 ///| Clears latched per-step error flags before executing a frame or compile step.
-pub fn InvarGpuState::reset_step_errors(self : InvarGpuState) -> Unit {
+fn InvarGpuState::reset_step_errors(self : InvarGpuState) -> Unit {
   self.last_err = None
   self.step_queue_full = false
   self.step_too_many_waiting = false
   self.step_context_lost = false
   self.step_hard_error = false
   self.step_unsupported = false
+  self.step_failed_rt_id = 0L
 }
 
 ///| Whether any `ui::Gpu3d*` call during this step failed with a transient retryable error.
-pub fn InvarGpuState::has_retryable_error(self : InvarGpuState) -> Bool {
+fn InvarGpuState::has_retryable_error(self : InvarGpuState) -> Bool {
   self.step_queue_full || self.step_too_many_waiting
 }
 
 ///| Whether any `ui::Gpu3d*` call during this step reported `ContextLost` (or a dead handle after GPU reset).
-pub fn InvarGpuState::has_context_lost(self : InvarGpuState) -> Bool {
+fn InvarGpuState::has_context_lost(self : InvarGpuState) -> Bool {
   self.step_context_lost
 }
 
 ///| Whether any call during this step reported a non-retryable hard error (e.g. `Invalid` or `ShaderCompile`).
-pub fn InvarGpuState::has_hard_error(self : InvarGpuState) -> Bool {
+fn InvarGpuState::has_hard_error(self : InvarGpuState) -> Bool {
   self.step_hard_error
 }
 
 ///| Whether any call during this step reported an unsupported capability or format.
-pub fn InvarGpuState::has_unsupported_error(self : InvarGpuState) -> Bool {
+fn InvarGpuState::has_unsupported_error(self : InvarGpuState) -> Bool {
   self.step_unsupported
 }
 
@@ -133,14 +136,41 @@ fn InvarGpuState::record_last_error(self : InvarGpuState) -> gpu::GpuError {
   self.record_gpu3d_err(err)
 }
 
+fn InvarGpuState::validate_external_target(
+  self : InvarGpuState,
+  target : ui::ShaderTarget,
+  sample_count : Int,
+) -> Result[Unit, gpu::GpuError] {
+  if self.closed {
+    return Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
+  }
+  if !target.is_alive() {
+    return Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
+  }
+  if sample_count != 1 && sample_count != 4 {
+    return Err(self.record_gpu_err(gpu::GpuError::InvalidArgument("sample_count must be 1 or 4")))
+  }
+  if sample_count == 4 {
+    let caps = ui::gpu3d_caps()
+    if !caps.msaa_4x {
+      return Err(self.record_gpu_err(gpu::GpuError::Unsupported("4x MSAA not supported")))
+    }
+    if target.is_float16() && !caps.float_msaa {
+      return Err(self.record_gpu_err(gpu::GpuError::Unsupported("float16 4x MSAA not supported")))
+    }
+  }
+  Ok(())
+}
+
 ///| Registers a caller-owned `ui::ShaderTarget` as an external `RenderTargetId`.
 ///| `destroy_render_target`, `resize`, and `close` never destroy this target.
-pub fn InvarGpuState::bind_external_target(
+fn InvarGpuState::bind_external_target(
   self : InvarGpuState,
   target : ui::ShaderTarget,
   has_depth~ : Bool = false,
   sample_count~ : Int = 1,
-) -> threep::RenderTargetId {
+) -> Result[threep::RenderTargetId, gpu::GpuError] {
+  self.validate_external_target(target, sample_count)?
   let id = self.alloc_id()
   self.targets.set(
     id,
@@ -148,37 +178,42 @@ pub fn InvarGpuState::bind_external_target(
       target,
       external: true,
       has_depth,
-      sample_count: if sample_count == 4 { 4 } else { 1 },
+      sample_count,
       mipmaps: false,
     },
   )
-  threep::RenderTargetId::{ id }
+  Ok(threep::RenderTargetId::{ id })
 }
 
 ///| Updates an existing external target binding in place (never destroys old or new external targets).
-pub fn InvarGpuState::update_external_target(
+fn InvarGpuState::update_external_target(
   self : InvarGpuState,
   rt : threep::RenderTargetId,
   target : ui::ShaderTarget,
   has_depth~ : Bool = false,
   sample_count~ : Int = 1,
-) -> Unit {
-  if self.targets.get(rt.id) is Some(entry) && entry.external {
-    self.targets.set(
-      rt.id,
-      InvarTargetEntry::{
-        target,
-        external: true,
-        has_depth,
-        sample_count: if sample_count == 4 { 4 } else { 1 },
-        mipmaps: false,
-      },
-    )
+) -> Result[Unit, gpu::GpuError] {
+  self.validate_external_target(target, sample_count)?
+  match self.targets.get(rt.id) {
+    Some(entry) if entry.external => {
+      self.targets.set(
+        rt.id,
+        InvarTargetEntry::{
+          target,
+          external: true,
+          has_depth,
+          sample_count,
+          mipmaps: false,
+        },
+      )
+      Ok(())
+    }
+    _ => Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
   }
 }
 
 ///| Monotonic revision sum across all registered external and internal `ShaderTarget`s.
-pub fn InvarGpuState::targets_rev_sum(self : InvarGpuState) -> Int {
+fn InvarGpuState::targets_rev_sum(self : InvarGpuState) -> Int {
   let mut sum = 0
   for k in self.targets.keys() {
     if self.targets.get(k) is Some(entry) {
@@ -188,20 +223,9 @@ pub fn InvarGpuState::targets_rev_sum(self : InvarGpuState) -> Int {
   sum
 }
 
-///| Reactive check: reads `status()` on every live pipeline so observers wake on compile completion.
-pub fn InvarGpuState::has_pending_pipelines(self : InvarGpuState) -> Bool {
-  let mut pending = false
-  for k in self.pipelines.keys() {
-    if self.pipelines.get(k) is Some(p) && p.status() == Some(ui::Gpu3dPipelineStatus::Pending) {
-      pending = true
-    }
-  }
-  pending
-}
-
 ///| Verifies every live pipeline's compile status. Returns `Ok(true)` only when all are `Ready`,
 ///| `Ok(false)` if any is still `Pending`, `Err(ShaderCompile)` on `Failed`, or `Err(DeviceLost)` on `None`.
-pub fn InvarGpuState::check_pipelines_status(self : InvarGpuState) -> Result[Bool, gpu::GpuError] {
+fn InvarGpuState::check_pipelines_status(self : InvarGpuState) -> Result[Bool, gpu::GpuError] {
   let mut all_ready = true
   for k in self.pipelines.keys() {
     if self.pipelines.get(k) is Some(p) {
@@ -217,13 +241,13 @@ pub fn InvarGpuState::check_pipelines_status(self : InvarGpuState) -> Result[Boo
 }
 
 ///| Releases all backend-owned resources and clears handle tables. External targets are never destroyed.
-pub fn InvarGpuState::close(self : InvarGpuState) -> Unit {
+fn InvarGpuState::close(self : InvarGpuState) -> Unit {
   if self.closed {
     return
   }
   self.closed = true
   for k in self.buffers.keys() {
-    if self.buffers.get(k) is Some(b) {
+    if self.buffers.get(k) is Some((b, _, _)) {
       b.release()
     }
   }
@@ -259,7 +283,7 @@ pub fn InvarGpuState::close(self : InvarGpuState) -> Unit {
 
 ///| Safe teardown after `ui::gpu_surface_epoch()` advances (GPU reset): drops dead handle tables
 ///| without destroying caller-owned external targets.
-pub fn InvarGpuState::close_after_reset(self : InvarGpuState) -> Unit {
+fn InvarGpuState::close_after_reset(self : InvarGpuState) -> Unit {
   self.close()
 }
 
@@ -553,7 +577,7 @@ fn InvarGpuState::create_pipelines(
 }
 
 ///| Builds a `threep::GpuBackend` backed by `ui::Gpu3d*` and `ui::ShaderTarget`.
-pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
+fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
   threep::GpuBackend::{
     backend_name: fn() { ui::gpu3d_backend_name() },
     create_buffer: fn(usage, data) {
@@ -563,7 +587,7 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
       match ui::Gpu3dBuffer::new(map_buffer_usage(usage), data) {
         Some(b) => {
           let id = state.alloc_id()
-          state.buffers.set(id, b)
+          state.buffers.set(id, (b, usage, data.length()))
           Ok(threep::BufferId::{ id })
         }
         None => Err(state.record_last_error())
@@ -574,12 +598,20 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
       }
       match state.buffers.get(buf.id) {
-        Some(b) => if b.update(offset, data) { Ok(()) } else { Err(state.record_last_error()) }
+        Some((b, usage, size)) => {
+          if offset < 0 || data.length() > size || offset > size - data.length() {
+            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("buffer update out of bounds")))
+          }
+          if (usage is .Index16 || usage is .Index32) && (offset != 0 || data.length() != size) {
+            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("index buffer requires whole-buffer update")))
+          }
+          if b.update(offset, data) { Ok(()) } else { Err(state.record_last_error()) }
+        }
         None => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
       }
     },
     destroy_buffer: fn(buf) {
-      if state.buffers.get(buf.id) is Some(b) {
+      if state.buffers.get(buf.id) is Some((b, _, _)) {
         state.buffers.remove(buf.id)
         b.release()
       }
@@ -673,6 +705,11 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         Some(_) => return Err(state.record_gpu_err(gpu::GpuError::Unsupported("unsupported render target color format")))
         None => return Err(state.record_gpu_err(gpu::GpuError::Unsupported("depth-only render target not supported by ShaderTarget")))
       }
+      let has_depth = match desc.depth_format {
+        None => false
+        Some(Depth24Stencil8) | Some(Depth32Float) => true
+        Some(_) => return Err(state.record_gpu_err(gpu::GpuError::Unsupported("unsupported render target depth format")))
+      }
       let caps = ui::gpu3d_caps()
       if !caps.supported {
         return Err(state.record_gpu_err(gpu::GpuError::Unsupported("gpu3d not supported")))
@@ -699,7 +736,7 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         InvarTargetEntry::{
           target: tgt,
           external: false,
-          has_depth: desc.depth_format is Some(_),
+          has_depth,
           sample_count: desc.sample_count,
           mipmaps: desc.mipmaps,
         },
@@ -792,8 +829,13 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
       if state.closed {
         return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
       }
-      if pass.viewport_w < 0 || pass.viewport_h < 0 {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("viewport dimensions must be non-negative")))
+      let viewport : Option[(Int, Int, Int, Int)] =
+      if pass.viewport_x == 0 && pass.viewport_y == 0 && pass.viewport_w == 0 && pass.viewport_h == 0 {
+        None
+      } else if pass.viewport_x >= 0 && pass.viewport_y >= 0 && pass.viewport_w > 0 && pass.viewport_h > 0 {
+        Some((pass.viewport_x, pass.viewport_y, pass.viewport_w, pass.viewport_h))
+      } else {
+        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("invalid viewport dimensions")))
       }
       let entry = match state.targets.get(rt.id) {
         Some(e) if e.target.is_alive() => e
@@ -807,19 +849,25 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         }
         let vbs : Array[ui::Gpu3dBuffer] = Array::with_capacity(1 + d.extra_vertex_buffers.length())
         match state.buffers.get(d.call.vertex_buffer.id) {
-          Some(vb) => vbs.push(vb)
+          Some((vb, _, _)) => vbs.push(vb)
           None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
         }
         for eb in d.extra_vertex_buffers {
           match state.buffers.get(eb.id) {
-            Some(b) => vbs.push(b)
+            Some((b, _, _)) => vbs.push(b)
             None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
           }
         }
         let ib : Option[ui::Gpu3dBuffer] = match d.call.index_buffer {
           Some(bid) =>
           match state.buffers.get(bid.id) {
-            Some(b) => Some(b)
+            Some((b, usage, _)) => {
+              let usage_ok = if d.call.index_is_u32 { usage is .Index32 } else { usage is .Index16 }
+              if !usage_ok {
+                return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("index_is_u32 does not match index buffer usage")))
+              }
+              Some(b)
+            }
             None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
           }
           None => None
@@ -827,7 +875,7 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         let uniforms : Array[(Int, ui::Gpu3dBuffer)] = Array::with_capacity(d.call.uniforms.length())
         for u in d.call.uniforms {
           match state.buffers.get(u.1.id) {
-            Some(b) => uniforms.push((u.0, b))
+            Some((b, _, _)) => uniforms.push((u.0, b))
             None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
           }
         }
@@ -855,12 +903,6 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
           scissor: d.call.scissor,
         })
       }
-      let viewport : Option[(Int, Int, Int, Int)] =
-      if pass.viewport_w > 0 && pass.viewport_h > 0 {
-        Some((pass.viewport_x, pass.viewport_y, pass.viewport_w, pass.viewport_h))
-      } else {
-        None
-      }
       let pass_desc = ui::Gpu3dPassDesc::{
         has_depth: entry.has_depth,
         sample_count: entry.sample_count,
@@ -872,7 +914,11 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
       if entry.target.draw_3d(pass_desc) {
         Ok(())
       } else {
-        Err(state.record_last_error())
+        let err = state.record_last_error()
+        if state.last_err == Some(ui::Gpu3dError::Invalid) {
+          state.step_failed_rt_id = rt.id
+        }
+        Err(err)
       }
     },
     read_rgba8: fn(_) {
@@ -883,7 +929,7 @@ pub fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
       state.read_rgba8_calls = state.read_rgba8_calls + 1
       Err(gpu::GpuError::Unsupported("direct ShaderTarget backend does not read back"))
     },
-    is_idle: fn() { Ok(true) },
+    is_idle: fn() { Err(gpu::GpuError::Unsupported("direct ShaderTarget backend does not track GPU idle")) },
     close: fn() { state.close() },
   }
 }
