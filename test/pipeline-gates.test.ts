@@ -2964,7 +2964,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     // Runtime imports (including side effects), re-exports and scripts located relative to import.meta.url.
     const refs = /^\s*(?:import|export)\s+(?!type\b)(?:(?:[\w$]+,?\s*)?(?:\{[^}]*\}|\*[^'"\n]*)?\s*from\s*)?["'](\.\.?\/[^"']+)["']/gm;
     for (const m of source.matchAll(refs)) {
-      paths.push(posix.join(posix.dirname(file), m[1]!));
+      const path = posix.join(posix.dirname(file), m[1]!);
+      // The web build adds some imported modules to the bundle from other repositories.
+      if (trackedFiles.has(path)) paths.push(path);
     }
     if (file.startsWith("station/")) {
       for (const m of source.matchAll(/\bimport\(\s*["'](\.\.?\/[^"']+)["']/g)) {

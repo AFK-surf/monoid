@@ -127,7 +127,7 @@ test "serve_pool_take: cross-ws auth, idempotent replay preserves refreshed toke
     Ok(v) => debug_assert(jtrue(v, "taken") && jstr(v, "profile_id") == local_id, "idempotent replay")
     Err(e) => panic("replay must succeed: " + e)
   }
-  let after_cred = match station_sys::read_file_strict(root + "/homes/" + local_id + "/.credentials.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let after_cred = match station_sys::read_file_strict(root + "/homes/" + local_id + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => panic("read refreshed credentials after replay") }
   debug_assert(after_cred.contains("tok-refreshed"), "replay preserved refreshed token")
 
   // Carry-forward: unrelated config update omitting account_egress still keeps target egress binding.

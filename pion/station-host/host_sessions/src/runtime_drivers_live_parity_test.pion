@@ -302,7 +302,7 @@ test "parity(pi): live subprocess pi_exchange handles open, streaming turn, stee
   let pubs = rdl_drain_events(events)
   debug_assert(pubs.length() > 0, "live events published")
 
-  let stdin_log = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_log = read_text_strict(log_path)
   debug_assert(stdin_log.contains("\"type\":\"get_state\""), "sent get_state")
   debug_assert(stdin_log.contains("\"type\":\"prompt\"") && stdin_log.contains("say hi"), "sent prompt")
   debug_assert(stdin_log.contains("\"type\":\"extension_ui_response\"") && stdin_log.contains("\"cancelled\":true"), "auto-cancelled extension UI dialog")

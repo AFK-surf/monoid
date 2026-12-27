@@ -1006,6 +1006,12 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       bar.show(at_once=true, fn() { if narrow { filters.get().is_empty() && query.text() != "" } else { !filters.get().is_empty() || query.text() != "" } }, fn(clear) {
         sf::button_node(clear, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
       })
+      if !narrow {
+        // Watch after the pills and Reset so the new line is present when the bar measures its next height.
+        bar.reacts(fn() { (filters.get(), query.text() != "") }, fn(_) {
+          bar.resizes(loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+        }, at_start=false)
+      }
       pb_results(bar, here, all_rows, stations_list, batch, still_here, core.say)
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore

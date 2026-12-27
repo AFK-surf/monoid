@@ -4,8 +4,8 @@
 // (handed the accounts again) rather than talking to one that is gone; and the handover's wait ends with it. A core
 // that is another now (`rejoin`: another tab's worker took it over, or the page came back from the back/forward cache)
 // is handed the accounts still waiting again. A frozen page ends its worker but keeps the handover until it returns.
-import { HANDOVER, Handover } from "./handover.ts";
 import { bootFailed } from "./boot.ts";
+import { HANDOVER, Handover } from "./handover.ts";
 
 /** What of a Worker this keeps to. */
 export interface WorkerLike {
@@ -107,7 +107,8 @@ export class CoreWorker<W extends WorkerLike> {
     }
     if (d.fatal !== undefined) {
       this.ended(from);
-      if (d.fatal === "core-wasm") {
+      // Restarting the worker cannot repair files from another release.
+      if (d.fatal === "core-words" || d.fatal === "core-wasm") {
         this.#loadFailed = true;
         bootFailed();
         return true;

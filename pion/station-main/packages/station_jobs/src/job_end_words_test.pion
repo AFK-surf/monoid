@@ -121,3 +121,28 @@ test "jobs taken up again in a station that ran all along: those it has in hand 
   expect(jm.poll_followed(1200L).length() == 0, "nor ended twice")
   check_activity(jm)
 }
+
+test "a job whose end is on the disk and not in the store, its station gone between the two, is told as the station starts" {
+  let states = [JobState::Exited, JobState::Stopped]
+  for state in states {
+    let mem = MemFs::new(1000L)
+    let (backend, _, spawned, _) = make_test_backend()
+    let told : Array[String] = []
+    let jm = ew_manager(mem, backend, told)
+    let kept : Array[String] = []
+    jm.on_job_changed = fn(j : JobRecord) -> Unit { kept.push(j.id + " " + job_state_to_str(j.state) + " " + j.ended_at.unwrap_or(0L).to_string()) }
+    let j = JobRecord::{ ..ew_local("build", state, None), exit_code: Some(3), ended_at: Some(4000L) }
+    mem.put_file(jm.state_file("build"), job_state_persist_json(j))
+    mem.put_file(jm.exit_file("build"), "3")
+    expect(jm.relaunch(5000L).relaunched.length() == 0 && kept.length() == 0, "nothing for the disk's own word")
+    // (the store's row, which stands where it was)
+    let row = ew_local("build", JobState::Running, None)
+    expect(!jm.adopt_from_store(row, 5000L), "known already")
+    let word = job_state_to_str(state)
+    expect(kept == ["build " + word + " 4000"] && spawned.length() == 0, word + ", kept in the store, never run again: " + kept.join(","))
+    ew_told(told, if state is JobState::Exited { ["s1: Job \"build\" (build) ended with exit code 3."] } else { [] })
+    // (its row as it stands then)
+    expect(!jm.adopt_from_store(JobRecord::{ ..j, state }, 6000L) && kept.length() == 1, "once")
+    ew_told(told, [])
+  }
+}

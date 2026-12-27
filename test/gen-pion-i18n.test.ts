@@ -291,6 +291,7 @@ test("--check finds a missing or changed target and passes once written", () => 
   assert.deepEqual(run({ targets, check: true, root }), [
     `${STATION_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --station\``,
     ...Array.from({ length: CLIENT_CORE_SPLITS.length + 1 }, (_, i) => `${clientCorePartOut(i + 1)} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``),
+    `${clientCorePartOut(0)} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
     `${CLIENT_CORE_STATION_CODES_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
   ]);
   assert.deepEqual(run({ targets, check: false, root }), []);

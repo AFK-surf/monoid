@@ -74,10 +74,10 @@ fn code_utf16_len(s : String) -> Int {
   units
 }
 
-/// The `{names}` the en words of `key` take (each form of words that change with a number), each once.
+/// The `{names}` the words of `key` take (each form of words that change with a number), each once.
 fn code_names(key : String) -> Array[String] {
   let out : Array[String] = []
-  let texts = lookup_catalog_en_texts(key)
+  let texts = lookup_catalog_texts(key)
   if texts.length() == 0 {
     return out
   }

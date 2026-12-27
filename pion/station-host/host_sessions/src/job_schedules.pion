@@ -141,9 +141,14 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
   match jobs.run_once(job, f.run_id, f.prompt, f.manual) {
     Ok(_) => ()
     Err(e) => {
-      let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::schedule_run_skipped_in_tx(t, f.run_id, "failed", e, now) })
+      let words = job_runs::schedule_failed_text(f.name, f.job_id, 1L, e)
+      let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        job_runs::schedule_run_skipped_in_tx(t, f.run_id, "failed", e, now)?
+        notices.ahead_in_tx(t, f.session, words, "", now)
+      })
+      if done.is_err() { notices.ahead = None }
       // (its command could not start, its directory gone or the like: its agent told, as of a failed run)
-      schedule_tell(jobs, notices, f.session, job_runs::schedule_failed_text(f.name, f.job_id, 1L, e), "")
+      schedule_tell(jobs, notices, f.session, words, "")
     }
   }
   note_job_committed(jobs, f.job_id, prev_running=Some(prev_running))
@@ -176,14 +181,14 @@ fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notice
     return
   }
   let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
+  let words = if code != 0 && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
   let exited_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
-    Ok(())
+    if words == "" { Ok(()) } else { notices.ahead_in_tx(t, row.session_key, words, "", now) }
   }).is_ok()
+  if !exited_ok { notices.ahead = None }
   if exited_ok { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
-  if code != 0 && !stopped {
-    schedule_tell(jobs, notices, row.session_key, job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail), "")
-  }
+  if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }
 }
 
 // `job_start` with `schedule` (jobs.ts `startSchedule`): a job of `session` on its own schedule, its command run at each

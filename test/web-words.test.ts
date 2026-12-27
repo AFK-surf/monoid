@@ -1,14 +1,17 @@
 // The words of the web's app, a file a language: what web-words.mjs makes of the app's tables, and the page's side that
 // fetches them (pion/app/web/words.mjs), over a made-up network and storage.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hasBrotliCopy } from "../cloud/src/web-assets.ts";
 // @ts-expect-error: plain JavaScript
-import { WEB_LANGS, webWords } from "../pion/app/scripts/web-words.mjs";
+import { WEB_LANGS, webWords, coreWords } from "../pion/app/scripts/web-words.mjs";
 // @ts-expect-error: plain JavaScript
 import { createWords, firstLang, langOfTag, LANGS, WORDS_KEPT } from "../pion/app/web/words.mjs";
+import { clientCoreKeys, clientCoreSources, loadCatalog, noticeCodes, stationCodeKeys } from "../scripts/gen-pion-i18n.mjs";
+import { coreWordRows, loadCoreWords } from "../web/src/core/pion-words.ts";
 import { langFor } from "../web/src/app/gpu.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -65,6 +68,61 @@ test("each language's file says the catalog's words beside the keys, and is one 
     const said = (JSON.parse(readFileSync(join(root, "client/i18n/catalog", lang, "common.json"), "utf8")) as Record<string, string>)["common.language"];
     const at = [0, 2].map((i) => [i, parts[i]!.indexOf("common.language")] as const).find(([, j]) => j >= 0)!;
     assert.equal(parts[at[0] + 1]![at[1]], said, name);
+  }
+});
+
+test("each core file and the built-in literals cover all selected keys and plural forms", () => {
+  const catalog = loadCatalog();
+  const expected = new Set([...clientCoreKeys(catalog, clientCoreSources()), ...stationCodeKeys(catalog, noticeCodes(catalog))]);
+  const src = readFileSync(join(root, "pion/client-core/packages/i18n/src/catalog_gen_0.pion"), "utf8");
+  const literals = new Set([...src.matchAll(/^    "([^"]+)" => return Some\(LangEntries/gm)].map(m => m[1]!));
+  for (const key of ["core-misc.device.web", "station.notice.cleared", "core-views.notice.overageUnlimited",
+    "core-logic.accounts.signed_out", "core-misc.call.auth_confirm_pending", "core-misc.wake.gone",
+    "core-views.present.trouble.codex_blocked"]) {
+    assert.ok(literals.has(key), key);
+  }
+  const files: Map<string, string> = coreWords(join(root, "pion/app"));
+  assert.deepEqual([...files.keys()], WEB_LANGS.map(([, lang]: string[]) => `core-words-${lang}.txt`));
+  for (const [name, text] of files) {
+    const lang = name.slice("core-words-".length, -4);
+    assert.ok(hasBrotliCopy("/mbui/" + name));
+    const bytes = coreWordRows(new TextEncoder().encode(text), lang);
+    const rows = new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\x1e").slice(1);
+    const keys = new Set<string>();
+    for (const row of rows) {
+      const [key, field] = row.split("\x1f");
+      assert.ok(key && !keys.has(key), name);
+      assert.ok(!literals.has(key), `${name} repeats the built-in key ${key}`);
+      keys.add(key);
+      const v = catalog.merged[lang]![key]!;
+      const packed = typeof v === "string" ? v : (v.one === undefined ? "\x1c" : v.one + "\x1d") + v.other;
+      assert.equal(field, packed, `${lang} ${key}`);
+    }
+    assert.deepEqual(new Set([...keys, ...literals]), expected, name);
+  }
+});
+
+test("the worker pins each catalog to its build, retries a stale response and rejects a missing hash", async () => {
+  const core = "https://example.test/mbui/core.wasm?b=build&h=wasm";
+  const body = "zh-TW 1\n\x1ekey\x1fword\x1f";
+  const hash = createHash("sha256").update(body).digest("hex");
+  const hashes = { "core-words-zh-TW.txt": hash };
+  const url = `https://example.test/mbui/core-words-zh-TW.txt?b=build&h=${hash}`;
+  const asked: string[] = [];
+  const fetch: typeof globalThis.fetch = async input => {
+    asked.push(String(input));
+    return new Response(asked.length === 1 ? body.replace("word", "old") : body);
+  };
+  const bytes = await loadCoreWords(core, "zh-TW", { hashes, fetch, retry: { delays: [0, 0] } });
+  assert.equal(new TextDecoder().decode(bytes), body.split("\n")[1]);
+  await assert.rejects(loadCoreWords(core, "en", { hashes, fetch }), /Missing hash/);
+  await assert.rejects(loadCoreWords(core, "../ja", { hashes, fetch }), /Unknown core catalog/);
+  assert.deepEqual(asked, [url, url + "&r=1"]);
+  await assert.rejects(loadCoreWords(core, "zh-TW", {
+    hashes, fetch: async () => new Response(body + "!"), retry: { delays: [0] },
+  }), /Wrong hash/);
+  for (const bad of ["<html>", "ja 0\n", body.replace("zh-TW", "en"), body.slice(0, -1), body + "extra", body.replace("1", "2")]) {
+    assert.throws(() => coreWordRows(new TextEncoder().encode(bad), "zh-TW"), /Invalid core catalog/);
   }
 });
 

@@ -199,7 +199,7 @@ fn plugin_chat_said(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, n
       if !tools.bound.may_wake(session, plugin, text) { return false }
       // (one waiting already is that one)
       if note_waits(owner, session, text) { return false }
-      match owner.notices.push(db, session, text, now_ms) { Ok(pushed) => pushed; Err(_) => false }
+      match owner.notices.push(db, session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
     }
   }
 }

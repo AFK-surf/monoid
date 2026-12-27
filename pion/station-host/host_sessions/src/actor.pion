@@ -205,6 +205,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let schedule = JobSchedule::new(Some(engine.hooks))
   let pending_move_stops : Array[PendingMoveStop] = []
   let notices = InboxNotices::new()
+  match notices.keep_in(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
@@ -977,6 +978,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         for item in kept_ends_due(owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, item.2, item.3) }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
+        if notices.save_delay(owner.mono_ms()) == 0L { notices.save_kept(due=true) }
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1206,6 +1208,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: a retry with a backoff (owed_ends.pion)
         let owed_ms = engine.owed.delay(owner.mono_ms())
         if owed_ms >= 0L && (wait_ms < 0L || owed_ms < wait_ms) { wait_ms = owed_ms }
+        // timer: a retry with a backoff (notices_kept.pion)
+        let notices_ms = notices.save_delay(owner.mono_ms())
+        if notices_ms >= 0L && (wait_ms < 0L || notices_ms < wait_ms) { wait_ms = notices_ms }
         // timer: a retry with a backoff (owed_acks.pion)
         let owed_acks_ms = owner.failover.owed_acks.delay(owner.mono_ms())
         if owed_acks_ms >= 0L && (wait_ms < 0L || owed_acks_ms < wait_ms) { wait_ms = owed_acks_ms }
@@ -2242,6 +2247,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = handle_compacted(db,owner,key,turn,now_ms=now_ms)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
+              Some(WorkspaceOver(key,text)) => remoting.notify(key,text,kept=false)
               Some(CallsBack) => ()
               Some(LinkSaid(key,word)) => if link_said(Some(w),db,owner,key,word,owner.wall_ms(w),fn(room : LinkRoom) -> Bool { link_delete_untouched(w,db,jobs,owner,remoting,connects,passwords,devices,room) }) { remoting.notified = true }
               Some(PluginChatSaid(word)) => if plugin_chat_said(db,owner,word,owner.wall_ms(w)) { remoting.notified = true }
@@ -2393,7 +2399,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(SteerRejected(key,turn)) => {
                 io_eprintln(w, "WARN " + steered_runtime(db,owner,key) + " rejected mid-turn delivery. Queued messages will wait for the next turn.")
-                handle_turn_steer_rejected(owner,key,turn)
+                handle_turn_steer_rejected(db,owner,key,turn)
                 clear_rejected_turn_acks(owner, key, turn)
               }
               Some(Ended(key,turn,error,fail_kind)) => if !limit_asked(owner,key,turn,error,fail_kind,owner.mono_ms(),fn(id : String) -> Option[Bool] { profiles.quota_again(Some(w),db,owner,id,owner.wall_ms(w)) }) { settle_ended(s, key,turn,error,fail_kind) }

@@ -522,7 +522,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
 }
 
 // Keep the rejected deliveries queued for the next turn. Retrying this batch in the same turn could reject it again.
-fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) -> Unit {
+fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
       if r.direct_in_flight() {
@@ -531,6 +531,8 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
         r.pending = None
         r.clear_unread()
         r.clear_steer_written()
+        // (refused by the store, they are told again as the turn ends)
+        let _ = owner.notices.unread_over(db, key, turn, UnreadNotTaken([r.queue.id]))
       }
       r.steerable = false
     }
@@ -546,8 +548,12 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  let owes = if read { owes_through(notices.snapshot_through(key,pending.notices_upto,after~)) } else { [] }
-  let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
+  let held = notices.snapshot_through(key,pending.notices_upto,after~)
+  let notes = if read { held } else { [] }
+  let owes = owes_through(notes)
+  let rows = kept_rows(notes)
+  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
+  let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     for item in pending.deliveries {
       if item.letter {
         let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -560,6 +566,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
     for o in owes { o.taken(t, turn, name, at)? }
+    if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
@@ -569,6 +576,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?
+  if read { notices.handed(key,notes,turn,name,at,saved=writes) } else { notices.left_with(key,held) }
   notices.ack(key,pending.notices_upto,after~)
   Ok(left)
 }
@@ -1128,11 +1136,12 @@ fn deliver_pending_with(
       Some(r) => {
         cancel_waiting(owner, key)
         let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
-        // (noted first: were this station gone as it is written, the next one knows that the agent may have it. A store that
-        // is busy now is told as it was written)
-        let _ = owner.notices.written_into(db, key, pending.notices_upto, r.queue.notices_given(), r.turn, uuid, now_ms)
-        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }, id=uuid) {
+        let after = r.queue.notices_given()
+        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~, noted=pending.notices_upto > after) } else { "" }, id=uuid) {
           owner.failover.spans.sends.given(key, r.turn, running_runtime(owner, key, rt), batch.deliveries, true)
+          // (noted once it went out: the next station knows that the agent may have it. Were this one gone in between, it
+          // is told once more, never lost. A store that is busy now is told as it was written)
+          let _ = owner.notices.written_into(db, key, pending.notices_upto, after, r.turn, uuid, now_ms)
           r.clear_steer_written()
           r.pending = Some(pending)
           if batch.deliveries.length() > 0 { r.queue.said = true }

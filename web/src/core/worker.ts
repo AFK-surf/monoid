@@ -14,6 +14,7 @@ import { pageChannel } from "./worker-page.ts";
 import { appFile, coreWasmName } from "./wasm-assets.ts";
 import { hasPionJSPI } from "./pion-host.ts";
 import { CoreDownloadError, CoreWasmError } from "./core-split.ts";
+import { CoreWordsError } from "./pion-words.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
 import type { WorkerFault } from "./client.ts";
 import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker.ts";
@@ -23,6 +24,7 @@ import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker
 declare const __BUILD__: string | null;
 /// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
 declare const __APP_VERSION__: string;
+declare const __APP_CORE_WORD_HASHES__: Record<string, string>;
 
 // Typed by hand: the web tsconfig has the DOM lib, not the worker's.
 interface Port {
@@ -123,8 +125,9 @@ function fatal(reason: string, error?: unknown): void {
   dead = true;
   closeProbe();
   console.error("still.fail core: fatal:", reason);
+  // A bad catalog or module needs a fresh page. Interrupted downloads still retry.
   const badModule = error instanceof CoreWasmError && !(error instanceof CoreDownloadError);
-  toPage({ fatal: badModule ? "core-wasm" : reason });
+  toPage({ fatal: error instanceof CoreWordsError ? "core-words" : badModule ? "core-wasm" : reason });
   closeWorker();
 }
 
@@ -543,7 +546,7 @@ async function lead(): Promise<void> {
       testChannel,
       loadIroh: loadIroh as never,
       onFatal: (reason, error) => {
-        if (!dead && !(error instanceof CoreWasmError)) fault(error);
+        if (!dead && !(error instanceof CoreWasmError) && !(error instanceof CoreWordsError)) fault(error);
         fatal(reason, error);
       },
       onReport: fault,
@@ -551,6 +554,7 @@ async function lead(): Promise<void> {
         if (!dead) toPage({ bootProgress: { loaded, total } });
       },
       urls: pion,
+      ...(!import.meta.env.DEV ? { wordHashes: __APP_CORE_WORD_HASHES__ } : {}),
       build,
       builtAt,
       userAgent,

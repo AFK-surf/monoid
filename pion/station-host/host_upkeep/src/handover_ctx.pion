@@ -186,10 +186,17 @@ fn HandIns::show_committed(self : HandIns, id : String) -> Result[Bool,String] {
 }
 
 // Check the marker under the same write lock as the undo. False means the chat was shown, so keep its files too.
-fn drop_unshown(db : sql_db::Db, id : String) -> Result[Bool,sql_db::SqlError] {
+fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[Bool,sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     let note = import_note(t,id)?
     if jtrue(note,"shown") { return Ok(false) }
+    // Older hosts could commit the show without a marker. Begin refused every live key.
+    // Record that proof now in case the file write fails again and the chat moves on.
+    let live = match live_of(t,keys) { Ok(here) => here; Err(e) => return Err(sql_db::sql_error(1,e)) }
+    if live.length() > 0 {
+      mark_shown(t,id,strs(jget(note,"back")))?
+      return Ok(false)
+    }
     if note is Obj(_) {
       // A station can still have an incomplete import from the Node host.
       let state = match base_codec::json_get(note,"state") {

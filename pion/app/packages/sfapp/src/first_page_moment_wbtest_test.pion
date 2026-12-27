@@ -1406,7 +1406,8 @@ test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash
         let area_px = row[2] * 2.625 * row[3] * 2.625
         // Invar's `shape_should_use_gpu` routes fills >= 65536 px^2 straight to GPU `kind == 18` on frame 0
         // (smaller fills < 65536 px^2 intentionally use single-tile Skia atlas until motion hysteresis triggers).
-        if k == 11 && area_px >= 65536.0 {
+        // Before it is known to change from frame to frame (its first two shapes) one is drawn from a picture of its own.
+        if k == 11 && area_px >= 65536.0 && step > 1 {
           panic("unexpected large CPU Skia kind 11 fallback at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)} area_px=\{dmath::format_double_shortest(area_px)}")
         }
         if k == 18 {
@@ -1414,7 +1415,7 @@ test "splash_hollow_eye_outer_frame matches exact circular mascot SDF and splash
           saw_gpu_fill = true
         }
       }
-      if has_shapes && !frame_gpu_fill {
+      if has_shapes && !frame_gpu_fill && step > 1 {
         panic("expected GPU fill kind 18 on non-empty frame at \{dmath::format_double_shortest(vw)}x\{dmath::format_double_shortest(vh)} lp=\{dmath::format_double_shortest(lp)}")
       }
     }

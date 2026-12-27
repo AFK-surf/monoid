@@ -457,9 +457,118 @@ pub fn present_profile(p : base_codec::Json, lang : String, may_set~ : Bool = fa
 
 /// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
 /// (including `decisionModels` for decision-only providers) while skipping expensive model-catalog
-/// formatting (`makers`, `names`, `series`, `checkLine`) whose outputs are always well-typed.
+/// formatting (`makers`, `names`, `series`, `checkLine`) and `i18n::tr` prose whose outputs are always well-typed.
 pub fn present_profile_for_fit(p : base_codec::Json, lang : String) -> base_codec::Json {
-  present_profile_overlay(p, lang, false, true).0
+  match p {
+    base_codec::Json::Obj(fs) => {
+      // Fall back to the full overlay for rare edge cases: decision-only providers, legacy codex quota
+      // rewriting, non-string/non-null providerName/providerMark, or duplicate object keys.
+      let mut access_v : Option[base_codec::Json] = None
+      let mut enabled_v : Option[base_codec::Json] = None
+      let mut check_v : Option[base_codec::Json] = None
+      let mut has_id = false
+      let mut has_name = false
+      for i in 0..<fs.length() {
+        let k = fs[i].0
+        let v = fs[i].1
+        for j in 0..<i {
+          if fs[j].0 == k { return present_profile_overlay(p, lang, false, true).0 }
+        }
+        match k {
+          "id" => if v is base_codec::Json::Str(_) { has_id = true }
+          "name" => if v is base_codec::Json::Str(_) { has_name = true }
+          "access" => access_v = Some(v)
+          "enabled" => enabled_v = Some(v)
+          "check" => check_v = Some(v)
+          "quota" => if v is base_codec::Json::Obj(_) {
+            if cj_string(v, "detail") is Some(d) && d.starts_with("codex {") {
+              return present_profile_overlay(p, lang, false, true).0
+            }
+          }
+          "providerName" | "providerMark" => if !(v is base_codec::Json::Str(_) || v is base_codec::Json::Null) {
+            return present_profile_overlay(p, lang, false, true).0
+          }
+          _ => ()
+        }
+      }
+      match access_v {
+        Some(a) => match cj_string(a, "provider") {
+          Some(pid) => match fm_find(pid) {
+            Some(s) if s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none() =>
+            return present_profile_overlay(p, lang, false, true).0
+            _ => ()
+          }
+          None => ()
+        }
+        None => ()
+      }
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 24)
+      for i in 0..<fs.length() {
+        let k = fs[i].0
+        let v = fs[i].1
+        match k {
+          "id" => if v is base_codec::Json::Str(_) { out.push((k, v)) } else { out.push((k, base_codec::json_str(""))) }
+          "name" => if v is base_codec::Json::Str(_) { out.push((k, v)) } else { out.push((k, base_codec::json_str(""))) }
+          "runtime" => match v {
+            base_codec::Json::Str("") => out.push((k, base_codec::Json::Null))
+            _ => out.push((k, v))
+          }
+          "access" => if cj_string(v, "kind") == Some("env") && cj_string(v, "provider").is_some() {
+            out.push((k, cj_with(v, "kind", base_codec::json_str("api-provider"))))
+          } else {
+            out.push((k, v))
+          }
+          "checkText" | "checkTone" | "trouble" | "group" | "groupTitle" | "canAddModel" | "uses" |
+          "planText" | "usesText" | "makers" | "names" | "series" | "modelsText" | "available" |
+          "disabledModels" | "added" | "modelsReading" | "checkLine" | "kindText" | "signInProvider" |
+          "signInKind" | "reauthAt" => ()
+          _ => out.push((k, v))
+        }
+      }
+      if !has_id && !fs_has_key(fs, "id") { out.push(("id", base_codec::json_str(""))) }
+      if !has_name && !fs_has_key(fs, "name") { out.push(("name", base_codec::json_str(""))) }
+      let empty = base_codec::json_str("")
+      let empty_arr = base_codec::json_arr([])
+      let empty_obj = base_codec::json_obj([])
+      let f_false = base_codec::json_bool(false)
+      out.push(("checkText", empty))
+      out.push(("checkTone", base_codec::json_str("neutral")))
+      out.push(("trouble", base_codec::Json::Null))
+      out.push(("group", empty))
+      out.push(("groupTitle", empty))
+      out.push(("canAddModel", f_false))
+      out.push(("uses", empty_arr))
+      out.push(("planText", empty))
+      out.push(("usesText", empty))
+      out.push(("makers", empty_obj))
+      out.push(("names", empty_obj))
+      out.push(("series", empty_arr))
+      out.push(("modelsText", empty))
+      out.push(("available", empty_arr))
+      out.push(("disabledModels", empty_arr))
+      out.push(("added", empty_arr))
+      out.push(("modelsReading", f_false))
+      out.push(("checkLine", empty))
+      out.push(("kindText", empty))
+      out.push(("signInProvider", empty))
+      out.push(("signInKind", empty))
+      let disabled = match enabled_v { Some(base_codec::Json::Bool(false)) => true; _ => false }
+      match check_v {
+        Some(chk) if !disabled && cj_string(chk, "state") == Some("ok") => match cj_num(chk, "reauthAt") {
+          Some(at) if at > 0.0 => out.push(("reauthAt", base_codec::json_int64(at.to_int64())))
+          _ => ()
+        }
+        _ => ()
+      }
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
+fn fs_has_key(fs : Array[(String, base_codec::Json)], key : String) -> Bool {
+  for pair in fs { if pair.0 == key { return true } }
+  false
 }
 
 /// Update the first slot of a key, or append it in discovery order.

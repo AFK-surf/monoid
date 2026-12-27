@@ -109,7 +109,7 @@ fn doc_note_line(b : view::View, words : () -> String, size : Double, weight : I
         wrap: true,
         tracking: view::letters_own,
         balance: false,
-        max_lines: lines, diagonal_fractions: false, tabular: Option::None
+        max_lines: lines, diagonal_fractions: false, pretty: false, tabular: Option::None
       }
     }), loc="src/sfbase/doc_notes_node.pion@stillfail")
     .ink(.By(ink), loc="src/sfbase/doc_notes_node.pion@stillfail")

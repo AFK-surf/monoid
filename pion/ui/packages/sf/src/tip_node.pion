@@ -537,7 +537,7 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   |> ignore
   let words_look = fn(wrap : Bool) -> view::WordsLook {
     let (size, line) = theme().text_size(.Meta)
-    view::WordsLook::{ size: size, weight: 400, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+    view::WordsLook::{ size: size, weight: 400, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
   }
   t.box(made_for=loc, fn(w) {
     if !keys.is_empty() {
@@ -606,7 +606,7 @@ fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
       .words(.Is(cap), loc="src/controls/tip_node.mbt:601:7-602:22@ui")
       .words_look(.By(fn() {
         let (size, line) = ui::tree_theme().text_size(.Caption)
-        view::WordsLook::{ size: size, weight: 500, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 500, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/tip_node.mbt:601:7-608:8@ui")
       .ink(.By(fn() { mix(library_theme().p.text, tip_cap_ink, panel_ground()) }), loc="src/controls/tip_node.mbt:601:7-609:82@ui")
       |> ignore

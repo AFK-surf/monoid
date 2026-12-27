@@ -46,6 +46,8 @@ plugin_registry = { path = "../../../plugin_registry/packages/plugin_registry" }
 wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_vm-v0.1.8", subdir = "packages/wasm_vm" }
 
 [targets]
+"src/words_native.pion" = ["native"]
+"src/words_web.pion" = ["wasm32", "wasm"]
 # The browser advertises device: false. Only native hosts run the built-in speech providers.
 "src/builtin_stt.pion" = ["native"]
 "src/builtin_stt_dashscope.pion" = ["native"]
