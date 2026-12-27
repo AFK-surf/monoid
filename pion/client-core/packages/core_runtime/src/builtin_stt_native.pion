@@ -1,0 +1,42 @@
+import "shell"
+
+// The modules beside the three manifests, embedded as built on native hosts.
+let stt_dashscope_wasm_data : ImmBytes = include_bytes("builtin_stt_dashscope.wasm")
+
+/// Its module.
+pub fn stt_dashscope_wasm() -> Bytes {
+  stt_dashscope_wasm_data.to_bytes()
+}
+
+let stt_gemini_wasm_data : ImmBytes = include_bytes("builtin_stt_gemini.wasm")
+
+/// Its module.
+pub fn stt_gemini_wasm() -> Bytes {
+  stt_gemini_wasm_data.to_bytes()
+}
+
+let stt_grok_wasm_data : ImmBytes = include_bytes("builtin_stt_grok.wasm")
+
+/// Its module.
+pub fn stt_grok_wasm() -> Bytes {
+  stt_grok_wasm_data.to_bytes()
+}
+
+/// A native host can resolve the provider synchronously, including when offline.
+pub fn builtin_stt_resolve(id : String, wanted : String = "") -> Result[BuiltinStt, (String, String)] {
+  let (manifest, m) = match builtin_stt_source(id, wanted) {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
+  let module = match id {
+    "monoid.stt.dashscope" => stt_dashscope_wasm()
+    "monoid.stt.gemini" => stt_gemini_wasm()
+    "monoid.stt.grok" => stt_grok_wasm()
+    _ => return Err(("plugin_not_found", "no built-in speech-to-text provider " + id))
+  }
+  builtin_stt_checked(manifest, m, module)
+}
+
+fn builtin_stt_resolve_k(_sh : shell::Shell, id : String, wanted : String, k : (Result[BuiltinStt, (String, String)]) -> Unit) -> Unit {
+  k(builtin_stt_resolve(id, wanted=wanted))
+}

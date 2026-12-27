@@ -198,3 +198,62 @@ test "builtin stt: a commit's own deadline (Grok's 5 s) ends the flush before th
   h.fire_due()
   sth_must(net.closed == [6L] && said.ends == ["commit"] && h.ended(), "closed by its own deadline: " + said.ends.length().to_string())
 }
+
+test "builtin stt: the browser asks for just the selected module and checks the bytes against its manifest" {
+  for id in builtin_stt_ids {
+    let rt = effect::Runtime::new()
+    let s = sd_shell(rt)
+    let b = match builtin_stt_resolve(id) {
+      Ok(b) => b
+      Err((code, why)) => panic(code + " " + why)
+    }
+    let got : Array[Result[BuiltinStt, (String, String)]] = []
+    builtin_stt_fetch_k(s.sh, id, b.sha256, fn(r) { got.push(r) })
+    let _ = rt.run_ready()
+    sth_must(sd_ops(s) == ["fetch"] && got.is_empty(), "one pending fetch")
+    let args = s.asked[0].1
+    sth_must(base_codec::json_get(args, "method") is Some(base_codec::Json::Str("GET")), "GET")
+    sth_must(base_codec::json_get(args, "redirect") is Some(base_codec::Json::Str("error")), "no redirects")
+    let url = match base_codec::json_get(args, "url") { Some(base_codec::Json::Str(u)) => u; _ => "" }
+    sth_must(url == "/mbui/" + id + ".wasm?b=" + b.sha256, "same origin and pinned: " + url)
+    s.sh.answer(s.ids[0], base_codec::json_obj([("status", base_codec::json_int(200))]), bytes=Some(b.module))
+    let _ = rt.run_ready()
+    sth_must(got.length() == 1, "one reply")
+    match got[0] {
+      Ok(loaded) => sth_must(loaded.sha256 == b.sha256 && loaded.granted == b.granted && loaded.manifest == b.manifest, "same provider and grants")
+      Err((code, why)) => panic(code + " " + why)
+    }
+  }
+}
+
+test "builtin stt: unknown or stale pins skip the fetch, missing or damaged modules cannot start a session" {
+  let rt = effect::Runtime::new()
+  let s = sd_shell(rt)
+  let id = "monoid.stt.gemini"
+  let got : Array[Result[BuiltinStt, (String, String)]] = []
+  let tell = fn(r : Result[BuiltinStt, (String, String)]) -> Unit { got.push(r) }
+  builtin_stt_fetch_k(s.sh, "../other", "", tell)
+  builtin_stt_fetch_k(s.sh, id, "wrong", tell)
+  let _ = rt.run_ready()
+  sth_must(s.asked.is_empty() && got.length() == 2, "nothing fetched")
+  sth_must(got[0] is Err(("plugin_not_found", _)) && got[1] is Err(("plugin_refused", _)), "refused at once")
+  for i, status in [404, 200, 200, 0] {
+    builtin_stt_fetch_k(s.sh, id, "", tell)
+    let _ = rt.run_ready()
+    sth_must(s.asked.length() == i + 1 && got.length() == i + 2, "a fresh request")
+    if status == 0 {
+      s.sh.refuse(s.ids[i], "offline")
+    } else {
+      let body = if i == 1 { stt_grok_wasm() } else { stt_gemini_wasm() }
+      let reply = base_codec::json_obj([("status", base_codec::json_int(status)), ("redirected", base_codec::json_bool(i == 2))])
+      s.sh.answer(s.ids[i], reply, bytes=Some(body))
+    }
+    let _ = rt.run_ready()
+    sth_must(got.length() == i + 3, "one reply for each request")
+    if i == 1 {
+      sth_must(got[i + 2] is Err(("plugin_refused", _)), "the wrong provider's bytes")
+    } else {
+      sth_must(got[i + 2] is Err(("stt_unavailable", _)), "unavailable")
+    }
+  }
+}

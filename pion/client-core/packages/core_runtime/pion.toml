@@ -46,6 +46,9 @@ plugin_registry = { path = "../../../plugin_registry/packages/plugin_registry" }
 wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_vm-v0.1.8", subdir = "packages/wasm_vm" }
 
 [targets]
+# Only native builds carry the provider modules. The browser fetches one when a session starts.
+"src/builtin_stt_native.pion" = ["native"]
+"src/builtin_stt_web.pion" = ["wasm32", "wasm"]
 # No plugin with a view is built into a browser's core: nobody signs in to a service there (src/builtin_view_web.pion)
 "src/builtin_view.pion" = ["native"]
 "src/builtin_view_github.pion" = ["native"]

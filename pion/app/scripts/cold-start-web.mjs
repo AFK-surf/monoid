@@ -118,8 +118,15 @@ globalThis.indexedDB = memoryIndexedDB();
 // (the worker fetches its core's Wasm by URL: the bundle's, from its directory)
 const coreWasm = pathToFileURL(join(bundle, "core.wasm")).href;
 const fetchNet = globalThis.fetch;
-globalThis.fetch = (url, init) =>
-  String(url) === coreWasm ? Promise.resolve(new Response(readFileSync(new URL(coreWasm)), { headers: { "content-type": "application/wasm" } })) : fetchNet(url, init);
+const sttRequests = [];
+globalThis.fetch = (url, init) => {
+  if (String(url) === coreWasm) return Promise.resolve(new Response(readFileSync(new URL(coreWasm)), { headers: { "content-type": "application/wasm" } }));
+  if (String(url).includes("/mbui/monoid.stt.")) {
+    sttRequests.push(String(url));
+    return Promise.reject(new Error("unexpected speech provider request"));
+  }
+  return fetchNet(url, init);
+};
 const { startPionWeb } = await import(pathToFileURL(join(repo, "web/src/core/pion-worker.ts")).href);
 const seen = [];
 const sent = [];
@@ -200,6 +207,15 @@ try {
   failed = e;
 }
 const ms = Math.round(performance.now() - t0);
+if (sttRequests.length) throw new Error("cold start fetched a speech provider: " + sttRequests.join(", "));
+const coreBytes = readFileSync(new URL(coreWasm));
+for (const provider of ["dashscope", "gemini", "grok"]) {
+  const module = readFileSync(join(repo, "pion/client-core/packages/core_runtime/src", `builtin_stt_${provider}.wasm`));
+  // wasm-opt may omit the first zero of a module at the start of a data segment.
+  if (coreBytes.includes(module.subarray(1))) throw new Error(`core.wasm embeds ${provider}`);
+  if (!readFileSync(join(bundle, `monoid.stt.${provider}.wasm`)).equals(module)) throw new Error(`wrong ${provider} module in the bundle`);
+}
+console.log("cold-start-web: all three speech providers shipped separately, none requested");
 const summary = `handshake=${JSON.stringify(handshake)} accounts=${JSON.stringify(accounts)} auth.begin=${sent.some((m) => m.call === "auth.begin")} presents=${host.presents}`;
 if (failed) {
   console.error(`cold-start-web: FAIL after ${ms} ms: ${failed.message}\n  ${summary}\n  core -> app: ${seen.join(", ")}\n  app -> core: ${sent.map((m) => JSON.stringify(m)).join(" ")}\n  words drawn: ${[...host.said].slice(0, 40).join(" | ")}`);

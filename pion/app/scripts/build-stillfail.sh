@@ -300,6 +300,10 @@ case "$PLATFORM" in
       --target wasm32 \
       "$APP_DIR/packages/stillfail_web" \
       -o "$OUT/stillfail_web.wasm"
+    # Ship each built-in speech provider under its manifest id, even when CI reuses a cached core.wasm.
+    for provider in dashscope gemini grok; do
+      cp -f "$REPO_ROOT/pion/client-core/packages/core_runtime/src/builtin_stt_$provider.wasm" "$OUT/monoid.stt.$provider.wasm"
+    done
     if [ "${STILLFAIL_NO_CORE_WASM:-0}" != "1" ]; then
       wasm_job core.wasm "$PIONC_BIN" build $BUILD_MODE \
         --target wasm32 \

@@ -29,10 +29,3 @@ pub let stt_gemini_manifest : String =
 #|  },
 #|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
 #|}
-
-let stt_gemini_wasm_data : ImmBytes = include_bytes("builtin_stt_gemini.wasm")
-
-/// Its module.
-pub fn stt_gemini_wasm() -> Bytes {
-  stt_gemini_wasm_data.to_bytes()
-}
