@@ -91,7 +91,7 @@ fn web_base36(n : Int64) -> String {
 }
 
 ///|
-/// The account a link tapped now is of: the confirmed owner of the workspace in view in the window it is tapped in
+/// The account a link tapped now is of: the confirmed owner of the workspace of the window it is tapped in
 /// (links_workspace_here), None where it is not known (still read, or revoked): such a link is never opened in the app's
 /// browser.
 pub fn web_owner_now() -> Option[String] {
@@ -1111,13 +1111,17 @@ fn web_page_depth(p : Page) -> Int {
 
 ///|
 /// Page `p` on top of the app's stack, a link to it tapped again: where it is under others, taken from there and put
-/// on top (those over it kept, in their order); else opened.
+/// on top (those over it kept, in their order), the app's window to the front where it is tapped in a page's own
+/// (first_window_front); else opened.
 fn web_page_up(p : Page) -> Unit {
   let pages = app.nav.pages()
   let k = web_page_depth(p)
   if k < 0 {
     open_page(p)
-  } else if k < pages.length() - 1 {
+    return
+  }
+  guard first_window_front() else { return }
+  if k < pages.length() - 1 {
     let over : Array[Page] = []
     for i in (k + 1)..<pages.length() {
       over.push(pages[i])
@@ -1229,11 +1233,7 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPage
     Some(r) => web_chats.set(at.id, r)
     None => ()
   }
-  if web_page_depth(p) >= 0 {
-    web_page_up(p)
-  } else {
-    open_page(p)
-  }
+  web_page_up(p)
   true
 }
 

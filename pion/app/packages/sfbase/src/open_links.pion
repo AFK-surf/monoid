@@ -441,6 +441,8 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           match at { Some(seq) => go_to(top, seq, keep_place=false, ask=notice); Option::None => () }
         } else if t.history != "" {
           promote_notice()
+        } else {
+          on_top_shown(false)
         }
         // (another workspace's chat tapped here: over this one as this workspace's are, the workspace in view kept, back
         // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
@@ -509,6 +511,8 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       } else if here {
         if service is Some(_) || t.history != "" {
           promote_notice()
+        } else {
+          on_top_shown(false)
         }
         match service {
           Some(job) => open_page(Page::Service(address, job))
@@ -552,9 +556,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       let route : settings::Route = settings::Route::AdbShare(address)
       if app.nav.top() == Setting(route) {
-        if outside {
-          bring_chosen()
-        }
+        on_top_shown(outside)
         return true
       }
       let away = ws != current
@@ -581,9 +583,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         _ => settings::Route::Profiles(address)
       }
       if app.nav.top() == Setting(route) {
-        if outside {
-          bring_chosen()
-        }
+        on_top_shown(outside)
         return true
       }
       let away = ws != current
@@ -701,6 +701,13 @@ fn push_history(r : ChatRef, key : String, entry : Option[Int]) -> Unit {
 }
 
 ///|
+/// What a link asks for is on top already: its pane put in view for a link from outside the app; pressed in a page's own
+/// window, the app's window that has it on top to the front (first_window_front).
+fn on_top_shown(outside : Bool) -> Unit {
+  if outside { bring_chosen() } else { first_window_front() |> ignore }
+}
+
+///|
 fn current_shell_workspace() -> String {
   match shell_workspace_now() {
     "" => link_workspace.v
@@ -709,10 +716,13 @@ fn current_shell_workspace() -> String {
 }
 
 ///|
-/// The workspace in view in the window that is the app whole for the one in place: as links_frame says it of the one the
-/// process's links open in, any other's its own.
+/// The workspace a link tapped now is of: that of the page its window shows alone (window_workspace), else the one in view
+/// in the app's window in place, as links_frame says it of the one the process's links open in.
 fn links_workspace_here() -> String {
-  if process_host.untracked() == current_shell() { link_workspace.v } else { current_shell_workspace() }
+  match signals::untracked(fn() { window_workspace(ui::current_window_id()) }) {
+    "" => if process_host.untracked() == current_shell() { link_workspace.v } else { current_shell_workspace() }
+    ws => ws
+  }
 }
 
 ///|
@@ -725,9 +735,7 @@ fn open_workspace_security_here(src : Source, ws : String, outside : Bool) -> Bo
   let away = ws != current
   if !away && app.nav.top() == Setting(route) {
     (shell.v.close_overlays)()
-    if outside {
-      bring_chosen()
-    }
+    on_top_shown(outside)
     return true
   }
   if away {

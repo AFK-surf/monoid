@@ -8,13 +8,12 @@ import "signals"
 import "ui"
 import "utf16"
 
-// The app's own browser asked in a workspace's own window: of the account that workspace is of and in that window,
-// whatever the first window shows.
+// The app's own browser asked in a window beside the first: of the account of that window's workspace, whatever the first
+// window shows, and in that window where it is a workspace's own.
 
 ///|
-/// The desktop app at `fps`: ws1, acct-a's, in a window of its own (its id) with its chat open, the first window gone on
-/// to the next one, acct-b's; the device's prefs not said while `held`.
-fn wpw_desk(fps : Double, held : signals::Signal[Bool]) -> (ui::Tester, Int) {
+/// The desktop app at `fps`, ws1's chat open in its first window; the device's prefs not said while `held`.
+fn wpw_run(fps : Double, held : signals::Signal[Bool]) -> (ui::Tester, sfbase::Source) {
   sfapp::new_run()
   wpt_last.v = Option::None
   let base = sffixture::fixture("home-workspaces")
@@ -35,16 +34,30 @@ fn wpw_desk(fps : Double, held : signals::Signal[Bool]) -> (ui::Tester, Int) {
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 1440.0, 900.0)
   t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+/// Both accounts signed in: ws1 acct-a's, workspace `other` acct-b's.
+fn wpw_owned(t : ui::Tester, other : String) -> Unit {
+  sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  sfbase::workspace_owner_set(other, "acct-b")
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// That app with ws1, acct-a's, in a window of its own (its id) with its chat open, the first window gone on to the next
+/// one, acct-b's.
+fn wpw_desk(fps : Double, held : signals::Signal[Bool]) -> (ui::Tester, Int) {
+  let (t, _) = wpw_run(fps, held)
   wpt_check(sfbase::workspace_window_open("ws1"), "ws1 in a window of its own")
   t.run_for(ui::move_most_ms)
   let wid = sfbase::workspace_window_of("ws1").unwrap_or(0)
   let first = sfbase::shell_workspace_now()
   wpt_check(wid > 0 && first != "" && first != "ws1", "the first window at [" + first + "], ws1's window \{wid}")
   // (said once that window is made: the made-up core's own word of whose each is comes with its first frame)
-  sfbase::accounts_subs_sync(["acct-a", "acct-b"])
-  sfbase::workspace_owner_set("ws1", "acct-a")
-  sfbase::workspace_owner_set(first, "acct-b")
-  t.run_for(ui::move_most_ms)
+  wpw_owned(t, first)
   (t, wid)
 }
 
@@ -87,6 +100,35 @@ test "web page: a link opened in the app's browser in a workspace's own window i
       t.in_window(wid, fn() { beside.v = sfbase::web_side_front(sfbase::web_side_key("acct-a", sfdesk::tabs_key(wpt_chat))) })
       wpt_check(beside.v != "" && wpw_accounts(t) == ["acct-a"], at + ": beside its chat [" + beside.v + "], of [" + wpw_accounts(t).join(" ") + "]")
       wpt_check(sfbase::app.nav.pages() == pages && t.opened() == [], at + ": the first window at " + sfbase::page_kind(sfbase::app.nav.top()) + ", given to the system [" + t.opened().join(" ") + "]")
+    }
+  }
+}
+
+///|
+test "web page: a link opened in the app's browser in the window of a page alone (a chat's file, a drive's file) is of that page's workspace's account, the first window gone on to another account's (60/120 fps)" {
+  let file = sfbase::view_tab_key(wpt_chat.station, wpt_chat.session, collections::opt_unwrap(collections::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "说明.md" })).0, Option::None, false)
+  let pages : Array[(String, sfbase::Page)] = [
+    ("a chat's file", .SideTab(sfbase::TabFull::{ chat: wpt_chat, tab: file })),
+    ("a drive's file", .DriveRead(sfbase::DriveAt::{ station: wpt_chat.station, root: Some(sffixture::fix_docs), path: "说明.md" })),
+  ]
+  for fps in [60.0, 120.0] {
+    for page in pages {
+      let at = "\{fps}fps, " + page.0
+      let (t, src) = wpw_run(fps, signals::signal(false))
+      wpw_owned(t, "ws2")
+      wpt_check(sfbase::open_window(page.1), at + ": no window of its own")
+      wpt_settle(t)
+      let wid = t.windows_beside()[0].0
+      t.in_window(0, fn() {
+        sfbase::pick_workspace(src, "ws2")
+        sfbase::nav_home()
+      })
+      wpt_settle(t)
+      wpt_check(sfbase::shell_workspace_now() == "ws2" && sfbase::window_here_page(wid) == Some(page.1), at + ": the first window at [" + sfbase::shell_workspace_now() + "]")
+      t.in_window(wid, fn() { sfbase::open_link_in_app(wpt_url) })
+      wpt_settle(t)
+      wpt_check(wpw_accounts(t) == ["acct-a"] && t.opened() == [], at + ": of [" + wpw_accounts(t).join(" ") + "], the first window at " + sfbase::page_kind(sfbase::app.nav.top()) + ", given to the system [" + t.opened().join(" ") + "]")
+      wpt_check(sfbase::app.nav.top() is .WebPage(a) && a.owner == "acct-a", at + ": the first window at " + sfbase::page_kind(sfbase::app.nav.top()))
     }
   }
 }
