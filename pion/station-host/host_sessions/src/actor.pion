@@ -1036,7 +1036,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if owner.failover.cap_queue.len() > 0 { let _ = deliver_pending(w, s, engine, db, owner) }
         }
         watch.at_sub(SUB_PROFILES_LENGTHS)
-        lengths.tick(db, now_mono, w=Some(w))
+        lengths.tick(db, now_mono, w=Some(w), at_work=fn(key : String) -> Bool { owner.active.contains(key) })
         watch.at_sub(SUB_PROFILES_COUNTS)
         let _ = consume_undelivered_session_counts(db_path, profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)

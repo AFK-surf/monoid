@@ -1,7 +1,8 @@
 // A turn under way on Windows as its station goes and the next one comes, in real processes: handed over, stopped, killed,
 // its runner killed, its runner's pid a service's since, and an agent that a release from before left with no runner, whose
 // pid another process may have, as the station's own. One agent runs at a time, throughout: each says as it starts whether
-// another of its chat does (a mutex it holds for as long as it lives), so no moment is between two looks.
+// another of its chat does (a mutex it holds for as long as it lives), so no moment is between two looks. And what an
+// agent writes down of its turn, read while it works.
 // Usage: node pion/station-host/tests/windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -19,7 +20,7 @@ const [binary, runner, only] = process.argv.slice(2);
 assert.ok(binary && runner, "usage: windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]");
 
 // Claude Code as the station talks to it. It tells this test over a pipe what it does, starts a child that lives until it
-// is ended, and answers a prompt once it is told `go`.
+// is ended, does a step whenever it is told `step`, and answers a prompt once it is told `go`.
 const AGENT = String.raw`
 using System; using System.Diagnostics; using System.IO; using System.IO.Pipes; using System.Text; using System.Text.RegularExpressions; using System.Threading;
 class Agent {
@@ -43,7 +44,8 @@ class Agent {
     Process started = Process.Start(child);
     if (Array.IndexOf(a, "--left") >= 0) { told.ReadLine(); return 0; }
     int i = Array.IndexOf(a, "--session-id"); if (i < 0) i = Array.IndexOf(a, "--resume");
-    string sid = i >= 0 ? a[i + 1] : "none", line; int n = 0;
+    string sid = i >= 0 ? a[i + 1] : "none", line; int n = 0, steps = 0;
+    FileStream record = null;
     Stream stdout = Console.OpenStandardOutput();
     Action<string> say = delegate(string s) { byte[] b = utf8.GetBytes(s + "\n"); stdout.Write(b, 0, b.Length); stdout.Flush(); };
     StreamReader stdin = new StreamReader(Console.OpenStandardInput(), utf8);
@@ -56,7 +58,21 @@ class Agent {
       string held = "";
       for (Match m = Regex.Match(line, "fixture-(first|second)"); m.Success; m = m.NextMatch()) held += (held == "" ? "" : ",") + m.Groups[1].Value;
       tell("prompt " + pid + " " + (held == "" ? "station" : held));
-      if (told.ReadLine() == null) return 1;
+      string next;
+      while ((next = told.ReadLine()) == "step") {
+        string id = "toolu_" + pid + "_" + (++steps);
+        string result = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"" + id + "\",\"content\":\"ok\"}]},\"session_id\":\"" + sid + "\"}";
+        say("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"" + id + "\",\"name\":\"Bash\"}},\"session_id\":\"" + sid + "\"}");
+        say(result);
+        // (written down after it is said, as Claude Code does, in a file it keeps open)
+        if (record == null) {
+          string dir = Path.Combine(Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"), "projects", Regex.Replace(Environment.CurrentDirectory, "[^A-Za-z0-9]", "-"));
+          Directory.CreateDirectory(dir);
+          record = new FileStream(Path.Combine(dir, sid + ".jsonl"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        }
+        byte[] b = utf8.GetBytes(result + "\n"); record.Write(b, 0, b.Length); record.Flush();
+      }
+      if (next == null) return 1;
       say("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":1,\"num_turns\":1,\"session_id\":\"" + sid + "\",\"result\":\"done\"}");
     }
     GC.KeepAlive(mine); GC.KeepAlive(started);
@@ -120,7 +136,7 @@ async function agents(name) {
       }
       let over;
       const ended = new Promise((resolve) => { over = resolve; });
-      mine = { kind, pid: Number(pid), ended, over, go: () => socket.write("go\n") };
+      mine = { kind, pid: Number(pid), ended, over, go: () => socket.write("go\n"), step: () => socket.write("step\n") };
       running.set(mine.pid, mine);
       if (kind === "agent" && what !== "alone") second.push(mine.pid);
       told();
@@ -209,8 +225,9 @@ async function place(name) {
     /** Up to its first turn under way. */
     async begin() {
       at.first = await at.start();
-      const door = await at.door(at.first);
+      const door = at.here = await at.door(at.first);
       const made = await at.ask(door, "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5" });
+      at.key = made.key;
       thread = made.thread.thread?.id ?? made.thread.id;
       // (a chat of this machine's own person: the station is in no workspace, whose chats it would not run)
       rows("UPDATE sessions SET ws = ?", "0".repeat(26));
@@ -292,6 +309,24 @@ async function endedFirst(at, both) {
 }
 
 const cases = {
+  // Whoever has the chat open is told that its record is longer soon after each step, though nobody asks and no other step
+  // comes. (Three in this case's minute: the station's own look, half a minute after a step, would not do that.)
+  async "its record read after each step"(at) {
+    const stream = await fetch(`${at.here}/events?live=${encodeURIComponent(at.key)}`);
+    assert.ok(stream.ok, `GET /events: ${stream.status}`);
+    let [heard, steps, from] = ["", 0, 0];
+    const step = () => { from = performance.now(); at.one.step(); };
+    step();
+    for await (const chunk of stream.body) {
+      heard += Buffer.from(chunk).toString("utf8");
+      if (!heard.includes(`{"type":"timeline","start":${steps + 1},"entries":[],"key":${JSON.stringify(at.key)}}`)) continue;
+      console.log(`  step ${++steps} heard of in ${Math.round(performance.now() - from)} ms`);
+      if (steps === 3) break;
+      step();
+    }
+    assert.equal(steps, 3, `its events ended: ${heard}`);
+    await wentOn(at, at.here);
+  },
   async "handed over"(at) {
     const next = await at.start();
     await next.next("taking");

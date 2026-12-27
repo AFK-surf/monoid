@@ -703,7 +703,7 @@ test "transcript: a stream's live events: steps, phase, rate and work said; a ti
   tr_must(text.contains("\"activity\":{\"now\":{\"key\":\"think\"") && text.contains("≈ 42 token/s"), "what it does now: " + text)
   tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 3, "the timeline told went in")
   // a step that ends recorded after where the transcript went: shown till what is held goes past it
-  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s2\",\"step\":\"tool\",\"tool\":\"Bash\"}}")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s2\",\"step\":\"tool\",\"tool\":\"Bash\",\"subagent\":true}}")
   station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"s2\"}}")
   let _ = rt.run_ready()
   tr_must(base_codec::json_stringify(tr_value(core, "live", "k1")).contains("\"held\":3"), "an ended step kept while what is held is short of it")
@@ -1021,6 +1021,43 @@ test "live topic prefers an important activity and keeps previously returned ste
   core.stop()
 }
 
+test "live topic lets go of a command as its end is told, or its session says the turn is over, before its transcript does" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  core.events.start(rt)
+  let _ = rt.run_ready()
+  let _ = tr_sub(core, 64, "live", "k1")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(0, 1, 1))
+  let _ = rt.run_ready()
+  let told = fn(message : String) -> String {
+    station.push("live", "{\"key\":\"k1\",\"type\":" + message + "}")
+    let _ = rt.run_ready()
+    present::hw_s(present::hw_at(present::hw_at(tr_value(core, "live", "k1"), "activity"), "now"), "key")
+  }
+  let _ = told("\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"working\"}")
+  tr_must(told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\",\"tool\":\"Bash\"}") == "a", "named before it is written")
+  tr_must(told("\"timeline\",\"start\":1,\"entries\":[{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"a\",\"text\":\"{}\"}]") == "a", "and as it is")
+  tr_must(told("\"step\",\"event\":{\"kind\":\"end\",\"id\":\"a\"}") == "busy", "over, its result yet to be written")
+  tr_must(told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"m\",\"step\":\"thinking\"}") == "think", "the model thinks")
+  tr_must(told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"b\",\"step\":\"tool\",\"tool\":\"Bash\"}") == "b", "the next command")
+  sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"transcriptLength\":2,\"turns\":1,\"lastTurn\":{\"startedAt\":1}}")
+  core.transcript_session_changed(tr_st(), "k1")
+  tr_must(told("\"rate\",\"tokensPerSecond\":0") == "b", "its turn goes on")
+  for n in 1..=3 {
+    sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"transcriptLength\":2,\"turns\":1,\"pending\":" + n.to_string() + ",\"lastTurn\":{\"startedAt\":1}}")
+    core.transcript_session_changed(tr_st(), "k1")
+    tr_must(told("\"timeline\",\"start\":" + (n + 1).to_string() + ",\"entries\":[{\"kind\":\"user\",\"text\":\"?\"}]") == "b", "a message comes while it runs")
+  }
+  sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"transcriptLength\":2,\"turns\":1,\"lastTurn\":{\"startedAt\":1,\"endedAt\":2}}")
+  core.transcript_session_changed(tr_st(), "k1")
+  tr_must(told("\"rate\",\"tokensPerSecond\":0") != "b", "its turn ended while the stream was cut")
+  tr_must(told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"c\",\"step\":\"tool\",\"tool\":\"Bash\"}") == "c", "a new one is named")
+  tr_must(told("\"clear\"") == "busy", "the turn ended")
+  core.stop()
+}
+
 test "live timeline cache skips SQLite and activity rescans on streaming updates, updates incrementally on append/replace, and invalidates on cut/direct SQL/unsubscribe" {
   let rt = effect::Runtime::new()
   let station = TrStation::new()
@@ -1036,7 +1073,7 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   let _ = rt.run_ready()
   // Activate live view on k1 and warm both k1 and k2 caches
   station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":20,\"entries\":[{\"kind\":\"user\",\"text\":\"work\"},{\"kind\":\"tool_call\",\"tool\":\"Read\",\"callId\":\"r1\",\"text\":\"{\\\"file_path\\\":\\\"/a.pion\\\"}\"}]}")
-  station.push("live", "{\"key\":\"k1\",\"type\":\"steps\",\"steps\":[{\"id\":\"s1\",\"step\":\"thinking\"}],\"phase\":{\"phase\":\"thinking\",\"elapsedMs\":100}}")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"steps\",\"steps\":[],\"phase\":{\"phase\":\"working\",\"elapsedMs\":100}}")
   let _ = rt.run_ready()
   let _ = core.live_value(tr_st(), "k1")
   let _ = core.history_value(tr_st(), "k1")
@@ -1073,7 +1110,7 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   let after_res = core.live_value(tr_st(), "k1")
   let _ = core.live_value(tr_st(), "k2")
   tr_must(core.transcripts.timeline_reads == reads_after_warm, "contiguous tail append on k1 and unaffected k2 must do 0 SQLite reads, got " + core.transcripts.timeline_reads.to_string())
-  tr_must(base_codec::json_stringify(after_res).contains("\"key\":\"think\""), "activity updated after tool_result: " + base_codec::json_stringify(after_res))
+  tr_must(base_codec::json_stringify(after_res).contains("\"key\":\"busy\""), "activity updated after tool_result: " + base_codec::json_stringify(after_res))
   let next_tl = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
   tr_must(next_tl.length() == 23 && prev_tl.length() == 22 && physical_equal(prev_tl[0], next_tl[0]), "unchanged prefix preserves physical_equal identity")
   // 3) In-place replacement via transcript_put_db (e.g. history.detail) -> 0 SQLite reads and new entry reflected immediately
