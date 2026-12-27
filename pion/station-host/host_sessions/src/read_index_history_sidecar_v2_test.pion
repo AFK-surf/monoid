@@ -92,7 +92,7 @@ test "read_index_history_sidecar_v2: seal fast path does zero full verify; unsea
   // 1a-bis. Reopen Writer on validly sealed gen 1 and close with zero writes: 0 full integrity checks (Point A).
   let fv_open_before = builders_search::history_sidecar_full_verify_count()
   let st_reopen = HistorySidecarWorkerState::new()
-  match b.prepare_history_writer(st_reopen, dir, db_path, host_shim::now_ms(), fn() -> Int64 { clock_monotonic_us() }, Some(w), None) {
+  match b.prepare_history_writer(st_reopen, dir, db_path, host_shim::now_ms(), fn() -> Int64 { clock_monotonic_us() }, wall, Some(w), None) {
     Ok(Some(_)) => ()
     _ => panic("prepare_history_writer failed on validly sealed gen 1")
   }
@@ -251,7 +251,7 @@ test "read_index_history_sidecar_v2: empty urgent queue auto-rotates deleted or 
   let stat_before = sql_db::file_stat_of(seal1)
   debug_assert(stat_before.is_some(), "seal1 exists")
   let st_noop = HistorySidecarWorkerState::new()
-  match st_noop.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }) {
+  match st_noop.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall) {
     Ok(_) => ()
     Err(e) => panic("zero-write open failed: " + e)
   }
@@ -323,11 +323,11 @@ test "read_index_history_sidecar_v2: reader snapshot makes write_seal busy retry
   // Commit a second file through st so WAL has a frame newer than holder's snapshot.
   let rs2 = prof + "/projects/-w-s/rs2.jsonl"
   rhs_write(rs2, rhs_make_line("2026-10-18T08:01:00Z", "busy_seal_b"))
-  let wr = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }) {
+  let wr = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall) {
     Ok(x) => x
     Err(e) => panic("reopen writer: " + e)
   }
-  match b.index_one_history_sidecar_file(wr, st, dir, rs2, "claude", host_shim::now_ms(), wall, Some(w), None, "urgent") {
+  match b.index_one_history_sidecar_file(wr, st, dir, rs2, "claude", host_shim::now_ms(), wall, Some(w), None) {
     Ok(true) => ()
     _ => panic("index rs2 failed")
   }
@@ -406,13 +406,40 @@ test "read_index_history_sidecar_v2: path separator matches search side, >4MiB i
   let wall = host_shim::wall_ms() + 10000L
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
 
-  // 7. >4 MiB file appended in-place (same inode!) with >64 KiB tail -> 0-FN parity & urgent enqueue.
+  // 7a. <=4 MiB file appended in-place: <64 KiB stays unqueued, >64 KiB triggers urgent enqueue.
+  let small_path = prof + "/projects/-w-s/small_thr.jsonl"
+  rhs_write(small_path, rhs_make_line("2026-10-18T08:00:00Z", "SMALL_THR_BASE_111"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_small','ember','t','claude','cc','/w/s','tok_s',1,20,'small_thr','W_THR');",
+    ).is_ok(),
+    "insert small_thr session",
+  )
+  builders_search::enqueue_history_sidecar_path(small_path, runtime="claude")
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  let rc = host_upkeep::SearchReadConn::new()
+  rhs_append_inplace(client, small_path, rhs_make_line("2026-10-18T08:01:00Z", "SMALL_UNDER_64K"))
+  builders_search::clear_history_sidecar_urgent_queue()
+  let (got_u, st_u, _) = rhs_run_search(db, dir, "SMALL_UNDER_64K", Some(rc), wall, w, workspace="W_THR")
+  debug_assert(st_u == "ok" && rhs_extract_history_hits(got_u).length() == 1, "under-64KiB tail hit")
+  debug_assert(builders_search::history_sidecar_urgent_pending() == 0, "<64 KiB live tail must NOT enqueue urgently")
+
+  let over_tail = StringBuilder::new()
+  for _ in 0..<1100 { over_tail.write_string(rhs_make_line("2026-10-18T08:02:00Z", filler)) }
+  over_tail.write_string(rhs_make_line("2026-10-18T08:02:01Z", "SMALL_OVER_64K"))
+  rhs_append_inplace(client, small_path, over_tail.to_string())
+  builders_search::clear_history_sidecar_urgent_queue()
+  let (got_o, st_o, _) = rhs_run_search(db, dir, "SMALL_OVER_64K", Some(rc), wall, w, workspace="W_THR")
+  debug_assert(st_o == "ok" && rhs_extract_history_hits(got_o).length() == 1, "over-64KiB tail hit")
+  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, ">64 KiB live tail MUST enqueue urgently")
+
+  // 7b. >4 MiB file appended in-place (same inode!) with >64 KiB tail -> 0-FN parity & urgent enqueue.
   let pad_tail = StringBuilder::new()
   for _ in 0..<1100 { pad_tail.write_string(filler) }
   pad_tail.write_string(" BIG_INPLACE_TAIL_777")
   rhs_append_inplace(client, big_path, rhs_make_line("2026-10-18T08:05:00Z", pad_tail.to_string()))
   builders_search::clear_history_sidecar_urgent_queue()
-  let rc = host_upkeep::SearchReadConn::new()
   let (base_big, _, _) = rhs_run_search(db, dir, "BIG_INPLACE_TAIL_777", None, wall, w)
   let (got_big, status_big, hs_big) = rhs_run_search(db, dir, "BIG_INPLACE_TAIL_777", Some(rc), wall, w)
   rhs_assert_parity("v2_big_inplace_append", got_big, base_big)
@@ -431,18 +458,22 @@ test "read_index_history_sidecar_v2: path separator matches search side, >4MiB i
     Err(_) => ()
   }
 
-  // 8b. P1-B: Mid-step cancellation via `stop_fn` across QueryStage::History (step 1 runs with stop_fn=false,
-  // step 2+ flips stop_fn=true while reading a large unindexed file) aborts before reading the whole file.
+  // 8b. P1-B: Mid-step cancellation via `stop_fn` across QueryStage::History (file > 2 * TEXT_PART (8 MiB)
+  // so chunk 1 yields with 0 < bytes < file_size before stop_fn flips true and aborts before reading the rest).
   let cancel_path = prof + "/projects/-w-s/huge_cancel.jsonl"
-  let big_sb = StringBuilder::new()
   let big_line = rhs_make_line("2026-10-18T08:06:00Z", "cancel_filler_payload_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
-  for _ in 0..<24000 { big_sb.write_string(big_line) }
+  let block_sb = StringBuilder::new()
+  for _ in 0..<7000 { block_sb.write_string(big_line) }
+  let block_1m = block_sb.to_string()
+  let big_sb = StringBuilder::new()
+  for _ in 0..<18 { big_sb.write_string(block_1m) }
+  big_sb.write_string(rhs_make_line("2026-10-18T08:06:01Z", "CANCEL_LAST_LINE_TOKEN_99"))
   rhs_write(cancel_path, big_sb.to_string())
   let cancel_file_size = match sql_db::file_stat_of(cancel_path) {
     Some(s) => s.1
     None => 0L
   }
-  debug_assert(cancel_file_size > 2097152L, "huge_cancel.jsonl > 2 MiB")
+  debug_assert(cancel_file_size > 16777216L, "huge_cancel.jsonl > 16 MiB (> 2 * TEXT_PART)")
   debug_assert(
     db.exec(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
@@ -450,39 +481,42 @@ test "read_index_history_sidecar_v2: path separator matches search side, >4MiB i
     ).is_ok(),
     "insert cancel session",
   )
-  let q_told = match base_codec::json_parse("{\"query\":\"cancel_filler_payload\",\"kinds\":[\"history\"],\"limit\":20,\"asker\":{\"workspace\":\"W_CANCEL\",\"home\":false,\"scopes\":[\"write\"]}}") {
+  let q_told = match base_codec::json_parse("{\"query\":\"CANCEL_LAST_LINE_TOKEN_99\",\"kinds\":[\"history\"],\"limit\":20,\"asker\":{\"workspace\":\"W_CANCEL\",\"home\":false,\"scopes\":[\"write\"]}}") {
     Ok(j) => j
     Err(e) => panic("parse q_told: " + e)
+  }
+  let cancel_reader = match builders_search::HistorySidecarReader::open_fast(gen1_path, wall_ms=wall) {
+    Ok(r) => r
+    Err(e) => panic("open cancel_reader: " + e)
   }
   let aq = builders_search::ActiveQuery::new(
     base_codec::json_str("q_cancel"),
     dir,
     "/",
     q_told,
-    ["cancel_filler_payload"],
+    ["CANCEL_LAST_LINE_TOKEN_99"],
     Some(host_shim::now_ms() + 10000L),
     world=Some(w),
     wall_override=Some(fn() -> Int64 { wall }),
+    history_sidecar_reader=Some(cancel_reader),
   )
   let cancel_finder = locate::Finder::new(client, "/", cache_dirs=true)
   let cancel_map : Map[String, Bool] = Map::new()
+  let ops0 = host_shim::local_text_ops_count()
   let stop_calls = [0]
   let cancel_active = [false]
   let stop_cb = Some(fn() -> Bool {
     stop_calls[0] = stop_calls[0] + 1
-    if cancel_active[0] && stop_calls[0] >= 3 {
+    if host_shim::local_text_ops_count() >= ops0 + 2 {
+      cancel_active[0] = true
       return true
     }
     false
   })
-  // Step 1 transitions Reading -> History (stop_fn returns false during step 1).
-  let mut step_count = 0
+  // Trigger stop_fn right after `text_open` + first 8 MiB `text_next` chunk (even inside a single
+  // synchronous sidecar fallback step) so 0 < bytes + collect_bytes < file_size.
   let mut stopped_early = false
   for _ in 0..<64 {
-    step_count = step_count + 1
-    if step_count >= 2 {
-      cancel_active[0] = true
-    }
     match aq.step(db, client, cancel_finder, cancel_map, stop_fn=stop_cb) {
       builders_search::QueryStepResult::Yielded => ()
       builders_search::QueryStepResult::Done(_) => {
@@ -496,12 +530,13 @@ test "read_index_history_sidecar_v2: path separator matches search side, >4MiB i
     }
   }
   aq.cleanup(client)
-  debug_assert(stopped_early && stop_calls[0] >= 3, "mid-step stop_fn must fire during step 2+ history scan")
+  cancel_reader.close()
+  debug_assert(stopped_early && cancel_active[0] && stop_calls[0] >= 2, "mid-step stop_fn must fire after first read")
   let read_during_cancel = match aq.hist_stats() {
-    Some(hs) => hs.collect_bytes
+    Some(hs) => hs.bytes + hs.collect_bytes
     None => -1L
   }
-  debug_assert(read_during_cancel >= 0L && read_during_cancel < cancel_file_size, "mid-step cancel must abort before reading entire file: read=" + read_during_cancel.to_string() + " size=" + cancel_file_size.to_string())
+  debug_assert(read_during_cancel > 0L && read_during_cancel < cancel_file_size, "mid-step cancel must abort after reading >0 and before entire file: read=" + read_during_cancel.to_string() + " size=" + cancel_file_size.to_string())
 
   rc.close()
   db.close()

@@ -48,6 +48,36 @@ fn find_packed_frame(frames : Array[transcript_io::PackedFrame], off : Int64) ->
   lo
 }
 
+fn load_packed_frame_result(
+  w : World,
+  f : fs::File,
+  stamp : HistFileStamp,
+  fr : transcript_io::PackedFrame,
+  unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
+) -> Result[Bytes, String] {
+  let plen = fr.packed.to_int()
+  let packed_buf = Bytes::new(plen)
+  let got = match fs::read_at(w, f, fr.at, packed_buf) {
+    Ok(n) => n
+    Err(_) => return Err("zst_read_error")
+  }
+  if got != plen {
+    return Err("zst_short_read")
+  }
+  let post_ok = match fs::file_metadata(w, f) {
+    Ok(meta) => file_meta_matches_stamp(meta, stamp)
+    Err(_) => false
+  }
+  if !post_ok {
+    return Err("file_changed_during_index")
+  }
+  match unpack_fn(packed_buf, fr.size) {
+    Ok(dec) if dec.length().to_int64() == fr.size => Ok(dec)
+    Err(e) if e == "zstd_unpack_unavailable" => Err(e)
+    _ => Err("zst_frame_decode_failed")
+  }
+}
+
 fn load_packed_frame(
   w : World,
   f : fs::File,
@@ -55,25 +85,9 @@ fn load_packed_frame(
   fr : transcript_io::PackedFrame,
   unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
 ) -> Option[Bytes] {
-  let plen = fr.packed.to_int()
-  let packed_buf = Bytes::new(plen)
-  let got = match fs::read_at(w, f, fr.at, packed_buf) {
-    Ok(n) => n
-    Err(_) => return None
-  }
-  if got != plen {
-    return None
-  }
-  let post_ok = match fs::file_metadata(w, f) {
-    Ok(meta) => file_meta_matches_stamp(meta, stamp)
-    Err(_) => false
-  }
-  if !post_ok {
-    return None
-  }
-  match unpack_fn(packed_buf, fr.size) {
-    Ok(dec) if dec.length().to_int64() == fr.size => Some(dec)
-    _ => None
+  match load_packed_frame_result(w, f, stamp, fr, unpack_fn) {
+    Ok(b) => Some(b)
+    Err(_) => None
   }
 }
 
@@ -246,8 +260,8 @@ fn HistoriesStepper::direct_plan_of(self : HistoriesStepper) -> BlockFilterPlan 
 
 /// Single-file `.hbf` v3 reverse chunk collector used by `history_sidecar` fallback (`is_last_file=true`)
 /// so unindexed or stale tail files never regress below baseline `.hbf` performance.
-/// Returns `Some(rev_hits)` when the `.hbf` v3 table safely answers the file (including 0-hit misses),
-/// or `None` when callers should fall back to linear `text_open`/`text_next`.
+/// Evaluates conflict-aware `candidate_mask` before returning `Some([])` (0-FN); returns `None` when
+/// callers should fall back to linear `text_open`/`text_next`.
 fn HistoriesStepper::try_hbf_reverse_collect_single_file(
   self : HistoriesStepper,
   driver : HistDriver,

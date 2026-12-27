@@ -18,8 +18,10 @@
 //   (`indexed_size`); `head_crc` and `tail_crc` hold IEEE CRC32 over the leading and trailing
 //   `HISTORY_ANCHOR_BYTES` windows and `prefix_crc` holds IEEE CRC32 over `[0, indexed_size)`.
 //   Exact matches require a non-zero `ino` and a stable 2-second timestamp window. On append-only
-//   growth, strict default mode (`trust_append_only = false`) verifies the full `prefix_crc` (up
-//   to 4 MiB, otherwise falls back / rebuilds); `trust_append_only = true` verifies the 4 KiB
+//   growth, strict default mode (`trust_append_only = false`) streams full `prefix_crc` verification
+//   on the write path (`index_plain_file`) across arbitrary file sizes with cancellation/deadline
+//   polling, while the read path (`classify_file_against_sidecar_counted`) keeps the 4 MiB cap;
+//   `trust_append_only = true` verifies the 4 KiB
 //   head/tail anchors and indexes only `[indexed_size, live_size)`. Truncation, rewrite, `ino`
 //   change, runtime change, or integrity mismatch allocates a new `fid`, rebuilds from byte 0,
 //   and removes the old `files`/`blocks` rows while updating `files_*`/`blocks_*` counts and XOR
@@ -524,6 +526,7 @@ pub enum HistoryIndexFileOutcome {
   IndexedFull(Int64, Int, Int64)
   IndexedDelta(Int64, Int, Int64)
   Rebuilt(Int64, Int, Int64)
+  Deleted
   SkippedEmpty
   SkippedRacy
 }
@@ -1931,6 +1934,38 @@ pub fn HistorySidecarWriter::meta_snapshot(self : HistorySidecarWriter) -> Resul
   self.core.meta_snapshot()
 }
 
+pub fn HistorySidecarWriter::has_valid_seal(self : HistorySidecarWriter, wall_ms~ : Int64 = 0L) -> Bool {
+  if self.core.closed || self.core.is_suspect() || !is_real_file_path(self.core.db_path) || self.core.file_id == "" {
+    return false
+  }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let (expected_sz, expected_mt, s_crc) = match parse_history_seal_file(self.core.db_path, self.core.file_id) {
+    Some(v) => v
+    None => return false
+  }
+  let fresh_ok = history_mtime_ns_is_stable(expected_mt, eff_wall) ||
+  history_is_inproc_seal(self.core.file_id, expected_sz, expected_mt, s_crc)
+  if !fresh_ok || !history_wal_absent_or_empty(self.core.db_path) {
+    return false
+  }
+  match sql_db::file_stat_of(self.core.db_path) {
+    Some((live_fid, live_sz, live_mt)) if live_fid == self.core.file_id && live_sz == expected_sz && live_mt == expected_mt => ()
+    _ => return false
+  }
+  match self.core.db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Bool, String] {
+      let raw_meta = meta_get_all(self.core.db)?
+      let meta = parse_history_meta(raw_meta)?
+      let crc = compute_history_meta_crc(meta).to_string()
+      Ok(crc == s_crc && self.core.seal_matches_in_held_snapshot(meta, crc, eff_wall))
+    },
+  ) {
+    Ok(b) => b
+    Err(_) => false
+  }
+}
+
 pub fn HistorySidecarWriter::write_seal(self : HistorySidecarWriter, wall_ms~ : Int64 = 0L) -> Result[Unit, String] {
   self.core.check_usable()?;
   if !is_real_file_path(self.core.db_path) || self.core.file_id == "" {
@@ -2414,12 +2449,23 @@ fn verify_plain_full_prefix_crc(
   expected_head : Int64,
   expected_tail : Int64,
   expected_prefix : Int64,
+  is_cancelled~ : Option[() -> Bool] = None,
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[(RollingAnchor, Int64), String] {
   let ra = RollingAnchor::new()
   let scratch_cap = if indexed_size < HISTORY_STREAM_READ_BYTES.to_int64() { indexed_size.to_int() } else { HISTORY_STREAM_READ_BYTES }
   let scratch = Bytes::new(if scratch_cap > 0 { scratch_cap } else { 1 })
   let mut pos = 0L
+  let mut since_check = 0L
   while pos < indexed_size {
+    if pos == 0L || since_check >= HISTORY_MAX_PREFIX_VERIFY_BYTES {
+      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+        Some(r) => return Err(r)
+        None => ()
+      }
+      since_check = 0L
+    }
     let rem = indexed_size - pos
     let take = if rem < scratch_cap.to_int64() { rem.to_int() } else { scratch_cap }
     let target = if take == scratch.length() { scratch } else { Bytes::new(take) }
@@ -2427,6 +2473,7 @@ fn verify_plain_full_prefix_crc(
       Ok(n) if n > 0 => {
         ra.feed(target, 0, n)
         pos = pos + n.to_int64()
+        since_check = since_check + n.to_int64()
       }
       Ok(_) => return Err("short_read")
       Err(_) => return Err("read_error")
@@ -3840,9 +3887,13 @@ fn open_transcript_file_with(
     Ok(f) => {
       match fs::file_metadata(w, f) {
         Ok(m) if m.kind == fs::FileKind::File => return Ok(Some((f, m, false)))
-        _ => {
+        Ok(_) => {
           let _ = fs::close(w, f)
           return Err("not_regular_file")
+        }
+        Err(e) => {
+          let _ = fs::close(w, f)
+          return Err("stat_error:" + e.message)
         }
       }
     }
@@ -3856,9 +3907,13 @@ fn open_transcript_file_with(
     Ok(f) => {
       match fs::file_metadata(w, f) {
         Ok(m) if m.kind == fs::FileKind::File => return Ok(Some((f, m, true)))
-        _ => {
+        Ok(_) => {
           let _ = fs::close(w, f)
           return Err("not_regular_file")
+        }
+        Err(e) => {
+          let _ = fs::close(w, f)
+          return Err("stat_error:" + e.message)
         }
       }
     }
@@ -3873,9 +3928,13 @@ fn open_transcript_file_with(
     Ok(f) => {
       match fs::file_metadata(w, f) {
         Ok(m) if m.kind == fs::FileKind::File => Ok(Some((f, m, false)))
-        _ => {
+        Ok(_) => {
           let _ = fs::close(w, f)
           Err("not_regular_file")
+        }
+        Err(e) => {
+          let _ = fs::close(w, f)
+          Err("stat_error:" + e.message)
         }
       }
     }
@@ -3916,8 +3975,12 @@ pub fn HistorySidecarWriter::index_file(
   skip_noise_lines~ : Bool = false,
   trust_append_only~ : Bool = false,
   wall_ms~ : Int64 = 0L,
+  force_rebuild~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  clock_now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[HistoryIndexFileOutcome, String] {
-  self.index_file_inner(path, runtime, timeline_of, HISTORY_PARSER_TAG, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms)
+  self.index_file_inner(path, runtime, timeline_of, HISTORY_PARSER_TAG, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms, force_rebuild, is_cancelled, clock_now_ms, deadline_ms)
 }
 
 /// Custom-parser indexing entrypoint for tests; requires `parser_tag` to match `meta.parser_tag`.
@@ -3933,8 +3996,12 @@ pub fn HistorySidecarWriter::index_file_with_parser(
   skip_noise_lines~ : Bool = false,
   trust_append_only~ : Bool = false,
   wall_ms~ : Int64 = 0L,
+  force_rebuild~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  clock_now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
 ) -> Result[HistoryIndexFileOutcome, String] {
-  self.index_file_inner(path, runtime, parse_line, parser_tag, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms)
+  self.index_file_inner(path, runtime, parse_line, parser_tag, zstd_unpack, now_ms, world, skip_noise_lines, trust_append_only, wall_ms, force_rebuild, is_cancelled, clock_now_ms, deadline_ms)
 }
 
 fn HistorySidecarWriter::index_file_inner(
@@ -3949,6 +4016,10 @@ fn HistorySidecarWriter::index_file_inner(
   skip_noise_lines : Bool,
   trust_append_only : Bool,
   wall_ms : Int64,
+  force_rebuild : Bool,
+  is_cancelled : Option[() -> Bool],
+  clock_now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
 ) -> Result[HistoryIndexFileOutcome, String] {
   let meta = self.ensure_initialized()?;
   if parser_tag != meta.parser_tag || parser_tag != self.core.parser_tag {
@@ -3967,20 +4038,26 @@ fn HistorySidecarWriter::index_file_inner(
   })?
   let (f, live_meta, is_zst) = match open_transcript_file_with(w, path, fs::open_read)? {
     Some(v) => v
-    None => return Err("file_missing")
+    None => {
+      if existing_opt.is_some() {
+        delete_stale_file_tx(self.core, path, existing_opt)?
+        return Ok(HistoryIndexFileOutcome::Deleted)
+      }
+      return Ok(HistoryIndexFileOutcome::UpToDate)
+    }
   }
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
 
   if is_zst {
     let outcome = self.index_zst_file(
-      w, f, live_meta, path, runtime, existing_opt, parse_line, zstd_unpack, now_ms, skip_noise_lines, eff_wall,
+      w, f, live_meta, path, runtime, existing_opt, parse_line, zstd_unpack, now_ms, skip_noise_lines, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
     )
     let _ = fs::close(w, f)
     return outcome
   }
 
   let outcome = self.index_plain_file(
-    w, f, live_meta, path, runtime, existing_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall,
+    w, f, live_meta, path, runtime, existing_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
   )
   let _ = fs::close(w, f)
   outcome
@@ -3999,14 +4076,21 @@ fn HistorySidecarWriter::index_plain_file(
   skip_noise_lines : Bool,
   trust_append_only : Bool,
   eff_wall : Int64,
+  force_rebuild : Bool,
+  is_cancelled : Option[() -> Bool],
+  clock_now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
 ) -> Result[HistoryIndexFileOutcome, String] {
   let live_stamp = meta_to_stamp(live_meta, false)
   let time_stable = live_meta.mtime_ms > 0L &&
   eff_wall - live_meta.mtime_ms >= PREFILTER_RACY_WINDOW_MS &&
   (live_meta.ctime_ms <= 0L || eff_wall - live_meta.ctime_ms >= PREFILTER_RACY_WINDOW_MS)
-  // Refuse to publish snapshots with unstable (`< 2s` racy) timestamps or zero inode.
+  // Separate permanently invalid metadata (`ino == 0` / `mtime <= 0`) from `< 2s` active files.
   // Handle stable 0-byte files explicitly since `hist_stamp_is_stable` rejects `size == 0`.
-  if live_meta.ino == 0L || !time_stable {
+  if live_meta.ino == 0L || live_meta.mtime_ms <= 0L {
+    return Err("invalid_file_stamp")
+  }
+  if !time_stable {
     return Ok(HistoryIndexFileOutcome::SkippedRacy)
   }
   if live_meta.size == 0L {
@@ -4027,55 +4111,67 @@ fn HistorySidecarWriter::index_plain_file(
   let mut start_state = ReadState::new()
   let mut anchor = RollingAnchor::new()
 
-  match existing_opt {
-    Some(rec) => {
-      let trust_ok = trust_append_only || rec.trust_level == 0
-      if trust_ok && rec.runtime == runtime && !rec.is_zst && rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 {
-        if meta_matches_exact_file(live_meta, rec) {
-          return Ok(HistoryIndexFileOutcome::UpToDate)
-        }
-        if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
-          if trust_append_only {
-            match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
-              Ok((hb, tb, _)) => {
-                match fs::file_metadata(w, f) {
-                  Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
-                    match decode_read_state(rec.end_read_state) {
-                      Ok(st) => {
-                        is_delta = true
-                        start_off = rec.indexed_size
-                        start_entries = rec.total_entries
-                        start_state = st
-                        anchor = RollingAnchor::with_prefix(hb, tb, rec.indexed_size, rec.prefix_crc)
+  if force_rebuild {
+    if existing_opt.is_some() {
+      is_rebuild = true
+    }
+  } else {
+    match existing_opt {
+      Some(rec) => {
+        let trust_ok = trust_append_only || rec.trust_level == 0
+        if trust_ok && rec.runtime == runtime && !rec.is_zst && rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 {
+          if meta_matches_exact_file(live_meta, rec) {
+            return Ok(HistoryIndexFileOutcome::UpToDate)
+          }
+          if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
+            if trust_append_only {
+              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                Ok((hb, tb, _)) => {
+                  match fs::file_metadata(w, f) {
+                    Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
+                      match decode_read_state(rec.end_read_state) {
+                        Ok(st) => {
+                          is_delta = true
+                          start_off = rec.indexed_size
+                          start_entries = rec.total_entries
+                          start_state = st
+                          anchor = RollingAnchor::with_prefix(hb, tb, rec.indexed_size, rec.prefix_crc)
+                        }
+                        Err(_) => is_rebuild = true
                       }
-                      Err(_) => is_rebuild = true
                     }
+                    _ => return Err("file_changed_during_index")
                   }
-                  _ => return Err("file_changed_during_index")
                 }
+                Err(_) => is_rebuild = true
               }
-              Err(_) => is_rebuild = true
-            }
-          } else if rec.indexed_size <= HISTORY_MAX_PREFIX_VERIFY_BYTES {
-            match verify_plain_full_prefix_crc(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc) {
-              Ok((ra, _)) => {
-                match fs::file_metadata(w, f) {
-                  Ok(post_p) if meta_same_snapshot(post_p, live_meta) => {
-                    match decode_read_state(rec.end_read_state) {
-                      Ok(st) => {
-                        is_delta = true
-                        start_off = rec.indexed_size
-                        start_entries = rec.total_entries
-                        start_state = st
-                        anchor = ra
+            } else {
+              match verify_plain_full_prefix_crc(
+                w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
+                is_cancelled=is_cancelled,
+                now_ms=clock_now_ms,
+                deadline_ms=deadline_ms,
+              ) {
+                Ok((ra, _)) => {
+                  match fs::file_metadata(w, f) {
+                    Ok(post_p) if meta_same_snapshot(post_p, live_meta) => {
+                      match decode_read_state(rec.end_read_state) {
+                        Ok(st) => {
+                          is_delta = true
+                          start_off = rec.indexed_size
+                          start_entries = rec.total_entries
+                          start_state = st
+                          anchor = ra
+                        }
+                        Err(_) => is_rebuild = true
                       }
-                      Err(_) => is_rebuild = true
                     }
+                    _ => return Err("file_changed_during_index")
                   }
-                  _ => return Err("file_changed_during_index")
                 }
+                Err("prefix_crc_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
               }
-              Err(_) => is_rebuild = true
             }
           } else {
             is_rebuild = true
@@ -4083,11 +4179,9 @@ fn HistorySidecarWriter::index_plain_file(
         } else {
           is_rebuild = true
         }
-      } else {
-        is_rebuild = true
       }
+      None => ()
     }
-    None => ()
   }
 
   let scan_end = live_meta.size
@@ -4126,6 +4220,15 @@ fn HistorySidecarWriter::index_plain_file(
     restarted_from_delta = false
 
     while read_pos < scan_end {
+      match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
+        Some(stop_err) => {
+          if !first_batch && cur_fid > 0L {
+            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+          }
+          return Err(stop_err)
+        }
+        None => ()
+      }
       let rem = scan_end - read_pos
       let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
       let chunk = match read_slice_exact(w, f, read_pos, take) {
@@ -4347,6 +4450,15 @@ fn HistorySidecarWriter::index_plain_file(
     commit_gen: 0L,
     updated_at: now_ms,
   }
+  match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
+    Some(stop_err) => {
+      if !first_batch && cur_fid > 0L {
+        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+      }
+      return Err(stop_err)
+    }
+    None => ()
+  }
   match commit_history_blocks_batch_tx(
     self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true,
   ) {
@@ -4382,10 +4494,24 @@ fn HistorySidecarWriter::index_zst_file(
   now_ms : Int64,
   skip_noise_lines : Bool,
   eff_wall : Int64,
+  force_rebuild : Bool,
+  is_cancelled : Option[() -> Bool],
+  clock_now_ms : Option[() -> Int64],
+  deadline_ms : Int64,
 ) -> Result[HistoryIndexFileOutcome, String] {
   let live_stamp = meta_to_stamp(live_meta, true)
-  // Refuse to publish snapshots with unstable (`< 2s` racy) timestamps or zero inode.
-  if live_meta.ino == 0L || !hist_stamp_is_stable(live_stamp, eff_wall) {
+  // Handle 0-byte `.zst` and invalid metadata separately from `< 2s` active files.
+  if live_meta.size == 0L {
+    verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, true)?;
+    if existing_opt.is_some() {
+      delete_stale_file_tx(self.core, path, existing_opt)?
+    }
+    return Ok(HistoryIndexFileOutcome::SkippedEmpty)
+  }
+  if live_meta.ino == 0L || live_meta.mtime_ms <= 0L {
+    return Err("invalid_file_stamp")
+  }
+  if !hist_stamp_is_stable(live_stamp, eff_wall) {
     return Ok(HistoryIndexFileOutcome::SkippedRacy)
   }
   let unpack_fn = match zstd_unpack_opt {
@@ -4394,23 +4520,29 @@ fn HistorySidecarWriter::index_zst_file(
   }
   let (frames, uncomp_total, table_crc, _) = parse_zst_archive_frames(w, f, live_meta)?
   let mut is_rebuild = false
-  match existing_opt {
-    Some(rec) => {
-      if rec.runtime == runtime && rec.is_zst && rec.status == 0 &&
-      meta_matches_exact_file(live_meta, rec) &&
-      rec.indexed_size == uncomp_total && rec.tail_crc == table_crc {
-        let post_meta = match fs::file_metadata(w, f) {
-          Ok(m) => m
-          Err(_) => return Err("file_stat_failed")
-        }
-        if !meta_same_snapshot(post_meta, live_meta) {
-          return Err("file_changed_during_index")
-        }
-        return Ok(HistoryIndexFileOutcome::UpToDate)
-      }
+  if force_rebuild {
+    if existing_opt.is_some() {
       is_rebuild = true
     }
-    None => ()
+  } else {
+    match existing_opt {
+      Some(rec) => {
+        if rec.runtime == runtime && rec.is_zst && rec.status == 0 &&
+        meta_matches_exact_file(live_meta, rec) &&
+        rec.indexed_size == uncomp_total && rec.tail_crc == table_crc {
+          let post_meta = match fs::file_metadata(w, f) {
+            Ok(m) => m
+            Err(_) => return Err("file_stat_failed")
+          }
+          if !meta_same_snapshot(post_meta, live_meta) {
+            return Err("file_changed_during_index")
+          }
+          return Ok(HistoryIndexFileOutcome::UpToDate)
+        }
+        is_rebuild = true
+      }
+      None => ()
+    }
   }
 
   let packer = HistoryBlockPacker::new(runtime, parse_line, 0L, ReadState::new(), skip_noise_lines)
@@ -4422,13 +4554,22 @@ fn HistorySidecarWriter::index_zst_file(
   let mut total_blocks_added = 0
 
   for fr in frames {
-    let dec = match load_packed_frame(w, f, live_stamp, fr, unpack_fn) {
-      Some(b) => b
-      None => {
+    match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
+      Some(stop_err) => {
         if !first_batch && cur_fid > 0L {
           cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
         }
-        return Err("zst_frame_decode_failed")
+        return Err(stop_err)
+      }
+      None => ()
+    }
+    let dec = match load_packed_frame_result(w, f, live_stamp, fr, unpack_fn) {
+      Ok(b) => b
+      Err(frame_err) => {
+        if !first_batch && cur_fid > 0L {
+          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        }
+        return Err(frame_err)
       }
     }
     let dlen = dec.length()
@@ -4601,6 +4742,15 @@ fn HistorySidecarWriter::index_zst_file(
     status: 0,
     commit_gen: 0L,
     updated_at: now_ms,
+  }
+  match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
+    Some(stop_err) => {
+      if !first_batch && cur_fid > 0L {
+        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+      }
+      return Err(stop_err)
+    }
+    None => ()
   }
   match commit_history_blocks_batch_tx(
     self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, false, true,
@@ -6298,7 +6448,7 @@ fn HistorySidecarCore::collect_session_inner(
                   })
                 }
                 if entry_idx[0] != base_idx + blk.start_entry.to_int() + blk.entry_count.to_int() {
-                  enqueue_history_sidecar_path(fpath, runtime=rt)
+                  enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=true)
                   let _ = fs::close(w, f)
                   return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
                 }
