@@ -216,7 +216,7 @@ fn StopWindowRig::opens(self : StopWindowRig, key : String, id : Int64) -> Unit 
   debug_assert(self.db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(" + n + ",1,'1000.1','message','person','lin@example.com','go on',1600); INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(" + n + ",1,'" + key + "',NULL)").is_ok(), "said")
   let run = self.owner.active[key]
   run.opening = true
-  run.pending = Some(PendingInput::{ deliveries: [InputMark::{ thread: sql_db::int64_to_json(id), n: base_codec::json_int(1), letter: false }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1" })
+  run.pending = Some(PendingInput::{ deliveries: [InputMark::{ thread: sql_db::int64_to_json(id), n: base_codec::json_int(1), letter: false }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1", deferred_marks: [] })
 }
 
 // How the next process goes on with what was left under way: each session with the words its turn is given.

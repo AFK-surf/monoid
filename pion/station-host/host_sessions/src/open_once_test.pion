@@ -11,7 +11,7 @@ import "station_sys"
 fn oo_opening(profile : String, turn : String) -> Running {
   let run = r2_make_run(profile, turn, [profile])
   run.opening = true
-  run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1" })
+  run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1", deferred_marks: [] })
   run
 }
 

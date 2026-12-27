@@ -8,7 +8,7 @@ import "station_sys"
 
 let CTE_AT : Int64 = 1798336158656L
 
-fn cte_note(words : String) -> String { station_notice_message(InboxNotice::{ id: 80L, at: CTE_AT, text: words, run: "", owes: None, kept: None }) }
+fn cte_note(words : String) -> String { station_notice_message(InboxNotice::{ id: 80L, at: CTE_AT, text: words, run: "", owes: None, kept: None, held_turn: "" }) }
 
 fn cte_said(from : String, bot : Bool, words : String) -> String {
   inbound_message_xml(InboundMessage::{ surface: "chat", connect: "chat", you: "", address: "CHAT/1", time_attr: "", from, bot, client: "", ts: "1798336159.000000", before: "", body: words })

@@ -105,7 +105,7 @@ fn OoStation::given(self : OoStation, turn : String) -> Unit {
   r2_seed_turn(self.db, "p", turn, "cc", "job", 500L)
   let r = r2_make_run("cc", turn, ["cc"])
   r.opening = true
-  r.pending = Some(PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "" })
+  r.pending = Some(PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] })
   self.owner.active.set("p", r)
   debug_assert(handle_turn_written(self.db, self.owner, "p", turn, 900L).is_ok() && self.heard("p").length() == 0, "given")
 }

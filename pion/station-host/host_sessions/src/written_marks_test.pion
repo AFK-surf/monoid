@@ -48,14 +48,14 @@ fn wm_mark(letter : Bool, run : Running, first~ : Bool = false) -> String {
 // The name the one message written to Claude Code went under, and the mark its runner has of it.
 fn wm_kept(db : sql_db::Db) -> (String, String) {
   let r = match db.first("SELECT uuid,kind,thread,n FROM written_ids", []) { Ok(Some(r)) => r; _ => panic("no name") }
-  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   p.hold((int_column(r, "kind").to_int(), sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
   let name = text_column(r, "uuid")
   (name, written_mark("t", Some(p), uuid=name))
 }
 
 test "written marks: a mark says the turn, its messages, and whether the turn began with them" {
-  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }, InputMark::{ letter: true, thread: base_codec::json_int(5), n: base_codec::json_int(6) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }, InputMark::{ letter: true, thread: base_codec::json_int(5), n: base_codec::json_int(6) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   let marks = wm_marks([written_mark("t0", Some(p)), written_mark("t", Some(p), first=true), "not one of ours"])
   let (mine, first) = written_marked(marks, "t")
   debug_assert(first && base_codec::json_stringify(written_marks_refs(mine)) == "[[0,3,4],[1,5,6]]", "those of the turn, once")

@@ -370,6 +370,10 @@ fn open_schema_db_detail(
       }
       let _ = station_store::ensure_job_runs(db)
       let _ = station_store::add_card_outcomes_nonblocking(db)
+      match station_store::add_letters_table(db) {
+        Ok(_) => ()
+        Err(e) => reconcile_warns.push("add_letters_table: " + e.message)
+      }
     }
     if !has_signin_asks {
       let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")

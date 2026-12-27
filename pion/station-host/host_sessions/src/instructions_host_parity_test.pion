@@ -162,6 +162,8 @@ test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts 
   let batch = InputBatch::{
     session: Map::new(),
     deliveries: [],
+    person_marks: [],
+    delivery_held_turns: Map::new(),
     messages: [],
     trigger: base_codec::json_null(),
     live_thread: base_codec::json_null(),
@@ -173,6 +175,8 @@ test "parity(instructions): InputBatch::add_delivery emits sent_at for epoch ts 
     commands: [],
     behind: [],
     unresolved_remote_users: [],
+    has_deferred_human: false,
+    deferred_marks: [],
   }
   batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432.279000", "1794667432.279000", 1794667434000L))
   batch.add_delivery(db, make_delivery("chat", "CHAT", "1794667432", "1794667432", 1794667434000L))

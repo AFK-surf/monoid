@@ -553,7 +553,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   // Stale T1 handover file carries old T1 owner request id (`prompt:t1-old`), aborting=true, stopRequested=true, and a session notice.
   let stale_agent = "{\"id\":\"sess-t1\",\"owner\":\"prompt:t1-old\",\"model\":\"m1\",\"turn\":{\"busy\":true,\"aborting\":true},\"abortingSince\":12345,\"silentSince\":12000,\"proxyRearms\":2}"
   let stale_turn = base_codec::json_obj([("id", base_codec::json_str("t-1"))])
-  let snaps = [left_snapshot("s-acp-stale", "agy", 10L, stale_turn, Some((5000L, 5L)), agent=stale_agent, notices=["keep-acp-notice"], stop_requested=true)]
+  let snaps = [left_snapshot("s-acp-stale", "agy", 10L, stale_turn, Some((5000L, 5L)), agent=stale_agent, notices=[handed_notice("keep-acp-notice")], stop_requested=true)]
   debug_assert(write_handover_file(run, snaps).is_ok(), "write_handover_file")
 
   let (claimed, err) = claim_handover_file(run)
@@ -565,7 +565,7 @@ test "handover stop: replaying stale T1 snapshot with live ACP runner on T2 drop
   debug_assert(!claimed.stop_requested.contains("s-acp-stale"), "stale T1 stop_requested dropped")
   debug_assert(!claimed.waiting.contains("s-acp-stale"), "stale T1 waiting timer dropped")
   debug_assert(claimed.turns.get("s-acp-stale") == Some("t-2"), "claimed.turns rebound to open T2")
-  debug_assert(match claimed.notices.get("s-acp-stale") { Some(ns) => ns.length() == 1 && ns[0] == "keep-acp-notice"; None => false }, "session notice preserved")
+  debug_assert(match claimed.notices.get("s-acp-stale") { Some(ns) => ns.length() == 1 && ns[0].text == "keep-acp-notice"; None => false }, "session notice preserved")
 
   debug_assert(take_up_left_from(db, owner, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns), runtimes=claimed.runtimes).is_ok(), "take_up_left_from ok")
   debug_assert(owner.left.contains(rid) && owner.left[rid].agent == "", "live ACP runner kept in owner.left with empty agent for snapshotless adoption")
@@ -635,7 +635,7 @@ test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-o
   // Replayed stale T1 snapshot points at codex-old with stopRequested=true and a pending notice.
   let stale_agent = "{\"host\":{\"runner\":\"" + codex_old + "\"},\"threadId\":\"thread-t1\",\"turnId\":\"rt-t1\",\"busy\":true}"
   let stale_turn = base_codec::json_obj([("id", base_codec::json_str("t-1"))])
-  let snaps = [left_snapshot("s-cx-prof", "codex", 10L, stale_turn, None, agent=stale_agent, notices=["keep-cx-notice"], stop_requested=true)]
+  let snaps = [left_snapshot("s-cx-prof", "codex", 10L, stale_turn, None, agent=stale_agent, notices=[handed_notice("keep-cx-notice")], stop_requested=true)]
   debug_assert(write_handover_file(run, snaps).is_ok(), "write_handover_file")
 
   let (claimed, err) = claim_handover_file(run)
@@ -646,7 +646,7 @@ test "handover stop: reconcile_claimed_handover rebinds stale Codex T1 profile-o
   debug_assert(!claimed.agents.contains("s-cx-prof"), "stale codex-old agent snapshot removed")
   debug_assert(claimed.turns.get("s-cx-prof") == Some("t-2"), "claimed.turns rebound to open T2")
   debug_assert(!claimed.stop_requested.contains("s-cx-prof"), "stale stop_requested removed")
-  debug_assert(match claimed.notices.get("s-cx-prof") { Some(ns) => ns.length() == 1 && ns[0] == "keep-cx-notice"; None => false }, "session notice preserved")
+  debug_assert(match claimed.notices.get("s-cx-prof") { Some(ns) => ns.length() == 1 && ns[0].text == "keep-cx-notice"; None => false }, "session notice preserved")
 
   let wanted = match codex_left_wanted(db, claimed.agents, live=[codex_new], handed_turns=Some(claimed.turns)) {
     Some(m) => m
@@ -695,8 +695,8 @@ test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot
   // s-idle-warm has a stale idle warm snapshot (agent != null, turn == null); s-sw-null is a model-switch snapshot (agent == null, turn == null).
   let stale_idle_agent = "{\"host\":{\"runner\":\"" + codex_old + "\"},\"threadId\":\"thread-old\",\"busy\":false}"
   let snaps = [
-    left_snapshot("s-idle-warm", "codex", 10L, base_codec::json_null(), Some((4000L, 4L)), agent=stale_idle_agent, notices=["n-idle-warm"]),
-    left_snapshot("s-sw-null", "codex", 10L, base_codec::json_null(), None, agent="", notices=["n-sw"]),
+    left_snapshot("s-idle-warm", "codex", 10L, base_codec::json_null(), Some((4000L, 4L)), agent=stale_idle_agent, notices=[handed_notice("n-idle-warm")]),
+    left_snapshot("s-sw-null", "codex", 10L, base_codec::json_null(), None, agent="", notices=[handed_notice("n-sw")]),
   ]
   debug_assert(write_handover_file(run, snaps).is_ok(), "write_handover_file")
 
@@ -707,7 +707,7 @@ test "handover stop: reconcile_claimed_handover rebinds stale idle warm snapshot
   debug_assert(!claimed.agents.contains("s-idle-warm"), "stale idle warm agent snapshot removed")
   debug_assert(!claimed.waiting.contains("s-idle-warm"), "stale idle waiting timer removed")
   debug_assert(claimed.turns.get("s-idle-warm") == Some("t-2"), "stale idle warm rebound to open T2")
-  debug_assert(match claimed.notices.get("s-idle-warm") { Some(ns) => ns.length() == 1 && ns[0] == "n-idle-warm"; None => false }, "notice preserved")
+  debug_assert(match claimed.notices.get("s-idle-warm") { Some(ns) => ns.length() == 1 && ns[0].text == "n-idle-warm"; None => false }, "notice preserved")
   debug_assert(!claimed.turns.contains("s-sw-null"), "model-switch snapshot (agent == null, turn == null) stays excluded from handed.turns")
 
   let wanted = match codex_left_wanted(db, claimed.agents, live=[codex_new], handed_turns=Some(claimed.turns)) {

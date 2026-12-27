@@ -42,7 +42,7 @@ test "archive batch T1 plans and tail steps" (w : World) {
   let _ = scan_seed(db, 800)
   scan_evict(db, 200)
   scan_receipts(db,"created_at<=600")
-  cb_run(db,"UPDATE sessions SET conv='s1' WHERE key='s2'; INSERT INTO deliveries VALUES(701,1,'s701',NULL)")
+  cb_run(db,"UPDATE sessions SET conv='s1' WHERE key='s2'; INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(701,1,'s701',NULL)")
   let keys = ["s1","s300","s701","s800"]
   for analyzed in [false, true] {
 
@@ -152,7 +152,7 @@ test "archive batch T3 all holds on seals and checks" (w : World) {
   let batch = scan_batch(db, keys)
   for mask in 0..<16 {
     cb_run(db,"DELETE FROM deliveries; DELETE FROM pending_cards; DELETE FROM pending_system_cards; DELETE FROM thread_sessions WHERE session='other'")
-    if mask % 2 == 1 { cb_run(db,"INSERT INTO deliveries SELECT thread,1,session,NULL FROM thread_sessions") }
+    if mask % 2 == 1 { cb_run(db,"INSERT INTO deliveries(thread,n,session,delivered_at) SELECT thread,1,session,NULL FROM thread_sessions") }
     if mask/2 % 2 == 1 { cb_run(db,"INSERT INTO pending_system_cards VALUES(1,1),(2,1)") }
     if mask/4 % 2 == 1 { cb_run(db,"INSERT INTO pending_cards VALUES(1,1),(2,1)") }
     if mask >= 8 { cb_run(db,"INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'other','c',1),(2,'other','c',1)") }
@@ -262,7 +262,7 @@ test "archive batch T7 seeded scan oracle" (w : World) {
     let id = seed.to_string()
     cb_run(db,"UPDATE sessions SET running=(" + id + "%13=0), cloud_evicted_at=CASE WHEN " + id + "%4=0 THEN 1 END WHERE key='" + key + "';" +
       "UPDATE threads SET cloud_evicted_at=1 WHERE thread_ts='" + key + "' AND " + id + "%3=0;" +
-      "INSERT INTO deliveries SELECT thread,1,session,NULL FROM thread_sessions WHERE session='" + key + "' AND " + id + "%5=0")
+      "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT thread,1,session,NULL FROM thread_sessions WHERE session='" + key + "' AND " + id + "%5=0")
     if seed % 7<5 { scan_receipts(db,"key='" + key + "'") }
     if seed % 11 == 0 { cb_run(db,"UPDATE cloud_archives SET max_archived_at=0 WHERE conversation_key='" + key + "'") }
     if seed % 8 == 1 { cb_run(db,"UPDATE cloud_archives SET touched_at=" + (30L * CLOUD_DAY_MS-1L).to_string() + " WHERE conversation_key='" + key + "'") }

@@ -192,7 +192,7 @@ fn resume_deferred_failover(
     return
   }
   borrow_forget(owner, key)
-  let requeued = requeue_zero_output_failed_turn(w, db, owner, key, launch.turn, profile, err, failure[0])
+  let requeued = requeue_zero_output_failed_turn(w, db, owner, key, launch.turn, profile, err, failure[0], extra_pending=launch.pending)
   ledger_clear(owner, key, turn=launch.turn)
   match requeued {
     Some(rep) if rep.requeued => match rep.newest { Some(newest) => fail_input(owner, key, newest); None => () }

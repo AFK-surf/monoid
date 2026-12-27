@@ -18,7 +18,7 @@ fn InputBatch::notices_alone(self : InputBatch, row : Map[String,base_codec::Jso
   // (one message a delivery, the notices after them: `add_delivery`, `add_notices`)
   let messages : Array[String] = []
   for i in self.deliveries.length()..<self.messages.length() { messages.push(self.messages[i]) }
-  InputBatch::{session:row,deliveries:[],messages:messages,trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:self.notices_upto,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[]}
+  InputBatch::{session:row,deliveries:[],person_marks:[],delivery_held_turns:Map::new(),messages:messages,trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:self.notices_upto,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[],has_deferred_human:false,deferred_marks:[]}
 }
 
 // Whether nothing of `batch` may be given now: all of it is held so, any notice in it held with it and none come since,

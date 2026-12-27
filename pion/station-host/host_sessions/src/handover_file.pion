@@ -98,17 +98,35 @@ fn handover_session_rows(db : sql_db::Db, keys : Map[String, Bool], now : Int64,
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
 // `codex_runner`: the runner of the Codex app-server its turn is left on (one being replaced runs as `<id>.<n>`), said
 // beside the snapshot Node reads (it finds its own: codex.ts `leftRunners`), for this host's next process.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", codex_profile~ : String = "", stop_requested~ : Bool = false, switch_after~ : String = "", interrupt_pending~ : Bool = false, compacting~ : Bool = false, reopen~ : Bool = false, silent_retries~ : Int = 0, net_waiting~ : Option[Bool] = None, live~ : Option[base_codec::Json] = None) -> base_codec::Json {
+struct HandedNotice {
+  text : String
+  run : String
+  at : Int64
+  held_turn : String
+}
+
+fn handed_notice(text : String, run~ : String = "", at~ : Int64 = 0L, held_turn~ : String = "") -> HandedNotice {
+  HandedNotice::{ text, run, at, held_turn }
+}
+
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[HandedNotice] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", codex_profile~ : String = "", stop_requested~ : Bool = false, switch_after~ : String = "", interrupt_pending~ : Bool = false, compacting~ : Bool = false, reopen~ : Bool = false, silent_retries~ : Int = 0, net_waiting~ : Option[Bool] = None, live~ : Option[base_codec::Json] = None) -> base_codec::Json {
   // (each said as it is told, and beside them the job run each carries, "" none: `noticeRuns`, which a station from
-  // before passes over; sessions_actors' snapshot says them alike)
+  // before passes over; sessions_actors' snapshot says them alike; `noticeAts`/`noticeHeld` keep cancel-hold metadata)
   let told : Array[base_codec::Json] = []
   let runs : Array[base_codec::Json] = []
+  let ats : Array[base_codec::Json] = []
+  let helds : Array[base_codec::Json] = []
   let mut carried = false
+  let mut has_ats = false
+  let mut has_helds = false
   for n in notices {
-    let (said, run) = job_runs::notice_run_of(n)
-    told.push(base_codec::json_str(said))
-    runs.push(base_codec::json_str(run))
-    if run != "" { carried = true }
+    told.push(base_codec::json_str(n.text))
+    runs.push(base_codec::json_str(n.run))
+    ats.push(base_codec::json_int64(n.at))
+    helds.push(base_codec::json_str(n.held_turn))
+    if n.run != "" { carried = true }
+    if n.at > 0L { has_ats = true }
+    if n.held_turn != "" { has_helds = true }
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
@@ -122,7 +140,10 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     ("nudges", base_codec::json_int(0)),
     ("stopRequested", base_codec::json_bool(stop_requested)),
     ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
-  ] if carried { fields.push(("noticeRuns", base_codec::json_arr(runs))) }
+  ]
+  if carried { fields.push(("noticeRuns", base_codec::json_arr(runs))) }
+  if has_ats { fields.push(("noticeAts", base_codec::json_arr(ats))) }
+  if has_helds { fields.push(("noticeHeld", base_codec::json_arr(helds))) }
 
   match mid_waiting {
     Some((ms, secs, decl_seq)) => {
@@ -181,12 +202,12 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json], account
 // process) are looked up, each told as of its runner's runtime; then each session waiting (`waiting`) whose
 // runner is not left; then each session with notices told it and not taken (`notices`, hub.ts `handOver` snapshots every
 // actor that has any), its notices with it.
-fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, codex_profiles~ : Map[String, String] = Map::new(), stop_requested~ : Map[String, Bool] = Map::new(), switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), pending~ : Map[String, Bool] = Map::new(), silent_retries~ : Map[String, Int] = Map::new(), silent_waiting~ : Map[String, Bool] = Map::new(), net_retries~ : Map[String, Int] = Map::new(), sessions~ : Map[String, (String, Int64)] = Map::new(), watch~ : Option[ActorWatch] = None, live_now~ : Option[Map[String, LiveNow]] = None) -> Array[base_codec::Json] {
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[HandedNotice]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, codex_profiles~ : Map[String, String] = Map::new(), stop_requested~ : Map[String, Bool] = Map::new(), switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), pending~ : Map[String, Bool] = Map::new(), pending_held~ : Map[String, PendingHeldStamp] = Map::new(), silent_retries~ : Map[String, Int] = Map::new(), silent_waiting~ : Map[String, Bool] = Map::new(), net_retries~ : Map[String, Int] = Map::new(), sessions~ : Map[String, (String, Int64)] = Map::new(), watch~ : Option[ActorWatch] = None, live_now~ : Option[Map[String, LiveNow]] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  let told = fn(key : String) -> Array[String] {
+  let told = fn(key : String) -> Array[HandedNotice] {
     let raw = notices.get(key).unwrap_or([])
-    let cleaned : Array[String] = []
-    for t in raw { cleaned.push(redact_password_notice_for_handover(t)) }
+    let cleaned : Array[HandedNotice] = []
+    for t in raw { cleaned.push(HandedNotice::{ ..t, text: redact_password_notice_for_handover(t.text) }) }
     cleaned
   }
   let silent_of = fn(key : String) -> Int { silent_retries.get(key).unwrap_or(0) }
@@ -229,6 +250,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
   }
   for key in notices.keys() { if notices[key].length() > 0 { keys.set(key, true) } }
   for key in pending.keys() { keys.set(key, true) }
+  for key in pending_held.keys() { if pending_held[key].turn != "" { keys.set(key, true) } }
   for key in silent_retries.keys() { if silent_retries[key] > 0 { keys.set(key, true) } }
   handover_session_rows(db, keys, now, sessions)
   let turns = handover_turn_rows(db, handed)
@@ -342,11 +364,11 @@ pub fn redact_password_notice_for_handover(text : String) -> String {
 
 // The notices told each session and not taken yet, by session, as a handover carries them (their texts, in order).
 // `workspace`: the directory of a session, where a call's long answer is kept; `at`: what sets this process' files apart.
-fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : String) { "" }, at~ : Int64 = 0L) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
+fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : String) { "" }, at~ : Int64 = 0L) -> Map[String, Array[HandedNotice]] {
+  let out : Map[String, Array[HandedNotice]] = Map::new()
   for key in n.pending.keys() {
-    let texts : Array[String] = []
-    for x in n.pending[key] { texts.push(job_runs::notice_with_run(redact_password_notice_for_handover(x.text), x.run_said())) }
+    let texts : Array[HandedNotice] = []
+    for x in n.pending[key] { texts.push(HandedNotice::{ text: redact_password_notice_for_handover(x.text), run: x.run_said(), at: x.at, held_turn: x.held_turn }) }
     if texts.length() > 0 { out.set(key, texts) }
   }
   // (a call in the background answers this process alone: one that has not is told so, never left waited for)
@@ -356,7 +378,7 @@ fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : St
       Some(body) => moved_answer(body, workspace(c.key), moved_file(c, at))
       None => (CALL_CUT_OFF, true)
     }
-    texts.push(job_runs::notice_with_run(moved_call_said(c, text, error), match c.kept { Some(k) => k.named(); None => "" }))
+    texts.push(handed_notice(moved_call_said(c, text, error), run=match c.kept { Some(k) => k.named(); None => "" }))
     out.set(c.key, texts)
   }
   out
@@ -413,9 +435,11 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   for k in owner.accounts.keys() { codex_profiles.set(owner.accounts[k].id, codex_account_profile(k)) }
   let sessions : Map[String, (String, Int64)] = Map::new()
   let retry_snap = retry_handover_snapshot(owner)
-  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now), mid_waiting=Some(retry_snap.mid_waiting), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, silent_retries=retry_snap.silent_retries, silent_waiting=retry_snap.silent_waiting, net_retries=retry_snap.net_retries, sessions~, watch~, live_now~)
+  flush_pending_held_stamps(db, owner)
+  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now), mid_waiting=Some(retry_snap.mid_waiting), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, pending_held=owner.failover.pending_held_stamps, silent_retries=retry_snap.silent_retries, silent_waiting=retry_snap.silent_waiting, net_retries=retry_snap.net_retries, sessions~, watch~, live_now~)
   let out_vibe = with_vibe_handover_refs(db, owner, handed, with_changed_runs(owner, out))
-  with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
+  let out_afresh = with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
+  with_pending_held_stamps(db, out_afresh, owner.failover.pending_held_stamps, now, loaded=Some(sessions))
 }
 
 // The sessions an afresh is owed (`owner.afresh_pending`) said so in what is handed (`afreshPending`, as Node's
@@ -473,6 +497,105 @@ fn handed_afresh_pending(sessions : Array[base_codec::Json]) -> Map[String, Bool
   out
 }
 
+fn pending_held_stamp_json(item : PendingHeldStamp) -> base_codec::Json {
+  let marks : Array[base_codec::Json] = []
+  for m in item.marks {
+    marks.push(base_codec::json_arr([base_codec::json_bool(m.letter), m.thread, m.n]))
+  }
+  base_codec::json_obj([
+    ("turn", base_codec::json_str(item.turn)),
+    ("marks", base_codec::json_arr(marks)),
+  ])
+}
+
+fn with_pending_held_stamps(
+  db : sql_db::Db,
+  out : Array[base_codec::Json],
+  pending : Map[String, PendingHeldStamp],
+  now : Int64,
+  loaded~ : Option[Map[String, (String, Int64)]] = None,
+) -> Array[base_codec::Json] {
+  if pending.length() == 0 { return out }
+  let said : Map[String, Bool] = Map::new()
+  let marked : Array[base_codec::Json] = []
+  for snap in out {
+    let key = field(snap, "key")
+    match (snap, pending.get(key)) {
+      (Obj(fs), Some(item)) if item.turn != "" => {
+        said.set(key, true)
+        let copy : Array[(String, base_codec::Json)] = []
+        for f in fs { copy.push(f) }
+        copy.push(("pendingHeldStamps", pending_held_stamp_json(item)))
+        marked.push(base_codec::json_obj(copy))
+      }
+      _ => marked.push(snap)
+    }
+  }
+  let missing : Map[String, Bool] = Map::new()
+  for key in pending.keys() { if !said.contains(key) && pending[key].turn != "" { missing.set(key, true) } }
+  let sessions = match loaded {
+    Some(rows) => {
+      let need : Map[String, Bool] = Map::new()
+      for key in missing.keys() { if !rows.contains(key) { need.set(key, true) } }
+      if need.length() > 0 { handover_session_rows(db, need, now, rows) }
+      rows
+    }
+    None => {
+      let rows : Map[String, (String, Int64)] = Map::new()
+      if missing.length() > 0 { handover_session_rows(db, missing, now, rows) }
+      rows
+    }
+  }
+  for key in pending.keys() {
+    if said.contains(key) { continue }
+    let item = pending[key]
+    if item.turn == "" { continue }
+    let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
+    let snap = left_snapshot(key, rt, now - at, base_codec::json_null(), None)
+    let copy : Array[(String, base_codec::Json)] = []
+    match snap {
+      Obj(fs) => { for f in fs { copy.push(f) } }
+      _ => ()
+    }
+    copy.push(("pendingHeldStamps", pending_held_stamp_json(item)))
+    marked.push(base_codec::json_obj(copy))
+  }
+  marked
+}
+
+fn handed_pending_held_stamps(sessions : Array[base_codec::Json]) -> Map[String, PendingHeldStamp] {
+  let out : Map[String, PendingHeldStamp] = Map::new()
+  for snap in sessions {
+    let key = field(snap, "key")
+    if key == "" { continue }
+    let obj = prop(snap, "pendingHeldStamps")
+    match obj {
+      Obj(_) => {
+        let turn = match base_codec::json_get(obj, "turn") { Some(Str(t)) => t; _ => "" }
+        if turn == "" { continue }
+        let marks : Array[InputMark] = []
+        match base_codec::json_get(obj, "marks") {
+          Some(Arr(xs)) => {
+            for entry in xs {
+              match entry {
+                Arr(parts) if parts.length() == 3 => {
+                  let letter = parts[0] is Bool(true)
+                  marks.push(InputMark::{ letter, thread: parts[1], n: parts[2] })
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        out.set(key, PendingHeldStamp::{ turn, marks: dedup_input_marks(marks) })
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
 fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String], handing_over~ : Bool = false, watch~ : Option[ActorWatch] = None, owed_ends~ : Array[base_codec::Json] = [], live_now~ : Option[Map[String, LiveNow]] = None) -> Bool {
   let _ = station_sys::mkdir_p(data + "/run")
   let now_ms = owner.wall_ms(w)
@@ -510,7 +633,7 @@ struct ClaimedHandover {
   // Sessions handed over with an active mid-turn wait timer: key -> (turn_id, remaining_ms, mid_waiting_seconds, decl_seq).
   mid_waiting : Map[String, (String, Int64, Int64, Int64)]
   // The notices each handed-over session was told and had not taken (`snap.notices`), given to it again here.
-  notices : Map[String, Array[String]]
+  notices : Map[String, Array[HandedNotice]]
   // True when a valid handover snapshot was parsed (false on cold start / crash / corrupt / oversized).
   has_snapshot : Bool
   // True when any handover file was discovered on disk (valid, corrupt, oversized, or unreadable), matching hub.ts `discovered !== null`.
@@ -537,6 +660,7 @@ struct ClaimedHandover {
   // Sessions handed over owed an afresh their context could not be rotated for (`afreshPending`): restored to
   // `owner.afresh_pending` before anything starts in them.
   afresh_pending : Map[String, Bool]
+  pending_held_stamps : Map[String, PendingHeldStamp]
   // Same turn, independent of why it is stopping: interrupt once its app-server says turn/started.
   interrupt_pending : Map[String, String]
   // Sessions handed over with their runner compacting their context (`compacting`, no turn named): followed as one.
@@ -557,7 +681,7 @@ struct ClaimedHandover {
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ changed_runs: Map::new(), live_now: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false }
+  ClaimedHandover::{ changed_runs: Map::new(), live_now: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), pending_held_stamps: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -847,17 +971,24 @@ fn handed_agents(sessions : Array[base_codec::Json]) -> Map[String, String] {
 }
 
 // The notices each handed-over session names (hub.ts `takeUp`: its actor given them, then let go to take them).
-fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
+fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[HandedNotice]] {
+  let out : Map[String, Array[HandedNotice]] = Map::new()
   for snap in sessions {
     let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
-    let texts : Array[String] = []
+    let texts : Array[HandedNotice] = []
     let runs = match base_codec::json_get(snap, "noticeRuns") { Some(Arr(rs)) => rs; _ => [] }
+    let ats = match base_codec::json_get(snap, "noticeAts") { Some(Arr(xs)) => xs; _ => [] }
+    let helds = match base_codec::json_get(snap, "noticeHeld") { Some(Arr(hs)) => hs; _ => [] }
     match base_codec::json_get(snap, "notices") {
       Some(Arr(xs)) => {
         for i, x in xs {
           match x {
-            Str(t) if t != "" => texts.push(job_runs::notice_with_run(t, if i < runs.length() { match runs[i] { Str(r) => r; _ => "" } } else { "" }))
+            Str(t) if t != "" => {
+              let r = if i < runs.length() { match runs[i] { Str(s) => s; _ => "" } } else { "" }
+              let nat = if i < ats.length() { match ats[i] { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L } } else { 0L }
+              let nheld = if i < helds.length() { match helds[i] { Str(s) => s; _ => "" } } else { "" }
+              texts.push(HandedNotice::{ text: t, run: r, at: nat, held_turn: nheld })
+            }
             _ => ()
           }
         }
@@ -871,16 +1002,20 @@ fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[Strin
 
 // What was told each handed-over session and not taken, told it again here, in order: each delivered as this station
 // delivers what waits (`inbox_changed`).
-fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Array[String]], at : Int64) -> Unit {
+fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Array[HandedNotice]], at : Int64) -> Unit {
   for key in notices.keys() {
     for marked in notices[key] {
       // (the job run each carries kept with it, bound to the turn that takes it here)
-      let (text, run) = job_runs::notice_run_of(marked)
+      let text = marked.text
+      let run = marked.run
+      let notice_at = marked.at
+      let held_turn = marked.held_turn
       if owner.notices.owed_unread(run) { continue }
-      if owner.notices.kept_unread(key, run, text) { owner.inbox_changed = true; continue }
+      if owner.notices.kept_unread(key, run, text, held_turn~) { owner.inbox_changed = true; continue }
       // (one whose row is gone is any other)
       owner.notices.waking = if run.starts_with(KEPT_RUN) { "" } else { run }
-      match owner.notices.push(db, key, text, at) { Ok(true) => owner.inbox_changed = true; _ => () }
+      let eff_at = if notice_at > 0L { notice_at } else { at }
+      match owner.notices.push(db, key, text, eff_at, held_turn~) { Ok(true) => owner.inbox_changed = true; _ => () }
       owner.notices.waking = ""
     }
   }
@@ -936,6 +1071,20 @@ fn restore_silent_retry_state(owner : TurnOwner, handed : ClaimedHandover) -> Un
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None, db_stop~ : Option[Int64] = None) -> Unit {
   till_stopped(db, db_stop, fn() -> Unit { close_all_orphan_turns(db, owner) })
   restore_silent_retry_state(owner, handed)
+  let file_stamps = load_pending_held_stamps_file(owner.data)
+  for k in file_stamps.keys() {
+    let item = file_stamps[k]
+    let merged = merge_pending_held_marks(Some(owner), k, item.turn, item.marks)
+    owner.failover.pending_held_stamps.set(k, PendingHeldStamp::{ turn: item.turn, marks: merged })
+  }
+  for k in handed.pending_held_stamps.keys() {
+    let item = handed.pending_held_stamps[k]
+    let merged = merge_pending_held_marks(Some(owner), k, item.turn, item.marks)
+    owner.failover.pending_held_stamps.set(k, PendingHeldStamp::{ turn: item.turn, marks: merged })
+  }
+  if !pending_held_stamps_map_eq(file_stamps, owner.failover.pending_held_stamps) {
+    sync_pending_held_stamps_file(owner)
+  }
   // (first: what is to be given to a chat has its place there, `restore_cap_waits`)
   if handed.has_snapshot && !handed.notices_kept { owner.notices.handed_unkept() }
   take_up_notices(db, owner, handed.notices, now)
@@ -1062,7 +1211,7 @@ fn claim_handover_file(run : String, now~ : Int64 = 0L) -> (ClaimedHandover, Opt
         let (sr, nw) = handed_silent_state(file.sessions)
         let (switching, pending, runtimes) = handed_switching(file.sessions)
         let wall = if now > 0L { now } else { host_shim::wall_ms() }
-        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), live_now: handed_live_now(file.sessions, wall), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept }, None)
+        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), live_now: handed_live_now(file.sessions, wall), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), pending_held_stamps: handed_pending_held_stamps(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept }, None)
       }
     }
   }

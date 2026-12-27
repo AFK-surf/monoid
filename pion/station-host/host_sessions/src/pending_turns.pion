@@ -5,6 +5,7 @@ import "host_runtime"
 import "readops_core"
 import "job_runs"
 import "sql_db"
+import "station_connects"
 import "station_drivers"
 import "station_sessions"
 import "station_store"
@@ -25,11 +26,17 @@ struct PendingInput {
   // (a note of its chat having moved here was said in it: told once it is taken, store.ts `markMovedNoteTold`)
   moved : Bool
   newest : String
+  deferred_marks : Array[InputMark]
 }
 
 struct InputBatch {
   session : Map[String,base_codec::Json]
   deliveries : Array[InputMark]
+  // Non-bot human message marks in this batch (excluding letters), used to detect new human input
+  // that should break a `rate_limit` / `borrow_not_lent` retry wait even within the same millisecond.
+  person_marks : Array[InputMark]
+  // Maps `input_mark_key(m)` -> `deliveries.held_turn` / `letter_deliveries.held_turn` ("" = fresh).
+  delivery_held_turns : Map[String, String]
   messages : Array[String]
   mut trigger : base_codec::Json
   // The last message a person can see (never a letter between stations): the live status follows it.
@@ -51,6 +58,9 @@ struct InputBatch {
   behind : Array[(InputMark, ThreadCommand)]
   // Remote connect `(connect, author)` pairs whose person name missed memory when formatting this batch.
   unresolved_remote_users : Array[(String, String)]
+  // True when a thread command or non-bot human message was deferred behind this batch prefix.
+  mut has_deferred_human : Bool
+  deferred_marks : Array[InputMark]
 }
 
 fn is_pasted_text_name(name : String) -> Bool {
@@ -316,25 +326,34 @@ fn delivery_card_change(db : sql_db::Db, key : String, address : String, thread 
   })
 }
 
+fn InputBatch::held_turn_of(self : InputBatch, item : InputMark) -> String {
+  self.delivery_held_turns.get(input_mark_key(item)).unwrap_or("")
+}
+
 fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String] = None, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
   }
   self.deliveries.push(mark)
+  let held_turn = text_column(row, "held_turn")
+  if held_turn != "" { self.delivery_held_turns.set(input_mark_key(mark), held_turn) }
   let seen = text_column(row,"trigger_ts")
   if !mark.letter && seen != "" {
     self.live_thread = mark.thread
     self.trigger_ts = seen
   }
-  if self.person.is_none() && !mark.letter && text_column(row,"incoming_kind") == "person" && int_column(row,"incoming_from_bot") == 0L {
-    let author = text_column(row,"incoming_author")
-    if author != "" {
-      let surface = text_column(row,"incoming_surface")
-      let connect = text_column(row,"incoming_connect")
-      let who = if surface == "chat" { author } else { "slack:" + connect + ":" + author }
-      self.person = Some(who)
-      self.trigger = mark.thread
+  if !mark.letter && text_column(row,"incoming_kind") == "person" && int_column(row,"incoming_from_bot") == 0L {
+    self.person_marks.push(mark)
+    if self.person.is_none() {
+      let author = text_column(row,"incoming_author")
+      if author != "" {
+        let surface = text_column(row,"incoming_surface")
+        let connect = text_column(row,"incoming_connect")
+        let who = if surface == "chat" { author } else { "slack:" + connect + ":" + author }
+        self.person = Some(who)
+        self.trigger = mark.thread
+      }
     }
   }
   let key = text_column(row, "key")
@@ -557,11 +576,13 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let rows = kept_rows(notes)
   let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
+    let clear_d = delivery_clear_held_sql(t, "deliveries")?
+    let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
     for item in pending.deliveries {
       if item.letter {
-        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
+        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
       } else {
-        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n],item.thread)?
+        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n],item.thread)?
       }
     }
     for choice in pending.choices {
@@ -592,6 +613,14 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 }
 
 let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,COALESCE(m.client,'') AS incoming_client,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
+
+fn pending_said_sql(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
+  if db.has_column("deliveries", "held_turn")? {
+    Ok(PENDING_SAID_SQL.replace("d.thread,d.n,", "d.thread,d.n,COALESCE(d.held_turn,'') AS held_turn,"))
+  } else {
+    Ok(PENDING_SAID_SQL.replace("d.thread,d.n,", "d.thread,d.n,'' AS held_turn,"))
+  }
+}
 
 // What waits, a batch a chat, and whether some waits for an index yet. What 取消 put aside in a chat waits again with the
 // next thing a person says there (retry_now.pion): from the look that finds that on. `apart`: the chats where the store did
@@ -646,7 +675,7 @@ fn inbox_batches(
       }
       // One look at what waits, in this snapshot, guards both reads: nothing waiting reads neither table.
       let has_pending = station_store::has_any_pending_db(sp_db)?
-      let said = if has_pending { sp_db.all(PENDING_SAID_SQL, [])? } else { [] }
+      let said = if has_pending { sp_db.all(pending_said_sql(sp_db)?, [])? } else { [] }
       match on_said { Some(f) => f(); None => () }
       let unprepared_keys : Map[String, Bool] = Map::new()
       for row in said {
@@ -675,8 +704,9 @@ fn inbox_batches(
           None => ()
         }
       }
-      let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,COALESCE(l.ts,'') AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,l.author_kind AS letter_kind,l.author AS letter_author,COALESCE(l.letter,'') AS letter_json,"
-      let letters_legacy_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,'' AS letter_kind,'' AS letter_author,'' AS letter_json,"
+      let l_held_col = if has_pending && sp_db.has_column("letter_deliveries", "held_turn")? { "COALESCE(d.held_turn,'') AS held_turn" } else { "'' AS held_turn" }
+      let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n," + l_held_col + ",t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,COALESCE(l.ts,'') AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,l.author_kind AS letter_kind,l.author AS letter_author,COALESCE(l.letter,'') AS letter_json,"
+      let letters_legacy_head = "SELECT s.*,1 AS letter,d.thread,d.n," + l_held_col + ",t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,'' AS letter_kind,'' AS letter_author,'' AS letter_json,"
       let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
       let letters = if !has_pending { [] } else { match sp_db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
         Ok(rows) => rows
@@ -753,7 +783,7 @@ fn inbox_batches(
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
-              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[]}
+              let b = InputBatch::{session:row,deliveries:[],person_marks:[],delivery_held_turns:Map::new(),messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[],has_deferred_human:false,deferred_marks:[]}
               by_key.set(key,b)
               ordered.push(b)
               b
@@ -765,6 +795,7 @@ fn inbox_batches(
             // `deliver` stops at once and takes all that waited; commands held before the `-stop` flush first in order)
             Some(Stop) => {
               batch.deliveries.clear()
+              batch.person_marks.clear()
               batch.messages.clear()
               for c in batch.behind { batch.commands.push(c) }
               batch.behind.clear()
@@ -777,11 +808,17 @@ fn inbox_batches(
                 batch.commands.push((input_mark_of(row), cmd))
               } else {
                 batch.behind.push((input_mark_of(row), cmd))
+                batch.has_deferred_human = true
+                batch.deferred_marks.push(input_mark_of(row))
                 cut = true
               }
             }
             None => {
               if batch.commands.length() > 0 || cut {
+                if is_said && !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) && text_column(row, "incoming_kind") == "person" && int_column(row, "incoming_from_bot") == 0L {
+                  batch.has_deferred_human = true
+                  batch.deferred_marks.push(input_mark_of(row))
+                }
                 cut = true
               } else {
                 batch.add_delivery(sp_db, row, before_ts=before_ts, bots=bots, data=data, people=people)
@@ -800,7 +837,7 @@ fn inbox_batches(
         }
         match row {
           Some(s) => {
-            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[]}
+            let b = InputBatch::{session:s,deliveries:[],person_marks:[],delivery_held_turns:Map::new(),messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[],has_deferred_human:false,deferred_marks:[]}
             b.add_notices(fresh)
             ordered.push(b)
           }
@@ -993,9 +1030,12 @@ fn deliver_pending_with(
   step~ : Option[CatchUpStep] = None,
   // (the chat a person pressed 重试 in, retry_now.pion)
   pressed~ : String = "",
+  // (false when `run_waiting_wake` already chose this single session and must not drain other queued sessions)
+  drain_queue~ : Bool = true,
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
+  flush_pending_held_stamps(db, owner, only_keys~, respect_backoff=true)
   // (why a chat could not begin: it holds no other back, and the first is told once all were looked at)
   let failed : Array[String] = []
   let preps : Array[(String, host_runtime::CancelToken, host_runtime::Mailbox[Request])] = []
@@ -1005,7 +1045,7 @@ fn deliver_pending_with(
   let _ = settle_owed_given(db, owner, owner.failover.owed, owner.mono_ms())
   let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) }, apart~)?
   for prep in preps { on_legacy_prep(s, prep.0, prep.1, prep.2) }
-  let batches = cap_order_batches(db, owner, read, keep_places=catch_up.on)
+  let batches = cap_order_batches(db, owner, read, keep_places=true, pressed~, has_auto=on_auto.is_some(), drain_queue~, skip_hydrate_failed=true)
   match step { Some(st) => st.was_read(owner.mono_ms()); None => () }
   let blocked : Map[String, Bool] = Map::new()
   for work in batches {
@@ -1021,14 +1061,16 @@ fn deliver_pending_with(
     let (batch, places) = match work {
       InputWork(b, p) => (b, p)
       AutoWork(k, intent) => {
-        // (nor does it go on by itself while the store has yet to note what its agent has)
-        if let Some(run) = on_auto && !owner.leaving() && !owner.failover.owed.owes_given(k) { drain_auto(s, db, owner, k, intent, blocked, run) }
+        if drain_queue {
+          // (nor does it go on by itself while the store has yet to note what its agent has)
+          if let Some(run) = on_auto && !owner.leaving() && !owner.failover.owed.owes_given(k) { drain_auto(s, db, owner, k, intent, blocked, run) }
+        }
         continue
       }
     }
     let row = batch.session
     let key = text_column(row, "key")
-    match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
+    match only_keys { Some(ks) if !ks.contains(key) && (!drain_queue || !queue.is_queued(key)) => continue; _ => () }
     if apart.contains(key) { continue }
     // (a press is told of its own chat alone: another's is looked at again)
     let fails = fn(err : String) -> Unit { if pressed == "" || key == pressed { failed.push(err) } else { look_failed(owner) } }
@@ -1043,7 +1085,7 @@ fn deliver_pending_with(
     // given before they are.
     let ask = fn(c : (InputMark, ThreadCommand)) -> Unit { match on_command { Some(f) if thread_command_ready(owner, key, c.1) => f(key, c.1, c.0); _ => () } }
     if batch.commands.length() > 0 { for c in batch.commands { ask(c) }; continue }
-    if catch_up.on && places && !cap_place_taken(db, owner, key) { continue }
+    if places && !cap_place_taken(db, owner, key) { continue }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
     // (nothing is given it while the store has yet to note what its agent has, or that is given again: messages, choices,
     // widgets, where it moved; looked at again as that is noted, `settle_owed_ends`)
@@ -1066,9 +1108,12 @@ fn deliver_pending_with(
       _ => ()
     }
     // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
-    if !hydrate_restored_retry_wait(db, owner, key, newest) { continue }
-    if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { stays(); continue } }
+    if key != pressed && (match hold_left(db, owner, key, batch) { Ok(false) => false; Ok(true) => { stays(); true }; Err(_) => { look_failed(owner); true } }) { continue }
+    if !hydrate_restored_retry_wait(db, owner, key, newest, batch=Some(batch)) { continue }
+    if owner.failed_input.get(key) == Some(newest) {
+      let defer_wake = behind.length() == 0 && batch.has_deferred_human && !held_unanswered(owner, key) && (match deferred_human_wakes(db, owner, key) { Ok(b) => b; Err(_) => { look_failed(owner); false } })
+      if wakes_failed(db, owner, key) || defer_wake { clear_failed_input(owner, key) } else { stays(); continue }
+    }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
     if owner.rooms.held(key) || has_suspended_turn(owner, key) || crash_resume_waits(owner, key) { held("paused") } else if owner.failover.handoff_prepared.contains(key) { held("handoff") }
@@ -1183,7 +1228,7 @@ fn deliver_pending_with(
     }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
-    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
+    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest, deferred_marks: batch.deferred_marks }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
@@ -1209,7 +1254,8 @@ fn deliver_pending_with(
         if start is Err(_) || owner.active.contains(key) { owner.unclaim(key) }
         match start {
           Ok(true) => {
-            // (what waited for its account's limit is given with this turn)
+            // (what waited for its account's limit is given with this turn; consume any `profiles_came` wake)
+            let _ = owner.failover.turn_ends.profiles.wake.remove(key)
             owner.retries.set_team_hold(key, None)
             mark_tags_told(owner, key, tags)
             commit_turn_notes(db, key, next_told)
@@ -1304,7 +1350,7 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
   Ok(true)
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "") -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "", drain_queue~ : Bool = true) -> Result[Unit,String] {
   // (each chat this lets go of the timer or the place of is looked after all the same: own_start.pion)
   waits_noted(owner)
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
@@ -1397,7 +1443,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           owner.borrow.sync_local_active(owner)
           fail_input(owner, key, newest)
           match zero_output_failure_tag(failure[0], err) {
-            Some(reason) => emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(row, "profile"), reason, err, false, 0, 0, 0, 0)
+            Some(reason) => {
+              stamp_pending_held_for_turn(db, key, turn, Some(pending), owner=Some(owner))
+              emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(row, "profile"), reason, err, false, 0, 0, 0, 0)
+            }
             None => ()
           }
           let user_err = if is_missing_or_disabled_profile_error(err) {
@@ -1442,6 +1491,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }),
     step~,
     pressed~,
+    drain_queue~,
   ) }) }
   let given = look_on(s, owner, db, only_keys.is_none() && !owner.failover.catch_up.on, fn(s : Scope) -> Result[Unit, String] {
     if only_keys.is_some() { return give(s, None) }

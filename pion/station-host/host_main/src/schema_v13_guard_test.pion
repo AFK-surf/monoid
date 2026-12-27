@@ -382,7 +382,7 @@ test "open_schema_db skips reconcile_core_schema on future user_version above SC
   v13g_cleanup_db(path)
 }
 
-// Frozen 2026-11-27 Node v13 (`fea98115ca6f`) SCHEMA fixture (59 tables, 36 indexes, 50 missing columns on shared tables).
+// Frozen 2026-11-27 Node v13 (`fea98115ca6f`) SCHEMA fixture (59 tables, 36 indexes, 52 missing columns on shared tables).
 let V13G_FEA98115_SCHEMA : String =
 "CREATE TABLE IF NOT EXISTS mesh_relay_tokens ( hash TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL, made_by TEXT NOT NULL, expires INTEGER NOT NULL );" +
 "CREATE INDEX IF NOT EXISTS mesh_relay_tokens_scope ON mesh_relay_tokens(scope, expires);" +
@@ -532,7 +532,7 @@ fn v13g_seed_fea98115_db(path : String) -> Unit {
   seed.close()
 }
 
-test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 50 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
+test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 52 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/v13-fea98115-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let disk_path = path + ".disk.db"
@@ -570,7 +570,7 @@ test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 50 missing co
       }
     }
   }
-  debug_assert(pre_missing == 50, "expected exactly 50 missing columns on verbatim fea98115 before reconcile, got " + pre_missing.to_string())
+  debug_assert(pre_missing == 52, "expected exactly 52 missing columns on verbatim fea98115 before reconcile, got " + pre_missing.to_string())
 
   match station_store::reconcile_core_schema(db) {
     Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings from reconcile_core_schema on verbatim fea98115: " + ws.join("; "))
@@ -737,9 +737,9 @@ test "missing columns and stale merged view stop at first SQLITE_BUSY with remai
   let _ = lock.exec("ROLLBACK")
   lock.close()
 
-  // Unlock -> reconcile_core_schema recovers everything cleanly; only non-core `main.letters` warns in read_indexes.
+  // Unlock -> reconcile_core_schema recovers everything cleanly (`add_letters_table` restores `letters`); only non-core `main.thread_state` warns in read_indexes.
   match open_schema_db_detail(path, 3000L) {
-    Ok((Some("no such table: main.letters"), false)) => ()
+    Ok((Some("no such table: main.thread_state"), false)) => ()
     Ok((warn, fresh)) =>
     panic("expected clean recovery after unlock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
     Err(e) => panic("recovery reopen failed: " + e)

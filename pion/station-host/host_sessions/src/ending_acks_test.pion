@@ -201,7 +201,7 @@ test "ending acks: the leader of a chat whose turn was over before the stop is t
       a.opened("", "c", "", "p")
       r2_seed_turn(a.db, "c", "t1", "cc", "input", 1000L)
       if !stopped { jno_must_run(a.db, "UPDATE turns SET declared='all_done',need='words of t1' WHERE id='t1'", []) }
-      let pending = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+      let pending = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
       a.owner.active.set("c", Running::{ ..r2_make_run("cc", "t1", ["cc"]), pending: Some(pending) })
       note_owed_turn_ack(a.owner, "c", "t1", OwedAckKind::Written, 2000L, 2000L)
       if stopped { a.owner.stopping.set("c", "t1") }

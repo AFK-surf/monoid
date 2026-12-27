@@ -13,7 +13,7 @@ fn br_clock_owner(base : TurnOwner, clock : ActorClock) -> TurnOwner {
 }
 
 fn br_pending() -> PendingInput {
-  PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.1" }
+  PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.1", deferred_marks: [] }
 }
 
 test "borrow retry: only a localized not-lent message qualifies" {

@@ -1095,7 +1095,7 @@ fn handle_cross_station_handoff_done(
           }
         } else if outcome.reason == "rate_limit" {
           let prof = match parked { Some(p) => p.run.profile; None => session_profile_for_log(db, outcome.key) }
-          match requeue_zero_output_failed_turn(Some(w), db, owner, outcome.key, outcome.turn, prof, outcome.error_msg, outcome.fail_kind) {
+          match requeue_zero_output_failed_turn(Some(w), db, owner, outcome.key, outcome.turn, prof, outcome.error_msg, outcome.fail_kind, failed=match parked { Some(p) => Some(p.run); None => None }) {
             Some(rep) if rep.requeued => match rep.newest { Some(newest) => fail_input(owner, outcome.key, newest); None => () }
             _ => match parked { Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }; None => () }
           }

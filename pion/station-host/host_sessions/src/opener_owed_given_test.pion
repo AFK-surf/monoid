@@ -37,7 +37,7 @@ fn og_wire(raw : String, mark~ : String = "") -> String {
 fn OoStation::begins(self : OoStation, turn : String) -> String {
   r2_seed_turn(self.db, "p", turn, "cc", "input", WID_AT)
   debug_assert(written_ids_begin(self.db, "p", turn).is_ok())
-  let pending = PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "" }
+  let pending = PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   let name = og_wire(user_line("the notice"), mark=written_mark(turn, Some(pending), first=true, uuid=written_id_for(self.db, "p", turn, pending, WID_AT)))
   self.owner.active.set("p", Running::{ ..r2_make_run("cc", turn, ["cc"]), pending: Some(pending), queue: SteerQueue::{ ..steer_queue("claude"), id: name } })
   debug_assert(handle_turn_written(self.db, self.owner, "p", turn, WID_AT).is_ok() && self.heard("p").length() == 0, "handed to it")
@@ -637,7 +637,7 @@ test "opener_owed: a turn that failed with one unread starts no other by itself,
 // message)
 test "opener_owed: a reply to what its reader's turn began with is no word of having read it" (w : World) {
   station_sys::set_world(w)
-  let message = fn(n : Int) -> Option[PendingInput] { Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }) }
+  let message = fn(n : Int) -> Option[PendingInput] { Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }) }
   for how in ["said it read the first", "said nothing", "read both", "said it read the first, a message with the other"] {
     let a = og_station(w, "st-a")
     let name = a.steered(w)

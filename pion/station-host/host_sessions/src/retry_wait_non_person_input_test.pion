@@ -1,0 +1,654 @@
+// Regression tests for non-person input (child letters, background notices) arriving during a
+// `rate_limit` / `borrow_not_lent` retry wait (including `pause_for_alternative` cap queueing) and
+// for alternating rate-limit / session-cap notice deduplication.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn rwnp_add_letter(db : sql_db::Db, key : String, tid : Int64, n : Int64, ts : String, text : String, at_ms : Int64) -> Unit {
+  let k = base_codec::json_str(key)
+  let t = sql_db::int64_to_json(tid)
+  debug_assert(
+    db.run(
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent','child:worker',?4,?5,'{}')",
+      [t, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(text), sql_db::int64_to_json(at_ms)],
+    ).is_ok(),
+    "insert letter " + ts,
+  )
+  debug_assert(
+    db.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)", [t, sql_db::int64_to_json(n), k]).is_ok(),
+    "insert letter delivery " + ts,
+  )
+}
+
+fn rwnp_add_person(db : sql_db::Db, key : String, tid : Int64, n : Int64, ts : String, text : String, at_ms : Int64) -> Unit {
+  let k = base_codec::json_str(key)
+  let t = sql_db::int64_to_json(tid)
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+      [t, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(text), sql_db::int64_to_json(at_ms)],
+    ).is_ok(),
+    "insert person entry " + ts,
+  )
+  debug_assert(
+    db.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,?3)", [t, sql_db::int64_to_json(n), k]).is_ok(),
+    "insert person delivery " + ts,
+  )
+}
+
+fn rwnp_add_notice(db : sql_db::Db, owner : TurnOwner, key : String, text : String, at_ms : Int64) -> Unit {
+  debug_assert(owner.notices.push(db, key, text, at_ms) is Ok(true), "push notice: " + text)
+}
+
+fn rwnp_notice_count(db : sql_db::Db, tid : Int64, key_substr : String) -> Int64 {
+  let rows = match db.all(
+    "SELECT COALESCE(notice,'') AS notice, text FROM entries WHERE thread=?1 AND author_kind='station'",
+    [sql_db::int64_to_json(tid)],
+  ) {
+    Ok(xs) => xs
+    Err(e) => panic(e.message)
+  }
+  let mut cnt = 0L
+  for r in rows {
+    let notice = text_column(r, "notice")
+    if notice.contains(key_substr) {
+      cnt = cnt + 1L
+    }
+  }
+  cnt
+}
+
+fn rwnp_station_notice_count(db : sql_db::Db, tid : Int64) -> Int64 {
+  int_column(
+    ma_row(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=" + tid.to_string() + " AND author_kind='station'"),
+    "n",
+  )
+}
+
+fn rwnp_exhausted_status(db : sql_db::Db, profile : String, now_ms : Int64, reset_ms : Int64) -> Unit {
+  fo_set_status(
+    db,
+    profile,
+    "{\"state\":\"ok\",\"checkedAt\":" + now_ms.to_string() + "}",
+    "{\"state\":\"ok\",\"checkedAt\":" + now_ms.to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":" + reset_ms.to_string() + "}]}",
+  )
+}
+
+fn rwnp_ok_status(db : sql_db::Db, profile : String, now_ms : Int64, reset_ms : Int64) -> Unit {
+  fo_set_status(
+    db,
+    profile,
+    "{\"state\":\"ok\",\"checkedAt\":" + now_ms.to_string() + "}",
+    "{\"state\":\"ok\",\"checkedAt\":" + now_ms.to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + reset_ms.to_string() + "}]}",
+  )
+}
+
+test "retry_wait_non_person 1: rate_limit + full alt keeps cap_queue/waiting on new letter & notice, then drains whole on p2" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-1", cfg, clock, launches)
+    let key = "chat:rwnp-1"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    rwnp_ok_status(db, "p2", 100L, reset_4h)
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    debug_assert(owner.failover.cap_queue.is_queued(key), "queued for p2")
+    debug_assert(owner.waiting.contains(key), "waiting armed")
+    debug_assert(rq_drain_launches(told).length() == 0, "no immediate launch")
+    let notices_before = rwnp_station_notice_count(db, 1L)
+
+    // New child letter + new background notice arrive while p1 is exhausted and p2 is full.
+    clock.advance(2_000L)
+    rwnp_add_letter(db, key, 1L, 10L, "letter-late", "late worker letter delta", clock.now_wall())
+    rwnp_add_notice(db, owner, key, "late job notice epsilon", clock.now_wall())
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver with non-person input")
+    debug_assert(rq_drain_launches(told).length() == 0, "must NOT launch on exhausted p1 when only letter+notice arrive")
+    debug_assert(!owner.active.contains(key), "session must remain inactive")
+    debug_assert(owner.failover.cap_queue.is_queued(key), "cap_queue must stay intact")
+    debug_assert(owner.waiting.contains(key), "waiting timer must stay intact")
+    debug_assert(rwnp_station_notice_count(db, 1L) == notices_before, "zero extra notices while held")
+
+    // p2 releases its slot -> deliver_pending switches to p2 and sends old + new inputs in one batch.
+    let _ = owner.active.remove("chat:busy")
+    clock.advance(5_000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver after p2 frees")
+    debug_assert(fo_session_profile(db, key) == "p2", "switched to p2")
+    let next = rq_drain_launches(told)
+    debug_assert(next.length() == 1, "one launch on p2")
+    let p = next[0].prompt
+    debug_assert(
+      p.contains("user message alpha") &&
+      p.contains("worker letter beta") &&
+      p.contains("station notice gamma") &&
+      p.contains("late worker letter delta") &&
+      p.contains("late job notice epsilon"),
+      "all old and new inputs delivered whole on p2: " + p,
+    )
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 2: rate_limit without alt holds non-person input until refill" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-2", cfg, clock, launches)
+    let key = "chat:rwnp-2"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset_soon = now + 60_000L
+    rwnp_ok_status(db, "p1", 100L, reset_soon)
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset_soon)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    debug_assert(owner.waiting.contains(key), "waiting armed")
+    debug_assert(rq_drain_launches(told).length() == 0, "no immediate launch")
+
+    clock.advance(2_000L)
+    rwnp_add_letter(db, key, 1L, 10L, "letter-2", "late letter no-alt", clock.now_wall())
+    rwnp_add_notice(db, owner, key, "late notice no-alt", clock.now_wall())
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver with letter+notice")
+    debug_assert(rq_drain_launches(told).length() == 0, "must NOT launch before refill")
+    debug_assert(owner.waiting.contains(key), "waiting still armed")
+
+    // Advance past refill time and mark p1 healthy.
+    clock.advance(120_000L)
+    rwnp_ok_status(db, "p1", clock.now_wall(), clock.now_wall() + 14_400_000L)
+    let due = owner.waiting[key].due_mono_ms
+    if clock.now_mono() < due { clock.advance(due - clock.now_mono()) }
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let next = rq_drain_launches(told)
+    debug_assert(next.length() == 1, "launched once after refill")
+    let p = next[0].prompt
+    debug_assert(
+      p.contains("user message alpha") &&
+      p.contains("worker letter beta") &&
+      p.contains("station notice gamma") &&
+      p.contains("late letter no-alt") &&
+      p.contains("late notice no-alt"),
+      "refill delivers old + new inputs whole: " + p,
+    )
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 3: rate_limit with real output holds subsequent child letter until p2 opens" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-3", cfg, clock, launches)
+    let key = "chat:rwnp-3"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    rwnp_ok_status(db, "p2", 100L, reset_4h)
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    rwnp_add_person(db, key, 1L, 1L, "m1", "initial task", now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+    // Real assistant output before hitting rate_limit -> inputs are NOT requeued, failed_input is empty.
+    note_live_said(owner, key, rq_step_start("s1", "text"))
+    note_live_said(owner, key, rq_step_delta("s1", "Working on it now."))
+
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    debug_assert(!owner.failed_input.contains(key), "no failed_input after real output")
+    debug_assert(owner.failover.cap_queue.is_queued(key), "cap_queue active")
+    debug_assert(owner.waiting.contains(key), "waiting active")
+
+    // Child letter arrives while waiting -> held, no spin on p1.
+    clock.advance(1_000L)
+    rwnp_add_letter(db, key, 1L, 10L, "letter-after-out", "child update after output", clock.now_wall())
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver letter after output")
+    debug_assert(rq_drain_launches(told).length() == 0, "must NOT launch on p1 for letter after output")
+    debug_assert(owner.failover.cap_queue.is_queued(key), "cap_queue preserved")
+    debug_assert(owner.waiting.contains(key), "waiting preserved")
+
+    // p2 frees -> switches to p2 and sends the held letter.
+    let _ = owner.active.remove("chat:busy")
+    clock.advance(1_000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver after p2 frees")
+    debug_assert(fo_session_profile(db, key) == "p2", "switched to p2")
+    let next = rq_drain_launches(told)
+    debug_assert(next.length() == 1 && next[0].prompt.contains("child update after output"), "letter delivered on p2")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 4: same-ms person msg, manual retry, profiles_came, and normal waiting wake immediately" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-4", cfg, clock, launches)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+
+    // 4a: Same-millisecond new person message breaks hold immediately.
+    let k_human = "chat:rwnp-4-human"
+    rq_seed_session(db, dir, k_human, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, k_human, 1L, 1L, "m1", "first human", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_human])).is_ok(), "deliver 4a")
+    let _ = rq_drain_launches(told)
+    let t_h = owner.active[k_human].turn
+    debug_assert(handle_turn_written(db, owner, k_human, t_h, now) is Ok(_), "written 4a")
+    rwnp_exhausted_status(db, "p1", now, reset_4h)
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, k_human, t_h, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+    debug_assert(owner.failed_input.contains(k_human), "4a held")
+    // Exact same virtual clock ms `now` (use n=10 to avoid colliding with the station notice at n=2).
+    rwnp_add_person(db, k_human, 1L, 10L, "m2", "second same-ms human", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_human])).is_ok(), "deliver 4a same-ms")
+    let h_launches = rq_drain_launches(told)
+    debug_assert(h_launches.length() == 1 && h_launches[0].prompt.contains("second same-ms human"), "same-ms person message must break hold")
+
+    // 4b: Manual retry (pressed=key / retry_wait_now) breaks hold immediately.
+    let k_retry = "chat:rwnp-4-retry"
+    rq_seed_session(db, dir, k_retry, "claude", "p1", "opus", 0, 2L)
+    rwnp_add_person(db, k_retry, 2L, 1L, "mr1", "manual retry msg", now)
+    rwnp_ok_status(db, "p1", now, reset_4h)
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_retry])).is_ok(), "deliver 4b")
+    let _ = rq_drain_launches(told)
+    let t_r = owner.active[k_retry].turn
+    debug_assert(handle_turn_written(db, owner, k_retry, t_r, now) is Ok(_), "written 4b")
+    rwnp_exhausted_status(db, "p1", now, reset_4h)
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, k_retry, t_r, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+    debug_assert(owner.failed_input.contains(k_retry), "4b held")
+    let srow_r = ma_row(db, "SELECT * FROM sessions WHERE key='" + k_retry + "'")
+    retry_wait_now(owner, k_retry, srow_r, clock.now_mono())
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(rq_drain_launches(told).length() == 1, "manual retry breaks hold and launches")
+
+    // 4c: profiles_came wakes held retry wait immediately.
+    let k_came = "chat:rwnp-4-came"
+    rq_seed_session(db, dir, k_came, "claude", "p1", "opus", 0, 3L)
+    rwnp_add_person(db, k_came, 3L, 1L, "mc1", "profiles came msg", now)
+    rwnp_ok_status(db, "p1", now, reset_4h)
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_came])).is_ok(), "deliver 4c")
+    let _ = rq_drain_launches(told)
+    let t_c = owner.active[k_came].turn
+    debug_assert(handle_turn_written(db, owner, k_came, t_c, now) is Ok(_), "written 4c")
+    // Seed profiles_came baseline before adding p2.
+    let _ = profiles_came(Some(w), db, owner)
+    rwnp_exhausted_status(db, "p1", now, reset_4h)
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, k_came, t_c, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(), fail_kind=TurnFailKind::RateLimit)
+    debug_assert(owner.failed_input.contains(k_came), "4c held")
+    let cfg_with_p2 = "{\"language\":\"en\",\"profiles\":[" +
+    "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+    "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+    "]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_with_p2.to_bytes()), "add p2")
+    rwnp_ok_status(db, "p2", now, reset_4h)
+    let woken = profiles_came(Some(w), db, owner)
+    debug_assert(woken.contains(k_came), "profiles_came includes held session")
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_came])).is_ok(), "deliver 4c after profiles_came")
+    debug_assert(rq_drain_launches(told).length() == 1, "profiles_came wakes held session")
+
+    // 4d: Normal declared='waiting' (NOT rate_limit/borrow_not_lent) still wakes immediately on child letter.
+    let k_wait = "chat:rwnp-4-wait"
+    rq_seed_session(db, dir, k_wait, "claude", "p1", "opus", 0, 4L)
+    b5_insert_turn(db, "t-normal-wait", k_wait, "completed", "", Some("waiting"), Some(300L), ended_at=now)
+    owner.waiting.set(k_wait, WaitingTimer::{ due_mono_ms: clock.now_mono() + 300_000L, seconds: 300L })
+    rwnp_add_letter(db, k_wait, 4L, 1L, "lw1", "wake normal wait", now + 100L)
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_wait])).is_ok(), "deliver 4d")
+    let w_launches = rq_drain_launches(told)
+    debug_assert(w_launches.length() == 1 && w_launches[0].prompt.contains("wake normal wait"), "normal declared='waiting' must wake on child letter")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 5: restart restore keeps hold on post-ended letter and breaks on post-ended person msg" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-5", cfg, clock, launches)
+    let ended = now + 100L
+
+    // 5a: Letter arrived after ended_at -> must NOT break hold.
+    let k_letter = "chat:rwnp-5-letter"
+    rq_seed_session(db, dir, k_letter, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, k_letter, 1L, 1L, "m1", "before crash", now)
+    rwnp_add_letter(db, k_letter, 1L, 2L, "l2", "after crash letter", ended + 500L)
+    b5_insert_turn(db, "t-rl-1", k_letter, "failed", "rate_limit: 5h", None, None, ended_at=ended)
+
+    // 5b: Person message arrived after ended_at -> MUST break hold.
+    let k_person = "chat:rwnp-5-person"
+    rq_seed_session(db, dir, k_person, "claude", "p1", "opus", 0, 2L)
+    rwnp_add_person(db, k_person, 2L, 1L, "m1", "before crash", now)
+    rwnp_add_person(db, k_person, 2L, 2L, "m2", "after crash person", ended + 500L)
+    b5_insert_turn(db, "t-rl-2", k_person, "failed", "rate_limit: 5h", None, None, ended_at=ended)
+
+    restore_waiting_timers(db, owner, Map::new(), now + 5_000L, 10_000L)
+    overload_inputs_taken(db, owner)
+    debug_assert(owner.failover.restored_retry_waits.contains(k_letter), "5a deferred")
+    debug_assert(owner.failover.restored_retry_waits.contains(k_person), "5b deferred")
+
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_letter])).is_ok(), "deliver 5a")
+    debug_assert(owner.failed_input.contains(k_letter), "5a held despite post-restart letter")
+    debug_assert(rq_drain_launches(told).length() == 0, "5a must NOT launch")
+
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_person])).is_ok(), "deliver 5b")
+    debug_assert(!owner.failed_input.contains(k_person), "5b hold broken by post-restart person message")
+    let p_launches = rq_drain_launches(told)
+    debug_assert(p_launches.length() == 1 && p_launches[0].prompt.contains("after crash person"), "5b launched")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 6: alternating rate_limit and session_cap deduplicate notices until real person speaks" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-6", cfg, clock, launches)
+    let key = "chat:rwnp-6"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    rwnp_ok_status(db, "p2", 100L, reset_4h)
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    rwnp_add_person(db, key, 1L, 1L, "m1", "start work", now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t1, clock.now_wall()) is Ok(_), "written 1")
+
+    // First rate_limit -> pause_for_alternative.
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    debug_assert(owner.failover.cap_queue.is_queued(key), "queued after first rate_limit")
+    debug_assert(standing_pause(db, key) is Ok(Some(_)), "cap paused in db after first")
+    let rl_key_1 = rwnp_notice_count(db, 1L, "rateLimit")
+    let cap_key_1 = rwnp_notice_count(db, 1L, "accountCap")
+    debug_assert(rl_key_1 == 1L && cap_key_1 == 1L, "one rate limit and one cap notice initially, got rl=" + rl_key_1.to_string() + " cap=" + cap_key_1.to_string())
+
+    // Early retry hits rate_limit again -> pause_for_alternative again.
+    let reused_rows : Array[String] = []
+    let owner_told = TurnOwner::{
+      ..owner,
+      told: Some(fn(rows : Array[base_codec::Json]) -> Unit {
+        for r in rows { reused_rows.push(base_codec::json_stringify(r)) }
+      }),
+    }
+    clock.advance(5_000L)
+    let srow = ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+    retry_wait_now(owner_told, key, srow, clock.now_mono())
+    fire_due_waiting(w, s, engine, db, owner_told, clock.now_mono())
+    let t2_launches = rq_drain_launches(told)
+    debug_assert(t2_launches.length() == 1, "early retry launched")
+    let t2 = owner_told.active[key].turn
+    debug_assert(handle_turn_written(db, owner_told, key, t2, clock.now_wall()) is Ok(_), "written 2")
+    reused_rows.clear()
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner_told, key, t2, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner_told) }; None => () } },
+    )
+    let want_session_row = base_codec::json_stringify(comma_session_row(key))
+    let mut exact_session_rows = 0
+    for s_json in reused_rows {
+      if s_json == want_session_row { exact_session_rows = exact_session_rows + 1 }
+    }
+    debug_assert(exact_session_rows == 1, "ReusedNotice must notify comma_session_row exactly once, got " + exact_session_rows.to_string() + " raw=" + reused_rows.join(" | "))
+    debug_assert(owner_told.failover.cap_queue.is_queued(key), "queued after second rate_limit")
+    debug_assert(standing_pause(db, key) is Ok(Some(_)), "cap paused in db after second")
+    let rl_key_2 = rwnp_notice_count(db, 1L, "rateLimit")
+    let cap_key_2 = rwnp_notice_count(db, 1L, "accountCap")
+    debug_assert(rl_key_2 == 1L, "rate limit notice must be deduplicated across session_cap, got " + rl_key_2.to_string())
+    debug_assert(cap_key_2 == 1L, "cap paused notice must be deduplicated across rate_limit retry, got " + cap_key_2.to_string())
+
+    // Releasing p2 wakes normally via drain_auto.
+    let _ = owner.active.remove("chat:busy")
+    clock.advance(1_000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "drain after p2 frees")
+    debug_assert(fo_session_profile(db, key) == "p2", "switched to p2 via drain_auto")
+    let _ = rq_drain_launches(told)
+    let t3 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t3, clock.now_wall()) is Ok(_), "written 3")
+
+    // Now a real human message intervenes -> next rate_limit + pause_for_alternative posts fresh notices.
+    owner.active.set("chat:busy", r2_make_run("p1", "t-busy-2", ["p1"]))
+    clock.advance(1_000L)
+    rwnp_ok_status(db, "p1", clock.now_wall(), reset_4h)
+    rwnp_exhausted_status(db, "p2", clock.now_wall(), reset_4h)
+    rwnp_add_person(db, key, 1L, 10L, "m-human-new", "please keep going", clock.now_wall())
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t3, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    let rl_key_3 = rwnp_notice_count(db, 1L, "rateLimit")
+    let cap_key_3 = rwnp_notice_count(db, 1L, "accountCap")
+    debug_assert(rl_key_3 == 2L, "new rate limit notice posted after human message, got " + rl_key_3.to_string())
+    debug_assert(cap_key_3 == 2L, "new cap notice posted after human message, got " + cap_key_3.to_string())
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 7: catch_up.on keeps cap_queue and waiting when held batch is skipped" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-7", cfg, clock, launches)
+    let key = "chat:rwnp-7"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    rwnp_ok_status(db, "p2", 100L, reset_4h)
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    rwnp_exhausted_status(db, "p1", clock.now_wall(), reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    debug_assert(owner.failover.cap_queue.is_queued(key) && owner.waiting.contains(key), "queued and waiting")
+
+    // Enable catch_up mode and deliver a new child letter: must NOT call cap_place_taken or drop waiting.
+    owner.failover.catch_up.on = true
+    clock.advance(1_000L)
+    rwnp_add_letter(db, key, 1L, 10L, "letter-catchup", "child letter during catch_up", clock.now_wall())
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver under catch_up")
+    debug_assert(rq_drain_launches(told).length() == 0, "must NOT launch on exhausted p1 under catch_up")
+    debug_assert(owner.failover.cap_queue.is_queued(key), "cap_queue must stay intact under catch_up")
+    debug_assert(owner.waiting.contains(key), "waiting must stay intact under catch_up")
+    debug_assert(owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto is Some(WaitingWake(_, _)), "queued_auto must stay WaitingWake under catch_up")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_non_person 8: restart restore preserves rate_limit + session_cap with requeued human msg" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rwnp-8", cfg, clock, launches)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    rwnp_ok_status(db, "p2", 100L, reset_4h)
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+
+    // 8a: requeued human message M1 + rate_limit + session_cap pause, restarted, then child letter arrives.
+    let k_letter = "chat:rwnp-8-letter"
+    rq_seed_session(db, dir, k_letter, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, k_letter, 1L, 1L, "m1", "pre-restart human M1", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([k_letter])).is_ok(), "deliver 8a")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[k_letter].turn
+    debug_assert(handle_turn_written(db, owner, k_letter, t1, now) is Ok(_), "written 8a")
+    rwnp_exhausted_status(db, "p1", now, reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, k_letter, t1, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner, only_keys=Some([k_letter])) }; None => () } },
+    )
+    debug_assert(owner.failover.cap_queue.is_queued(k_letter) && standing_pause(db, k_letter) is Ok(Some(_)), "8a queued in db")
+
+    // Simulate station restart with fresh TurnOwner (empty failed_input, cap_queue, waiting, restored_retry_waits).
+    let restarted_base = wt_test_owner(dir)
+    let restarted = TurnOwner::{ ..restarted_base, port: 39998, hooks: owner.hooks }
+    restarted.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    clock.advance(2_000L)
+    rwnp_add_letter(db, k_letter, 1L, 10L, "l-after-restart", "post-restart child letter", clock.now_wall())
+    restore_waiting_timers(db, restarted, Map::new(), clock.now_wall(), clock.now_mono())
+    overload_inputs_taken(db, restarted)
+    debug_assert(restarted.failover.cap_queue.is_queued(k_letter), "8a cap_queue restored")
+    debug_assert(restarted.waiting.contains(k_letter), "8a waiting restored")
+    debug_assert(restarted.failover.restored_retry_waits.contains(k_letter), "8a restored_retry_waits armed")
+
+    // First deliver_pending pass after restart holds [M1, l-after-restart] without spinning on p1.
+    debug_assert(deliver_pending(w, s, engine, db, restarted).is_ok(), "deliver 8a after restart")
+    debug_assert(rq_drain_launches(told).length() == 0, "8a must NOT launch on exhausted p1 after restart")
+    debug_assert(restarted.failover.cap_queue.is_queued(k_letter), "8a cap_queue kept after letter")
+    debug_assert(restarted.waiting.contains(k_letter), "8a waiting kept after letter")
+
+    // Releasing p2 wakes and delivers both M1 and the post-restart letter on p2.
+    let _ = restarted.active.remove("chat:busy")
+    clock.advance(1_000L)
+    debug_assert(deliver_pending(w, s, engine, db, restarted).is_ok(), "deliver 8a after p2 frees")
+    let out_a = rq_drain_launches(told)
+    debug_assert(out_a.length() == 1 && fo_session_profile(db, k_letter) == "p2", "8a launched on p2")
+    debug_assert(out_a[0].prompt.contains("pre-restart human M1") && out_a[0].prompt.contains("post-restart child letter"), "8a delivered whole")
+
+    // 8b: after restart, a new human message M2 breaks the restored hold and launches with M1b + M2b.
+    let restarted2_base = wt_test_owner(dir)
+    let restarted2 = TurnOwner::{ ..restarted2_base, port: 39998, hooks: owner.hooks }
+    let k_human = "chat:rwnp-8-human"
+    rq_seed_session(db, dir, k_human, "claude", "p1", "opus", 0, 2L)
+    rwnp_ok_status(db, "p1", now + 4_000L, reset_4h)
+    rwnp_add_person(db, k_human, 2L, 1L, "m1b", "pre-restart M1b", now)
+    b5_insert_turn(db, "t-rl-8b", k_human, "failed", "rate_limit: 5h", None, None, ended_at=now + 100L)
+    b5_insert_turn(db, "cap:" + k_human + ":1", k_human, "failed", "other: session_cap", None, None, ended_at=now + 200L)
+    rwnp_add_person(db, k_human, 2L, 2L, "m2b", "post-restart human M2b", now + 500L)
+    restore_waiting_timers(db, restarted2, Map::new(), now + 5_000L, clock.now_mono())
+    overload_inputs_taken(db, restarted2)
+    debug_assert(!restarted2.failover.restored_retry_waits.contains(k_human), "8b new human msg clears restored retry hold")
+    debug_assert(!restarted2.waiting.contains(k_human), "8b new human msg does not arm stale waiting timer")
+    debug_assert(match restarted2.failover.cap_queue.get(k_human) { Some(i) => i.queued_auto is None; None => true }, "8b new human msg does not restore WaitingWake")
+    debug_assert(deliver_pending(w, s, engine, db, restarted2, only_keys=Some([k_human])).is_ok(), "8b deliver after restart")
+    let out_b = rq_drain_launches(told)
+    debug_assert(out_b.length() == 1 && out_b[0].prompt.contains("pre-restart M1b") && out_b[0].prompt.contains("post-restart human M2b"), "8b launches once with M1b+M2b")
+    let t_b = restarted2.active[k_human].turn
+    debug_assert(handle_turn_written(db, restarted2, k_human, t_b, now + 5_000L) is Ok(_), "8b written")
+    debug_assert(!has_pending_delivery(db, k_human, notices=Some(restarted2.notices)), "8b no backlog after write")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

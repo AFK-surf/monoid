@@ -203,7 +203,7 @@ test "written marks read: a reply shows what the turn began with as read, and no
     // (delivered as it was written, but the store was busy then)
     dreg_insert_incoming(db, WS_KEY, false, 101, "opening words", 2005L)
     let n = match db.first("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.text='opening words'", []) { Ok(Some(r)) => InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") }; _ => panic("no opening") }
-    let opening = written_mark("t", Some(PendingInput::{ deliveries: [n], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }), first=true)
+    let opening = written_mark("t", Some(PendingInput::{ deliveries: [n], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }), first=true)
     let says = if asks { [WMR_REPLIES, "{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}"] } else { [WMR_REPLIES] }
     let marks = wmr_begun(w, opening, steer, says)
     let _ = before

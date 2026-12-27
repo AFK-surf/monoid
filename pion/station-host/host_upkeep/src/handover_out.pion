@@ -218,7 +218,7 @@ fn row_obj(row : Map[String,base_codec::Json]) -> base_codec::Json {
 }
 
 // The chat's rows sent a page at a time (handover.ts `#sendRows`); `again`: after it went, only what was said since.
-fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, shown : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], let_be : Bool = false, thread_mentions : Bool = false, rows_body : Bool = false) -> Result[Unit,String] {
+fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, shown : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], let_be : Bool = false, thread_mentions : Bool = false, rows_body : Bool = false, pending_held : Map[String,OutboundPendingHeld] = Map::new()) -> Result[Unit,String] {
   let b = RowBatch::{held:[],rows:0,bytes:0,serial:0}
   let flush = fn() -> Result[Unit,String] {
     if b.held.length() == 0 { return Ok(()) }
@@ -249,7 +249,7 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
       chunk_bytes = 0
     }
     for r in rows {
-      let obj = row_obj(r)
+      let obj = row_obj(project_pending_held_row(table,r,pending_held))
       let row_bytes = base_codec::json_stringify(obj).to_bytes().length() + 1
       if row_bytes + table_overhead > HANDOVER_ROWS_HEAD_BUDGET {
         commit_chunk()
@@ -335,10 +335,19 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
     // (a person's letting be of it as a restart cut it off, after its turns, only to a station that keeps them: `cutOffLetBe`)
     for table in (if again { ["deliveries"] } else if let_be { ["turns","cut_off_let_be","runtime_sessions","pins","opened_chats","deliveries"] } else { ["turns","runtime_sessions","pins","opened_chats","deliveries"] }) { let _ = pages(table,base_codec::json_str(k),None)? }
     // (letters for it not taken yet, where that station keeps them apart as this host does)
+    let has_held = if letters {
+      match db.has_column("letter_deliveries", "held_turn") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+    } else {
+      false
+    }
     let mut at = (-1L,-1L)
     while letters {
       let (t0,n0) = at
-      let rows = match db.all("SELECT thread, n, session FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL AND (thread>?2 OR (thread=?2 AND n>?3)) ORDER BY thread, n LIMIT ?4",[base_codec::json_str(k),base_codec::json_int64(t0),base_codec::json_int64(n0),base_codec::json_int(HANDOVER_ROWS_MOST)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+      let sql = "SELECT thread, n, session" + (if has_held { ", held_turn" } else { "" }) + " FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL AND (thread>?2 OR (thread=?2 AND n>?3)) ORDER BY thread, n LIMIT ?4"
+      let rows = match db.all(sql,[base_codec::json_str(k),base_codec::json_int64(t0),base_codec::json_int64(n0),base_codec::json_int(HANDOVER_ROWS_MOST)]) { Ok(r) => r; Err(e) => return Err(e.message) }
       for r in rows { sent.given.push(base_codec::json_arr([sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"session")])) }
       if rows.length() > 0 {
         let last = rows[rows.length()-1]
@@ -504,7 +513,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let let_be = match base_codec::json_get(begun,"cutOffLetBe") { Some(Bool(t)) => t; _ => false }
     let rows_body = match base_codec::json_get(begun,"rowsBody") { Some(Bool(t)) => t; _ => false }
     tell("rows")
-    match send_rows(db,o.keys,usage,letters,shown_marks,sent,false,ask,let_be=let_be,thread_mentions=thread_mentions,rows_body=rows_body) { Err(e) => return undo(e,true); Ok(_) => () }
+    let pending_held = match load_outbound_pending_held(db,o.data,o.keys) { Ok(m) => m; Err(e) => return undo(e,true) }
+    match send_rows(db,o.keys,usage,letters,shown_marks,sent,false,ask,let_be=let_be,thread_mentions=thread_mentions,rows_body=rows_body,pending_held=pending_held) { Err(e) => return undo(e,true); Ok(_) => () }
     tell("prune")
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.prune"))]),None) { Err(e) => return undo(e,true); Ok(_) => () }
     tell("counts")
@@ -561,7 +571,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
     if !usage { usage_again_for(w, o.data, o.to) }
     tell("show")
-    let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask,routes,kept_sends=kept_sends,thread_mentions=thread_mentions,rows_body=rows_body)
+    let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask,routes,kept_sends=kept_sends,thread_mentions=thread_mentions,rows_body=rows_body,pending_held=Some(pending_held))
     for k in held { (hooks.release)(k) }
     drop_scratch(o.data,o.id)
     // (it went: what is left of showing it is asked again until that station answers, never undone)
@@ -616,7 +626,7 @@ fn handed_thread_map(db : sql_db::Db, keys : Array[String]) -> Result[Map[Int64,
 
 // After it went: shown there, out of sight here and said where it is; what was taken here since its rows went sent
 // after it and shown again (handover.ts `#afterGone`). Owed until it is answered (asked again as this station starts).
-fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]], kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, thread_mentions : Bool = false, rows_body : Bool = false) -> Result[Unit,String] {
+fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]], kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, thread_mentions : Bool = false, rows_body : Bool = false, pending_held : Option[Map[String,OutboundPendingHeld]] = None) -> Result[Unit,String] {
   let sends = match kept_sends { Some(f) => f(handed_thread_map(db, o.keys)?)?; None => [] }
   match ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr(sends))]),None) {
     Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
@@ -627,9 +637,10 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   // If `handover.show` fails and settles to rollback (`not held there`), stopped.log and HoldStopped remain intact.
   forget_arrived(o.data,o.keys)
   for k in o.keys { (hooks.release_stopped)(k) }
+  let ph = match pending_held { Some(m) => m; None => load_outbound_pending_held(db,o.data,o.keys)? }
   (hooks.changed)(o.keys)
   // (what was taken here since its rows went, after it, and shown again: its input given here only once it is there)
-  send_rows(db,o.keys,usage,letters,false,sent,true,ask,thread_mentions=thread_mentions,rows_body=rows_body)?
+  send_rows(db,o.keys,usage,letters,false,sent,true,ask,thread_mentions=thread_mentions,rows_body=rows_body,pending_held=ph)?
   let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
   given_there_checked(w,o,db,sent)?
