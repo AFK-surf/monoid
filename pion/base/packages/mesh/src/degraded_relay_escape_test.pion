@@ -1,0 +1,239 @@
+// Unit tests for degraded/slow relay fast escape in `Mesh::choose()` (`ways.pion`).
+
+struct DrePair {
+  net : SimNet
+  client : Mesh
+  server : Mesh
+  place : Place
+  r1 : SimWay
+  r2 : SimWay
+  active : Link
+  backup : Link
+  events : Array[CoSpan]
+}
+
+fn dre_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("degraded_relay_escape: " + msg)
+  }
+}
+
+fn dre_pair(r1_ms : Int, r2_ms : Int, direct : Bool = false) -> DrePair {
+  let net = SimNet::new()
+  if direct {
+    net.paths = Some([ht_direct_path("dre-direct", 10, 10, 0)])
+  }
+  let r1 = net.relay(sim_r1, r1_ms)
+  let r2 = net.relay(sim_r2, r2_ms)
+  let events : Array[CoSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2], trace=co_trace(events))
+  let place = Place::{ link_scope: "", peer: server.device_id() }
+  let first = dw_open(net, client, place.peer)
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.remeasure_peer_k(place.peer, k) })
+  net.rt.advance(4000)
+  let active = match client.current(place.peer) {
+    Some(l) => l
+    None => panic("degraded_relay_escape: no active link")
+  }
+  let live = client.live_ways(place)
+  dre_must(live.length() >= 2, "expected two open ways, got " + live.length().to_string())
+  let mut backup_opt : Option[Link] = None
+  for w in live {
+    if w.link.uid != active.uid {
+      backup_opt = Some(w.link)
+      break
+    }
+  }
+  let backup = match backup_opt {
+    Some(l) => l
+    None => panic("degraded_relay_escape: no backup link (first uid=" + first.uid.to_string() + ")")
+  }
+  DrePair::{ net, client, server, place, r1, r2, active, backup, events }
+}
+
+fn DrePair::count(self : DrePair, event : String, attr : String = "") -> Int {
+  let mut n = 0
+  for span in self.events {
+    if span.name == event && (attr == "" || str_array_contains(span.attrs, attr)) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn DrePair::way_of(self : DrePair, link : Link) -> Way {
+  for w in self.client.live_ways(self.place) {
+    if w.link.uid == link.uid {
+      return w
+    }
+  }
+  panic("degraded_relay_escape: way missing")
+}
+
+fn DrePair::set_stats(self : DrePair, link : Link, samples : Int, srtt : Double, dev : Double, missed : Int) -> Unit {
+  link.samples = samples
+  link.srtt = srtt
+  link.dev = dev
+  link.missed = missed
+}
+
+fn DrePair::set_stayed_ms(self : DrePair, ms : Int64) -> Unit {
+  let ws = self.client.ways_at(self.place)
+  ws.moved_at = Some(self.net.rt.now() - ms)
+}
+
+test "degraded escape: missed==1 holds under 15s, switches after 2 ticks at >=15s, and resets better on recovery" {
+  let p = dre_pair(80, 15)
+  let base_degraded = p.count("mesh.route", attr="why=degraded")
+  p.set_stats(p.active, 4, 1900.0, 0.0, 1)
+  p.set_stats(p.backup, 1, 200.0, 0.0, 0)
+  p.set_stayed_ms((degraded_stay_ms - 1).to_int64())
+
+  // Under degraded_stay_ms: never switches and keeps better at 0.
+  p.client.choose(p.place, None)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "must not switch before degraded_stay_ms")
+  dre_must(p.way_of(p.backup).better == 0, "better must stay 0 before degraded_stay_ms")
+
+  // At degraded_stay_ms: tick 1 increments better, tick 1 recovery clears it cleanly.
+  p.set_stayed_ms(degraded_stay_ms.to_int64())
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "tick 1 must not switch yet")
+  dre_must(p.way_of(p.backup).better == 1, "tick 1 must bump better to 1")
+  p.set_stats(p.active, 4, 300.0, 0.0, 0)
+  p.client.choose(p.place, None)
+  dre_must(p.way_of(p.backup).better == 0, "recovery below min_stay_ms must clear better")
+
+  // Missed==1 again at >=15s: 2 consecutive ticks promote why=degraded.
+  p.set_stats(p.active, 4, 1900.0, 0.0, 1)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "still waiting after first degraded tick")
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.backup), "switches on second degraded tick")
+  dre_must(p.count("mesh.route", attr="why=degraded") == base_degraded + 1, "emits why=degraded")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "degraded escape: missed==2 switches immediately without waiting for 15s, 2 ticks, or dead_pings" {
+  let p = dre_pair(80, 15)
+  let base_degraded = p.count("mesh.route", attr="why=degraded")
+  p.set_stats(p.active, 4, 2000.0, 0.0, 2)
+  p.set_stats(p.backup, 1, 200.0, 0.0, 0)
+  p.set_stayed_ms(0L)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.backup), "missed==2 must switch immediately")
+  dre_must(p.count("mesh.route", attr="why=degraded") == base_degraded + 1, "emits why=degraded")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "degraded escape: does not switch when all candidates also miss pings" {
+  let p = dre_pair(80, 15)
+  let base_routes = p.count("mesh.route")
+  p.set_stats(p.active, 4, 2000.0, 0.0, 2)
+  p.set_stats(p.backup, 4, 200.0, 0.0, 1)
+  p.set_stayed_ms(30000L)
+  p.client.choose(p.place, None)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "must stay when backup also missed")
+  dre_must(p.count("mesh.route") == base_routes, "no route span emitted")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "degraded escape: slow relay escapes at >=15s in 2 ticks while <2x pair still obeys min_stay_ms and better_ticks" {
+  // Part A: 5700ms vs 200ms (>=2x gain and >=1500ms slow cost).
+  let p = dre_pair(80, 15)
+  let base_degraded = p.count("mesh.route", attr="why=degraded")
+  p.set_stats(p.active, 4, 5700.0, 0.0, 0)
+  p.set_stats(p.backup, 4, 200.0, 0.0, 0)
+  p.set_stayed_ms((degraded_stay_ms - 1).to_int64())
+  p.client.choose(p.place, None)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "slow relay must not switch before 15s")
+  p.set_stayed_ms(degraded_stay_ms.to_int64())
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "slow relay tick 1 waits")
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.backup), "slow relay tick 2 escapes")
+  dre_must(p.count("mesh.route", attr="why=degraded") == base_degraded + 1, "emits why=degraded")
+  dw_close(p.net, p.client, p.server)
+
+  // Part B: 2000ms vs 1400ms (<2x gain) stays for 180s and then switches via normal better_ticks=6.
+  let p2 = dre_pair(80, 15)
+  let base_degraded2 = p2.count("mesh.route", attr="why=degraded")
+  let base_better2 = p2.count("mesh.route", attr="why=better")
+  p2.set_stats(p2.active, 4, 2000.0, 0.0, 0)
+  p2.set_stats(p2.backup, 4, 1400.0, 0.0, 0)
+  p2.set_stayed_ms(20000L)
+  for _ in 0..<6 {
+    p2.client.choose(p2.place, None)
+  }
+  dre_must(p2.client.is_current(p2.active), "<2x pair must not fast-escape")
+  dre_must(p2.count("mesh.route", attr="why=degraded") == base_degraded2, "no degraded switch for <2x pair")
+  p2.set_stayed_ms(min_stay_ms.to_int64())
+  for _ in 0..<(better_ticks - 1) {
+    p2.client.choose(p2.place, None)
+  }
+  dre_must(p2.client.is_current(p2.active), "still waiting before better_ticks")
+  p2.client.choose(p2.place, None)
+  dre_must(p2.client.is_current(p2.backup), "normal better_ticks switches <2x pair after min_stay_ms")
+  dre_must(p2.count("mesh.route", attr="why=better") == base_better2 + 1, "emits why=better")
+  dre_must(p2.count("mesh.route", attr="why=degraded") == base_degraded2, "never emits why=degraded")
+  dw_close(p2.net, p2.client, p2.server)
+}
+
+test "degraded escape: healthy relays (300ms vs 150ms) still obey min_stay_ms and better_ticks" {
+  let p = dre_pair(80, 15)
+  let base_routes = p.count("mesh.route")
+  p.set_stats(p.active, 4, 300.0, 0.0, 0)
+  p.set_stats(p.backup, 4, 150.0, 0.0, 0)
+  p.set_stayed_ms(20000L)
+  for _ in 0..<10 {
+    p.client.choose(p.place, None)
+  }
+  dre_must(p.client.is_current(p.active), "healthy relays must stay under min_stay_ms")
+  dre_must(p.count("mesh.route") == base_routes, "no route switch under min_stay_ms")
+  p.set_stayed_ms(min_stay_ms.to_int64())
+  for _ in 0..<(better_ticks - 1) {
+    p.client.choose(p.place, None)
+  }
+  dre_must(p.client.is_current(p.active), "healthy relays wait full better_ticks")
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.backup), "healthy relays switch after min_stay_ms + better_ticks")
+  dre_must(p.count("mesh.route", attr="why=better") == 1, "emits why=better")
+  dw_close(p.net, p.client, p.server)
+}
+
+test "degraded escape: direct way does not enter relay fast escape" {
+  let p = dre_pair(15, 80, direct=true)
+  // Refresh path list so Link::key() observes the simulated direct path.
+  let _ = p.net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    p.client.sample_k(p.place, true, k)
+  })
+  p.net.rt.advance(100)
+  p.client.observe(p.place)
+  dre_must(p.active.pin.is_none(), "active should be main endpoint")
+  dre_must(p.way_of(p.active).key() == direct_name, "active key must be direct, got " + p.way_of(p.active).key())
+  dre_must(p.way_of(p.backup).key() != direct_name, "backup must be a relay")
+  let base_degraded = p.count("mesh.route", attr="why=degraded")
+
+  // missed==1 past 15s for 2 ticks.
+  p.set_stats(p.active, 4, 2000.0, 0.0, 1)
+  p.set_stats(p.backup, 4, 200.0, 0.0, 0)
+  p.set_stayed_ms(30000L)
+  p.client.choose(p.place, None)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "direct must not fast-escape on missed==1")
+
+  // missed==2 immediately.
+  p.set_stats(p.active, 4, 2000.0, 0.0, 2)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "direct must not fast-escape on missed==2")
+
+  // slow 5700ms vs 200ms past 15s for 2 ticks.
+  p.set_stats(p.active, 4, 5700.0, 0.0, 0)
+  p.client.choose(p.place, None)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "direct must not fast-escape when slow")
+  dre_must(p.count("mesh.route", attr="why=degraded") == base_degraded, "no degraded route span on direct")
+  dw_close(p.net, p.client, p.server)
+}
