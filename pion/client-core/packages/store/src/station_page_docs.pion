@@ -5,19 +5,23 @@ import "sql"
 let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_enforcing", "station_accepts_auto"]
 let PAGE_ALL_KEY : String = "\u{1}all"
 let PAGE_WS_PREFIX : String = "\u{1}ws:"
-let PAGE_WS_CAP : Int = 64
-
-fn station_page_cache_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("station")
-}
+let PAGE_WS_CAP : Int = 256
 
 fn station_workspace_of(address : String) -> String {
   let slash = address.index_of("/")
   if slash >= 0 { address.slice(0, slash) } else { address }
 }
 
-fn page_cache_covers(map : Map[String, (Option[Int64], String)], workspace : String) -> Bool {
-  map.contains(PAGE_ALL_KEY) || (workspace != "" && map.contains(PAGE_WS_PREFIX + workspace))
+fn page_cache_covers(map : Map[String, (Option[Int64], String)], target : String) -> Bool {
+  if map.contains(PAGE_ALL_KEY) { return true }
+  if target == "" { return false }
+  if map.contains(PAGE_WS_PREFIX + target) { return true }
+  for i in 1..<target.length() {
+    if target.code_unit_at(i) == 47 && map.contains(PAGE_WS_PREFIX + target.slice(0, i)) {
+      return true
+    }
+  }
+  false
 }
 
 fn page_cache_loaded_ws_count(map : Map[String, (Option[Int64], String)]) -> Int {
@@ -32,7 +36,8 @@ fn station_ws_from_sql(workspace : String, p1 : Int, cols : String) -> String {
   if workspace == "" {
     " FROM station s"
   } else {
-    " FROM (SELECT " + cols + " FROM station s WHERE s.kind='overview' AND s.address=?" + p1.to_string() +
+    " FROM (SELECT " + cols + " FROM station s WHERE s.kind='overview' AND s.address>=?" + p1.to_string() +
+    " AND s.address<=?" + p1.to_string() +
     " UNION ALL SELECT " + cols + " FROM station s WHERE s.kind='overview' AND s.address>=?" + (p1 + 1).to_string() +
     " AND s.address<?" + (p1 + 2).to_string() + ") AS s"
   }
@@ -64,13 +69,13 @@ fn page_cache_put_ws(
   if after_gen == gen {
     match db.row_caches.get(key) {
       Some((cached_gen, prev)) if cached_gen == gen => {
-        if prev.contains(PAGE_ALL_KEY) { return prev }
+        if page_cache_covers(prev, workspace) { return prev }
         if page_cache_loaded_ws_count(prev) < PAGE_WS_CAP {
           let sentinel = PAGE_WS_PREFIX + workspace
           if prev.contains(sentinel) {
             let stale : Array[String] = []
             for addr in prev.keys() {
-              if !addr.starts_with("\u{1}") && station_workspace_of(addr) == workspace {
+              if !addr.starts_with("\u{1}") && station_brief_matches_workspace(addr, workspace) {
                 stale.push(addr)
               }
             }
@@ -221,28 +226,26 @@ fn read_station_parts(db : sql::Sql, stmt : String, params : Array[sql::SqlParam
 }
 
 pub fn station_accepts_auto(db : sql::Sql, address : String) -> Bool {
-  station_overview_flag(db, address, "station_accepts_auto", "p.row_rev", ROW_AUTO_CHATS, AUTO_CHATS_COLUMN, accepts_auto)
+  station_overview_flag(db, address, "station_accepts_auto", "p.row IS NOT NULL AND p.row_rev IS NOT NULL", ROW_AUTO_CHATS, AUTO_CHATS_COLUMN, accepts_auto)
 }
 
 pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
-  station_overview_flag(db, address, "station_enforcing", "p.brief_rev", BRIEF_ENFORCING, ENFORCING_COLUMN, fn(value : base_codec::Json) -> Bool {
+  station_overview_flag(db, address, "station_enforcing", "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL", BRIEF_ENFORCING, ENFORCING_COLUMN, fn(value : base_codec::Json) -> Bool {
     base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true))
   })
 }
 
-fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, rev : String, flag : String, full : String, fallback : (base_codec::Json) -> Bool) -> Bool {
+fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, ready : String, flag : String, full : String, fallback : (base_codec::Json) -> Bool) -> Bool {
   // Each flag covers the queried workspace alone (or all workspaces when ws == "").
   // Use a cached absence only after both the projection scan and any reads of missing overviews succeeded.
-  if address != "" && !db.is_read_only() && db.verified_tables.contains("station_part") {
+  if address != "" && !address.starts_with("\u{1}") && !db.is_read_only() && db.verified_tables.contains("station_part") {
     let ws = station_workspace_of(address)
     let gen = station_page_cache_gen(db)
     match db.row_caches.get(cache_key) {
-      Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, ws) => return map.contains(address)
+      Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, address) => return map.contains(address)
       _ => ()
     }
     let entries : Array[(String, (Option[Int64], String))] = []
-    // Use the stored revision even when the projected value itself is null.
-    let ready = rev + " IS NOT NULL"
     let join = if ws == "" {
       PART_JOIN
     } else {
@@ -278,8 +281,9 @@ pub fn station_brief_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
       _ => ()
     }
   }
-  let prof_gen = db.table_generation("station_profile") + overview_fields_gen(db)
-  keyed_gen_preserve(db, "station_ov_gen", before_gen + prof_gen, after_gen + prof_gen, exact_step=false)
+  let after_ov = overview_row_gen_now(db)
+  let prof_gen = after_ov - after_gen
+  keyed_gen_preserve(db, "station_ov_gen", before_gen + prof_gen, after_ov, exact_step=false)
 }
 
 /// Update the warm page caches in place after a known overview upsert so
@@ -295,12 +299,19 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
     base_codec::Json::Obj(_) => ()
     _ => return
   }
-  let ws = station_workspace_of(address)
-  let after_gen = station_page_cache_gen(db)
+  let mut after_gen : Option[Int64] = None
   for key in PAGE_CACHES {
     match db.row_caches.get(key) {
       Some((cached_gen, map)) if cached_gen == before_gen => {
-        if page_cache_covers(map, ws) {
+        let next_gen = match after_gen {
+          Some(g) => g
+          None => {
+            let g = station_page_cache_gen(db)
+            after_gen = Some(g)
+            g
+          }
+        }
+        if page_cache_covers(map, address) {
           if key == "station_accepts_auto" {
             if accepts_auto(value) { map.set(address, (None, "")) } else { map.remove(address) }
           } else if key == "station_enforcing" {
@@ -320,7 +331,7 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
             map.set(address, (was, station_page_json_of(value, key)))
           }
         }
-        db.row_caches.set(key, (after_gen, map))
+        db.row_caches.set(key, (next_gen, map))
       }
       _ => ()
     }

@@ -928,7 +928,7 @@ pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
   if db.is_read_only() {
     return false
   }
-  let gen = db.table_generation("station")
+  let gen = station_page_cache_gen(db)
   match db.row_caches.get("station_usage_gen") {
     Some((cached_gen, _)) if cached_gen == gen => true
     _ => {
@@ -936,4 +936,8 @@ pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
       false
     }
   }
+}
+
+fn station_page_cache_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("station")
 }
