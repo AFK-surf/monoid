@@ -813,11 +813,20 @@ test "guarded upsert noop: batch 4 usage_rollup, count_fill, and overview_fit st
     gun_must(put("ws/s1", key2, "{\"a\":2}") == 1, table + " json change")
     assert_row("ws/s1", key2, "{\"a\":2}", "after json change")
     gun_must(put("ws/s1", key2, "{\"a\":2}") == 0, table + " second noop")
-    gun_must(store::put_usage_rollup(db, "ws/s1", key2, "{\"a\":2}") is sql::SqlResult::Ok(_), table + " put_usage_rollup noop")
+    let tc = fn() -> Int { sql::col_int(mt_rows(db, "SELECT total_changes()")[0], 0) }
+    let t0 = tc()
+    gun_must(store::put_usage_rollup(db, "ws/s1", key2, "{\"a\":2}") is sql::SqlResult::Ok(_), table + " put_usage_rollup noop ok")
+    gun_must(tc() - t0 == 0, table + " put_usage_rollup noop total_changes")
+    let t1 = tc()
+    gun_must(store::put_usage_rollup(db, "ws/s1", key2, "{\"a\":3}") is sql::SqlResult::Ok(_), table + " put_usage_rollup change ok")
+    gun_must(tc() - t1 == 1, table + " put_usage_rollup change total_changes")
     match store::get_usage_rollup(db, "ws/s1", key2) {
-      sql::SqlResult::Ok(Some(v)) => gun_must(v == "{\"a\":2}", table + " get_usage_rollup read-back")
+      sql::SqlResult::Ok(Some(v)) => gun_must(v == "{\"a\":3}", table + " get_usage_rollup read-back")
       _ => gun_must(false, table + " get_usage_rollup missing")
     }
+    let t2 = tc()
+    gun_must(store::put_usage_rollup(db, "ws/s1", key2, "{\"a\":3}") is sql::SqlResult::Ok(_), table + " put_usage_rollup second noop ok")
+    gun_must(tc() - t2 == 0, table + " put_usage_rollup second noop total_changes")
   }
   check_rollup("usage_rollup", "7:0", "7:1")
   check_rollup("usage_rollup_30", "30:0", "30:1")

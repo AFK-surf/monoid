@@ -261,6 +261,7 @@ const STATION_ROW_WRITE = [
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_page_clean_put\s*\(\s*\)/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -273,8 +274,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
-  // (guarded `station_fit` upsert shared by `PAGE_CLEAN_KEY` and `OVERVIEW_FIT_KEY`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
-  "packages/store/src/station_page_docs.pion": 1,
+  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_page_docs.pion": 3,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -285,6 +286,8 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
+  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `table_generation("station_fit")`)
+  "packages/sync/src/overview_fit.pion": 2,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
   // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
@@ -4016,16 +4019,20 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkWorkspaceLockCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "fn t() -> Unit {\n  let _ = lock::fold(es, None, native_lock_crypto())\n}\n" : "fn t() -> Unit {\n  let _ = lock::fold(es, None, self.verified_lock_crypto())\n}\n").length === 0, "rule 12: the test driver and the cache pass");
     assert(checkWorkspaceLockCrypto(["packages/sync/src/b.pion"], () => "fn t() -> Unit {\n  let _ = verified_workspace_chain(ws, es, now)\n}\n").length === 1, "rule 12: a production call leaving its crypto out fails");
   }
-  // Rule 13: a guarded upsert of a station's table counts as its write; one of another table never does.
+  // Rule 13: a guarded upsert of a station's table or `sql_station_page_clean_put()` call counts as its write; comments, definitions, and other tables never do.
   {
     const src = {
       "packages/store/src/g.pion": 'let A : String = sql_guarded_upsert("station", ["address", "kind"], ["json"])\nlet B : (String, String) = sql_guarded_upsert_parts("station_part", ["address"], ["json"])\n',
       "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
+      "packages/sync/src/p.pion": 'fn w() {\n  db.run_typed(store::sql_station_page_clean_put(), [])\n}\n',
+      "packages/store/src/p_def.pion": '// store::sql_station_page_clean_put()\npub fn sql_station_page_clean_put() -> String {\n  ""\n}\n',
     };
     const r = (rel) => src[rel];
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, {}).length === 1, "rule 13: a guarded upsert of station not listed fails");
     assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
+    assert(checkStationRowWriters(["packages/sync/src/p.pion"], r, {}).length === 1, "rule 13: an unlisted sql_station_page_clean_put() call fails");
+    assert(checkStationRowWriters(["packages/store/src/p_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of sql_station_page_clean_put is no station write");
   }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {
