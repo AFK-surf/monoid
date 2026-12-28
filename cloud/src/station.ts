@@ -33,7 +33,7 @@ const STATION_SEEN_WINDOW_SEC = 300;
 /** `gen`: as the Directory counted this socket's opening (stationConnected), said back as it closes. `origin`: a
  * guest's it connected on (guests.ts), which its state frames name in this cloud's place, so it stays where it is. */
 /** `member`: the membership token it was last given (when, for which workspaces and origin: grants.ts `membershipFrame`). */
-type Attachment = { station: string; caps?: string; at: number; gen: number; dropped?: boolean; origin?: string; relayAt?: number; member?: MemberGiven; memberWant?: MemberWant };
+type Attachment = { station: string; caps?: string; at: number; gen: number; readonly openedGen?: number; dropped?: boolean; origin?: string; relayAt?: number; member?: MemberGiven; memberWant?: MemberWant };
 
 /** A station's relay token is given again once half its life has gone, at the heartbeat's check (`sweep`). */
 const RELAY_TOKEN_RENEW_MS = (RELAY_TOKEN_TTL_SEC * 1000) / 2;
@@ -306,7 +306,10 @@ export class Station extends DurableObject<Env> {
             this.#drop(old, CLOSE.replaced, "replaced");
           }
           this.#abortedGen = 0;
-          if (!hasCap(caps, CAP_SCHEDULE_DUE)) this.ctx.storage.kv.delete("scheduleDue");
+          if (!hasCap(caps, CAP_SCHEDULE_DUE)) {
+            this.#scheduleReportSeq++;
+            this.ctx.storage.kv.delete("scheduleDue");
+          }
           const pair = new WebSocketPair();
           client = pair[0];
           server = pair[1];
@@ -314,7 +317,7 @@ export class Station extends DurableObject<Env> {
           const origin = header(request, "origin") ?? undefined;
           const at = Date.now();
           saidGen = gen;
-          server.serializeAttachment({ station, caps, at, gen, ...(origin ? { origin } : {}) } satisfies Attachment);
+          server.serializeAttachment({ station, caps, at, gen, openedGen: said.gen, ...(origin ? { origin } : {}) } satisfies Attachment);
           initialState = framed(said.frame, origin);
           if (!sendIfOpen(server, initialState) || !sendIfOpen(server, relayToken)) {
             if (isSocketOpen(server)) this.#drop(server, 1011, "initial_send_failed");
@@ -405,8 +408,8 @@ export class Station extends DurableObject<Env> {
       // The socket it replaces may have gone while that was read (its close took it out of the Directory's `live`).
       const still = this.#open()[0];
       if (still && !refresh && this.#lastConnectedAt !== null && caps === this.#lastCaps) {
-        const { gen } = still.deserializeAttachment() as Attachment;
-        if (!hasCap(caps, CAP_SCHEDULE_DUE) || gen > this.#scheduleClearedGen()) return { frame, gen };
+        const { gen, openedGen } = still.deserializeAttachment() as Attachment;
+        if (!hasCap(caps, CAP_SCHEDULE_DUE) || (openedGen === gen && openedGen > this.#scheduleClearedGen())) return { frame, gen };
       }
     }
     const said = await this.connected(station, version, caps);
@@ -440,8 +443,8 @@ export class Station extends DurableObject<Env> {
       const cleared = Math.max(this.#scheduleClearedGen(), body.clearScheduleDueThrough);
       this.ctx.storage.kv.put("scheduleClearedGen", cleared);
       for (const ws of this.#open()) {
-        const { gen, caps } = ws.deserializeAttachment() as Attachment;
-        if (gen <= cleared && hasCap(caps, CAP_SCHEDULE_DUE)) this.#drop(ws, 1012, "schedule ownership changed");
+        const { openedGen, caps } = ws.deserializeAttachment() as Attachment;
+        if ((openedGen ?? 0) <= cleared && hasCap(caps, CAP_SCHEDULE_DUE)) this.#drop(ws, 1012, "schedule ownership changed");
       }
       await this.#clearScheduleDue(cleared);
     }
@@ -670,7 +673,7 @@ export class Station extends DurableObject<Env> {
    * isolating individual Account failures). */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
-    const { station, origin, caps, dropped, gen } = ws.deserializeAttachment() as Attachment;
+    const { station, origin, caps, dropped, openedGen } = ws.deserializeAttachment() as Attachment;
     let parsed: { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null = null;
     try {
       parsed = JSON.parse(message) as { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null;
@@ -679,7 +682,7 @@ export class Station extends DurableObject<Env> {
     }
     const due = stationDueFrom(parsed);
     if (due !== undefined) {
-      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due, gen);
+      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due, openedGen ?? 0);
       return;
     }
     if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {

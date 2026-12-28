@@ -171,7 +171,7 @@ test("station scheduled deadline reports replace, expire once and clear", async 
     pushes++;
     return "sent";
   };
-  const ws = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1 });
+  const ws = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1, openedGen: 1 });
   const send = (frame: object) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(frame));
   const say = (next_due_at: number | null) => send({ type: "schedule_due", next_due_at });
   const future = Date.now() + 600_000;
@@ -333,7 +333,7 @@ test("pool ownership fences late reports and the same deadline starts fresh for 
     }) },
   });
   const due = Date.now() - 600_000;
-  const old = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1 });
+  const old = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1, openedGen: 1 });
   const report = (ws: FakeSocket, next_due_at: number) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "schedule_due", next_due_at }));
   await report(old, due);
   cleared = 2;
