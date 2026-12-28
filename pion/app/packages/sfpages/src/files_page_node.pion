@@ -278,7 +278,12 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
       // (a side's room: the page's, less its own room either side; split, its half)
       room: fn() { if split_on() { width() / 2.0 - body_in_half } else { width() - body_in } },
       // (its operation state handed to the folder it opens, read on as that one loads: open_handing)
-      go: fn(to, _) { sfbase::open_handing(src, "doing", collections::ordered_map_new(), fn() { files_go(to) }) },
+      go: fn(to, _) {
+        if sfbase::app.nav.top() == .Files && !sfbase::same_pane(p, to) {
+          sfbase::history_push(folder=p)
+        }
+        sfbase::open_handing(src, "doing", collections::ordered_map_new(), fn() { files_go(to) })
+      },
       open_in: Some(fn(to, beside) { show(if beside { "besides" } else { "open" }, Some(to), Option::None, Option::None) }),
       go_to: Some(go_to),
     }
