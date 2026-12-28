@@ -1189,9 +1189,9 @@ fn listed_scan_probe_sql(index : String, count : Int, with_counts : Bool) -> Str
     let cap_p = "?" + (i * 2 + 2).to_string()
     let over = "EXISTS (SELECT 1 FROM chat AS c INDEXED BY " + index + " WHERE c.station = " + st_p + " AND c.archived = 0 LIMIT 1 OFFSET " + cap_p + ")"
     let body = if with_counts {
-      // Bound `chat_counts` reads by `MAX(32, cap / 6)` (reusing `?p2`, 0 extra params): keeps worst-case precheck
-      // below ~half the index fallback on dispersed single-chat projects while short-circuiting 32/33/65 buckets.
-      "CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM chat_counts AS cc WHERE cc.station = " + st_p + " AND cc.n > 0 LIMIT MAX(32, " + cap_p + " / 6))) > " + cap_p + " THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
+      // Keep `LIMIT ?p2 + 1` so `chat_counts` short-circuits cliff-free across every bucket count 1..cap+1
+      // while binding `cc.station = ?p1` directly without `json_each`.
+      "CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM chat_counts AS cc WHERE cc.station = " + st_p + " AND cc.n > 0 LIMIT " + cap_p + " + 1)) > " + cap_p + " THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
     } else {
       "NOT " + over
     }
@@ -1215,8 +1215,40 @@ fn listed_scan_query(db : sql::Sql, index : String, scan_stations : Array[String
   }
   let stations : Array[base_codec::Json] = []
   for st in scan_stations { stations.push(base_codec::json_str(st)) }
+  let stations_json = base_codec::json_stringify(base_codec::json_arr(stations))
+  // If every scanned station asks for the exact same deduplicated name set, a 1-column `wanted(v)` CTE is
+  // mathematically equivalent to `wanted(st, v)` (0 foreign-station leaks) and avoids materializing `S * |names|` pairs.
+  let first_st = scan_stations[0]
+  let first_names : Array[base_codec::Json] = []
+  let first_set : Map[String, Bool] = Map::new()
+  for t in scan_targets {
+    if t.0 == first_st {
+      first_set.set(t.1, true)
+      first_names.push(base_codec::json_str(t.1))
+    }
+  }
+  let first_len = first_set.length()
+  let seen_counts : Map[String, Int] = Map::new()
+  let mut same_names = true
+  for t in scan_targets {
+    if t.0 == first_st { continue }
+    if !first_set.contains(t.1) { same_names = false; break }
+    seen_counts.set(t.0, seen_counts.get(t.0).unwrap_or(0) + 1)
+  }
+  if same_names {
+    for i in 1..<scan_stations.length() {
+      if seen_counts.get(scan_stations[i]).unwrap_or(0) != first_len {
+        same_names = false
+        break
+      }
+    }
+  }
+  if same_names {
+    let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+    return (stmt, [sql::SqlParam::Text(stations_json), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(first_names)))])
+  }
   let stmt = "WITH wanted(st, v) AS MATERIALIZED (SELECT s.key, k.value FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k) SELECT " + cols + " FROM json_each(?2) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND ((c.station, c.id) IN (SELECT st, v FROM wanted) OR (c.session <> c.id AND (c.station, c.session) IN (SELECT st, v FROM wanted)))"
-  (stmt, [sql::SqlParam::Text(grouped_station_keys_json(scan_targets)), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations)))])
+  (stmt, [sql::SqlParam::Text(grouped_station_keys_json(scan_targets)), sql::SqlParam::Text(stations_json)])
 }
 
 fn listed_point_query(db : sql::Sql, targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {

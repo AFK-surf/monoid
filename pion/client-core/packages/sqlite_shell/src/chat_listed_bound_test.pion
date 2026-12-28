@@ -373,7 +373,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(cor_ok(store::chat_opened_summary_active(db, t64)).length() == 64, "512 active matches all 64")
   cor_must(sh.ran.length() - s0 == 2, "512 active uses 2 SQL")
   let probe_id = sh.ran[s0]
-  cor_must(probe_id.contains("LIMIT MAX(32, ?2 / 6)") && !probe_id.contains("json_each") && !probe_id.contains("UNION ALL"), "single-station probe shape: " + probe_id)
+  cor_must(probe_id.contains("LIMIT ?2 + 1") && !probe_id.contains("json_each") && !probe_id.contains("UNION ALL"), "single-station probe shape: " + probe_id)
   cor_must(sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id"), "512 <= cap(64)=512 scans")
   let plan_id = clb_plan(db, probe_id, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
   cor_must(plan_id.contains("COVERING INDEX chat_listed_id") && !plan_id.contains("SCAN c") && plan_id.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !plan_id.contains("SCAN cc") && !plan_id.contains("BLOOM"), "EQP chat_listed_id: " + plan_id)
@@ -453,7 +453,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   db.close()
   sh.dispose()
 
-  // Bounded chat_counts probe (LIMIT 32) with 1,500 distinct 1-chat project groups on one station.
+  // Direct `cc.station = ?1` probe with cliff-free `LIMIT ?2 + 1` on 1,500 distinct 1-chat project groups.
   let (sh_grp, grp_db) = clb_open("clb-groups")
   clb_exec(grp_db, "BEGIN IMMEDIATE")
   clb_exec(grp_db,
@@ -470,7 +470,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   let (g64_gm, g64_gs) = clb_assert_mode(sh_grp, grp_db, g64, 2, true, false, "1500 project groups k=64")
   cor_must(g64_gm == g64_m && g64_gs == g64_s, "1500 groups k=64 parity")
   let grp_probe = sh_grp.ran[sh_grp.ran.length() - 2]
-  cor_must(grp_probe.contains("LIMIT MAX(32, ?2 / 6)"), "1500 groups probe uses proportional limit: " + grp_probe)
+  cor_must(grp_probe.contains("LIMIT ?2 + 1") && !grp_probe.contains("json_each"), "1500 groups probe uses direct LIMIT ?2 + 1: " + grp_probe)
   let grp_plan = clb_plan(grp_db, grp_probe, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
   cor_must(grp_plan.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !grp_plan.contains("SCAN cc") && !grp_plan.contains("BLOOM"), "EQP 1500 groups: " + grp_plan)
   let mut grp_op = ""
@@ -490,7 +490,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   let _ = cor_ok(sql::meter(grp_db.shell, take=true))
   let _ = cor_ok(grp_db.all(old_probe_sql, params=[base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(1600)]))
   let old_probe_steps = clb_meter_steps(grp_db)
-  cor_must(new_probe_steps * 3L < old_probe_steps * 2L, "LIMIT MAX(32, cap/6) cuts K=200 probe steps: new=" + new_probe_steps.to_string() + " old=" + old_probe_steps.to_string())
+  cor_must(new_probe_steps <= old_probe_steps, "direct LIMIT ?2 + 1 probe stays <= main json_each probe: new=" + new_probe_steps.to_string() + " old=" + old_probe_steps.to_string())
   grp_db.close()
   sh_grp.dispose()
 
@@ -505,7 +505,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(cor_ok(store::chat_opened_summary_active(old_db, t64)).length() == 64, "legacy 512 matches")
   cor_must(sh_old.ran.length() - l0 == 2, "legacy 512 uses 2 SQL")
   let probe_old = sh_old.ran[l0]
-  cor_must(probe_old.contains("INDEXED BY chat_listed") && probe_old.contains("LIMIT 1 OFFSET") && probe_old.contains("LIMIT MAX(32, ?2 / 6)"), "legacy probe SQL: " + probe_old)
+  cor_must(probe_old.contains("INDEXED BY chat_listed") && probe_old.contains("LIMIT 1 OFFSET") && probe_old.contains("LIMIT ?2 + 1"), "legacy probe SQL: " + probe_old)
   cor_must(sh_old.ran[l0 + 1].contains("INDEXED BY chat_listed WHERE"), "legacy 512 scans chat_listed")
   let plan_old = clb_plan(old_db, probe_old, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
   cor_must(plan_old.contains("COVERING INDEX chat_listed (station=? AND archived=?)") && !plan_old.contains("SCAN c"), "EQP chat_listed: " + plan_old)
@@ -602,7 +602,7 @@ test "listed bound: cross-station A+B isolation stays scan on A and flat across 
     let got = cor_ok(store::chat_opened_summary_active(cold, targets))
     let misses = file.cache_misses() - m0
     cor_must(sh.ran.length() - s0 == 3, "A+B uses probe + scan + point")
-    cor_must(!sh.ran[s0].contains("UNION ALL") && sh.ran[s0].contains("LIMIT MAX(32, ?2 / 6)"), "B is not probed: " + sh.ran[s0])
+    cor_must(!sh.ran[s0].contains("UNION ALL") && sh.ran[s0].contains("LIMIT ?2 + 1"), "B is not probed: " + sh.ran[s0])
     cor_must(sh.ran_params[s0].length() == 2 && clb_pstr(sh.ran_params[s0][0]) == "\"ws/a\"" && clb_pstr(sh.ran_params[s0][1]) == "256", "probe binds only ws/a cap=256")
     cor_must(sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id") && sh.ran[s0 + 1].contains("c.station = ?1"), "A stays on single-station scan: " + sh.ran[s0 + 1])
     cor_must(sh.ran_params[s0 + 1].length() == 2 && clb_pstr(sh.ran_params[s0 + 1][0]) == "\"ws/a\"", "scan binds only ws/a")
@@ -871,13 +871,14 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
   clb_rm_wal(dir2, path2)
 }
 
-test "listed bound: proportional LIMIT MAX(32, cap/6) short-circuits 32, 33, 65 buckets and bounds 1500" {
-  let k200 = clb_targets_n("ps-", 200)
-  let miss200 = clb_targets_n("miss-", 200)
-  // (buckets, rows_per_bucket): each total strictly exceeds cap(K=200)=1,600 so chat_counts must short-circuit.
-  for cfg in [(32, 51), (33, 49), (65, 25)] {
-    let (buckets, per_b) = cfg
+test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86, 266, 267 buckets" {
+  // (buckets, rows_per_bucket, req_k): each total strictly exceeds cap(K) = 8*K so chat_counts must short-circuit.
+  for cfg in [(32, 51, 200), (33, 49, 200), (65, 25, 200), (86, 6, 64), (266, 7, 200), (267, 6, 200)] {
+    let (buckets, per_b, req_k) = cfg
     let total = buckets * per_b
+    let cap = req_k * 8
+    let hit_q = clb_targets_n("ps-", req_k)
+    let miss_q = clb_targets_n("miss-", req_k)
     let dir = clb_mk_wal_dir("clb-bkt")
     let path = dir + "/account"
     let sh = SqliteShell::new(effect::Runtime::new())
@@ -896,30 +897,86 @@ test "listed bound: proportional LIMIT MAX(32, cap/6) short-circuits 32, 33, 65 
     cor_must(ur_count(db, "SELECT count(*) FROM chat_counts WHERE station = 'ws/a'") == buckets, "exact bucket count")
     db.close()
 
-    for is_miss in [false, true] {
-      let asked = if is_miss { miss200 } else { k200 }
+    for mode in [0, 1, 2] {
+      // mode 0 = summary hit, 1 = summary all-miss, 2 = matches (no summary) all-miss
+      let asked = if mode == 0 { hit_q } else { miss_q }
       let cold = cor_ok(store::open_account_db(sh.sh, "bkt")).db
-      let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing bkt db") }
       let s0 = sh.ran.length()
-      let m0 = file.cache_misses()
-      let got = cor_ok(store::chat_opened_summary_active(cold, asked))
-      let misses = file.cache_misses() - m0
+      let got_len = if mode == 2 {
+        cor_ok(store::chat_listed_active_matches(cold, asked)).length()
+      } else {
+        cor_ok(store::chat_opened_summary_active(cold, asked)).length()
+      }
       let probe_sql = sh.ran[s0]
       let probe_steps = sh.ran_steps[s0]
       cor_must(sh.ran.length() - s0 == 2, "bucket probe+point=2")
-      cor_must(probe_sql.contains("LIMIT MAX(32, ?2 / 6)") && sh.ran[s0 + 1].contains("INDEXED BY chat_session"), "bucket short-circuits to point")
-      cor_must(got.length() == (if is_miss { 0 } else { 200 }), "bucket exact result count")
-      // Compare cold probe cost against skipping chat_counts (index-only EXISTS probe).
+      cor_must(probe_sql.contains("LIMIT ?2 + 1") && sh.ran[s0 + 1].contains("INDEXED BY chat_session"), "bucket short-circuits to point")
+      cor_must(got_len == (if mode == 0 { req_k } else { 0 }), "bucket exact result count")
+      // Confirm probe stayed strictly cheaper than scanning `chat_listed_id` via index-only EXISTS.
       let idx_only_sql = "SELECT NOT EXISTS (SELECT 1 FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1 AND c.archived = 0 LIMIT 1 OFFSET ?2)"
       let s_idx = sh.ran.length()
-      let _ = cor_ok(cold.all(idx_only_sql, params=[base_codec::json_str("ws/a"), base_codec::json_int(1600)]))
-      let idx_steps = sh.ran_steps[s_idx]
-      cor_must(probe_steps * 2L < idx_steps, "buckets=" + buckets.to_string() + " miss=" + (if is_miss { "1" } else { "0" }) + " short-circuits before index probe: counts=" + probe_steps.to_string() + " idx=" + idx_steps.to_string() + " misses=" + misses.to_string())
+      let _ = cor_ok(cold.all(idx_only_sql, params=[base_codec::json_str("ws/a"), base_codec::json_int(cap)]))
+      cor_must(probe_steps < sh.ran_steps[s_idx], "buckets=" + buckets.to_string() + " k=" + req_k.to_string() + " mode=" + mode.to_string() + " short-circuits before index probe: counts=" + probe_steps.to_string() + " idx=" + sh.ran_steps[s_idx].to_string())
       cold.close()
     }
     sh.dispose()
     clb_rm_wal(dir, path)
   }
+}
+
+test "listed bound: 18 stations with identical 16-name sets use 1-col wanted(v) fast path" {
+  let (sh, db) = clb_open("clb-18same")
+  let targets : Array[(String, String)] = []
+  clb_exec(db, "BEGIN IMMEDIATE")
+  for s in 0..<18 {
+    let st = "ws/s" + (if s < 10 { "0" } else { "" }) + s.to_string()
+    let rows = if s % 2 == 0 { 30 } else { 200 }
+    clb_exec(db,
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + rows.to_string() + ") " +
+      "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+      "SELECT '" + st + "', 'c-'||i, 'cs-'||i, '" + st + "', " + (s * 1000).to_string() + "+i, 0, CAST(i AS REAL), 0, " +
+      "json_object('id','c-'||i,'session','cs-'||i,'opener',json_object('led',json('true'))) FROM r"
+    )
+    for i in 1..=16 { targets.push((st, "cs-" + i.to_string())) }
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 3000)), "18 same derived")
+  clb_exec(db, "COMMIT")
+  let (bm, bs) = clb_check_against_named_many(db, targets, "18 same names")
+  let scan_sts : Array[base_codec::Json] = []
+  for s in 0..<18 {
+    if s % 2 == 0 { scan_sts.push(base_codec::json_str("ws/s" + (if s < 10 { "0" } else { "" }) + s.to_string())) }
+  }
+  let scan_sts_json = base_codec::json_stringify(base_codec::json_arr(scan_sts))
+  let names_arr : Array[base_codec::Json] = []
+  for i in 1..=16 { names_arr.push(base_codec::json_str("cs-" + i.to_string())) }
+  let names_json = base_codec::json_stringify(base_codec::json_arr(names_arr))
+  for with_sum in [false, true] {
+    let s0 = sh.ran.length()
+    let got = clb_snapshot(db, targets, with_sum)
+    cor_must(got == (if with_sum { bs } else { bm }), "18 same parity")
+    cor_must(sh.ran.length() - s0 == 4, "18 same uses 2 probes + scan + point")
+    let scan_q = sh.ran[s0 + 2]
+    cor_must(scan_q.contains("WITH wanted(v) AS MATERIALIZED") && !scan_q.contains("wanted(st, v)") && !scan_q.contains("(c.station, c.id) IN"), "18 same uses 1-col wanted(v): " + scan_q)
+    cor_must(clb_pstr(sh.ran_params[s0 + 2][0]) == base_codec::json_stringify(base_codec::json_str(scan_sts_json)) && clb_pstr(sh.ran_params[s0 + 2][1]) == base_codec::json_stringify(base_codec::json_str(names_json)), "18 same binds scan stations and 16 names")
+    let fast_steps = sh.ran_steps[s0 + 2]
+    let pair_sql = scan_q
+    .replace("FROM json_each(?1) AS s", "FROM json_each(?2) AS s")
+    .replace("WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2))", "WITH wanted(st, v) AS MATERIALIZED (SELECT s.key, k.value FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k)")
+    .replace("c.id IN (SELECT v FROM wanted)", "(c.station, c.id) IN (SELECT st, v FROM wanted)")
+    .replace("c.session IN (SELECT v FROM wanted)", "(c.station, c.session) IN (SELECT st, v FROM wanted)")
+    let scan_pairs : Array[(String, String)] = []
+    for t in targets {
+      for s in 0..<18 {
+        if s % 2 == 0 && t.0 == "ws/s" + (if s < 10 { "0" } else { "" }) + s.to_string() { scan_pairs.push(t) }
+      }
+    }
+    let sp = sh.ran.length()
+    let _ = cor_ok(db.all(pair_sql, params=[base_codec::json_str(store::grouped_station_keys_json(scan_pairs)), base_codec::json_str(scan_sts_json)]))
+    let pair_steps = sh.ran_steps[sp]
+    cor_must(fast_steps + 2000L < pair_steps, "18 same 1-col beats 2-col wanted: fast=" + fast_steps.to_string() + " pair=" + pair_steps.to_string())
+  }
+  db.close()
+  sh.dispose()
 }
 
 test "listed bound: multi-station scan filters (station, name) pairs before summary_record_sql" {
