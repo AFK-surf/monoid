@@ -1492,16 +1492,18 @@ test "a page of 更多 closed by the first of three quick clicks on its key, 重
 }
 
 ///|
-test "the app 卸载 App asks about, its device lost or started again meanwhile or its apps said anew: asked about still, its id said from then on where another has its name by then; its key asks for it by its id, by the name it was shown by and by the copy of it last said, and where its station has another by then, why is said and the apps are asked for again" {
+test "the app 卸载 App asks about, its device lost or started again meanwhile or its apps said anew: asked about still, its id said from then on where another has its name by then; its key asks for it by its id, by the name it was shown by and by the copy of it said last as the key came to take a press, never one said later, and where its station has another by then, why is said and the apps are asked for again" {
   for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
-    for what in ["lost and back", "started again", "another of its name too", "installed again", "by another name", "installed since"] {
+    for what in ["lost and back", "started again", "another of its name too", "by another name", "said as it comes", "installed again", "installed again, said while its key is held", "installed again, said before its press is heard", "installed since"] {
       let (where_, w, h, platform) = how
       let tag = "\{where_}, \{what}"
       let (r, ways) = rs_rig(w, h, platform)
+      // (the apps said again before its key takes a press, or only then)
+      let before = ["another of its name too", "said as it comes"].contains(what)
       if w > 1000.0 { rs_pane(r, true) }
       rs_more(r)
       rs_press(r, rs_word("uninstall"))
-      rs_press(r, "Demo")
+      if before { rs_hand(r, rs_key(r, "Demo").rect, 100.0) } else { rs_press(r, "Demo") }
       if what == "lost and back" {
         rs_told(r, "reconnecting")
         logs_rest(r)
@@ -1515,20 +1517,40 @@ test "the app 卸载 App asks about, its device lost or started again meanwhile 
       } else if what != "installed since" {
         r.holds.v.push("screen.apps")
         debug_apps_ask(r.sess(), r.ui().logs)
+      }
+      let asked = r.held.length() - 1
+      let said = fn() {
         let on = match what {
-          "installed again" => [("app.Demo", "Demo", "copy.2"), ("app.Other", "Other", "copy.Other")]
+          "another of its name too" => [("app.Demo.2", "Demo", "copy.3"), ("app.Demo", "Demo", "copy.2"), ("app.Other", "Other", "copy.Other")]
           "by another name" => [("app.Demo", "New", "copy.2"), ("app.Other", "Other", "copy.Other")]
-          _ => [("app.Demo.2", "Demo", "copy.3"), ("app.Demo", "Demo", "copy.Demo"), ("app.Other", "Other", "copy.Other")]
+          _ => [("app.Demo", "Demo", "copy.2"), ("app.Other", "Other", "copy.Other")]
         }
-        rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(on, fn(a) { settings::obj([("id", settings::str(a.0)), ("name", settings::str(a.1)), ("copy", settings::str(a.2))]) })))]))
+        rs_answered(r, ways, rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(on, fn(a) { settings::obj([("id", settings::str(a.0)), ("name", settings::str(a.1)), ("copy", settings::str(a.2))]) })))]), nth=asked)
+      }
+      let (held, late) = (what.ends_with("held"), what.ends_with("heard"))
+      if asked >= 0 && !held && !late {
+        said()
+        logs_rest(r)
       }
       let name = if what == "another of its name too" { "Demo (app.Demo)" } else { "Demo" }
       if !rs_whole(r, sf::t("web-pages.screen.debug.uninstallText", args=[("name", name)])) || rs_key(r, rs_off()).disabled || rs_panels(r) != [rs_word("uninstall")] { panic("\{tag}: said " + collections::arr_map(r.t.words(), fn(o) { o.0 }).join("|") + ", the panels there " + rs_panels(r).join("|")) }
       let (asks, toasts) = (r.told("screen.apps").length(), sfbase::app.toast.untracked().n)
-      rs_press(r, rs_off())
+      // (its key pressed for 80 ms; the apps said halfway, `late`: before the app hears that it went down)
+      let key = rs_key(r, rs_off()).rect
+      let (x, y, at) = (key.0 + key.2 / 2.0, key.1 + key.3 / 2.0, r.t.time())
+      if !late { r.t.touch_at(0, x, y, at) }
+      r.t.advance(40.0)
+      if held || late {
+        said()
+        r.t.draw()
+      }
+      r.t.advance(40.0)
+      if late { r.t.touch_at(0, x, y, at) }
+      r.t.touch_at(2, x, y, at + 80.0)
+      logs_rest(r)
       let sent = collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") + " " + settings::text(Some(p), "name") + " " + settings::text(Some(p), "copy") })
-      if sent != ["app.Demo Demo " + (if ["installed again", "by another name"].contains(what) { "copy.2" } else { "copy.Demo" })] || !rs_panels(r).is_empty() { panic("\{tag}, its key pressed: asked for " + sent.join("|") + ", the panels there " + rs_panels(r).join("|")) }
-      let refused = ["by another name", "installed since"].contains(what)
+      if sent != ["app.Demo Demo " + (if before { "copy.2" } else { "copy.Demo" })] || !rs_panels(r).is_empty() { panic("\{tag}, its key pressed: asked for " + sent.join("|") + ", the panels there " + rs_panels(r).join("|")) }
+      let refused = what.starts_with("installed") || what == "by another name"
       let why = "这个 App 重新装过了，再试一次"
       rs_answer(r, ways, if refused { rs_no(why) } else { rs_yes() })
       let want = if refused { rs_failed(name, why) } else { sf::t("web-pages.screen.debug.uninstalled", args=[("name", name)]) }
@@ -1536,6 +1558,53 @@ test "the app 卸载 App asks about, its device lost or started again meanwhile 
       if w > 1000.0 { rs_pane(r, false) }
       screen_done(r.t)
     }
+  }
+}
+
+///|
+test "an app installed again since its device last said its apps, the device slow to say them now: what it says once they are asked for again is not drawn, but the next try to take it off names the copy said, of two said so the one asked for later" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    let (tag, w, h, platform) = how
+    let (r, ways) = rs_rig(w, h, platform)
+    if w > 1000.0 { rs_pane(r, true) }
+    let press = fn(name : String) {
+      r.t.act_on(rs_key(r, name), .Activate)
+      logs_rest(r)
+    }
+    // (卸载 App open: which of what was asked asks for them)
+    let open = fn() -> Int {
+      if r.t.all(.Button, label=tr("common.more")).is_empty() { press(rs_word("pane")) }
+      press(tr("common.more"))
+      press(rs_word("uninstall"))
+      r.held.length() - 1
+    }
+    let says = fn(nth : Int, copy : String) {
+      rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(["Demo", "New"], fn(name) { settings::obj([("id", settings::str("app." + name)), ("name", settings::str(name)), ("copy", settings::str(copy))]) })))]), nth=nth)
+      if !rs_under(r, "New").is_empty() || rs_under(r, "Demo").is_empty() { panic("\{tag}, \{copy} said late: drawn as it says them") }
+    }
+    // (none is taken off: they are asked for again)
+    let tries = fn(copy : String) {
+      press("Demo")
+      press(rs_off())
+      let named = collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "copy") })
+      if named[named.length() - 1] != copy || !rs_panels(r).is_empty() { panic("\{tag}, \{copy} there: asked for " + named.join("|")) }
+      rs_answer(r, ways, rs_no("这个 App 重新装过了，再试一次"))
+    }
+    open() |> ignore
+    rs_shut(r)
+    r.holds.v.push("screen.apps")
+    let first = open()
+    tries("copy.Demo")
+    let refused = r.held.length() - 1
+    let again = open()
+    says(first, "copy.2")
+    tries("copy.2")
+    open() |> ignore
+    says(again, "copy.4")
+    says(refused, "copy.3")
+    tries("copy.4")
+    if w > 1000.0 { rs_pane(r, false) }
+    screen_done(r.t)
   }
 }
 

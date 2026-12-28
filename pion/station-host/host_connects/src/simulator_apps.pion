@@ -40,7 +40,7 @@ fn simulator_app_copy(path : String) -> String {
 // Whether the app `args` asks for is still the one a person was shown: by its `copy` and its `name`, each where it is said
 // (an app from before says the name alone). None: it is not one of `apps` (parse_simulator_apps).
 fn simulator_app_shown(apps : Array[base_codec::Json], args : base_codec::Json) -> Option[Bool] {
-  let same = fn(row : base_codec::Json, key : String) -> Bool { let said = tab_string(args,key); said == "" || tab_string(row,key) == said }
+  let same = fn(row : base_codec::Json, key : String) -> Bool { base_codec::json_get(args,key) is None || tab_string(row,key) == tab_string(args,key) }
   for row in apps {
     if tab_string(row,"id") == tab_string(args,"app") { return Some(same(row,"copy") && same(row,"name")) }
   }

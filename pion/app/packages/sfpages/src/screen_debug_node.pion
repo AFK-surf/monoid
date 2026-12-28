@@ -339,20 +339,23 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let stood = signals::signal(false)
-    // (when a frame first drew it as one to press: what was pressed before that, let go or heard only after, is no
-    // answer)
-    let from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-    let in_time = fn() { from.v is Some(at) && debug_done_at(f) >= at }
+    // (when a frame first drew it as one to press, and which copy of the app the device last said it has by then: what
+    // was pressed before that, let go or heard only after, is no answer, and none installed after it is taken off)
+    let from : signals::Ref[Option[(Double, String)]] = signals::ref_new(Option::None)
+    let in_time = fn() { from.v is Some((at, _)) && debug_done_at(f) >= at }
     debug_drawn_for(f, ui::move_most_ms, fn() {
       debug_drawn_for(f, ui::double_click_ms, fn() {
         stood.set(true)
-        ui::after_drawn_frame(fn() { from.v = Some(hostapi::now()) })
+        ui::after_drawn_frame(fn() {
+          let on = collections::arr_iter(d.apps_were).find_first(fn(a) { a.id == app.id }).unwrap_or(app)
+          from.v = Some((hostapi::now(), on.copy))
+        })
       })
     })
     sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
-      guard in_time() else { return }
+      guard from.v is Some((_, copy)) && in_time() else { return }
       here.close()
-      debug_uninstall(s, d, app)
+      debug_uninstall(s, d, DebugApp::{ ..app, copy })
     }, taps=in_time, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> sf::comma_concentric_node(loc="src/sfpages/screen_debug_node.pion@stillfail")
   })
