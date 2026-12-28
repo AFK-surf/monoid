@@ -1,0 +1,301 @@
+// Real SQLite TOCTOU race guards for `keep_missing_overview_fits`.
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ofb_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("overview_fit_backfill_test: " + msg) }
+}
+
+test "ofb: dual-connection data_version guard blocks stale write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/ofb-race-dv-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("ofb-dv-a", path)
+  sh.keep_wal_file("ofb-dv-b", path)
+  let seen_read = [false]
+  let fired = [false]
+  let conn_b = pcb_ok(store::open_account_db(sh.sh, "ofb-dv-b")).db
+  mt_exec(conn_b, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
+  let base_v1 = store::station_part_parsed(mm_overview(""))
+  let base_v2 = present::cj_with(base_v1, "counts", base_codec::json_int(7))
+  let valid_ov = base_codec::json_stringify(base_v1)
+  let invalid_ov = base_codec::json_stringify(base_v2)
+  mt_run(conn_b, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/s0','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  let _ = pcb_ok(conn_b.flush_soon())
+  ofb_must(present::overview_fits(base_v1, fit_clock("zh"), "ws/s0") && !present::overview_fits(base_v2, fit_clock("zh"), "ws/s0"), "v1 valid, v2 invalid")
+
+  let guarded_a = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = b10k_stmt(args).0
+      if q.contains("CROSS JOIN station s") { seen_read[0] = true }
+      if seen_read[0] && !fired[0] && q.contains("BEGIN IMMEDIATE") {
+        fired[0] = true
+        mt_run(conn_b, "UPDATE station SET json = ?1, confirmed = 2 WHERE address = 'ws/s0' AND kind = 'overview'", params=[base_codec::json_str(invalid_ov)])
+        let _ = pcb_ok(conn_b.flush_soon())
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let conn_a = pcb_ok(store::open_account_db(guarded_a, "ofb-dv-a")).db
+  let core_a = ClientCore::new("ws", OR_ST, rt, conn_a, SimStation::new(rt).transport(), fn() -> Unit {})
+  let losses_before = conn_a.soon_rollback_count()
+  let ret = core_a.keep_missing_overview_fits("ws")
+  ofb_must(fired[0], "conn B race injected")
+  ofb_must(!ret, "dual-connection race must return false")
+  ofb_must(!conn_a.has_soon_open(), "conflict must immediately release newly opened BEGIN IMMEDIATE")
+  ofb_must(conn_a.soon_rollback_count() == losses_before, "conflict must not bump soon_losses")
+  ofb_must(mt_rows(conn_b, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'").length() == 0, "stale v1 fit must not be written")
+  ofb_must(core_a.keep_missing_overview_fits("ws"), "retry succeeds")
+  let _ = pcb_ok(conn_a.flush_soon())
+  let after = mt_rows(conn_b, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")
+  ofb_must(after.length() == 1 && sql::col_int(after[0], 0) == 0, "retry stores v2 readable=0")
+  core_a.stop()
+  conn_b.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "ofb: same-connection DbGuard blocks stale write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ofb-same")
+  let seen_read = [false]
+  let fired = [false]
+  let db_slot : Array[Option[sql::Sql]] = [None]
+  let base_v1 = store::station_part_parsed(mm_overview(""))
+  let base_v2 = present::cj_with(base_v1, "counts", base_codec::json_int(7))
+  let valid_ov = base_codec::json_stringify(base_v1)
+  let invalid_ov = base_codec::json_stringify(base_v2)
+
+  let guarded = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = b10k_stmt(args).0
+      if q.contains("CROSS JOIN station s") { seen_read[0] = true }
+      if seen_read[0] && !fired[0] && q.contains("BEGIN IMMEDIATE") {
+        fired[0] = true
+        if let Some(d) = db_slot[0] {
+          let _ = d.run_typed("UPDATE station SET json = ?1, confirmed = 2 WHERE address = 'ws/s0' AND kind = 'overview'", params=[sql::SqlParam::Text(invalid_ov)])
+        }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = pcb_ok(store::open_account_db(guarded, "ofb-same")).db
+  db_slot[0] = Some(db)
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/s0','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  let _ = pcb_ok(db.flush_soon())
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let ret = core.keep_missing_overview_fits("ws")
+  let _ = pcb_ok(db.flush_soon())
+  ofb_must(fired[0], "same-connection mutation injected")
+  ofb_must(!ret, "same-connection stale write must return false")
+  ofb_must(mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'").length() == 0, "same-connection stale v1 fit must not be written")
+  ofb_must(core.keep_missing_overview_fits("ws"), "retry succeeds")
+  let _ = pcb_ok(db.flush_soon())
+  let after = mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")
+  ofb_must(after.length() == 1 && sql::col_int(after[0], 0) == 0, "retry stores v2 readable=0")
+  core.stop()
+  sh.dispose()
+}
+
+test "ofb: stale guard inside outer soon_tx preserves outer transaction" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ofb-outer")
+  let seen_read = [false]
+  let fired = [false]
+  let db_slot : Array[Option[sql::Sql]] = [None]
+  let base_v1 = store::station_part_parsed(mm_overview(""))
+  let base_v2 = present::cj_with(base_v1, "counts", base_codec::json_int(7))
+  let valid_ov = base_codec::json_stringify(base_v1)
+  let invalid_ov = base_codec::json_stringify(base_v2)
+
+  let guarded = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = b10k_stmt(args).0
+      if q.contains("CROSS JOIN station s") { seen_read[0] = true }
+      if seen_read[0] && !fired[0] && q.contains("SAVEPOINT burst_1") {
+        fired[0] = true
+        if let Some(d) = db_slot[0] {
+          let _ = d.run_typed("UPDATE station SET json = ?1, confirmed = 2 WHERE address = 'ws/s0' AND kind = 'overview'", params=[sql::SqlParam::Text(invalid_ov)])
+        }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = pcb_ok(store::open_account_db(guarded, "ofb-outer")).db
+  db_slot[0] = Some(db)
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/s0','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  let _ = pcb_ok(db.flush_soon())
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let losses_before = db.soon_rollback_count()
+  // Open an outer soon_tx with an unrelated write.
+  let _ = pcb_ok(core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run_typed("INSERT INTO meta(key,value) VALUES ('ofb_outer','kept')")
+  }))
+  ofb_must(db.has_soon_open(), "outer soon_tx is open")
+  let ret = core.keep_missing_overview_fits("ws")
+  ofb_must(fired[0], "outer savepoint mutation injected")
+  ofb_must(!ret, "stale backfill inside outer soon_tx must return false")
+  ofb_must(db.has_soon_open(), "outer soon_tx must remain open after savepoint rollback")
+  ofb_must(db.soon_rollback_count() == losses_before, "outer soon_tx must not bump soon_losses")
+  ofb_must(mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'").length() == 0, "stale fit must not be written")
+  let _ = pcb_ok(db.flush_soon())
+  let outer_rows = mt_rows(db, "SELECT value FROM meta WHERE key='ofb_outer'")
+  ofb_must(outer_rows.length() == 1 && sql::col_text(outer_rows[0], 0) == "kept", "outer write must commit intact")
+  core.stop()
+  sh.dispose()
+}
+
+test "ofb: P1 concurrent fit delete before data_version cannot lock fits_checked" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/ofb-race-p1-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("ofb-p1-a", path)
+  sh.keep_wal_file("ofb-p1-b", path)
+  let fired = [false]
+  let conn_b = pcb_ok(store::open_account_db(sh.sh, "ofb-p1-b")).db
+  mt_exec(conn_b, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
+  let base_v1 = store::station_part_parsed(mm_overview(""))
+  let base_v2 = present::cj_with(base_v1, "processes", base_codec::json_int(7))
+  let valid_ov = base_codec::json_stringify(base_v1)
+  let invalid_ov = base_codec::json_stringify(base_v2)
+  ofb_must(present::overview_fits(base_v1, fit_clock("zh"), "ws/s0") && !present::overview_fits(base_v2, fit_clock("zh"), "ws/s0"), "v1 valid, v2 invalid")
+  // Valid overview with OVERVIEW_FIT_KEY=1 already present, only PAGE_CLEAN_KEY missing.
+  mt_run(conn_b, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/s0','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  mt_run(conn_b, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/s0',?1,1)", params=[base_codec::json_str(store::OVERVIEW_FIT_KEY)])
+  let _ = pcb_ok(conn_b.flush_soon())
+
+  let guarded_a = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = b10k_stmt(args).0
+      if !fired[0] && q.contains("PRAGMA data_version") {
+        fired[0] = true
+        // Update station (invalid processes) and drop fit row like the live trigger.
+        mt_run(conn_b, "UPDATE station SET json = ?1, confirmed = 2 WHERE address = 'ws/s0' AND kind = 'overview'", params=[base_codec::json_str(invalid_ov)])
+        mt_run(conn_b, "DELETE FROM station_fit WHERE address = 'ws/s0' AND shapes = ?1", params=[base_codec::json_str(store::OVERVIEW_FIT_KEY)])
+        let _ = pcb_ok(conn_b.flush_soon())
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let conn_a = pcb_ok(store::open_account_db(guarded_a, "ofb-p1-a")).db
+  let core_a = ClientCore::new("ws", OR_ST, rt, conn_a, SimStation::new(rt).transport(), fn() -> Unit {})
+  core_a.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s0\",\"name\":\"Zero\",\"online\":true}]}"
+  let _ = store::upsert_workspace(conn_a, "ws", ws_json, confirmed=Some(1000L))
+  core_a.membership.clear_pending_auth_confirm("ws")
+  let _ = core_a.station_rows_of("ws", srm_host())
+  let _ = core_a.station_rows_of("ws", srm_host())
+  let _ = pcb_ok(conn_a.flush_soon())
+  ofb_must(fired[0], "conn B fit-delete race injected before PRAGMA data_version")
+  let rows = mt_rows(conn_b, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")
+  ofb_must(rows.length() == 1 && sql::col_int(rows[0], 0) == 0, "P1: station_fit must converge to readable=0, got " + rows.length().to_string())
+  core_a.stop()
+  conn_b.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "ofb: null PRAGMA data_version fails closed without writing" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ofb-null-dv")
+  let seen_dv = [false]
+  let guarded = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = b10k_stmt(args).0
+      if q.contains("PRAGMA data_version") {
+        seen_dv[0] = true
+        return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_null()])]))
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = pcb_ok(store::open_account_db(guarded, "ofb-null-dv")).db
+  let valid_ov = base_codec::json_stringify(store::station_part_parsed(mm_overview("")))
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/s0','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  let _ = pcb_ok(db.flush_soon())
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let ret = core.keep_missing_overview_fits("ws")
+  let _ = pcb_ok(db.flush_soon())
+  ofb_must(seen_dv[0], "PRAGMA data_version intercepted")
+  ofb_must(!ret, "null PRAGMA data_version must return false")
+  ofb_must(mt_rows(db, "SELECT readable FROM station_fit WHERE address='ws/s0'").length() == 0, "null data_version must not write station_fit")
+  core.stop()
+  sh.dispose()
+}
+
+test "ofb: empty read after concurrent delete and sibling update does not lock fits_checked" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/ofb-empty-race-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("ofb-emp-a", path)
+  sh.keep_wal_file("ofb-emp-b", path)
+  let fired = [false]
+  let conn_b = pcb_ok(store::open_account_db(sh.sh, "ofb-emp-b")).db
+  mt_exec(conn_b, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
+  let base_v1 = store::station_part_parsed(mm_overview(""))
+  let base_v2 = present::cj_with(base_v1, "processes", base_codec::json_str("bad"))
+  let valid_ov = base_codec::json_stringify(base_v1)
+  let invalid_ov = base_codec::json_stringify(base_v2)
+  ofb_must(present::overview_fits(base_v1, fit_clock("zh"), "ws/s0") && !present::overview_fits(base_v2, fit_clock("zh"), "ws/s0"), "v1 valid, v2 invalid")
+  // s0 has fit=1 and clean=0; other has fit=1 and is missing clean.
+  mt_run(conn_b, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/s0','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  mt_run(conn_b, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/s0',?1,1)", params=[base_codec::json_str(store::OVERVIEW_FIT_KEY)])
+  mt_run(conn_b, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/s0',?1,0)", params=[base_codec::json_str(store::PAGE_CLEAN_KEY)])
+  mt_run(conn_b, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/other','overview',?1,1,1)", params=[base_codec::json_str(valid_ov)])
+  mt_run(conn_b, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/other',?1,1)", params=[base_codec::json_str(store::OVERVIEW_FIT_KEY)])
+  let _ = pcb_ok(conn_b.flush_soon())
+
+  let guarded_a = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = b10k_stmt(args).0
+      if !fired[0] && q.contains("json_each(?1)") {
+        fired[0] = true
+        // Single transaction on Conn B: update s0 (real trigger drops s0's station_fit) and delete other's overview.
+        mt_run(conn_b, "UPDATE station SET json = ?1, confirmed = 2 WHERE address = 'ws/s0' AND kind = 'overview'", params=[base_codec::json_str(invalid_ov)])
+        mt_run(conn_b, "DELETE FROM station WHERE address = 'ws/other' AND kind = 'overview'")
+        let _ = pcb_ok(conn_b.flush_soon())
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let conn_a = pcb_ok(store::open_account_db(guarded_a, "ofb-emp-a")).db
+  let core_a = ClientCore::new("ws", OR_ST, rt, conn_a, SimStation::new(rt).transport(), fn() -> Unit {})
+  core_a.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s0\",\"name\":\"Zero\",\"online\":true},{\"id\":\"other\",\"name\":\"Other\",\"online\":true}]}"
+  let _ = store::upsert_workspace(conn_a, "ws", ws_json, confirmed=Some(1000L))
+  core_a.membership.clear_pending_auth_confirm("ws")
+  let _ = core_a.station_rows_of("ws", srm_host())
+  ofb_must(fired[0], "empty-read concurrent race injected")
+  ofb_must(core_a.overview_cache.station_rows.fits_checked.get("ws").is_none(), "first pass must not lock fits_checked on stale empty read")
+  let _ = core_a.station_rows_of("ws", srm_host())
+  let _ = pcb_ok(conn_a.flush_soon())
+  let rows = mt_rows(conn_b, "SELECT readable FROM station_fit WHERE address='ws/s0' AND shapes='" + store::OVERVIEW_FIT_KEY + "'")
+  ofb_must(rows.length() == 1 && sql::col_int(rows[0], 0) == 0, "s0 must converge to readable=0, got " + rows.length().to_string())
+  core_a.stop()
+  conn_b.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
