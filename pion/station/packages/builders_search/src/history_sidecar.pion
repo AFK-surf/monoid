@@ -20,7 +20,8 @@
 //   Exact matches require a non-zero `ino` and a stable 2-second timestamp window. On append-only
 //   growth, strict default mode (`trust_append_only = false`) streams full `prefix_crc` verification
 //   on the write path (`index_plain_file`) across arbitrary file sizes with cancellation/deadline
-//   polling, while the read path (`classify_file_against_sidecar_counted`) keeps the 4 MiB cap;
+//   polling, and the read path (`classify_file_against_sidecar_counted`) uses an 8 KiB anchor
+//   fast-reject followed by streaming full `prefix_crc` verification for `>4 MiB` appends;
 //   `trust_append_only = true` verifies the 4 KiB
 //   head/tail anchors and indexes only `[indexed_size, live_size)`. Truncation, rewrite, `ino`
 //   change, runtime change, or integrity mismatch allocates a new `fid`, rebuilds from byte 0,
@@ -3464,24 +3465,27 @@ fn classify_file_against_sidecar_counted(
   file_rec : HistorySidecarFileRec,
   trust_append_only : Bool,
   wall_ms : Int64,
-) -> (HistoryFileMatch, Int64) {
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[(HistoryFileMatch, Int64), String] {
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
   if file_rec.status != 0 || live_meta.kind != fs::FileKind::File || live_meta.ino == 0L || live_meta.dev != file_rec.dev || live_meta.ino != file_rec.ino {
-    return (HistoryFileMatch::Stale, 0L)
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   if !trust_append_only && file_rec.trust_level != 0 {
-    return (HistoryFileMatch::Stale, 0L)
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   let live_stamp = meta_to_stamp(live_meta, file_rec.is_zst)
   if meta_matches_exact_file(live_meta, file_rec) {
     return if hist_stamp_is_stable(live_stamp, eff_wall) {
-      (HistoryFileMatch::Exact, 0L)
+      Ok((HistoryFileMatch::Exact, 0L))
     } else {
-      (HistoryFileMatch::Stale, 0L)
+      Ok((HistoryFileMatch::Stale, 0L))
     }
   }
   if file_rec.is_zst {
-    return (HistoryFileMatch::Stale, 0L)
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   if live_meta.size > file_rec.indexed_size && file_rec.indexed_size > 0L && meta_mtime_not_before(live_meta, file_rec) {
     let read_res : Result[Int64, String] = if trust_append_only {
@@ -3490,11 +3494,21 @@ fn classify_file_against_sidecar_counted(
         Err(e) => Err(e)
       }
     } else {
+      let mut anchor_rb = 0L
       if file_rec.indexed_size > HISTORY_MAX_PREFIX_VERIFY_BYTES {
-        return (HistoryFileMatch::Stale, 0L)
+        match verify_plain_anchors(w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc) {
+          Ok((_, _, arb)) => anchor_rb = arb
+          Err("anchor_head_mismatch") => return Ok((HistoryFileMatch::Stale, HISTORY_ANCHOR_BYTES.to_int64()))
+          Err("anchor_tail_mismatch") => return Ok((HistoryFileMatch::Stale, (HISTORY_ANCHOR_BYTES * 2).to_int64()))
+          Err(_) => return Ok((HistoryFileMatch::Stale, 0L))
+        }
       }
-      match verify_plain_full_prefix_crc(w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc, file_rec.prefix_crc) {
-        Ok((_, rb)) => Ok(rb)
+      match verify_plain_full_prefix_crc(
+        w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc, file_rec.prefix_crc,
+        is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms,
+      ) {
+        Ok((_, rb)) => Ok(anchor_rb + rb)
+        Err(e) if e == "deadline_exceeded" || e == "cancelled" => return Err(e)
         Err(e) => Err(e)
       }
     }
@@ -3502,22 +3516,22 @@ fn classify_file_against_sidecar_counted(
       Ok(rb) => {
         match fs::file_metadata(w, f) {
           Ok(post) if meta_same_snapshot(post, live_meta) => {
-            (HistoryFileMatch::Appended(file_rec.indexed_size, file_rec.total_entries, file_rec.end_read_state), rb)
+            Ok((HistoryFileMatch::Appended(file_rec.indexed_size, file_rec.total_entries, file_rec.end_read_state), rb))
           }
-          _ => (HistoryFileMatch::Stale, rb)
+          _ => Ok((HistoryFileMatch::Stale, rb))
         }
       }
-      Err(_) => (HistoryFileMatch::Stale, 0L)
+      Err(_) => Ok((HistoryFileMatch::Stale, 0L))
     }
   } else {
-    (HistoryFileMatch::Stale, 0L)
+    Ok((HistoryFileMatch::Stale, 0L))
   }
 }
 
 /// Validates a live open file handle against an indexed `HistorySidecarFileRec`.
 /// Exact matches require a stable 2-second timestamp window and non-zero `ino`.
-/// Appended plain `.jsonl` growth verifies the full `[0..indexed_size)` prefix CRC32 (up to 4 MiB)
-/// unless `trust_append_only = true`, in which case it checks the 4 KiB head/tail anchors.
+/// Appended plain `.jsonl` growth verifies the full `[0..indexed_size)` prefix CRC32 (with an
+/// 8 KiB head/tail anchor fast-reject when `indexed_size > 4 MiB`) unless `trust_append_only = true`.
 fn classify_file_against_sidecar(
   w : World,
   f : fs::File,
@@ -3526,7 +3540,10 @@ fn classify_file_against_sidecar(
   trust_append_only : Bool,
   wall_ms : Int64,
 ) -> HistoryFileMatch {
-  classify_file_against_sidecar_counted(w, f, live_meta, file_rec, trust_append_only, wall_ms).0
+  match classify_file_against_sidecar_counted(w, f, live_meta, file_rec, trust_append_only, wall_ms) {
+    Ok((m, _)) => m
+    Err(_) => HistoryFileMatch::Stale
+  }
 }
 
 // ── Rolling anchor & incremental prefix CRC32 (zero per-line heap allocations) ──
@@ -7182,7 +7199,17 @@ fn HistorySidecarCore::collect_session_inner(
             fb_reason = "file_not_indexed"
           }
           Some(rec) => {
-            let (fm, cls_bytes) = classify_file_against_sidecar_counted(w, f, meta, rec, trust_append_only, eff_wall)
+            let (fm, cls_bytes) = match classify_file_against_sidecar_counted(
+              w, f, meta, rec, trust_append_only, eff_wall,
+              now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled,
+            ) {
+              Ok(pair) => pair
+              Err(r) => {
+                let _ = fs::close(w, f)
+                enqueue_history_sidecar_path(fpath, runtime=rt)
+                return HistorySidecarCollectResult::Fallback(r)
+              }
+            }
             let _ = fs::close(w, f)
             source_bytes_read = source_bytes_read + cls_bytes
             match fm {
@@ -7242,8 +7269,28 @@ fn HistorySidecarCore::collect_session_inner(
     }
   }
 
-  let (stepper, driver) = make_local_collect_stepper(words, timeline_of, true, now_ms, deadline_ms)
-  let (eligible_pats, eligible_flags, _) = compile_collect_prefilter(true, words)
+  let mut stepper_opt : Option[(HistoriesStepper, HistDriver)] = None
+  let mut prefilter_opt : Option[(Array[AsciiCiPattern], Array[Int])] = None
+  let ensure_collect_ctx = fn() -> (HistoriesStepper, HistDriver, Array[AsciiCiPattern], Array[Int]) {
+    let (st, dr) = match stepper_opt {
+      Some(x) => x
+      None => {
+        let x = make_local_collect_stepper(words, timeline_of, true, now_ms, deadline_ms)
+        stepper_opt = Some(x)
+        x
+      }
+    }
+    let (ep, ef) = match prefilter_opt {
+      Some(x) => x
+      None => {
+        let (pats, flags, _) = compile_collect_prefilter(true, words)
+        let x = (pats, flags)
+        prefilter_opt = Some(x)
+        x
+      }
+    }
+    (st, dr, ep, ef)
+  }
   let fast_stack : Array[Int] = []
   let out : Array[Entry] = []
   let rev_hits : Array[HistStep] = []
@@ -7318,6 +7365,7 @@ fn HistorySidecarCore::collect_session_inner(
           pi = pi - 1
           continue
         }
+        let (stepper, driver, eligible_pats, eligible_flags) = ensure_collect_ctx()
         let (fpath, rt) = paths[pi]
         let is_zst = saved_is_zst[pi]
         let base_idx = base_idxs[pi]
@@ -7350,7 +7398,7 @@ fn HistorySidecarCore::collect_session_inner(
         // Active appended tail is chronologically newest — scan it before indexed blocks.
         match matches[pi] {
           HistoryFileMatch::Appended(idx_sz, total_ent, end_rs) => {
-            if saved_meta.size - idx_sz > 65536L {
+            if saved_meta.size - idx_sz > 65536L || idx_sz > HISTORY_MAX_PREFIX_VERIFY_BYTES {
               enqueue_history_sidecar_path(fpath, runtime=rt)
             }
             let tail_st = match decode_read_state(end_rs) {
