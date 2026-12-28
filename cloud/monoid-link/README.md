@@ -9,7 +9,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
    - `deploy` runs inside `environment: production` with `concurrency: monoid-link-production`, installs the pinned `wrangler` from `cloud/`, downloads and decrypts the ciphertext into a fresh `$RUNNER_TEMP` directory, re-verifies the allowlist, and runs `cloud/monoid-link/deploy.py` (including for `dry_run`). It never executes any script from `monoid-link`.
 2. **Repository-owned config + strict allowlist (`deploy.py`)**:
    - Validates `manifest.json`, rejects symlinks/path traversal/extra files (including `wrangler.*` and `package.json`), verifies SHA-256 and byte counts, and stages verified files into a fresh temporary directory.
-   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 6 DO bindings, the SQLite migrations `monoid-link-v1` and `monoid-link-v2`, `CLI_ASSETS` binding, 3 `ratelimits` bindings, the `version_metadata` binding, and 8 `vars` (no `build` key).
+   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 6 DO bindings, the SQLite migrations `monoid-link-v1` and `monoid-link-v2`, `CLI_ASSETS` binding, 3 `ratelimits` bindings, the `version_metadata` binding, and 9 `vars` (no `build` key).
    - The `build` job stops when the Wrangler config of the source has a binding that this template does not have (`--check-source-bindings`). A binding that only the template has does not stop it, so that a rollback to an older source goes through. The log has only names.
 3. **Dynamic collision scan**:
    - Scans `cloud/wrangler*.jsonc` and `cloud/deploy.py` (plus a static floor) and rejects any overlap with existing Monoid Cloud Worker names or hostnames.
@@ -104,6 +104,7 @@ gh workflow run release-link-cli.yml --ref main -f commit_sha=<40-char-sha> -f v
      gh workflow run deploy-link.yml --ref main -f commit_sha=<previous-40-char-sha>
      ```
    - Never export or copy `MONOID_CLOUDFLARE_API_TOKEN` out of GitHub Actions for local CLI commands.
+   - `AFK_ISSUER` turns signing in with AFK ID on. To stop that, set it to `""` in `wrangler.jsonc` and `deploy.py`, and deploy the source that is running. Do not go back to a source from before `2cd9a555dba4a28a68e0f47e0bc124c9a66076d9`: it deletes what `UserDO` still has to tell `AccountDO`.
 2. **Incompatible SQLite schema change or new DO `migrations` tag**:
    - **Do NOT roll back to older code.** Older code does not know the new migration tag or schema columns; Wrangler will refuse deployment or risk corrupting state.
    - Roll forward with a forward-compatible fix commit on `main`.
