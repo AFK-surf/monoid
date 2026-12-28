@@ -74,7 +74,7 @@ pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state 
   if !t.has_schema("table", "handed_in")? {
     t.exec(HANDED_IN_DDL)?
     t.exec(HANDED_IN_SAID_DDL)?
-    t.exec("CREATE TRIGGER IF NOT EXISTS handed_in_left AFTER INSERT ON handed_over BEGIN " + handed_in_left_sql("NEW.session") + "; END")?
+    t.exec("CREATE TRIGGER IF NOT EXISTS handed_in_left AFTER INSERT ON handed_over BEGIN __LEFT__; END".replace("__LEFT__", handed_in_left_sql("NEW.session")))?
   }
   let _ = t.run(
     "INSERT INTO handed_in(handoff,session,state,record) VALUES(?1,?2,?3,?4) ON CONFLICT(handoff) DO UPDATE SET state=excluded.state, record=excluded.record",
