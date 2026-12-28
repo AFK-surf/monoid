@@ -164,8 +164,9 @@ test "opened summary: column decisions agree with full records" {
     om_run(c.db, "UPDATE chat SET (state,waiting,made)=(" + row.0 + ") WHERE id='sub-2'")
     let pairs = [(CO_ST, "sub-2")]
     let key = CO_ST + "\u{1}sub-2"
+    let lk = store::listed_target_key(CO_ST, "sub-2")
     let rows = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
-    om_must(rows.get(key) is Some(hit) && hit.record.is_none() == row.3, "projection " + doc)
+    om_must(rows.get(lk) is Some(hit) && hit.record.is_none() == row.3, "projection " + doc)
     let full = pcb_ok(store::chat_named_many(c.db, pairs, false))
     let f = c.opened_kept.opened_found_of(key, full.get(key))
     let item = present::opened_item_shaped_ctx(child, CO_ST, "sub-2", f, None, present::OpenedItemCtx::of(c.lang), None).0
