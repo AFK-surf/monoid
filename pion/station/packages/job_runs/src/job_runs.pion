@@ -76,7 +76,7 @@ fn install_unbound(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 }
 
 fn has_schedule_unbound_cols(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-  let cols = match db.first("SELECT COUNT(*) AS n FROM main.pragma_table_info('job_runs') WHERE name IN ('outcome', 'turn_id', 'trigger_kind')", [])? {
+  let cols = match db.first("SELECT COUNT(*) AS n FROM main.pragma_table_info('job_runs', 'main') WHERE name IN ('outcome', 'turn_id', 'trigger_kind')", [])? {
     Some(r) => match r.get("n") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
     None => 0
   }

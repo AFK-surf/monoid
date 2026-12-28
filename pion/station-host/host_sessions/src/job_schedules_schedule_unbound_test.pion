@@ -172,9 +172,11 @@ test "job_runs_schedule_unbound 512-row inline cap and zero-write-lock handover"
   // Also skip inside an active transaction at 513 rows.
   da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::install_job_runs(t) }), "tx 513")
   js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "tx 513 check"), "still skip at 513 rows")
-  // Drop to 512 rows: ensure_job_runs installs inline immediately.
+  // Drop to 512 rows: install_job_runs installs inline immediately (ensure_job_runs stays read-only on existing v13 DBs).
   occ_run(db, "DELETE FROM job_runs WHERE id = 'r513'")
-  da_ok(station_store::ensure_job_runs(db), "upgrade at 512")
+  restart_read_only(db, other)
+  js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "ensure v13 512"), "ensure_job_runs does not block on missing schedule_unbound")
+  da_ok(job_runs::install_job_runs(db), "upgrade at 512")
   js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "512"), "installed at 512 rows")
   restart_read_only(db, other)
   // Also test install_job_runs inside an active tx at 512 rows.
@@ -184,6 +186,46 @@ test "job_runs_schedule_unbound 512-row inline cap and zero-write-lock handover"
   other.close()
   db.close()
   occ_rm(dir)
+}
+
+test "existing v13 WAL DB missing only job_runs_schedule_unbound takes zero write lock during ensure_job_runs and backfills in background" (w : World) {
+  station_sys::set_world(w)
+  for count in [0, 512] {
+    let dir = scratch("schedule-unbound-v13-wal-" + count.to_string())
+    let path = dir + "/stillfail.db"
+    let db = restart_db(path)
+    let jm = match da_ok(db.first("PRAGMA journal_mode=WAL", []), "wal") {
+      Some(r) => jp_str(r, "journal_mode")
+      None => ""
+    }
+    js_must(jm == "wal", "expected WAL mode, got " + jm)
+    let other = da_ok(sql_db::Db::attach(path), "other")
+    occ_run(db, "PRAGMA user_version=13")
+    if count > 0 {
+      occ_run(
+        db,
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<" + count.to_string() + ") " +
+        "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'v13_'||i,'j'||i,'schedule',i,'ok' FROM n",
+      )
+    }
+    occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+    // All legacy tables/indexes are intact; ensure_job_runs stays 100% read-only while `other` holds BEGIN IMMEDIATE.
+    restart_read_only(db, other)
+    js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "still missing"), "count=" + count.to_string() + " not created under write lock")
+    // After write lock release, ReadIndexBuilder backfills once and repeat calls are idempotent.
+    let parent_stop = host_runtime::CancelToken::new()
+    let b = ReadIndexBuilder::new(path, parent_stop, handover_open=false)
+    b.enqueue_keys([KEY_SCHEDULE_UNBOUND_INDEX])
+    b.release_handover()
+    js_must(b.step_one(db) is Ok(true), "count=" + count.to_string() + " step_one builds index")
+    js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "built"), "count=" + count.to_string() + " index built")
+    js_must(job_runs::index_is_job_runs_schedule_unbound(db), "count=" + count.to_string() + " index verified")
+    da_ok(job_runs::install_schedule_unbound_index(db), "count=" + count.to_string() + " idempotent repeat")
+    b.stop()
+    other.close()
+    db.close()
+    occ_rm(dir)
+  }
 }
 
 test "ReadIndexBuilder backfills job_runs_schedule_unbound for large DBs, yields to fg_writes, and handles legacy tables" (w : World) {
@@ -259,6 +301,15 @@ test "ReadIndexBuilder backfills job_runs_schedule_unbound for large DBs, yields
   js_must(da_ok(shadow.has_schema("index", "job_runs_schedule_unbound"), "shadow check"), "shadow built real index")
   shadow.close()
 
+  // TEMP job_runs table with all 3 columns must not fool main.pragma_table_info('job_runs', 'main') when main lacks trigger_kind.
+  let shadow_tbl = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "shadow_tbl open")
+  occ_run(shadow_tbl, "CREATE TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT)")
+  occ_run(shadow_tbl, "CREATE TEMP TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT, trigger_kind TEXT)")
+  js_must(da_ok(job_runs::schedule_unbound_ready(shadow_tbl), "shadow_tbl ready"), "shadow_tbl ready=true")
+  da_ok(job_runs::install_schedule_unbound_index(shadow_tbl), "shadow_tbl install")
+  js_must(!da_ok(shadow_tbl.has_schema("index", "job_runs_schedule_unbound"), "shadow_tbl check"), "shadow_tbl skipped safely")
+  shadow_tbl.close()
+
   occ_rm(dir)
 }
 
@@ -312,6 +363,17 @@ test "job_runs_schedule_unbound rejects spoofed indexes, respects TEMP pragma sh
   occ_run(db, "DROP INDEX jobs_schedule_by_session")
   js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_SQL, "tier 4 fallback")
   db.close()
+
+  // TEMP same-name valid index must not mask a main COLLATE NOCASE index in main.pragma_index_xinfo(?1, 'main').
+  let shadow_idx = restart_db()
+  occ_run(shadow_idx, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(shadow_idx, "DROP INDEX job_runs_schedule_unbound")
+  occ_run(shadow_idx, "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome COLLATE NOCASE) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')")
+  occ_run(shadow_idx, "CREATE TEMP TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT, trigger_kind TEXT)")
+  occ_run(shadow_idx, "CREATE INDEX temp.job_runs_schedule_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')")
+  js_must(!job_runs::index_is_job_runs_schedule_unbound(shadow_idx), "TEMP valid index must not shadow main COLLATE NOCASE index")
+  js_must(job_runs::schedule_wakes_sql(shadow_idx) == job_runs::SCHEDULE_WAKES_UNBOUND_SQL, "falls back past shadowed NOCASE index")
+  shadow_idx.close()
 }
 
 test "schedule_wakes_untold falls back from SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL on query error and logs once" (w : World) {
