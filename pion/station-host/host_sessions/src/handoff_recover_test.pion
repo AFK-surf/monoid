@@ -597,13 +597,15 @@ test "handoff_recover: a late word of a move is taken no more once the chat went
   // (station-a is from before: it says message 4, which came for the chat as that was on its way, only as it asks this one to begin,
   // and this one began without. "with its files": a move with them writes on a connection of its own, "as that is read" just then.
   // "from before": the chat came here at the version before, which kept that in its files alone, or came back at that one. "sent on by
-  // the one before" or "deleted" by it: it told the store nothing of that. Said late as the chat is "going": the station it goes to
-  // was not asked to begin yet, so its row here is as it was; "gone"; "coming": back, and that station's still; or "back")
+  // the one before" or "deleted" by it: it told the store nothing of that. Said late as the chat is "going": its row here is as it was,
+  // though the station it goes to may show it by then; "gone"; "coming": back, and that station's still; or "back")
   for row in [
-    ("without its files", ["going", "gone", "coming", "back"]), ("without its files, from before", ["gone", "back"]),
-    ("sent on by the one before", ["back"]), ("with its files", ["back"]), ("with its files, as that is read", ["gone"]), ("deleted", ["gone"]),
+    ("without its files", ["going", "gone", "coming", "back"]), ("without its files, from before", ["going", "gone", "back"]),
+    ("sent on by the one before", ["going", "back"]), ("with its files", ["going", "back"]), ("with its files, as that is read", ["gone"]), ("deleted", ["gone"]),
   ] { for at in row.1 {
     let (by, now) = (row.0, row.0 + ", " + at)
+    // (what the store does not know yet to be over is to be said again once the chat went)
+    let again = at == "going" && by != "without its files"
     let a = lr_first("rec-late")
     let b = lr_station("rec-late", "station-b")
     let c = lr_station("rec-late", "station-c")
@@ -614,8 +616,15 @@ test "handoff_recover: a late word of a move is taken no more once the chat went
     debug_assert(hn_has(b) == "ws-1, active " + id && hn_stands(b, id) == "began" && fourth() == "none, ", now + ": begun: " + hn_has(b) + ", " + fourth())
     let mut tells = false
     let hears = fn(when : String, want : String) -> Unit {
-      if when != at { return }
+      if when != at && !(again && when == "gone") { return }
       let was = hn_has(b)
+      if again && when == "going" {
+        for _ in 0..<2 {
+          debug_assert(hrc_told(w, b, id, said) is Err(e) && e.contains("on its way from here"), now + ": to be said again")
+          debug_assert(fourth() == want && hn_stands(b, id) == "began" && (hn_has(b) == was || by.ends_with("from before")), now + ": nothing of it is here: " + fourth() + ", " + hn_has(b))
+        }
+        return
+      }
       let has = if by.ends_with("as that is read") && was.starts_with("ws-1") { "handed:" + was } else { was }
       tells = true
       for _ in 0..<2 {
@@ -626,7 +635,7 @@ test "handoff_recover: a late word of a move is taken no more once the chat went
     }
     if by == "deleted" { lr_run(b, "DELETE FROM sessions WHERE key=?1") }
     let kept = fn() -> base_codec::Json { handoff_read_json(handoff_in_path(b.dir, LR_KEY)).unwrap_or(base_codec::json_null()) }
-    if by.ends_with("from before") && at == "gone" { hn_from_before(b, record=kept()) }
+    if by.ends_with("from before") && at != "back" { hn_from_before(b, record=kept()) }
     if by != "deleted" {
       let came = station_store::handed_in(b.db, id).unwrap_or(None)
       let out = lr_stage(w, b, c, 20000L)
@@ -636,12 +645,13 @@ test "handoff_recover: a late word of a move is taken no more once the chat went
         if let Some(first) = came && by.starts_with("sent on") {
           debug_assert(first.state == "began" && station_store::handed_in_keep(b.db, id, LR_KEY, first.state, record=first.record).is_ok(), "as the store knew it")
         }
+        hears("going", "none, ")
       } else {
         let other = match sql_db::Db::attach(b.dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
         let goes = fn() -> Unit {
-          for sql in ["INSERT INTO handed_over(session,station,ws,at) VALUES(?1,'station-c','ws-1',20000)", "UPDATE sessions SET ws='handed:ws-1' WHERE key=?1"] {
-            jno_must_run(other, sql, [base_codec::json_str(LR_KEY)])
-          }
+          jno_must_run(other, "INSERT INTO handed_over(session,station,ws,at) VALUES(?1,'station-c','ws-1',20000)", [base_codec::json_str(LR_KEY)])
+          hears("going", "none, ")
+          jno_must_run(other, "UPDATE sessions SET ws='handed:ws-1' WHERE key=?1", [base_codec::json_str(LR_KEY)])
         }
         let mut went = !by.ends_with("as that is read")
         if went { goes() }
@@ -653,7 +663,6 @@ test "handoff_recover: a late word of a move is taken no more once the chat went
         debug_assert(went, now + ": it goes")
         other.close()
       }
-      hears("going", "none, ")
       let begins = handoff_handle_chat_activate(Some(w), c.db, c.owner, c.dir, "station-b", "ws-1", handoff_chat_activate_request("ws-1", out.handoff_id, LR_KEY, more))
       debug_assert(begins.is_ok() && handoff_chat_finalize_source_db(b.db, LR_KEY, "ws-1", 21000L) is Ok(true), now + ": gone")
       hears("gone", "none, ")
@@ -681,8 +690,8 @@ test "handoff_recover: a late word of a move is taken no more once the chat went
 test "handoff_recover: what a chat came with holds still while a move with its files may take it back" (w : World) {
   station_sys::set_world(w)
   // (that one says that the chat is gone before the station it goes to has it in sight, and that it is not where that one holds none of
-  // it. Station-a is from before, and says message 4 late: as the chat is "going", or once it "goes on" here. "from before": this one
-  // was as the chat came, and kept that in its files alone)
+  // it. Station-a is from before, and says message 4 late: as the chat is "going", which it is to say again then, or once it "goes on"
+  // here. "from before": this one was as the chat came, and kept that in its files alone)
   for how in ["", ", from before"] { for at in ["going" + how, "goes on" + how] {
     let a = lr_first("rec-kept")
     let b = lr_station("rec-kept", "station-b")
@@ -695,10 +704,11 @@ test "handoff_recover: what a chat came with holds still while a move with its f
     // (nor is it a going on that its workspace is named anew here, `reconcile_home_workspace`)
     lr_run(b, "UPDATE sessions SET ws='ws-1' WHERE key=?1")
     let hears = fn(when : String) -> Unit {
-      if when + how == at { for _ in 0..<2 { debug_assert(hrc_told(w, b, id, said).is_ok(), at + ": it is told that all is said") } }
+      let goes_on = when == "goes on"
+      if goes_on || when + how == at { for _ in 0..<2 { debug_assert(hrc_told(w, b, id, said).is_ok() == goes_on, at + ", " + when + ": whether it is told that all is said") } }
       debug_assert(ran() == was && was != "null", at + ", " + when + ": where its agent ran before: " + ran())
       let has = lr_one(b, "SELECT COALESCE(group_concat(e.text),'none') AS v FROM entries e JOIN threads t ON t.id=e.thread WHERE t.home=?1 AND e.n>=4") + ", " + ha_state(b)
-      debug_assert(has == (if when == "going" && when + how != at { "none, " } else { "said 4, 4 waits" }), at + ", " + when + ": " + has)
+      debug_assert(has == (if goes_on { "said 4, 4 waits" } else { "none, " }), at + ", " + when + ": " + has)
     }
     jno_must_run(b.db, "INSERT INTO handed_over(session,station,ws,at) VALUES(?1,'station-c','ws-1',20000)", [base_codec::json_str(LR_KEY)])
     hears("going")

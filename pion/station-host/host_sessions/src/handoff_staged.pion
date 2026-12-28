@@ -116,12 +116,13 @@ fn handoff_chat_begin(
 ) -> Result[Bool, String] {
   let key = field(meta, "session")
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
-  // (who refused the chat is known by what holds it here, which is told of that now if it was not. The store may still say a list that
-  // is over, `refused_over`)
-  if !owner.failover.handoff_prepared.contains(key) { handoff_hold_prepared(owner, key, meta, staged=false) }
-  let heard = if owner.failover.handoff_refused.contains(key) { meta } else { without_key(meta, "refused") }
+  // (who refused the chat is what this hand-over says. Once this process heard that, it may be over, `refused_over`, though the store
+  // says it still)
+  let known = owner.failover.handoff_refused_by.get(key) == Some(field(meta, "handoffId"))
+  let heard = if known && !owner.failover.handoff_refused.contains(key) { without_key(meta, "refused") } else { meta }
   let came = with_key(with_key(heard, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
   let (cleared_moved, changed_jobs) = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said, now_ms~, w_opt~)?
+  if !known { refused_keep_said(owner, key, meta) }
   // (for a station from before, should this one go back to it: that takes the file's word that the chat began here, so none says so
   // before it did. This one asks it only who refused the chat, `refused_told`)
   let _ = handoff_write_json(handoff_in_path(data, key), came)
@@ -167,6 +168,7 @@ fn handoff_lease_over(owner : TurnOwner, session_key : String) -> Bool {
 /// Session `session_key` waits for no hand-over any more: it was activated, or let go of.
 fn handoff_settle_prepared(owner : TurnOwner, session_key : String) -> Unit {
   let _ = owner.failover.handoff_prepared.remove(session_key)
+  let _ = owner.failover.handoff_refused_by.remove(session_key)
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
   if owner.failover.handoff_prepared.length() == 0 { owner.failover.handoff_sweep_backoff_ms = 0L }
 }

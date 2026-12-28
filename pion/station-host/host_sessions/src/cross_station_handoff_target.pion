@@ -561,7 +561,7 @@ fn handoff_handle_prepare(
   for tid in bound_tids { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   // Fence 4: keep S_B strictly frozen in `prepared` until `activate` or verified route truth!
   handoff_lease(owner, session_key)
-  refused_keep(owner, session_key, refused, now_ms)
+  refused_keep(owner, session_key, refused, now_ms, by=handoff_id)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),

@@ -134,10 +134,18 @@ fn refused_heeded(described : base_codec::Json, carry : String) -> Bool {
   carry == "" || prop(described, REFUSED_FLAG) is Bool(true)
 }
 
-/// Chat `key` came here with `refused`, in place of whatever an earlier handoff here told of it.
-fn refused_keep(owner : TurnOwner, key : String, refused : Array[RefusedAccount], now_ms : Int64) -> Unit {
+/// Chat `key` came here with `refused`, in place of whatever an earlier handoff here told of it. `by`: the one that has it staged
+/// here.
+fn refused_keep(owner : TurnOwner, key : String, refused : Array[RefusedAccount], now_ms : Int64, by~ : String = "") -> Unit {
   let _ = owner.failover.team_refused.remove(key)
   refused_set(owner.failover.handoff_refused, key, refused, now_ms)
+  if by != "" { owner.failover.handoff_refused_by.set(key, by) }
+}
+
+/// Chat `key` came here with what record `meta` says of the hand-over that has it staged here.
+fn refused_keep_said(owner : TurnOwner, key : String, meta : base_codec::Json) -> Unit {
+  let told = handoff_json_i64(meta, "receivedAt", 0L)
+  refused_keep(owner, key, refused_of_json(prop(meta, "refused"), told), told, by=field(meta, "handoffId"))
 }
 
 fn refused_set(kept : Map[String, Array[RefusedAccount]], key : String, refused : Array[RefusedAccount], now_ms : Int64) -> Unit {

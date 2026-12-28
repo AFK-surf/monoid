@@ -714,9 +714,13 @@ fn handoff_local_route_cas_db(
 
 /// Takes up a session staged here, as its record `meta` says it: silent until its hand-over is settled, if it is `staged` still.
 fn handoff_hold_prepared(owner : TurnOwner, session_key : String, meta : base_codec::Json, staged~ : Bool = true) -> Unit {
+  if staged && field(meta, "state") == "prepared" {
+    refused_keep_said(owner, session_key, meta)
+    handoff_lease(owner, session_key)
+    return
+  }
   let refused = refused_of_json(prop(meta, "refused"), handoff_json_i64(meta, "receivedAt", 0L))
   if refused.length() > 0 { owner.failover.handoff_refused.set(session_key, refused) }
-  if staged && field(meta, "state") == "prepared" { handoff_lease(owner, session_key) }
 }
 
 fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {

@@ -283,16 +283,18 @@ fn hrf_over_untold(at : LrStation) -> Unit {
 test "refused accounts: a list that is over before the chat began here stays over as it begins, whatever the store says of it" (w : World) {
   station_sys::set_world(w)
   // ("not read": nor is one taken for over where this station could not read its store as it started, so that nothing holds the chat)
-  for how in ["over", "not read"] {
+  for how in ["over", "over, started again", "not read"] {
     let a = lr_first("refused-early")
     let b = lr_station("refused-early", "station-b")
     let out = lr_ask(w, a, [b], 1000L, reason="rate_limit", refused=hrf_told("one"))
     let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
-    if how == "over" { hrf_over_untold(b) }
+    let at = if how == "over" { b } else { LrStation::{ ..b, owner: csh_chat_owner(b.dir) } }
+    if how == "over, started again" { handoff_load_prepared_on_start(b.db, b.dir, at.owner) }
+    if how != "not read" { hrf_over_untold(at) }
     debug_assert(hrf_by(b) == "one", how + ": the store has it yet: " + hrf_by(b))
-    let (at, want) = if how == "over" { (b, "") } else { (LrStation::{ ..b, owner: csh_chat_owner(b.dir) }, "one") }
+    let want = if how == "not read" { "one" } else { "" }
     debug_assert(hrc_told(w, at, out.handoff_id, said).is_ok() && hrf_by(b) == want, how + ": begun: " + hrf_by(b))
-    debug_assert((refused_for(at.owner, LR_KEY, 10000L).length() > 0) == (want != ""), how + ": as this process has it")
+    debug_assert((refused_for(at.owner, LR_KEY, 10000L).length() > 0) == (want != "") && at.owner.failover.handoff_refused_by.length() == 0, how + ": as this process has it")
     hn_files_gone(b)
     debug_assert(hrf_by(b) == want, how + ": by the store alone: " + hrf_by(b))
     for s in [a, b] { s.db.close() }
@@ -344,6 +346,43 @@ test "refused accounts: who refused a chat before it came is in the store till t
     }
     for s in [a, b] { s.db.close() }
   }
+}
+
+test "refused accounts: what a station could not read of its store as it started is told as the chat begins there" (w : World) {
+  station_sys::set_world(w)
+  // (the chat was there before, refused by "one" then, and its file of that is there yet. "a page": more of the chat came first)
+  for list in ["two", ""] { for first in ["", "a page"] {
+    let now = "told of '" + list + "', " + first
+    let a = lr_first("refused-unread")
+    let b = lr_station("refused-unread", "station-b")
+    let c = lr_station("refused-unread", "station-c")
+    let out = lr_ask(w, a, [b], 1000L, reason="rate_limit", refused=hrf_told("one"))
+    let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok(), now + ": there")
+    lr_move(w, b, c, 2000L)
+    let back = lr_ask(w, c, [b], 3000L, refused=if list == "" { "" } else { hrf_told(list) })
+    let said = match hrc_commits(c, b, back) { Ok(v) => v; Err(e) => panic(e) }
+    let owner = csh_chat_owner(b.dir)
+    let has = fn() -> String {
+      let names : Array[String] = []
+      for r in refused_for(owner, LR_KEY, 10000L) { names.push(r.ids.join("+")) }
+      names.join(" ")
+    }
+    for sql in ["ALTER TABLE handed_in RENAME TO away", "CREATE TABLE handed_in(other)", "INSERT INTO handed_in VALUES(1)"] { jno_must_run(b.db, sql, []) }
+    handoff_load_prepared_on_start(b.db, b.dir, owner)
+    for sql in ["DROP TABLE handed_in", "ALTER TABLE away RENAME TO handed_in"] { jno_must_run(b.db, sql, []) }
+    debug_assert(has() == "one", now + ": what its file says: " + has())
+    if first != "" {
+      let page = base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-1")), ("session", base_codec::json_str(LR_KEY)), ("handoffId", base_codec::json_str(back.handoff_id)),
+        ("page", base_codec::json_str("p-9")), ("tables", base_codec::json_arr([])),
+      ])
+      debug_assert(handoff_handle_chat_rows(b.db, owner, b.dir, "station-c", "ws-1", page, 4000L).is_ok(), now + ": a page")
+    }
+    debug_assert(handoff_handle_chat_activate(Some(w), b.db, owner, b.dir, "station-c", "ws-1", handoff_chat_activate_request("ws-1", back.handoff_id, LR_KEY, said)).is_ok(), now + ": begun")
+    debug_assert(has() == list && hrf_by(b) == list, now + ": begun: " + has() + ", at the next start: " + hrf_by(b))
+    for s in [a, b, c] { s.db.close() }
+  } }
 }
 
 test "refused accounts: who refused a chat is of the move that brought it last, though a station from before took that one" (w : World) {
