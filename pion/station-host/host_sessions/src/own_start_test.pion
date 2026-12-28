@@ -76,7 +76,8 @@ fn os_keeps(dir : String, workspace : String) -> Unit {
 fn os_unread(db : sql_db::Db, dir : String, what : String) -> () -> Unit {
   if what == "the workspaces" { os_keeps(dir, ""); return fn() -> Unit { os_keeps(dir, "W1") } }
   let index = if what == "the inbox" { "letter_deliveries_pending" } else if what == "its place" { "sessions_live" } else { "" }
-  let (away, back) = if index != "" { ("DROP INDEX " + index, text_column(ma_row(db, "SELECT sql FROM sqlite_master WHERE name='" + index + "'"), "sql")) } else if what == "what was cut off" { ("CREATE TABLE crash_waits(away)", "DROP TABLE crash_waits") } else { ("ALTER TABLE " + what + " RENAME TO away", "ALTER TABLE away RENAME TO " + what) }
+  if index == "" && what != "what was cut off" { cl_away(db, what); return fn() -> Unit { cl_read(db, what) } }
+  let (away, back) = if index != "" { ("DROP INDEX " + index, text_column(ma_row(db, "SELECT sql FROM sqlite_master WHERE name='" + index + "'"), "sql")) } else { ("CREATE TABLE crash_waits(away)", "DROP TABLE crash_waits") }
   sched_must(db.exec(away).is_ok(), "not read: " + what)
   fn() -> Unit { sched_must(db.exec(back).is_ok(), "read again: " + what) }
 }
@@ -327,9 +328,9 @@ test "own start: a wait whose time it is goes on, once, where what was to be giv
         owner.failover.turn_ends.kept_waits.set("chat", "wait")
         arm_kept_wait(owner, "chat", 60L, clock.now_mono())
       } else {
-        if wait == "read late" { sched_must(db.exec("ALTER TABLE turns RENAME TO away").is_ok(), "away") }
+        if wait == "read late" { cl_away(db, "turns") }
         arm_waiting_after_turn(db, owner, "chat", "wait", clock.now_mono(), w_opt=Some(w), now_wall_ms=clock.now_wall())
-        if wait == "read late" { sched_must(db.exec("ALTER TABLE away RENAME TO turns").is_ok(), "back") }
+        if wait == "read late" { cl_read(db, "turns") }
       }
       // (as its timer comes due: one not read asks for it sooner)
       let left = owner.waiting["chat"].due_mono_ms - clock.now_mono()
@@ -530,9 +531,9 @@ test "own start: a chat a restart cut off stays offered to a person till it is t
     let offered = fn() -> Bool { owner.interrupted.contains("chat") }
     sched_must(offered(), "offered")
     for away in ["threads", "turns"] {
-      sched_must(db.exec("ALTER TABLE " + away + " RENAME TO away").is_ok(), "away")
+      cl_away(db, away)
       let n = pressed(s)
-      sched_must(db.exec("ALTER TABLE away RENAME TO " + away).is_ok(), "back")
+      cl_read(db, away)
       sched_must(n == 0 && offered(), "still, " + away + " not read")
     }
     let _ = owner.rooms.start("chat", true)
