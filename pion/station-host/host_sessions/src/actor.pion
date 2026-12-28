@@ -33,13 +33,13 @@ fn prepare_adopt_stop_intents(
       Ok(acts) => {
         // Pass 1: always collect every pending `stop_turn` intent so a later DB failure
         // in cleanup/starting recovery can never drop a surviving runner stop request.
+        let mut all_ok = true
         for act in acts {
           if act.action == "stop_turn" && act.target_id != "" {
-            merged_stop_requested.set(act.session_key, act.target_id)
+            if !stop_of_hub(db, merged_stop_requested, act.session_key, act.target_id, log_err) { all_ok = false }
           }
         }
         // Pass 2: settle cleanup/starting orphan rows without early return.
-        let mut all_ok = true
         for act in acts {
           if act.action == "retry" && act.status == "cleanup" && act.result_turn_id != "" {
             if let Err(e) = settle_unstarted_resume_cleanup_tx(

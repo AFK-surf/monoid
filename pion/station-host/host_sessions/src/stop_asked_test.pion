@@ -5,6 +5,7 @@
 import "base_codec"
 import "host_runtime"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let SA_OTHER : String = "chat:c2"
@@ -68,6 +69,14 @@ fn sa_starts(w : World, engine : SessionEngine, db : sql_db::Db, dir : String, r
   went
 }
 
+// A stop of the turn `turn` of the chat that was asked for through the hub, at `at`, whose row there does not say yet that it is done.
+fn sa_hub_stops(db : sql_db::Db, turn : String, at : Int64) -> Unit {
+  cac_check(station_store::hub_inbox_ensure(db).is_ok(), "the hub's inbox")
+  let from = station_store::HubInboxScope::{ hub_id: "hub", station_id: "st", workspace_id: "W1", seq: at, msg_id: "stop-" + turn }
+  let put = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { station_store::hub_inbox_put_action_tx(t, from, "stop_turn", CO_KEY, 5L, 1L, at, target_id=turn) })
+  cac_check(put is Ok(true), "a stop through the hub")
+}
+
 test "a person's stop of a turn under way is in its row before they are answered, with the wait and the ask it ends" (w : World) {
   for from in ["the app", "its thread"] { for says in ["nothing", "that it waits", "that it asks for a new conversation"] {
     let at = from + ", said " + says + ": "
@@ -117,6 +126,12 @@ test "no stop is kept of a compaction, with nothing under way, or where the stat
   kept("archived", fn(db, owner) { stop_turn_as_archived(db, owner, CO_KEY, by_person=true); cac_check(owner.stopping.get(CO_KEY) == Some("t1"), "stopped") })
   kept("another model now", fn(db, owner) { cac_check(stop_for_switch_now(db, owner, CO_KEY), "stopped") })
   kept("a new conversation now", fn(db, owner) { cac_check(stop_for_afresh(db, owner, CO_KEY), "stopped") })
+
+  // (over in the store, and not heard of yet)
+  let (engine, db, owner) = sa_station(w, "none over")
+  co_put(db, "UPDATE turns SET ended_at=1400,outcome='completed' WHERE id='t1'", [])
+  cac_check(sa_stops(db, owner) && sa_stands(db, "t1") == "completed|-", "one that is over: " + sa_stands(db, "t1"))
+  engine.close()
 }
 
 test "a turn that a person stopped before the station was lost ends as stopped, told once, and never goes on" (w : World) {
@@ -130,6 +145,43 @@ test "a turn that a person stopped before the station was lost ends as stopped, 
     let again = sa_starts(w, engine, db, owner.data, resumes~, crash~)
     // (the other one waits yet to go on, where it does by itself)
     cac_check(again.length() == (if resumes || crash { 1 } else { 0 }) && !again.contains("resumed t1") && sa_told(db) == 1L, start + ", once more: " + again.join(", ") + ", told " + sa_told(db).to_string())
+    engine.close()
+  }
+}
+
+test "a stop asked for through the hub is of the turn it names: done and not said so there, it is of no turn since, nor in the place of its stop" (w : World) {
+  for stopped in ["in the app", "in its thread", "through the hub", "not at all"] { for late in [false, true] { for start in ["resumes", "after a crash"] {
+    let at = stopped + (if late { ", the one before said last" } else { "" }) + ", " + start + ": "
+    let (engine, db, owner) = sa_station(w, "hub " + at.replace(",", "").replace(":", ""))
+    co_put(db, "INSERT INTO turns(id,session_key,kind,thread,started_at,ended_at,outcome,detail) VALUES('t0',?1,'input',5,50,90,'aborted',?2)", [base_codec::json_str(CO_KEY), base_codec::json_str(STOPPED_DETAIL)])
+    sa_hub_stops(db, "t0", if late { 1600L } else { 80L })
+    match stopped {
+      "in the app" => cac_check(sa_stops(db, owner), at + "stopped")
+      "in its thread" => cac_check(sa_says_stop(db, owner), at + "stopped")
+      "through the hub" => sa_hub_stops(db, "t1", 1500L)
+      _ => ()
+    }
+    let went = sa_starts(w, engine, db, owner.data, resumes=start == "resumes", crash=start == "after a crash")
+    let stops = stopped != "not at all"
+    cac_check(went.contains("resumed t2") && went.contains("resumed t1") == !stops && went.length() == (if stops { 1 } else { 2 }), at + went.join(", "))
+    cac_check(stops == (sa_stands(db, "t1") == "aborted|" + STOPPED_DETAIL) && sa_told(db) == (if stops { 1L } else { 0L }), at + sa_stands(db, "t1") + ", told " + sa_told(db).to_string())
+    cac_check(sa_stands(db, "t0") == "aborted|" + STOPPED_DETAIL, at + "the one before as it was: " + sa_stands(db, "t0"))
+    engine.close()
+  } } }
+}
+
+test "with it not read whether the turn that a stop through the hub names is under way, the station's start is to be tried again" (w : World) {
+  for turn in ["t0", "t1"] {
+    let (engine, db, owner) = sa_station(w, "hub not read " + turn)
+    sa_hub_stops(db, turn, 80L)
+    if turn == "t0" { cac_check(sa_stops(db, owner), "stopped") }
+    let said : Array[String] = []
+    let failed = co_fails_after(db, "SELECT hub_id, station_id")
+    let not_read = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(why : String) -> Unit { said.push(why) })
+    db.set_query_observer(None)
+    cac_check(failed.length() == 1 && said.length() == 1 && !not_read.3 && not_read.0.get(CO_KEY) == Some("t1"), turn + ", not read: " + failed.join(", ") + ", " + said.join(", "))
+    let read = prepare_adopt_stop_intents(db, Map::new(), true, true, fn(why : String) -> Unit { said.push(why) })
+    cac_check(said.length() == 1 && read.3 && read.0.get(CO_KEY) == Some("t1"), turn + ", read: " + said.join(", "))
     engine.close()
   }
 }

@@ -30,3 +30,14 @@ fn stops_asked(db : sql_db::Db, handed : Map[String, String], log_err : (String)
   }
   (out, true)
 }
+
+/// Adds the one asked for through the hub of the turn `turn` of `key` to them. One of a turn that is over (it was done, and only its row
+/// there does not say so yet) never takes the place of another turn's. Whether it was read that it is under way.
+fn stop_of_hub(db : sql_db::Db, stops : Map[String, String], key : String, turn : String, log_err : (String) -> Unit) -> Bool {
+  let (under_way, read) = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(row) => (row.is_some(), true)
+    Err(e) => { log_err("handover: whether a turn to stop is under way not read: " + e.message); (false, false) }
+  }
+  if under_way || !stops.contains(key) { stops.set(key, turn) }
+  read
+}
