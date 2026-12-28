@@ -105,6 +105,31 @@ test "a station's 更新, 重试 once it failed: one box through both" {
 }
 
 ///|
+test "this machine's row on the stations' updates is tagged 本机, as the stations' list tags it" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let it = fn() { core_bus::TypedStationUpdate::{ station: "ws1/st1", name: "Maple", state: "offered", version_text: "0.1.15300 → 0.1.15389", detail: Option::None, stale: Option::None, percent: Option::None, can_update: true, can_auto: false } }
+  let t = station_part_tester(fn(p) {
+    sf::group_node(p, fn(g) { g.box(fn(row) { station_update_row_node(row, core, it, fn() { [] }) }) |> ignore })
+  }, w=390.0, h=400.0, platform=0)
+  let said = fn(station : String) {
+    let raw = "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"" + station + "\"}}"
+    t.set_app_said("local_station", raw)
+    settings::local_station_heard(raw)
+    t.run_for(ui::move_most_ms)
+  }
+  said("st9")
+  if t.find("本机") is Some(_) { panic("another station's row tagged 本机") }
+  said("st1")
+  if t.find("本机") is Option::None { panic("this machine's row not tagged 本机") }
+}
+
+///|
 /// A row of the updates' list (or of the upgrade wait's: `waits`) of a station named longer than any row, in a window `w`
 /// wide in language `lang`: the tester, what its station's update stands at (offered, updating, failed, over: nothing to
 /// press more), and how far it is (none below 0).

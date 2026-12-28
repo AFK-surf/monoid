@@ -521,6 +521,17 @@ static void local_probe(station_probe *out) {
   // a release of its own (<data>\app: the installer's); a station still.fail's desktop app ran from its own has none
   _snwprintf(path, MAX_PATH * 2, L"%ls\\app", data);
   if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"installed\":true");
+  // which releases it follows (the installer's <data>\app\CHANNEL), for an update run unasked to keep
+  {
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\app\\CHANNEL", data);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD n = 0;
+    char channel[16] = "";
+    if (f != INVALID_HANDLE_VALUE) ReadFile(f, channel, sizeof channel - 1, &n, NULL), CloseHandle(f);
+    channel[n] = 0;
+    channel[strcspn(channel, " \t\r\n")] = 0;
+    if (!strcmp(channel, "beta") || !strcmp(channel, "stable")) said_put(b, &o, cap, ",\"channel\":\"%s\"", channel);
+  }
   if (task) {
     said_put(b, &o, cap, ",\"service\":{\"kind\":\"task\",\"name\":\"");
     o = json_put(b, o, cap - 8, k->task_name, (int)wcslen(k->task_name));

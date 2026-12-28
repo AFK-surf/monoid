@@ -213,6 +213,60 @@ test "a station carried on only when still.fail's desktop app alone ran it" {
 }
 
 ///|
+/// This machine's station installed and in a workspace, changed by `more`: running as its service on release `version`.
+fn service_station(version : String, more? : Array[(String, codec::Json)]) -> String {
+  let more = match more { Some(v) => v, None => [] }
+  let s : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("data", codec::Json::String("~/.stillfail")), ("runner", codec::Json::String("service")), ("installed", codec::Json::True), ("service", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("launchd")), ("name", codec::Json::String("fail.still.station"))]))), ("version", codec::Json::String(version)), ("workspace", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("removed", codec::Json::False)])))])
+  for pair in more {
+    let (k, v) = pair
+    s.set(k, v)
+  }
+  codec::Json::Object(s).stringify()
+}
+
+///|
+test "a station here too old for the app to talk to is updated as the app opens, on the channel it follows" {
+  // (youdid.wtf beside a stable station; and a station that says no channel, the app's)
+  for one in [([("channel", codec::Json::String("stable"))], "stable"), ([("channel", codec::Json::String("beta"))], "beta"), ([], "beta")] {
+    let (more, channel) = one
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("INVAR_OWN", "1"), ("STILLFAIL_APP_BETA", "1")], loc="src/sfapp/local_station_wbtest_test.pion@stillfail")
+    t.set_app_said("local_station", service_station("0.1.14142", more=more))
+    sfbase::local_station_carry_on()
+    let acts = t.app_told("local_station_act")
+    if acts.length() != 1 { panic("expected one update, got " + acts.length().to_string()) }
+    let (verb, ask) = local_ask_of(acts[0])
+    if verb != "update" || settings::text(ask, "token") != "" { panic("expected an update with no token: " + acts[0]) }
+    if settings::text(ask, "channel") != channel { panic("expected the channel " + channel + ": " + acts[0]) }
+  }
+}
+
+///|
+test "a station here is updated unasked only where it runs as its service on a release too old" {
+  let left : Array[(String, String)] = [
+    ("new enough", service_station("0.1.99999")),
+    ("a build of no release", service_station("0.1.5")),
+    ("no version said", service_station("")),
+    ("stopped", service_station("0.1.14142", more=[("runner", codec::Json::String("none"))])),
+    ("started by hand", service_station("0.1.14142", more=[("runner", codec::Json::String("other"))])),
+    ("run by the app itself", service_station("0.1.14142", more=[("bundled", codec::Json::True)])),
+    ("taken away here", service_station("0.1.14142", more=[("uninstalled", codec::Json::True)])),
+    ("being updated", service_station("0.1.14142", more=[("doing", codec::Json::String("update"))])),
+    ("removed from its workspace", service_station("0.1.14142", more=[("workspace", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("removed", codec::Json::True)])))])),
+  ]
+  for one in left {
+    let (why, said) = one
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("INVAR_OWN", "1")], loc="src/sfapp/local_station_wbtest_test.pion@stillfail")
+    t.set_app_said("local_station", said)
+    sfbase::local_station_carry_on()
+    if t.app_told("local_station_act") != [] { panic("expected it left as it is: " + why) }
+  }
+}
+
+///|
 /// The host's word for this machine's station with data, the workspace its data is in `ws`, run by `runner`.
 fn local_with(ws : codec::Json, runner? : String, doing? : String) -> String {
   let runner = match runner { Some(v) => v, None => "none" }

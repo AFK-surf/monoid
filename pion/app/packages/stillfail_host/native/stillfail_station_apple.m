@@ -132,6 +132,10 @@ static void local_probe(station_probe *out) {
     if (version) o[@"version"] = version;
     // a release of its own (<data>/app: the installer's); a station still.fail's desktop app ran from its bundle has none
     if ([NSFileManager.defaultManager fileExistsAtPath:[data stringByAppendingPathComponent:@"app"]]) o[@"installed"] = @YES;
+    // which releases it follows (the installer's <data>/app/CHANNEL), for an update run unasked to keep
+    NSString *channel = [NSString stringWithContentsOfFile:[data stringByAppendingPathComponent:@"app/CHANNEL"] encoding:NSUTF8StringEncoding error:nil];
+    channel = [channel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([channel isEqualToString:@"beta"] || [channel isEqualToString:@"stable"]) o[@"channel"] = channel;
     if (service) o[@"service"] = @{ @"kind" : @"launchd", @"name" : service };
     // run by the app itself, its own release (station_own.h): no login service is made of it unasked
     if ([NSFileManager.defaultManager fileExistsAtPath:[data stringByAppendingPathComponent:@"bundled"]]) o[@"bundled"] = @YES;
