@@ -70,6 +70,18 @@ pub fn HubClientPool::station_asleep(self : HubClientPool, workspace : String, s
   }
 }
 
+/// Whether the Hub says serverless station `station` of `workspace` is up.
+fn HubClientPool::serverless_online(self : HubClientPool, workspace : String, station : String) -> Bool {
+  let link = match self.routes.get(workspace) {
+    Some(url) => match self.links.get(url) { Some(l) => l; None => return false }
+    None => return false
+  }
+  match link.life.get(workspace + "/" + station) {
+    Some(life) => life.status is Online && life.mode == "serverless"
+    None => false
+  }
+}
+
 pub fn HubClientPool::station_sleeping(self : HubClientPool, workspace : String, station : String) -> Bool {
   match self.routes.get(workspace) {
     Some(url) => match self.links.get(url) { Some(link) => link.is_sleeping(workspace + "/" + station); None => false }

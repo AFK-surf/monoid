@@ -101,6 +101,24 @@ test "a serverless station being woken is said waking, its 唤醒 at work, with 
 }
 
 ///|
+test "a serverless station up again, its link yet to be made, stays said waking and never as a fault, whoever woke it" {
+  let failed = settings::obj([("doing", codec::Json::Array([settings::obj([("call", settings::str("client.wake")), ("stage", settings::str("failed")), ("error", settings::str("无法唤醒这台站。")), ("params", settings::obj([("asleep", settings::str("ws1/st2"))]))])]))])
+  let idle = settings::obj([("doing", codec::Json::Array([]))])
+  for case in [(390.0, 2, idle), (1280.0, 0, idle), (390.0, 2, failed)] {
+    let (w, platform, doing) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = asleep_station("settings-station-serverless-asleep", w, platform, calls, doing=doing, diag=fn(d) { asleep_diag_as(d, "woken") })
+    if !(t.find("正在唤醒") is Some(_) && t.find("正在唤醒这台无服务器 Station") is Some(_)) { panic("not said waking: " + at) }
+    for fault in [asleep_away, "连接诊断", "station_sleeping", "休眠中", "无法唤醒这台站。"] {
+      if t.find(fault) is Some(_) { panic("said \{fault} as its link is made: " + at) }
+    }
+    if !(t.query(.Button, label="重试") is Option::None) { panic("offered 重试: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + at) }
+  }
+}
+
+///|
 test "a serverless station the Hub says failed to wake is said so in red, with the Hub's reason, its diagnostics and 重试" {
   for case in [(390.0, 2), (1280.0, 0)] {
     let (w, platform) = case

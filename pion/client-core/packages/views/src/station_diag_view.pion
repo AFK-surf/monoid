@@ -60,8 +60,9 @@ pub struct StationDiagInput {
   /// How it was last reached (`StationNet` `path`) and its round trip in words.
   pub net : Option[(String, Option[String])]
   pub cloud_down : Bool
-  /// How the Hub keeps it while it can be woken (`HubClientPool::station_asleep`): `sleeping`, `wake_failed` or
-  /// `offline`, and why its last wake failed where the Hub said. None for a station no Hub keeps so.
+  /// How the Hub keeps it while it is not up (`HubClientPool::station_asleep`): `sleeping`, `wake_failed` or
+  /// `offline`, and why its last wake failed where the Hub said; or `woken`, up again with its link yet to be made.
+  /// None for a station no Hub keeps so.
   pub asleep : Option[(String, String)]
   pub now_ms : Int64
   pub utc_offset_min : Int

@@ -975,7 +975,8 @@ fn st_mark_node(l : view::View, icon : () -> String) -> Unit {
 ///|
 /// How a serverless station that is not up stands, as its page words it; "" for any other station, one that is up, and
 /// one whose Hub does not say. `asleep`: the Hub keeps it asleep (it sleeps while idle and is woken as needed): no
-/// fault. `waking`: this person's ask to wake it is under way (the core's `client.wake {asleep}`, on `doing`).
+/// fault. `waking`: this person's ask to wake it is under way (the core's `client.wake {asleep}`, on `doing`), or the Hub
+/// says it is up and its link is yet to be made (`diag`'s `woken`), whoever woke it.
 /// `failed`: that ask failed a moment ago, or the Hub says its last wake failed (`diag`'s `asleep`): a fault, said.
 /// One the Hub lost without a word (`offline`) is none of them, and stays said as any station away is: its link
 /// answers `station_sleeping` for all three, so only what the Hub says tells one that sleeps from one that does not wake.
@@ -991,10 +992,14 @@ fn station_asleep_mode(core : settings::Core, here : settings::Here, id : String
   if settings::is_doing(core, ["client.wake"], on) {
     return "waking"
   }
+  let kept = collections::opt_bind(diag, fn(d) { d.asleep })
+  if kept == Some("woken") {
+    return "waking"
+  }
   if settings::failed_of(core, ["client.wake"], on) is Some(_) {
     return "failed"
   }
-  match collections::opt_bind(diag, fn(d) { d.asleep }) {
+  match kept {
     Some("sleeping") => "asleep"
     Some("wake_failed") => "failed"
     _ => ""
