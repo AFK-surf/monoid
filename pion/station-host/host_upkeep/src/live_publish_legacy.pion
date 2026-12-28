@@ -235,6 +235,7 @@ fn live_keeps_prior(
   plan : LivePlan,
   snap : LiveSnapshot,
   stored : String,
+  verified_packs~ : Option[LiveVerifiedPacks] = None,
 ) -> Result[Option[Bool], String] {
   match snap.read_cat_get("c:" + stored) {
     Ok(None) => return Ok(Some(false))
@@ -253,7 +254,7 @@ fn live_keeps_prior(
     refreshed: plan.inv_refreshed,
     absent: plan.inv_absent,
   }
-  match live_recheck_entry(snap, stored, plan_st) {
+  match live_recheck_entry(snap, stored, plan_st, verified_packs=verified_packs) {
     Ok(()) => Ok(Some(plan.inv.present.contains(stored)))
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => Ok(None)
     Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
@@ -277,6 +278,7 @@ fn live_verify_legacy_reuse_unlocked(
   open_catalog : () -> Result[Catalog, String],
   plan : LivePlan,
   stager : LiveStagedPass,
+  verified_packs~ : Option[LiveVerifiedPacks] = None,
 ) -> Result[LegacyReuseOutcome, String] {
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   let snap = LiveSnapshot::{
@@ -295,7 +297,7 @@ fn live_verify_legacy_reuse_unlocked(
     let stored = m.stored_sha256
     if seen_stored.contains(stored) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
     if stager.newly_written.contains(stored) {
-      match live_keeps_prior(plan, snap, stored)? {
+      match live_keeps_prior(plan, snap, stored, verified_packs=verified_packs)? {
         Some(true) => ()
         Some(false) => continue
         None => return Ok(LegacyReuseOutcome::Retry)
