@@ -7,6 +7,7 @@ struct LiveRunner {
   runner : Int
   pid : Int
   id : String
+  program : String
   is_launch_socket : Bool
 }
 
@@ -19,6 +20,7 @@ fn live_runner_of(j : base_codec::Json) -> LiveRunner {
     runner: station_common::json_int_field(j, "runner").unwrap_or(0),
     pid: station_common::json_int_field(j, "pid").unwrap_or(0),
     id: station_common::json_str_field(j, "id").unwrap_or(""),
+    program: station_common::json_str_field(j, "program").unwrap_or(""),
     is_launch_socket: launch,
   }
 }
@@ -92,6 +94,99 @@ fn launch_socket_agents(
         }
       }
       match children.get(pid) { Some(cs) => { for c in cs { stack.push(c) } }; None => () }
+    }
+  }
+  out
+}
+
+fn runtime_base_name(command : String) -> String {
+  let raw = program_of(command)
+  if raw == "?" { return "" }
+  let name = station_common::ascii_lower(raw)
+  for ext in [".exe", ".cmd", ".bat", ".ps1", ".com", ".mjs", ".cjs", ".js"] {
+    if name.length() > ext.length() && name.ends_with(ext) {
+      return name.slice(0, name.length() - ext.length())
+    }
+  }
+  name
+}
+
+fn is_js_wrapper(name : String) -> Bool {
+  name == "node" || name == "bun" || name == "deno"
+}
+
+fn is_shell_wrapper(name : String) -> Bool {
+  name == "cmd" || name == "sh" || name == "dash" || name == "bash" || name == "zsh" || name == "ash"
+}
+
+// On Windows (where Node does not support `process.execve`) and older Node versions, npm-installed
+// runtimes such as `@openai/codex` keep a wrapper (`node.exe`, or `cmd.exe` -> `node.exe`) as the
+// runner's direct child and spawn the native runtime (`codex.exe`) beneath it. Add that wrapper
+// chain and runtime PID so memory pressure stops only commands the runtime starts beneath it.
+fn wrapped_runtime_agents(
+  table : Array[WatchedProc],
+  live : Array[LiveRunner],
+) -> Array[(LiveRunner, Int)] {
+  let (by_pid, children) = proc_tree_of(table)
+  let skip : Map[Int, Bool] = Map::new()
+  for lr in live {
+    if lr.runner > 0 { skip.set(lr.runner, true) }
+    if lr.pid > 0 { skip.set(lr.pid, true) }
+  }
+  let out : Array[(LiveRunner, Int)] = []
+  for lr in live {
+    if lr.is_launch_socket || lr.pid <= 1 { continue }
+    let want = runtime_base_name(lr.program)
+    if want == "" || is_js_wrapper(want) || is_shell_wrapper(want) { continue }
+    let root = match by_pid.get(lr.pid) { Some(p) => p; None => continue }
+    let root_name = runtime_base_name(root.command)
+    if root_name == want { continue }
+    let root_shell = is_shell_wrapper(root_name)
+    let root_js = is_js_wrapper(root_name)
+    if !root_shell && !root_js { continue }
+    let kids = match children.get(lr.pid) { Some(cs) => cs; None => continue }
+    let mut matched = false
+    for kid in kids {
+      if skip.contains(kid) { continue }
+      match by_pid.get(kid) {
+        Some(p) if runtime_base_name(p.command) == want => {
+          out.push((lr, kid))
+          skip.set(kid, true)
+          matched = true
+          break
+        }
+        _ => ()
+      }
+    }
+    if !matched && root_shell {
+      for kid in kids {
+        if skip.contains(kid) { continue }
+        match by_pid.get(kid) {
+          Some(mid) if is_js_wrapper(runtime_base_name(mid.command)) => {
+            match children.get(kid) {
+              Some(grandkids) => {
+                for gkid in grandkids {
+                  if skip.contains(gkid) { continue }
+                  match by_pid.get(gkid) {
+                    Some(gp) if runtime_base_name(gp.command) == want => {
+                      out.push((lr, kid))
+                      skip.set(kid, true)
+                      out.push((lr, gkid))
+                      skip.set(gkid, true)
+                      matched = true
+                      break
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+        if matched { break }
+      }
     }
   }
   out

@@ -1106,10 +1106,15 @@ fn seen_of(
   let ppid = station_sys::proc_ppid()
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
   let launched = launch_socket_agents(table, live_runners, self_pid, fd_link)
+  let wrapped = wrapped_runtime_agents(table, live_runners)
   let runners_of = fn(found : Map[String, String]) -> Array[RunnerSeen] {
     let out : Array[RunnerSeen] = []
     for lr in live_runners { out.push(RunnerSeen::{ runner: lr.runner, pid: lr.pid, session: found.get(lr.id) }) }
     for pair in launched {
+      let (lr, pid) = pair
+      out.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: found.get(lr.id) })
+    }
+    for pair in wrapped {
       let (lr, pid) = pair
       out.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: found.get(lr.id) })
     }
