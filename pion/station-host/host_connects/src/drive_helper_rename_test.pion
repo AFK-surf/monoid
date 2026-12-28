@@ -36,15 +36,56 @@ test "drive helper: a case-only rename preserves an existing file" (w : World) {
     Err(-2) => {
       debug_assert(write_atomic_bytes(lower, "B".to_bytes()), "write second file")
       let calls = rig.count_op("files.rename")
-      match helper_drive_rename_dispatch(backend, data, prot, viewer, project, "Note.txt", "note.txt", true, hf, words) {
-        Err(e) => debug_assert(e.status == 409 && e.code == "exists", "rename conflict")
-        Ok(_) => panic("case-only rename must not replace a different file")
+      let conflict = fn(from : String, to : String) -> Unit {
+        match helper_drive_rename_dispatch(backend, data, prot, viewer, project, from, to, true, hf, words) {
+          Err(e) => debug_assert(e.status == 409 && e.code == "exists", "rename conflict: " + from)
+          Ok(_) => panic("must not replace " + to)
+        }
+        debug_assert(rig.count_op("files.rename") == calls, "no rename sent")
       }
-      debug_assert(rig.count_op("files.rename") == calls, "no rename sent")
+      conflict("Note.txt", "note.txt")
       debug_assert(read_file_bytes(upper).unwrap_or(Bytes::new(0)).to_string() == "A", "source kept")
       debug_assert(read_file_bytes(lower).unwrap_or(Bytes::new(0)).to_string() == "B", "target kept")
+
+      // A link and its target have the same real path. Both names must survive either direction.
+      let file = project + "/book"
+      let link = project + "/Book"
+      debug_assert(write_atomic_bytes(file, "pages".to_bytes()), "write book")
+      debug_assert(station_sys::symlink("book", link), "link to book")
+      conflict("Book", "book")
+      conflict("book", "Book")
+      debug_assert(station_sys::readlink(link) == Some("book"), "link kept")
+      debug_assert(read_file_bytes(file).unwrap_or(Bytes::new(0)).to_string() == "pages", "book kept")
+
+      debug_assert(station_sys::symlink("book", project + "/First"), "first link")
+      debug_assert(station_sys::symlink("book", project + "/first"), "second link")
+      conflict("First", "first")
+      for name in ["First", "first"] {
+        debug_assert(station_sys::readlink(project + "/" + name) == Some("book"), "kept " + name)
+      }
+      debug_assert(read_file_bytes(file).unwrap_or(Bytes::new(0)).to_string() == "pages", "shared target kept")
     }
     Err(_) => panic("cannot inspect note.txt")
   }
+
+  // The target exists, but the helper cannot report its status.
+  let target = project + "/other.txt"
+  debug_assert(write_atomic_bytes(target, "other".to_bytes()), "write other.txt")
+  let ask = backend.request
+  let failing = HelperBackend::{ ..backend, request: fn(fields : Array[(String, base_codec::Json)], timeout : Int) -> Result[base_codec::Json, HelperRefusal] {
+    let request = base_codec::json_obj(fields)
+    if station_common::json_str_field(request, "op") == Some("files.stat") && station_common::json_str_field(request, "path") == Some(target) {
+      return Err(helper_refusal("EIO", "stat failed"))
+    }
+    ask(fields, timeout)
+  } }
+  let before = rig.count_op("files.rename")
+  match helper_drive_rename_dispatch(failing, data, prot, viewer, project, "Note.txt", "other.txt", true, hf, words) {
+    Err(e) => debug_assert(e.status == 500 && e.code == "io", "report the stat error")
+    Ok(_) => panic("cannot assume the target is missing")
+  }
+  debug_assert(rig.count_op("files.rename") == before, "no rename on stat failure")
+  debug_assert(read_file_bytes(upper).unwrap_or(Bytes::new(0)).to_string() == "A", "source kept on error")
+  debug_assert(read_file_bytes(target).unwrap_or(Bytes::new(0)).to_string() == "other", "target kept on error")
   helper_rm_tree(base)
 }
