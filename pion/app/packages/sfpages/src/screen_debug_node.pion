@@ -315,8 +315,9 @@ fn debug_uninstall_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
 ///|
 /// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is and what goes with it, and
 /// at its foot the key that does it, turning while that one is being taken off already. There is no way back from its
-/// key: faint, and taking no press, till the question came to its place and stood there for a double click's time, so
-/// that the second click of whoever chose the app is no answer, however late it is heard.
+/// key: faint, and taking no press, till a frame drew the question and it came to its place and stood there for a double
+/// click's time, so that the second click of whoever chose the app is no answer. One made before that and heard after,
+/// the app at a standstill meanwhile, has it stand there anew.
 fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugApp) -> Unit {
   let d = u.logs
   debug_panel_open(u, "uninstall", at, sf::t("web-pages.screen.debug.uninstall"), fn(v, _) {
@@ -324,11 +325,26 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let stood = signals::signal(false)
-    let wait = ui::move_most_ms + ui::double_click_ms
-    let from = f.cause_at() + wait
-    ui::after(f, wait, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+    let from = signals::ref_new(0.0)
+    let stands = fn() {
+      ui::after_drawn_frame(fn() {
+        guard f.alive() else { return }
+        from.v = ui::clock_now() + ui::move_most_ms + ui::double_click_ms
+        f.at_moment(from.v, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+      })
+    }
+    // (whether what is told now was made before that and heard after: one of the hand's told as it goes down, before what
+    // it lands on takes it)
+    let before = fn() {
+      guard stood.untracked() && f.cause_at() < from.v else { return false }
+      stood.set(false)
+      stands()
+      true
+    }
+    stands()
+    f.reacts(fn() { f.window_downs() }, fn(_) { before() |> ignore }, at_start=false)
     sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
-      if f.cause_at() < from { return }
+      if before() { return }
       here.close()
       debug_uninstall(s, d, app)
     }, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
@@ -344,9 +360,9 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, at : DebugAt, title : String, o
 }
 
 ///|
-/// Which of the device's apps `app` is, where another has its name: its id. Else none.
+/// Which of the device's apps, as it last said them, `app` is, where another has its name: its id. Else none.
 fn debug_app_which(d : DebugLogs, app : DebugApp) -> String {
-  if collections::arr_any(d.apps.get().unwrap_or([]), fn(o) { o.id != app.id && o.name == app.name }) { app.id } else { "" }
+  if collections::arr_any(d.apps.get().unwrap_or(d.apps_were), fn(o) { o.id != app.id && o.name == app.name }) { app.id } else { "" }
 }
 
 ///|

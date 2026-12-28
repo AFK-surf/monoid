@@ -18,7 +18,7 @@ test "CoreSimulator lookup matches percent-encoded and canonical simulator scree
   let raw = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-18-2\":[{\"udid\":\"01234567-89AB-CDEF-0000-123456789ABC\",\"state\":\"Booted\",\"name\":\"iPhone 16\"}]}}"
   let found = decode_simulator_screens(raw,123L)
   let sims = SimulatorScreens::new(ScreenViews::new(),None,Mutex::new(Map::new()))
-  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new()),apps:Mutex::new(())}])
+  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}])
   let upper = sims.lookup("simulator%3A01234567-89AB-CDEF-0000-123456789ABC")
   let lower = sims.lookup("simulator%3a01234567-89AB-CDEF-0000-123456789ABC")
   let plain = sims.lookup("simulator:01234567-89AB-CDEF-0000-123456789ABC")
@@ -55,7 +55,7 @@ test "CoreSimulator drops the original upload if install or launch fails" (w : W
     let calls : Array[String] = []
     let result = with_simulator_upload(folder,name,fn(archive : station_sys::ReadOnlyFile) -> Result[Option[String],String] {
       debug_assert(archive.size == 15L,"the handler sees the uploaded file")
-      install_simulator_bundle("fixture-device","Fixture.app","test.fixture",Mutex::new(()),fn(args : Array[String], _ : Int) -> Result[String,String] {
+      install_simulator_bundle("fixture-device","Fixture.app","test.fixture",fn(args : Array[String], _ : Int) -> Result[String,String] {
         calls.push(args[1])
         if args[1] == failed { Err(failed) } else { Ok("") }
       })
@@ -67,61 +67,74 @@ test "CoreSimulator drops the original upload if install or launch fails" (w : W
   let _ = station_sys::rmdir(folder)
 }
 
-test "CoreSimulator takes an app off only by the name it was shown by, never beside an install" (w : World) {
-  let app = "fail.still.a"
-  let apps : Mutex[Unit] = Mutex::new(())
-  // (what is done on the device, in turn, and what its app is called there)
-  let steps : Mutex[Array[String]] = Mutex::new([])
-  let name : Mutex[String] = Mutex::new("Alpha")
-  let step = fn(words : String) -> Unit { steps.with_lock(fn(all) { all.push(words) }) }
-  let taken = fn() -> Array[String] { steps.with_lock(fn(all) { let now = all.copy(); all.clear(); now }) }
-  let listed = fn() -> Result[String,String] {
-    step("list")
-    Ok(base_codec::json_stringify(base_codec::json_obj([(app,base_codec::json_obj([input_word("ApplicationType","User"),input_word("CFBundleDisplayName",name.with_lock(fn(now) { now }))]))])))
-  }
-  let off = fn() -> Result[String,String] { step("uninstall"); Ok("") }
-  debug_assert(uninstall_simulator_app(app,"Beta",apps,listed,off) == Ok(false) && taken() == ["list"], "one of another name stays")
-  debug_assert(uninstall_simulator_app(app,"Alpha",apps,listed,fn() -> Result[String,String] { Err("busy") }) == Err("busy") && taken() == ["list"], "why the device did not is told")
-  // asked for while a new version, of another name, is being installed
-  let installing : Channel[Unit] = Channel::new(1)
-  let asked : Channel[Unit] = Channel::new(1)
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let _ = install_simulator_bundle("device","Beta.app",app,apps,fn(args : Array[String], _ : Int) -> Result[String,String] {
-        if args[1] == "install" {
-          let _ = installing.try_send(())
-          let _ = asked.recv()
-          let _ = name.replace("Beta")
-        }
-        step(args[1])
-        Ok("")
-      })
-    })
-    let _ = installing.recv()
-    let _ = asked.try_send(())
-    debug_assert(uninstall_simulator_app(app,"Alpha",apps,listed,off) == Ok(false), "what was installed meanwhile stays")
-  })
-  let done = taken()
-  debug_assert(done == ["install","launch","list"], "it looks once that is done: "+done.join(" "))
-  // one installed as it is being taken off
-  let looked : Channel[Unit] = Channel::new(1)
-  let coming : Channel[Unit] = Channel::new(1)
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let _ = looked.recv()
-      let _ = coming.try_send(())
-      let _ = install_simulator_bundle("device","Gamma.app",app,apps,fn(args : Array[String], _ : Int) -> Result[String,String] { step(args[1]); Ok("") })
-    })
-    let seen = fn() -> Result[String,String] {
-      let all = listed()
-      let _ = looked.try_send(())
-      let _ = coming.recv()
-      all
+// What the route answers asked to do `verb` to an app on `device`, then what was run for that, `meanwhile` done as each is;
+// what is run of `fails` fails.
+fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScreen, verb : String, args : Array[(String,String)], fails : Array[String], meanwhile : () -> Unit) -> String {
+  let ran : Array[String] = []
+  let run = fn(argv : Array[String], _ : Int) -> Result[String,String] {
+    let step = match argv[0] { "/bin/sh" => "list"; "/usr/bin/tar" => "unpack"; "/usr/bin/plutil" => "read"; _ => argv[1] }
+    ran.push(step)
+    meanwhile()
+    // (as a command that fails here says it)
+    if fails.contains(step) { return host_upkeep::command(w,host_runtime::CancelToken::new(),["/bin/sh","-c","exit 1"],5000) }
+    match step {
+      "list" => Ok("{\"test.demo\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Demo\"}}")
+      "unpack" => { debug_assert(station_sys::mkdir_p(argv[4]+"/Demo.app"),"unpacked"); Ok("") }
+      "read" => Ok("{\"CFBundleIdentifier\":\"test.demo\"}")
+      _ => Ok("")
     }
-    debug_assert(uninstall_simulator_app(app,"Beta",apps,seen,off) == Ok(true), "the one shown is taken off")
-  })
-  let done = taken()
-  debug_assert(done == ["list","uninstall","install","launch"], "the other is installed after: "+done.join(" "))
+  }
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let fields : Array[(String,base_codec::Json)] = []
+  for arg in args { fields.push(input_word(arg.0,arg.1)) }
+  let said = simulator_actions(w,host_runtime::CancelToken::new(),device,sims,words,"POST",verb,base_codec::json_obj(fields),false,run=run)
+  said.status.to_string()+" "+said.body+" "+ran.join(" ")
+}
+
+test "CoreSimulator does to an app what is asked of the one shown, as the device lists it then; an install and an uninstall one at a time, the one asked second refused" (w : World) {
+  station_sys::set_world(w)
+  let sims = SimulatorScreens::new(ScreenViews::new(),None,Mutex::new(Map::new()))
+  let folder = make_temp_dir("sim-apps")
+  let path = folder+"/Demo.zip"
+  let device = SimulatorScreen::{..decode_simulator_screens(sim_test_booted_json("01234567-89AB-CDEF-0000-123456789ABC","iPhone"),1L)[0],install_folder:folder}
+  let ask = fn(verb : String, args : Array[(String,String)], fails : Array[String]) -> String { sim_test_app_asked(w,sims,device,verb,args,fails,fn() { () }) }
+  let same = fn(said : String, wanted : String, what : String) -> Unit { debug_assert(said == wanted,what+": "+said) }
+  let sent = fn() -> Unit { debug_assert(write_atomic_bytes(path,"an app".to_bytes()),"send it here") }
+  let (demo,none,failed) = (("app","test.demo"),"404 {\"error\":\"That app isn't installed on this simulator\"} list","502 {\"error\":\"It didn't work. Try again; if it still doesn't, restart this simulator\"} ")
+  same(ask("uninstall",[demo,("name","Demo")],[]),"200 {} list uninstall","the one shown")
+  same(ask("uninstall",[demo,("name","Beta")],[]),none,"one of another name by then stays")
+  same(ask("uninstall",[("app","test.other"),("name","Demo")],[]),none,"one that is not there")
+  same(ask("uninstall",[demo],[]),"200 {} list uninstall","an app from before says no name")
+  same(ask("uninstall",[demo],["uninstall"]),failed+"list uninstall","not done")
+  same(ask("uninstall",[demo],["list"]),failed+"list","nothing is done where it does not say what is there")
+  same(ask("relaunch",[demo,("name","Demo")],[]),"200 {} list launch","started again")
+  sent()
+  same(ask("install",[("path",path)],[]),"200 {\"app\":\"test.demo\"} unpack read install launch","one sent here")
+  sent()
+  same(ask("install",[("path",path)],["install"]),failed+"unpack read install","not installed")
+  // one at a time: the other asked at each step of one
+  let busy = "409 {\"error\":\"An app is being installed or uninstalled on this simulator; try again once that's done\"} "
+  let args = [demo,("path",path)]
+  for one in [("install","uninstall","200 {\"app\":\"test.demo\"} unpack read install launch",4),("uninstall","install","200 {} list uninstall",2)] {
+    let (verb,other,wanted,steps) = one
+    let refused : Array[String] = []
+    sent()
+    same(sim_test_app_asked(w,sims,device,verb,args,[],fn() { refused.push(ask(other,args,[])) }),wanted,verb+", "+other+" asked meanwhile")
+    debug_assert(refused.length() == steps,"asked at each step")
+    for said in refused { same(said,busy,other+" while an "+verb+" goes on") }
+    debug_assert(station_sys::lstat_raw(path).is_none(),"what was sent here is not kept, installed or not")
+  }
+  for off in [false,true] {
+    let meanwhile = sims.app_work("a",off,fn() {
+      let other = sims.app_work("a",!off,fn() { 1 })
+      let same = sims.app_work("a",off,fn() { 2 })
+      (other,same,sims.app_work("a",!off,fn() { 3 }),sims.app_work("b",!off,fn() { 4 }))
+    })
+    debug_assert(meanwhile == Some((None,Some(2),None,Some(4))),"only another of its kind, or another device's, goes on beside it: "+off.to_string())
+    debug_assert(sims.app_work("a",!off,fn() { 5 }) == Some(5),"the other goes on once it is done: "+off.to_string())
+  }
+  debug_assert(sims.app_works.with_lock(fn(all) { all.length() }) == 0,"nothing is kept of a device at rest")
+  let _ = station_sys::rmdir(folder)
 }
 
 test "CoreSimulator logs retain the newest lines and include the requested sequence" {

@@ -28,8 +28,6 @@ struct SimulatorEntry {
   screen : SimulatorScreen
   stop : host_runtime::CancelToken
   strikes : Mutex[AndroidStrikes]
-  // (held by what installs an app on it and by what takes one off: one at a time)
-  apps : Mutex[Unit]
 }
 
 pub struct SimulatorScreens {
@@ -46,12 +44,14 @@ pub struct SimulatorScreens {
   last_ok : AtomicInt
   good : AtomicInt // the last read that set the list, by its number in `began` (stored in the lock of `entries`)
   entries : Mutex[ImmArray[SimulatorEntry]]
+  // How many apps are being installed on a device, by its id, or, below 0, taken off it (`app_work`).
+  app_works : Mutex[Map[String,Int]]
 }
 
 pub fn SimulatorScreens::new(views : ScreenViews, debug : Option[SimulatorDebug], types : Mutex[Map[String,SimDeviceType]], simctl : String = SIMCTL, devices_dir : String = "", darwin : Bool = station_sys::os_name() == "darwin", list_timeout_ms : Int = 5000) -> SimulatorScreens {
   let home = station_sys::env_homedir()
   let dir = if devices_dir != "" { devices_dir } else if home == "" { "" } else { home + "/Library/Developer/CoreSimulator/Devices" }
-  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),good:AtomicInt::new(0),entries:Mutex::new([])}
+  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),good:AtomicInt::new(0),entries:Mutex::new([]),app_works:Mutex::new(Map::new())}
 }
 
 fn SimulatorScreens::cached(self : SimulatorScreens) -> Array[SimulatorScreen] {
@@ -177,8 +177,8 @@ fn SimulatorScreens::refresh(self : SimulatorScreens, w : World, stop : host_run
         if seen.contains(screen.id) { continue }
         seen.set(screen.id,true)
         match prev_map.get(screen.id) {
-          Some(old) => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { old.screen.since }},stop:old.stop,strikes:old.strikes,apps:old.apps})
-          None => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { observed_ms }},stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new()),apps:Mutex::new(())})
+          Some(old) => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { old.screen.since }},stop:old.stop,strikes:old.strikes})
+          None => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { observed_ms }},stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())})
         }
       }
       for old in prev { if !seen.contains(old.screen.id) { host_runtime::cancel(old.stop); removed.push(old) } }
@@ -418,8 +418,8 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
   let parts = path.split("/")
   if parts.length() < 4 { return screen_admin_error(404,words.tr("station.screen.notFound",[])) }
   let id = simulator_screen_id(parts[2]).unwrap_or("")
-  let entry = match self.simulators.lookup_or_refresh(w,stop,id) {
-    Some(entry) => entry
+  let device = match self.simulators.lookup_or_refresh(w,stop,id) {
+    Some(entry) => entry.screen
     None => {
       if id != "" && self.simulator_debug is Some(debug) {
         let udid = id.slice(10,id.length())
@@ -429,7 +429,6 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
       return screen_admin_error(404,words.tr("station.screen.notFound",[]))
     }
   }
-  let device = entry.screen
   let verb = parts[3]
   if method == "GET" && verb == "chrome" && parts.length() == 6 && digit_panel(parts[4]) && digit_panel(parts[5]) {
     let (panel,turn) = (parts[4].code_unit_at(0)-48,parts[5].code_unit_at(0)-48)
@@ -484,7 +483,7 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
     return self.simulator_record(w,stop,words,device,Some(tab_string(args,"panel")))
   }
   let recording = match self.simulator_debug { Some(debug) => debug.recording(device.udid); None => false }
-  simulator_actions(w,stop,entry,self.simulators,words,method,verb,args,recording)
+  simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording)
 }
 
 fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, device : SimulatorScreen, start : Option[String]) -> host_http::Reply {
@@ -502,39 +501,50 @@ fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : hos
 fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,String]) -> host_http::Reply {
   match result {
     Ok(body) => simulator_response(200,body)
+    // (a command that failed says no more than where its program is)
+    Err(e) if e.ends_with(" failed or was cancelled") => screen_admin_error(502,words.tr("station.screen.notDone",[]))
     Err(e) => screen_admin_error(502,words.tr("station.screen.debugFailed",[("said",e)]))
   }
 }
 
-fn simulator_actions(w : World, stop : host_runtime::CancelToken, entry : SimulatorEntry, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool) -> host_http::Reply {
-  let device = entry.screen
+// (`run`: a command and how long it may take, done otherwise in the tests)
+fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool, run? : (Array[String],Int) -> Result[String,String]) -> host_http::Reply {
+  let run = match run { Some(run) => run; None => fn(argv : Array[String], timeout : Int) -> Result[String,String] { host_upkeep::command(w,stop,argv,timeout) } }
   let done = fn(result : Result[String,String]) -> host_http::Reply { simulator_debug_response(words,result) }
+  let busy = fn() -> host_http::Reply { screen_admin_error(409,words.tr("station.screen.appsBusy",[])) }
   match (method,verb) {
     ("GET","apps") => done(match device.apps(w,stop) {
       Ok(apps) => Ok(base_codec::json_stringify(base_codec::json_obj([("apps",base_codec::json_arr(apps))])))
       Err(e) => Err(e)
     })
     ("POST","screenshot") => done(device.shot(w,stop))
-    ("POST","install") => match device.install(w,stop,tab_string(args,"path"),entry.apps) {
-      Ok(Some(id)) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
-      Ok(None) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
-      Err(e) => done(Err(e))
+    ("POST","install") => {
+      let path = tab_string(args,"path")
+      match simulators.app_work(device.id,false,fn() { device.install(w,stop,path,run) }) {
+        Some(Ok(Some(id))) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
+        Some(Ok(None)) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
+        Some(Err(e)) => done(Err(e))
+        None => { device.drop_upload(path); busy() }
+      }
     }
     ("POST",_) if ["relaunch","uninstall","push"].contains(verb) => {
       let app = tab_string(args,"app")
       let text = tab_string(args,"text")
       if app == "" || (verb == "push" && text.trim() == "") { return screen_admin_error(404,words.tr("station.screen.noApp",[])) }
-      let name = tab_string(args,"name")
-      let listed = fn() -> Result[String,String] { device.listed(w,stop) }
-      let there = match verb {
-        "uninstall" => uninstall_simulator_app(app,name,entry.apps,listed,fn() { device.command(w,stop,"uninstall",[app]) })
-        "relaunch" => with_simulator_app(app,name,listed,fn() { host_upkeep::command(w,stop,[SIMCTL,"launch","--terminate-running-process",device.udid,app],15000) })
-        _ => with_simulator_app(app,name,listed,fn() { device.push(w,stop,app,text) })
+      let act = fn() -> Result[Bool,String] {
+        with_simulator_app(app,tab_string(args,"name"),fn() { device.listed(run) },fn() {
+          match verb {
+            "relaunch" => run([SIMCTL,"launch","--terminate-running-process",device.udid,app],15000)
+            "uninstall" => run([SIMCTL,"uninstall",device.udid,app],15000)
+            _ => device.push(w,stop,app,text)
+          }
+        })
       }
-      match there {
-        Ok(true) => simulator_response(200,"{}")
-        Ok(false) => screen_admin_error(404,words.tr("station.screen.noApp",[]))
-        Err(e) => done(Err(e))
+      match if verb == "uninstall" { simulators.app_work(device.id,true,act) } else { Some(act()) } {
+        Some(Ok(true)) => simulator_response(200,"{}")
+        Some(Ok(false)) => screen_admin_error(404,words.tr("station.screen.noApp",[]))
+        Some(Err(e)) => done(Err(e))
+        None => busy()
       }
     }
     ("GET","settings") => done(device.settings(w,stop,recording))

@@ -39,13 +39,13 @@ fn simulator_app_there(apps : Array[base_codec::Json], app : String, name : Stri
 }
 
 // What is installed on the device, as simctl says it.
-fn SimulatorScreen::listed(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[String,String] {
+fn SimulatorScreen::listed(self : SimulatorScreen, run : (Array[String],Int) -> Result[String,String]) -> Result[String,String] {
   // simctl returns an old-style plist. The program text is constant and device ID is an argument.
-  host_upkeep::command(w,stop,["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)
+  run(["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)
 }
 
 fn SimulatorScreen::apps(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[Array[base_codec::Json],String] {
-  let raw = self.listed(w,stop)?
+  let raw = self.listed(fn(argv : Array[String], timeout : Int) -> Result[String,String] { host_upkeep::command(w,stop,argv,timeout) })?
   let running = self.command(w,stop,"spawn",["launchctl","list"])?
   parse_simulator_apps(raw, running)
 }
@@ -55,6 +55,24 @@ fn with_simulator_app(app : String, name : String, listed : () -> Result[String,
   if !simulator_app_there(parse_simulator_apps(listed()?, "")?, app, name) { return Ok(false) }
   let _ = act()?
   Ok(true)
+}
+
+// `work`, which installs an app on the device `id` or (`off`) takes one off it: None, nothing done, while the other is under
+// way there. Beside each other, one could take off what was only just installed, or bring back what was just taken off. By
+// the device's id: one started again meanwhile is the same.
+fn[T] SimulatorScreens::app_work(self : SimulatorScreens, id : String, off : Bool, work : () -> T) -> Option[T] {
+  let one = if off { -1 } else { 1 }
+  let begun = self.app_works.with_lock(fn(all) {
+    let now = all.get(id).unwrap_or(0)
+    if now*one < 0 { false } else { all.set(id,now+one); true }
+  })
+  if !begun { return None }
+  let result = work()
+  self.app_works.with_lock(fn(all) {
+    let left = all.get(id).unwrap_or(0)-one
+    if left == 0 { let _ = all.remove(id) } else { all.set(id,left) }
+  })
+  Some(result)
 }
 
 fn simulator_app_before(a : base_codec::Json, b : base_codec::Json) -> Bool {

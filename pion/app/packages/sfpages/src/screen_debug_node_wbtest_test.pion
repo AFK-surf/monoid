@@ -126,9 +126,9 @@ fn rs_no(why : String) -> Result[codec::Json, codec::Json] {
 }
 
 ///|
-/// What is said where what was asked for the app `name` was not done, `why`.
+/// What is said where what was asked for the app `name` was not done: which one, then `why`.
 fn rs_failed(name : String, why : String) -> String {
-  sf::t("web-pages.screen.debug.appFailed", args=[("name", name), ("why", why)])
+  name + "：" + why
 }
 
 ///|
@@ -1647,6 +1647,41 @@ test "one of two apps of one name started again, taken off or sent a notificatio
 }
 
 ///|
+test "one of two apps of one name chosen, and what is on the device not said since: which one by its id still, in the question whether to take it off, as it was not, and as it was not started again, that again; its name as it is, a place of the words' own in it" {
+  let (r, ways) = rs_rig(390.0, 844.0, 2)
+  let (s, d) = (r.sess(), r.ui().logs)
+  let why = "它没有回应"
+  let says = signals::ref_new(true)
+  let two = rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(["app.Demo", "app.Demo.2"], fn(id) { settings::obj([("id", settings::str(id)), ("name", settings::str("Demo {why}"))]) })))])
+  let old = r.answer.v
+  r.answer.v = fn(name, params) { if name == "screen.apps" { Some(if says.v { two } else { rs_no(why) }) } else { old(name, params) } }
+  let app = "Demo {why} (app.Demo.2)"
+  let not_done = fn(what : String) {
+    let toasts = sfbase::app.toast.untracked().n
+    rs_answer(r, ways, rs_no(why))
+    if rs_said(toasts) != (1, rs_failed(app, why)) || d.apps.untracked() is Some(_) { panic("\{what}: said \{rs_said(toasts).1}, its apps known \{d.apps.untracked() is Some(_)}") }
+  }
+  rs_more(r)
+  rs_press(r, rs_word("uninstall"))
+  rs_press(r, "Demo {why} app.Demo.2")
+  says.v = false
+  debug_apps_ask(s, d)
+  logs_rest(r)
+  if !rs_whole(r, sf::t("web-pages.screen.debug.uninstallText", args=[("name", app)])) { panic("asked about, but not as " + app) }
+  rs_press(r, rs_off())
+  not_done("not taken off")
+  says.v = true
+  rs_press(r, rs_word("pane"))
+  rs_press(r, rs_word("relaunch"))
+  rs_press(r, "Demo {why} app.Demo.2")
+  says.v = false
+  not_done("not started again")
+  if d.last_app.untracked() is Some(last) { debug_relaunch(s, d, last) }
+  not_done("nor by the key that starts the last one again")
+  screen_done(r.t)
+}
+
+///|
 test "an app taken off, that answered as the panel that asked goes: another of 调试's panels there by then as it is" {
   let (r, ways) = rs_rig(1280.0, 800.0, 0)
   rs_pane(r, true)
@@ -3023,7 +3058,7 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
 }
 
 ///|
-test "the key that takes an app off, a press made before it stood there for a double click's time and heard late, the app at a standstill meanwhile: it takes nothing off; one made once it stood there does" {
+test "the key that takes an app off, a press gone down on it before it stood there for a double click's time, heard late, the app at a standstill meanwhile, or let go once it had: it takes nothing off, and is faint till it stood there anew; that time counted from the frame that draws the question, however late the press that chose the app is heard; a press made after it takes the app off" {
   for how in [("a phone", 390.0, 844.0, 2), ("a small phone", 320.0, 568.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     let (where_, w, h, platform) = how
     let (r, _) = rs_rig(w, h, platform)
@@ -3042,7 +3077,11 @@ test "the key that takes an app off, a press made before it stood there for a do
     logs_rest(r)
     let (x, y, wide, high) = rs_key(r, rs_off()).rect
     rs_shut(r)
-    for made in [450.0, 900.0] {
+    let not_yet = fn(when : String) {
+      if sent() != "" { panic("\{where_}, \{when}: taken off \{sent()}") }
+      if !rs_key(r, rs_off()).disabled { panic("\{where_}, \{when}: its key as one to be pressed") }
+    }
+    for made in [450.0, 900.0, 980.0] {
       let at = ask()
       r.t.run_for(120.0)
       r.t.advance(1500.0)
@@ -3050,11 +3089,40 @@ test "the key that takes an app off, a press made before it stood there for a do
       r.t.draw()
       r.t.touch_at(0, x + wide / 2.0, y + high / 2.0, at + made)
       r.t.touch_at(2, x + wide / 2.0, y + high / 2.0, at + made + 60.0)
+      r.t.draw()
+      not_yet("a press made \{made} ms after")
       logs_rest(r)
-      if sent() != "" || r.t.all(.Button, label=rs_off()).is_empty() { panic("\{where_}, a press made \{made} ms after: taken off \{sent()}, the panels there " + rs_panels(r).join("|")) }
+      if sent() != "" || rs_key(r, rs_off()).disabled { panic("\{where_}, a press made \{made} ms after, long gone: taken off \{sent()}, its key faint \{rs_key(r, rs_off()).disabled}") }
       rs_shut(r)
     }
-    ask() |> ignore
+    // (by the keys too, that come to it only as it can be pressed: both heard then)
+    let at = ask()
+    r.t.run_for(120.0)
+    r.t.advance(1500.0)
+    r.t.draw()
+    let mut turns = 0
+    while !rs_key(r, rs_off()).focused {
+      turns += 1
+      if turns > 12 { panic("\{where_}: the keys never come to it") }
+      r.t.key_told(ui::key_tab, 0, at + 900.0)
+    }
+    r.t.key_told(ui::key_enter, 0, at + 960.0)
+    r.t.draw()
+    not_yet("Enter 960 ms after")
+    logs_rest(r)
+    rs_shut(r)
+    rs_more(r)
+    rs_press(r, rs_word("uninstall"))
+    let (rx, ry, rw, rh) = rs_key(r, "Other").rect
+    let at = r.t.time()
+    r.t.advance(700.0)
+    r.t.touch_at(0, rx + rw / 2.0, ry + rh / 2.0, at)
+    r.t.touch_at(2, rx + rw / 2.0, ry + rh / 2.0, at + 60.0)
+    r.t.draw()
+    r.t.run_for_exact(570.0)
+    r.t.tap(x + wide / 2.0, y + high / 2.0)
+    r.t.draw()
+    not_yet("a press 570 ms after the question came, 700 ms late")
     logs_rest(r)
     rs_press(r, rs_off())
     logs_rest(r)
