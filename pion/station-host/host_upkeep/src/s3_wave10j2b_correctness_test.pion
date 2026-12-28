@@ -267,6 +267,7 @@ test "s3_wave10j2b: E6 skips 404 native head to find healthy copy and fails clos
   debug_assert(missing == 0, "404 on GEN meta[B] must not mask healthy gen2 tf[B], missing=" + missing.to_string())
   let (view_r, held_r) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
   debug_assert(live_ok(view_r.read(held_r, "", b_hash)) == Some(comp_bytes), "restored B after fallback across native heads")
+  host_native::release_shell()
   brd_rm_rf(rig.root)
 
   // Counterexample 2: validly-sealed SFB1 object with tampered payload bytes fails closed.
@@ -508,6 +509,7 @@ test "s3_wave10j2b: real delete_session syncs same generation and drops deleted 
   debug_assert(!saw_del && saw_keep, "restored logs drop chat:del and keep chat:keep (del=" + saw_del.to_string() + ", keep=" + saw_keep.to_string() + ")")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig.db.close()
+  host_native::release_shell()
   ca_cleanup(rig.root)
 }
 
