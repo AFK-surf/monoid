@@ -321,13 +321,13 @@ fn owed_row_text(row : Map[String,base_codec::Json], child : String, title : Str
 }
 
 let TELL_FROM_AFAR_INDEX_LIST_SQL : String =
-"SELECT name, origin, \"unique\", partial FROM pragma_index_list('opened_chats', 'main') WHERE name = 'sqlite_autoindex_opened_chats_1'"
+"SELECT name, origin, \"unique\", partial FROM main.pragma_index_list('opened_chats', 'main') WHERE name = 'sqlite_autoindex_opened_chats_1'"
 
 let TELL_FROM_AFAR_INDEX_XINFO_SQL : String =
-"SELECT seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo('sqlite_autoindex_opened_chats_1', 'main') WHERE key = 1 ORDER BY seqno ASC"
+"SELECT seqno, cid, name, \"desc\", coll FROM main.pragma_index_xinfo('sqlite_autoindex_opened_chats_1', 'main') WHERE key = 1 ORDER BY seqno ASC"
 
 let TELL_FROM_AFAR_TABLE_INFO_SQL : String =
-"SELECT name, \"notnull\" FROM pragma_table_info('opened_chats', 'main') WHERE name = 'child_station'"
+"SELECT name, \"notnull\" FROM main.pragma_table_info('opened_chats', 'main') WHERE name = 'child_station'"
 
 let TELL_FROM_AFAR_INDEXED_SQL : String =
 "WITH RECURSIVE " +
@@ -407,8 +407,9 @@ fn opener_read_quoted(sql : String, start : Int) -> Option[(String, Int)] {
 }
 
 // Allows DDL without `COLLATE`, or where every unquoted `COLLATE` clause specifies `BINARY` (case-insensitive).
-// Rejects SQL comments outside string literals so comment smuggling cannot hide a non-BINARY collation.
+// Rejects SQL comments outside string literals and `U+FEFF` (BOM, treated as whitespace by SQLite).
 fn opened_chats_sql_collations_ok(sql : String) -> Bool {
+  if sql.contains("\u{feff}") { return false }
   let n = sql.length()
   let mut i = 0
   while i < n {
@@ -495,8 +496,9 @@ fn opened_chats_index_ok(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
 }
 
 fn opener_is_index_hint_error(msg : String) -> Bool {
-  let low = station_common::ascii_lower(msg)
-  low.contains("no such index:") || low.contains("cannot use index:") || low.contains("no query solution")
+  let raw = station_common::ascii_lower(msg.trim())
+  let low = if raw.starts_with("sqlite: ") { raw.slice(8, raw.length()) } else { raw }
+  low.starts_with("no such index:") || low.starts_with("cannot use index:") || low == "no query solution"
 }
 
 fn tell_from_afar_lookup_with(

@@ -293,14 +293,14 @@ test "opener_owed skip-scan: 4 ANALYZE states x 5000 rows hot leader stay O(dist
     db.close()
   }
 
-  // Growth stability check: 1,000 rows -> 5,000 rows (10 stations, stale 1-row ANALYZE).
+  // Growth stability check: 1,000 rows -> 5,000 rows (10 stations, 80% hot leader, stale 1,000-row ANALYZE).
   let g1 = ooss_open(OOSS_CANON_DDL)
   ooss_seed_rows(g1, 1000, 800)
   debug_assert(g1.exec("ANALYZE").is_ok(), "g1 analyze")
   let (_r1, i1, f1, t1, m1) = ooss_measure(g1, "chat:p-hot", "chat:c-799", "ws-home")
   let g5 = ooss_open(OOSS_CANON_DDL)
   ooss_seed_rows(g5, 1000, 800)
-  debug_assert(g5.exec("ANALYZE").is_ok(), "g5 stale analyze")
+  debug_assert(g5.exec("ANALYZE").is_ok(), "g5 stale 1000-row analyze")
   let sql_more =
   "WITH RECURSIVE cnt(x) AS (SELECT 1001 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000), " +
   "stations(i,s) AS (VALUES(0,''),(1,'st-01'),(2,'st-02'),(3,'st-03'),(4,'st-04'),(5,'st-05'),(6,'st-06'),(7,'st-07'),(8,'st-08'),(9,'st-09')) " +
@@ -325,6 +325,7 @@ test "opener_owed skip-scan: mismatched DDL, nullable child_station, TEMP shadow
     ("desc-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station DESC, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
     ("extra-pk-col", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child, parent)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
     ("nocase-col-binary-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE NOCASE, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station COLLATE BINARY, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("bom-nocase-col-binary-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL \u{feff}COLLATE NOCASE, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station COLLATE BINARY, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
   ]
   for item in bad_cases {
     let db = ooss_open(item.1)
@@ -368,21 +369,44 @@ test "opener_owed skip-scan: mismatched DDL, nullable child_station, TEMP shadow
     Err(e) => panic("temp fallback failed: " + e.message)
   }
   debug_assert(ooss_row_sig(tr_fb).contains("\"Main row\"") && ooss_row_sig(tr_fb).ends_with("|\"ws-main\""), "fallback ignores temp shadows: " + ooss_row_sig(tr_fb))
+  // TEMP tables named after pragma functions must not shadow main.pragma_*.
+  debug_assert(
+    tdb.exec(
+      "CREATE TEMP TABLE pragma_index_list (x INT);" +
+      "CREATE TEMP TABLE pragma_index_xinfo (x INT);" +
+      "CREATE TEMP TABLE pragma_table_info (x INT);",
+    ).is_ok(),
+    "create temp pragma shadows",
+  )
+  let (tr_pragma, pi, pf, _pt, _pm) = ooss_measure(tdb, "chat:p-t", "chat:c-t", "ws-home")
+  debug_assert(pi && !pf && ooss_row_sig(tr_pragma).contains("\"Main row\"") && ooss_row_sig(tr_pragma).ends_with("|\"ws-main\""), "indexed ignores temp pragma shadows: " + ooss_row_sig(tr_pragma))
   tdb.close()
 
   // Runtime hint-error fallback and real DB error propagation.
   let edb = ooss_open(OOSS_CANON_DDL)
   ooss_insert_opened(edb, "st-a", "chat:c-e", "st-p", "chat:p-e", base_codec::json_str("Hint ok"), base_codec::json_str("le"), base_codec::json_int(1))
+  debug_assert(edb.exec("CREATE INDEX partial_o ON opened_chats(child) WHERE led = 1").is_ok(), "create partial index")
   let bogus_sql = "SELECT 1 AS known, o.parent_station, o.title, o.link, o.led, ?3 AS ws FROM main.opened_chats o INDEXED BY no_such_opened_idx WHERE o.parent=?1 AND o.child=?2 LIMIT 1"
+  let mut saw_fb = false
+  edb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) {
+    if sql == TELL_FROM_AFAR_FALLBACK_SQL { saw_fb = true }
+  }))
   match tell_from_afar_lookup_with(edb, "chat:p-e", "chat:c-e", "ws-home", bogus_sql, TELL_FROM_AFAR_FALLBACK_SQL, use_indexed=Some(true)) {
-    Ok(r) => debug_assert(ooss_row_sig(r).contains("\"Hint ok\""), "no such index falls back")
+    Ok(r) => debug_assert(saw_fb && ooss_row_sig(r).contains("\"Hint ok\""), "no such index falls back")
     Err(e) => panic("hint error must fall back, got: " + e.message)
   }
-  let unusable_sql = "SELECT 1 AS known, o.parent_station, o.title, o.link, o.led, ?3 AS ws FROM main.opened_chats o INDEXED BY opened_chats_by_key WHERE o.parent=?1 AND o.child=?2 LIMIT 1"
+  let unusable_sql = "SELECT 1 AS known, o.parent_station, o.title, o.link, o.led, ?3 AS ws FROM main.opened_chats o INDEXED BY partial_o WHERE o.parent=?1 AND o.child=?2 LIMIT 1"
+  let unusable_params = [base_codec::json_str("chat:p-e"), base_codec::json_str("chat:c-e"), base_codec::json_str("ws-home")]
+  match edb.first(unusable_sql, unusable_params) {
+    Err(e) => debug_assert(opener_is_index_hint_error(e.message) && station_common::ascii_lower(e.message) == "no query solution", "partial_o must trigger no query solution, got: " + e.message)
+    Ok(_) => panic("partial_o unexpectedly succeeded without fallback")
+  }
+  saw_fb = false
   match tell_from_afar_lookup_with(edb, "chat:p-e", "chat:c-e", "ws-home", unusable_sql, TELL_FROM_AFAR_FALLBACK_SQL, use_indexed=Some(true)) {
-    Ok(r) => debug_assert(ooss_row_sig(r).contains("\"Hint ok\""), "unusable index falls back")
+    Ok(r) => debug_assert(saw_fb && ooss_row_sig(r).contains("\"Hint ok\""), "unusable index falls back")
     Err(e) => panic("unusable index must fall back, got: " + e.message)
   }
+  edb.set_query_observer(None)
   debug_assert(edb.exec("DROP TABLE main.opened_chats").is_ok(), "drop main.opened_chats")
   debug_assert(tell_from_afar_lookup(edb, "chat:p-e", "chat:c-e", "ws-home").is_err(), "DROP TABLE main.opened_chats propagates Err")
   edb.close()
@@ -391,12 +415,17 @@ test "opener_owed skip-scan: mismatched DDL, nullable child_station, TEMP shadow
   debug_assert(opener_is_index_hint_error("no such index: sqlite_autoindex_opened_chats_1"), "match no such index")
   debug_assert(opener_is_index_hint_error("CANNOT USE INDEX: idx"), "match cannot use index case-insensitive")
   debug_assert(opener_is_index_hint_error("no query solution"), "match no query solution")
+  debug_assert(opener_is_index_hint_error("sqlite: no such index: idx"), "match prefixed no such index")
+  debug_assert(!opener_is_index_hint_error("no such column: no query solution"), "reject column error containing phrase")
+  debug_assert(!opener_is_index_hint_error("no query solution: extra"), "reject non-exact no query solution")
   debug_assert(!opener_is_index_hint_error("database is locked"), "do not match busy")
   debug_assert(!opener_is_index_hint_error("interrupted"), "do not match interrupt")
   debug_assert(opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "no collate ok")
   debug_assert(opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE binary, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE \"BINARY\", child))"), "binary collate ok")
   debug_assert(opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL DEFAULT 'collate nocase', child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "string literal ignored")
   debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE NOCASE, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE BINARY, child))"), "nocase rejected")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL \u{feff}COLLATE NOCASE, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE BINARY, child))"), "bom nocase rejected")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL \u{feff}COLLATE RTRIM, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE BINARY, child))"), "bom rtrim rejected")
   debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE /* x */ BINARY, child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "comment rejected")
   debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE 'NOCASE', child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "quoted nocase rejected")
 }
