@@ -65,6 +65,7 @@ enum StandingClock {
   Retries(Double)
   GoesOn(Double)
   Refills(Double)
+  GoesOnOrRefills(Double, Double)
 }
 
 ///|
@@ -153,6 +154,15 @@ fn standing_clock_words(clock : StandingClock, now : Double) -> String {
     .Refills(at) => {
       if at <= now { return "" }
       standing_left_words(at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.backMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.backHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.backDays", args=[("d", n(d)), ("h", n(h))]) })
+    }
+    .GoesOnOrRefills(retry_at, reset_at) => {
+      if retry_at > now {
+        standing_left_words(retry_at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.resumeMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.resumeHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.resumeDays", args=[("d", n(d)), ("h", n(h))]) })
+      } else if reset_at > now {
+        standing_left_words(reset_at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.backMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.backHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.backDays", args=[("d", n(d)), ("h", n(h))]) })
+      } else {
+        ""
+      }
     }
   }
 }
@@ -299,6 +309,11 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       .Retries(at) => Some((at - standing_retry_clock_from, Some(standing_retry_clock_from + standing_due_for)))
       .GoesOn(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
       .Refills(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
+      .GoesOnOrRefills(retry_at, reset_at) => {
+        let first_at = if retry_at < reset_at { retry_at } else { reset_at }
+        let last_at = if reset_at > retry_at { reset_at } else { retry_at }
+        Some((first_at - refill_clock_from, Some(last_at - first_at + refill_clock_from)))
+      }
       .NoClock => Option::None
     }
   })

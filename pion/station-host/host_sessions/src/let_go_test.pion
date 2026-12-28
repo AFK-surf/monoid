@@ -458,7 +458,7 @@ test "let go: what waited elsewhere for its account goes by itself where its cha
       let before = br_clock_owner(base, clock)
       let at = what + ", " + cap
       if what == "cut off" { jno_must_run(db, "UPDATE turns SET outcome='aborted',detail='other: cut off by restart',declared=NULL,wait_seconds=NULL WHERE id='t-s1'", []) } else { rk_waits(db, before, what) }
-      let _ = uw_capped(db, before, cap, clock.now_wall(), auto=if what == "cut off" { Some(ResumeWake(1L, "go on", true, None, "t-s1")) } else { None })
+      let _ = uw_capped(db, before, cap, clock.now_wall(), auto=if what == "cut off" { Some(ResumeWake(1L, "go on", true, None, "t-s1", None)) } else { None })
       clock.advance(1000L)
       let owner = rk_next(before, clock)
       handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_) { false })

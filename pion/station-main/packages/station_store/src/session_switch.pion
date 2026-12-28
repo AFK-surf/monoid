@@ -104,3 +104,275 @@ pub fn ran_in(db : sql_db::Db, key : String, id : String, profile : Option[Strin
 
 /// Whether `runtime` keeps a conversation in a store of its own (station_conv).
 pub fn keeps_own_store(runtime : String) -> Bool { station_conv::keeps_own_store(runtime) }
+
+pub let RETIRE_TURN_MISMATCH : Int = -7002
+let HELD_COLUMN_MISSING : Int = -7003
+
+/// Atomically retire the latest failed turn's retry-wait marker inside an existing transaction,
+/// stamping any provided `held_marks` and setting `held_stamped = 1` when those columns exist.
+/// Returns `HELD_COLUMN_MISSING` (500) if required columns are missing for non-empty `held_marks`,
+/// or `RETIRE_TURN_MISMATCH` (rolled back to `Ok(0)` -> 409) if any `held_marks` row matched zero rows.
+pub fn retire_wait_turn_in_tx(
+  t : sql_db::Db,
+  key : String,
+  turn_id : String,
+  detail : String,
+  held_marks~ : Array[(Bool, base_codec::Json, base_codec::Json)] = [],
+) -> Result[Int, sql_db::SqlError] {
+  if turn_id == "" { return Ok(0) }
+  let has_held_stamped = t.has_column("turns", "held_stamped")?
+  if held_marks.length() > 0 && !has_held_stamped {
+    return Err(sql_db::sql_error(HELD_COLUMN_MISSING, "turns.held_stamped column missing"))
+  }
+  let stamp_col = if has_held_stamped { ", held_stamped=1" } else { "" }
+  let retired = t.run_outflow_session(
+    "UPDATE turns SET outcome='failed', declared=NULL, wait_seconds=NULL, detail=?1" + stamp_col + " WHERE id=?2 AND session_key=?3 AND outcome='failed' AND id=(SELECT id FROM turns WHERE session_key=?3 ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+    [base_codec::json_str(detail), base_codec::json_str(turn_id), base_codec::json_str(key)],
+    key,
+  )?
+  if retired > 0 && held_marks.length() > 0 {
+    let has_d_held = t.has_column("deliveries", "held_turn")?
+    let has_l_held = t.has_schema("table", "letter_deliveries")? && t.has_column("letter_deliveries", "held_turn")?
+    for m in held_marks {
+      let (letter, thread, n) = m
+      if letter {
+        if !has_l_held {
+          return Err(sql_db::sql_error(HELD_COLUMN_MISSING, "letter_deliveries.held_turn column missing"))
+        }
+        let updated = t.run(
+          "UPDATE letter_deliveries SET held_turn=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",
+          [base_codec::json_str(turn_id), base_codec::json_str(key), thread, n],
+        )?
+        if updated == 0 {
+          return Err(sql_db::sql_error(RETIRE_TURN_MISMATCH, "held input mark changed"))
+        }
+      } else {
+        if !has_d_held {
+          return Err(sql_db::sql_error(HELD_COLUMN_MISSING, "deliveries.held_turn column missing"))
+        }
+        let updated = t.run_thread_entry_json(
+          "UPDATE deliveries SET held_turn=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",
+          [base_codec::json_str(turn_id), base_codec::json_str(key), thread, n],
+          thread,
+        )?
+        if updated == 0 {
+          return Err(sql_db::sql_error(RETIRE_TURN_MISMATCH, "held input mark changed"))
+        }
+      }
+    }
+  }
+  Ok(retired)
+}
+
+/// Atomically retire a failed turn's retry-wait marker (wraps in `db.tx` when autocommitting).
+/// Rolls back and returns `Ok(0)` if a `held_marks` row matched zero rows.
+pub fn retire_wait_turn(
+  db : sql_db::Db,
+  key : String,
+  turn_id : String,
+  detail : String,
+  held_marks~ : Array[(Bool, base_codec::Json, base_codec::Json)] = [],
+) -> Result[Int, sql_db::SqlError] {
+  if turn_id == "" { return Ok(0) }
+  let body = fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    retire_wait_turn_in_tx(t, key, turn_id, detail, held_marks~)
+  }
+  let done = if db.autocommit() { db.tx(body) } else { db.savepoint_err("retire_wait", body, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }) }
+  match done {
+    Err(e) if e.code == RETIRE_TURN_MISMATCH => Ok(0)
+    other => other
+  }
+}
+
+/// Atomically switch a session's profile and retire its latest failed turn's retry-wait marker in one transaction.
+/// Rolls back and returns `Ok(0)` if either the session guard or the turn retirement matched zero rows.
+pub fn set_session_profile_and_retire_wait(
+  db : sql_db::Db,
+  key : String,
+  profile : String,
+  pinned : Bool,
+  turn_id : String,
+  detail : String,
+  profiles~ : Option[Option[Array[String]]] = None,
+  from~ : Option[String] = None,
+  allow_pinned~ : Bool = false,
+  held_marks~ : Array[(Bool, base_codec::Json, base_codec::Json)] = [],
+) -> Result[Int, sql_db::SqlError] {
+  let body = fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let changed = set_session_profile(t, key, profile, pinned, profiles~, from~, allow_pinned~)?
+    if changed > 0 && turn_id != "" {
+      if retire_wait_turn_in_tx(t, key, turn_id, detail, held_marks~)? == 0 {
+        return Err(sql_db::sql_error(RETIRE_TURN_MISMATCH, "wait turn state changed"))
+      }
+    }
+    Ok(changed)
+  }
+  let done = if db.autocommit() { db.tx(body) } else { db.savepoint_err("profile_retire", body, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }) }
+  match done {
+    Err(e) if e.code == RETIRE_TURN_MISMATCH => Ok(0)
+    other => other
+  }
+}
+
+/// Full pre-switch snapshot of a session's mutable account/runtime columns, its prior `runtime_sessions` row
+/// (if any), and optionally the prior failed `turns` row so a failed explicit switch can roll back atomically
+/// without leaving partial state.
+pub struct SessionSwitchSnapshot {
+  runtime : base_codec::Json
+  original_runtime : base_codec::Json
+  profile : base_codec::Json
+  profile_pinned : base_codec::Json
+  profiles : base_codec::Json
+  model : base_codec::Json
+  effort : base_codec::Json
+  fast : base_codec::Json
+  speed : base_codec::Json
+  tui : base_codec::Json
+  context : base_codec::Json
+  context_before : base_codec::Json
+  compactions : base_codec::Json
+  runtime_session_id_val : base_codec::Json
+  runtime_session_id : Option[String]
+  runtime_session_row : Option[(base_codec::Json, base_codec::Json, base_codec::Json)]
+  turn_snapshot : Option[(String, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json, Option[base_codec::Json])]
+}
+
+/// Capture a session's account/runtime columns, prior `runtime_sessions` entry, and optional failed `turns` row
+/// before an explicit account/runtime switch or retry.
+pub fn snapshot_session_switch(db : sql_db::Db, key : String, turn_id~ : String = "") -> Result[Option[SessionSwitchSnapshot], sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  let row = match db.first(
+    "SELECT runtime, original_runtime, profile, profile_pinned, profiles, model, effort, fast, speed, tui, context, context_before, compactions, runtime_session_id FROM sessions WHERE key = ?1",
+    [k],
+  )? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let rsid_val = sql_db::row_val(row, "runtime_session_id")
+  let rsid = match rsid_val {
+    Str(s) if s != "" => Some(s)
+    _ => None
+  }
+  let rs_row = match rsid {
+    Some(id) => match db.first(
+      "SELECT profile, at, runtime FROM runtime_sessions WHERE session_key = ?1 AND id = ?2 LIMIT 1",
+      [k, base_codec::json_str(id)],
+    )? {
+      Some(rr) => Some((sql_db::row_val(rr, "profile"), sql_db::row_val(rr, "at"), sql_db::row_val(rr, "runtime")))
+      None => None
+    }
+    None => None
+  }
+  let turn_snap = if turn_id != "" {
+    let has_hs = db.has_column("turns", "held_stamped")?
+    let sql = if has_hs {
+      "SELECT outcome, declared, wait_seconds, detail, held_stamped FROM turns WHERE id = ?1 AND session_key = ?2 LIMIT 1"
+    } else {
+      "SELECT outcome, declared, wait_seconds, detail FROM turns WHERE id = ?1 AND session_key = ?2 LIMIT 1"
+    }
+    match db.first(sql, [base_codec::json_str(turn_id), k])? {
+      Some(tr) => Some((
+        turn_id,
+        sql_db::row_val(tr, "outcome"),
+        sql_db::row_val(tr, "declared"),
+        sql_db::row_val(tr, "wait_seconds"),
+        sql_db::row_val(tr, "detail"),
+        if has_hs { Some(sql_db::row_val(tr, "held_stamped")) } else { None },
+      ))
+      None => None
+    }
+  } else {
+    None
+  }
+  Ok(Some(SessionSwitchSnapshot::{
+    runtime: sql_db::row_val(row, "runtime"),
+    original_runtime: sql_db::row_val(row, "original_runtime"),
+    profile: sql_db::row_val(row, "profile"),
+    profile_pinned: sql_db::row_val(row, "profile_pinned"),
+    profiles: sql_db::row_val(row, "profiles"),
+    model: sql_db::row_val(row, "model"),
+    effort: sql_db::row_val(row, "effort"),
+    fast: sql_db::row_val(row, "fast"),
+    speed: sql_db::row_val(row, "speed"),
+    tui: sql_db::row_val(row, "tui"),
+    context: sql_db::row_val(row, "context"),
+    context_before: sql_db::row_val(row, "context_before"),
+    compactions: sql_db::row_val(row, "compactions"),
+    runtime_session_id_val: rsid_val,
+    runtime_session_id: rsid,
+    runtime_session_row: rs_row,
+    turn_snapshot: turn_snap,
+  }))
+}
+
+/// Atomically restore `sessions`, `runtime_sessions`, and any retired `turns` row to `snap` after a failed explicit switch.
+pub fn restore_session_switch(db : sql_db::Db, key : String, snap : SessionSwitchSnapshot) -> Result[Int, sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let changed = t.run_opened_view_session(
+      "UPDATE sessions SET runtime = ?2, original_runtime = ?3, profile = ?4, profile_pinned = ?5, profiles = ?6, model = ?7, effort = ?8, fast = ?9, speed = ?10, tui = ?11, context = ?12, context_before = ?13, compactions = ?14, runtime_session_id = ?15 WHERE key = ?1",
+      [
+        k,
+        snap.runtime,
+        snap.original_runtime,
+        snap.profile,
+        snap.profile_pinned,
+        snap.profiles,
+        snap.model,
+        snap.effort,
+        snap.fast,
+        snap.speed,
+        snap.tui,
+        snap.context,
+        snap.context_before,
+        snap.compactions,
+        snap.runtime_session_id_val,
+      ],
+      key,
+      false,
+    )?
+    match snap.runtime_session_id {
+      Some(id) => match snap.runtime_session_row {
+        Some((prof, at, rt)) => {
+          let _ = t.run(
+            "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (session_key, id) DO UPDATE SET profile = excluded.profile, at = excluded.at, runtime = excluded.runtime",
+            [k, base_codec::json_str(id), prof, at, rt],
+          )?
+        }
+        None => {
+          let _ = t.run(
+            "DELETE FROM runtime_sessions WHERE session_key = ?1 AND id = ?2",
+            [k, base_codec::json_str(id)],
+          )?
+        }
+      }
+      None => ()
+    }
+    match snap.turn_snapshot {
+      Some((tid, outcome, declared, wait_seconds, detail, Some(hs))) => {
+        if t.has_column("turns", "held_stamped")? {
+          let _ = t.run_outflow_session(
+            "UPDATE turns SET outcome=?1, declared=?2, wait_seconds=?3, detail=?4, held_stamped=?5 WHERE id=?6 AND session_key=?7",
+            [outcome, declared, wait_seconds, detail, hs, base_codec::json_str(tid), k],
+            key,
+          )?
+        } else {
+          let _ = t.run_outflow_session(
+            "UPDATE turns SET outcome=?1, declared=?2, wait_seconds=?3, detail=?4 WHERE id=?5 AND session_key=?6",
+            [outcome, declared, wait_seconds, detail, base_codec::json_str(tid), k],
+            key,
+          )?
+        }
+      }
+      Some((tid, outcome, declared, wait_seconds, detail, None)) => {
+        let _ = t.run_outflow_session(
+          "UPDATE turns SET outcome=?1, declared=?2, wait_seconds=?3, detail=?4 WHERE id=?5 AND session_key=?6",
+          [outcome, declared, wait_seconds, detail, base_codec::json_str(tid), k],
+          key,
+        )?
+      }
+      None => ()
+    }
+    Ok(changed)
+  })
+}

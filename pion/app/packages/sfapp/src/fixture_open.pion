@@ -248,6 +248,10 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       dui.job_tab = if mode == "chat-job-schedule-config" { 1 } else { 0 }
       open_job(src, r, "j-sched")
     }
+    "chat-stuck-unified-dialog" | "chat-stuck-unified-remote-dialog" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_chat_stuck_switch_fixture(src, r)
+    }
     _ => ()
   }
 }

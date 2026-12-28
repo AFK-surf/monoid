@@ -16,7 +16,10 @@ import "station_sys"
 // older stations ignore unknown fields and would move skipped accounts anyway, so clients hide module selection without it.
 // `retryWaiting`: `session.retry` on a turn that waits for the station's own retry tries it now (`retry_wait_now`); older
 // stations refuse it with 409, so clients offer it only where this is listed.
-let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting"]
+// `rateLimitActions`: `session.reassign` accepts `rate_limit:` failures with `(thread, seq)` race checks and atomic
+// explicit `unpin`/`profile`/`profiles` updates without widening billing scope; older stations ignore `rate_limit:` or
+// unknown fields, so clients offer the unified local-switch entry only where this is listed.
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting", "rateLimitActions"]
 
 fn effective_station_channel(cfg : base_codec::Json, app : String) -> String {
   let given = field(cfg, "updateChannel").trim()

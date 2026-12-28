@@ -763,17 +763,36 @@ fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // started the next turn already, or its chat is no longer here. Not now (own_start.pion, its room held, its process may yet act
 // on what it holds, or its start was refused), it has a place, come to with the next look at the inbox: nothing in the store
 // need say that it goes on.
-fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, words : String) -> Unit {
+fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, words : String, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None) -> Unit {
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   match own_turn(db, owner, key) {
-    OwnTurn::Gone => return
-    OwnTurn::May(row, _) if !begins_held(owner, key) => match resume_turn(w, s, e, db, owner, row, key, thread, words) {
-      Err((_, err)) => io_eprintln(w, "going on with " + key + " failed: " + err)
+    OwnTurn::Gone => {
+      if locked_target.is_some() { abort_locked_async_attempt(owner, key) }
+      return
+    }
+    OwnTurn::Away => {
+      if locked_target.is_some() {
+        abort_locked_async_attempt(owner, key)
+        return
+      }
+    }
+    OwnTurn::May(row, _) if !begins_held(owner, key) => match resume_turn(w, s, e, db, owner, row, key, thread, words, fail_on_plan_err~, locked_target~) {
+      Err((_, err)) => {
+        io_eprintln(w, "going on with " + key + " failed: " + err)
+        if locked_target.is_some() {
+          abort_locked_async_attempt(owner, key)
+          return
+        }
+      }
+      Ok(ResumeTurnOutcome::TerminalNotice) if locked_target.is_some() => {
+        abort_locked_async_attempt(owner, key)
+        return
+      }
       Ok(_) => return
     }
     _ => ()
   }
-  own_start_put_off(db, owner, key, "", ResumeWake(thread, words, false, None, ""))
+  own_start_put_off(db, owner, key, "", ResumeWake(thread, words, fail_on_plan_err, None, "", locked_target))
 }
 
 // The thread a session goes on in: its turn's, else, as a notice or a letter began that one, where its notices go
@@ -844,63 +863,602 @@ fn int_column(row : Map[String,base_codec::Json], name : String) -> Int64 {
   match sql_db::row_val(row,name) { Num(d,_) => d.to_int64(); _ => -1L }
 }
 
+struct ReassignOptions {
+  unpin : Bool
+  allow_profile : Bool
+  retry_own : Bool
+  profile : Option[String]
+  profiles : Option[Array[String]]
+}
+
+fn parse_reassign_options(body : String) -> Result[ReassignOptions, (Int, String)] {
+  let j = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
+    Ok(v) => v
+    Err(_) => return Err((400, "invalid failure notice"))
+  }
+  let unpin = match prop(j, "unpin") {
+    Bool(b) => b
+    Null => false
+    _ => return Err((400, "invalid unpin"))
+  }
+  let allow_profile = match prop(j, "allowProfile") {
+    Bool(b) => b
+    Null => false
+    _ => return Err((400, "invalid allowProfile"))
+  }
+  let retry_own = match prop(j, "retryOwn") {
+    Bool(b) => b
+    Null => false
+    _ => return Err((400, "invalid retryOwn"))
+  }
+  let profile = match prop(j, "profile") {
+    Str(s) => {
+      let t = s.trim()
+      if t == "" { return Err((400, "invalid profile")) }
+      Some(t)
+    }
+    Null => None
+    _ => return Err((400, "invalid profile"))
+  }
+  let profiles = match prop(j, "profiles") {
+    Arr(xs) => {
+      let out : Array[String] = []
+      for x in xs {
+        match x {
+          Str(s) => {
+            let t = s.trim()
+            if t == "" { return Err((400, "invalid profiles")) }
+            if !out.contains(t) { out.push(t) }
+          }
+          _ => return Err((400, "invalid profiles"))
+        }
+      }
+      if out.length() == 0 { return Err((400, "profiles cannot be empty")) }
+      Some(out)
+    }
+    Null => None
+    _ => return Err((400, "invalid profiles"))
+  }
+  if allow_profile && profile.is_none() {
+    return Err((400, "allowProfile requires profile"))
+  }
+  Ok(ReassignOptions::{ unpin, allow_profile, retry_own, profile, profiles })
+}
+
+fn deliver_targeted_held_batch(
+  w : World,
+  s : Scope,
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  target_prof : String,
+  only_paid : Bool,
+  held_newest : String,
+  snap_opt : Option[station_store::SessionSwitchSnapshot],
+  rest_turn~ : (String, Int64) = ("", 0L),
+) -> Result[Unit, (Int, String)] {
+  let held_in = owner.failed_input.get(key)
+  let held_said = owner.failover.held_said.get(key)
+  let held_given_up = owner.failover.given_up.get(key)
+  let held_pending_stamp = owner.failover.pending_held_stamps.get(key)
+  let saved_waiting = owner.waiting.get(key)
+  clear_failed_input(owner, key)
+  let _ = owner.failover.held_said.remove(key)
+  let _ = owner.failover.given_up.remove(key)
+  owner.failover.explicit_target.set(key, ExplicitTargetLock::{ profile: target_prof, only_paid, input_newest: Some(held_newest) })
+  let outcome : Array[TargetedDeliveryOutcome] = []
+  let deliv = deliver_pending(w, s, e, db, owner, only_keys=Some([key]), pressed=key, drain_queue=false, pressed_outcome=Some(outcome))
+  if outcome.length() > 0 {
+    match outcome[0] {
+      TargetedDeliveryOutcome::ParkedWait => {
+        clear_stale_wait_after_explicit_accept(owner, key)
+        if owner.notices.waits_for(key) {
+          owner.notices.rest(key, rest_turn.1)
+        }
+        return Ok(())
+      }
+      TargetedDeliveryOutcome::Started => {
+        clear_stale_wait_after_explicit_accept(owner, key)
+        return Ok(())
+      }
+      TargetedDeliveryOutcome::RecordedTurnFailure => return Ok(())
+      TargetedDeliveryOutcome::NotAccepted => ()
+    }
+  }
+  let _ = owner.failover.explicit_target.remove(key)
+  if !owner.active.contains(key) {
+    owner.unclaim(key)
+    owner.release_slot(key)
+    owner.borrow.sync_local_active(owner)
+  }
+  if let Some(v) = held_in { fail_input(owner, key, v) }
+  if let Some(v) = held_said { owner.failover.held_said.set(key, v) }
+  if let Some(v) = held_given_up { owner.failover.given_up.set(key, v) }
+  if let Some(v) = held_pending_stamp { record_pending_held_stamp(owner, key, v) }
+  if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+  if let Some(sn) = snap_opt {
+    if let Err(err) = station_store::restore_session_switch(db, key, sn) {
+      return Err((500, err.message))
+    }
+  }
+  match deliv {
+    Err(err) => Err((500, err))
+    Ok(_) => Err((409, "session could not start"))
+  }
+}
+
+fn reassign_entry_is_billed(cfg : base_codec::Json, data : String, id : String, fallback_rt : String) -> Option[Bool] {
+  let entry = match profile_entry_of(cfg, id) {
+    Some(e) => e
+    None => return None
+  }
+  let rts = effective_profile_runtimes(entry)
+  let rt = if rts.length() > 0 && rts[0] != "" { rts[0] } else { fallback_rt }
+  match parse_profile_config(cfg, data, id, rt) {
+    Ok(p) => Some(station_drivers::billed_per_use(p))
+    Err(_) => {
+      let acc = prop(entry, "access")
+      let kind = field(acc, "kind")
+      let prov = field(acc, "provider")
+      let billed = match kind {
+        "anthropic-api" => true
+        "env" | "api-provider" => prov != "kimi-code" && prov != "kimi-code-global"
+        _ => station_drivers::access_kind_from_str(kind) != station_drivers::AccessKind::Subscription
+      }
+      Some(billed)
+    }
+  }
+}
+
+fn reassign_select_explicit_profile(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  now_ms : Int64,
+  old_rt : String,
+  model_opt : Option[String],
+  ws_opt : Option[String],
+  cur_profile : String,
+  target_id : String,
+  only_paid : Bool,
+  exclude_key : String,
+  speed : String,
+) -> Result[(String, station_drivers::Profile), String] {
+  match select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, [target_id], [cur_profile], true, only_paid=only_paid, exclude_key=exclude_key, speed=speed) {
+    Ok(p) if p.id == target_id => return Ok((old_rt, p))
+    Ok(_) => return Err("selected profile did not match requested target")
+    Err(same_err) => {
+      if old_rt == "acp" || model_opt.is_none() { return Err(same_err) }
+      let entry = match profile_entry_of(cfg, target_id) {
+        Some(e) => e
+        None => return Err(same_err)
+      }
+      for other_rt in effective_profile_runtimes(entry) {
+        if other_rt == "" || other_rt == old_rt || other_rt == "acp" || !speed_allows_runtime(old_rt, other_rt, speed.trim(), false) { continue }
+        match pick_moved_to(other_rt, speed, fn(sp : String) -> Result[station_drivers::Profile, String] {
+          select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, other_rt, model_opt, ws_opt, [target_id], [cur_profile], true, only_paid=only_paid, exclude_key=exclude_key, speed=sp)
+        }) {
+          Ok(p) if p.id == target_id => return Ok((other_rt, p))
+          _ => ()
+        }
+      }
+      Err(same_err)
+    }
+  }
+}
+
 // A failure whose allowance showed a limit (actor.ts `LIMIT_SHOWN`, its notice's 重新分配账号) moved to another account
 // of its runtime that can run it now, going on there (hub.ts `reassign`, the actor's `reassign`); one kept to its
 // profile, or with none other, is told so. A stale notice, a turn under way or messages yet to take change nothing.
 fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, body : String) -> Result[Unit,(Int,String)] {
   let (thread,seq) = match notice_of(body) { Some(n) => n; None => return Err((400,"invalid failure notice")) }
+  let opts = parse_reassign_options(body)?
+  let is_explicit = opts.unpin || opts.allow_profile || opts.retry_own || opts.profile.is_some() || opts.profiles.is_some()
+  if owner.leaving() { return Err((503, STATION_STOPPING)) }
   let k = base_codec::json_str(key)
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) {
     Ok(Some(r)) => r
     Ok(None) => return Err((404,"unknown session " + key))
     Err(err) => return Err((500,err.message))
   }
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return Ok(()) }
+  let archived = !(sql_db::row_val(srow, "archived_at") is Null)
+  let inactive_ws = handoff_ws_is_inactive(text_column(srow, "ws"))
+  let handed = match db.first("SELECT 1 AS x FROM handed_over WHERE session=?1 LIMIT 1", [k]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(err) => return Err((500, err.message))
+  }
+  if archived || inactive_ws || moving_here(owner, key) || handed {
+    return if is_explicit { Err((409, "session is unavailable")) } else { Ok(()) }
+  }
+  let blocked_state = owner.active.contains(key) ||
+  has_suspended_turn(owner, key) ||
+  begins_held(owner, key) ||
+  owner.tiers.holds(key) ||
+  crash_resume_waits(owner, key) ||
+  owner.failover.handoff_prepared.contains(key) ||
+  owner.failover.handoff_in_flight.contains(key) ||
+  owner.failover.owed.owes_given(key) ||
+  !cmft_ready(db, owner, key, owner.mono_ms())
+  if blocked_state {
+    return if is_explicit { Err((409, "session is busy")) } else { Ok(()) }
+  }
   if owner.failover.cap_queue.is_queued(key) {
+    if is_explicit { return Err((409, "session is busy")) }
     if request_cap_choice(db, owner, srow, key, thread, seq) {
       match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
     }
     return Ok(())
   }
-  let last = match db.first("SELECT outcome,detail,about_thread,about_n FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[k]) {
+  let last = match db.first("SELECT id,outcome,detail,about_thread,about_n,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[k]) {
     Ok(Some(r)) => r
-    Ok(None) => return Ok(())
+    Ok(None) => return if is_explicit { Err((409, "notice is not the latest failed turn")) } else { Ok(()) }
     Err(err) => return Err((500,err.message))
   }
+  let last_turn_id = text_column(last, "id")
+  let last_turn_ended_at = int_column(last, "ended_at")
   let detail = text_column(last,"detail")
   let is_limit = detail.starts_with("limit:")
+  let is_rate_limit = detail.starts_with("rate_limit:")
   let is_auth = detail.starts_with("auth:")
   let is_borrow = detail.starts_with("borrow_not_lent:")
   let matches_last = text_column(last,"outcome") == "failed" && int_column(last,"about_thread") == thread && int_column(last,"about_n") == seq
-  if can_give(db, owner, key) && !(matches_last && is_borrow) {
+  let pinned = match sql_db::row_val(srow,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
+  let old_rt = text_column(srow,"runtime")
+  let cur_profile = text_column(srow,"profile")
+  let model_opt = optional(text_column(srow,"model"))
+  let ws_opt = optional(text_column(srow,"ws"))
+  let speed = kept_speed(srow)
+  if opts.retry_own && opts.profile.is_some() && opts.profile != Some(cur_profile) {
+    return Err((409, "session account changed"))
+  }
+  let wants_own = opts.retry_own || (cur_profile != "" && opts.profile == Some(cur_profile))
+  let total_rows = match count_pending_deliveries_and_letters(db, key) {
+    Ok(n) => n
+    Err(err) => return Err((500, err))
+  }
+  let has_waiting_notice = owner.notices.waits_for(key)
+  let (pending_blocks, held_batch_newest) : (Bool, Option[String]) = if total_rows == 0 && !has_waiting_notice {
+    (false, None)
+  } else {
+    let key_batch = match waiting_batch(db, owner, key) {
+      Ok(b) => b
+      Err(err) => return Err((500, err.message))
+    }
+    if !is_explicit && matches_last && is_borrow {
+      (false, match key_batch { Some(b) => Some(b.newest()); None => None })
+    } else if matches_last && (is_rate_limit || (wants_own && is_limit) || (is_explicit && is_borrow)) {
+      match key_batch {
+        Some(b) => {
+          let no_extras = b.commands.length() == 0 && b.behind.length() == 0 && b.deferred_marks.length() == 0
+          let exact_rows = b.deliveries.length() == total_rows
+          let newest_ok = owner.failed_input.get(key) == Some(b.newest())
+          let said_ok = match owner.failover.held_said.get(key) {
+            Some(hs) => hs == b.newest_said()
+            None => true
+          }
+          let mut owned = true
+          if is_explicit {
+            let held = match owner.failover.pending_held_stamps.get(key) {
+              Some(p) if p.turn == last_turn_id => pending_held_mark_set(p.marks)
+              _ => Map::new()
+            }
+            if last_turn_id == "" { owned = false }
+            for mark in b.deliveries {
+              if b.held_turn_of(mark) != last_turn_id && !held.contains(input_mark_key(mark)) { owned = false }
+            }
+            if b.notices_upto > 0L || has_waiting_notice {
+              match owner.notices.pending.get(key) {
+                Some(xs) => {
+                  if xs.is_empty() { owned = false }
+                  for n in xs {
+                    let note_owned = owner.notices.rests(key, n.told()) || (last_turn_ended_at > 0L && n.told() > 0L && n.told() <= last_turn_ended_at)
+                    if !note_owned { owned = false }
+                  }
+                }
+                None => owned = false
+              }
+            }
+          }
+          if no_extras && exact_rows && newest_ok && said_ok && owned {
+            (false, Some(b.newest()))
+          } else {
+            (true, None)
+          }
+        }
+        None => (true, None)
+      }
+    } else {
+      (gives_now(db, owner, key, total_rows > 0 || has_waiting_notice), None)
+    }
+  }
+  if pending_blocks {
+    if is_explicit { return Err((409, "session has pending messages")) }
     if request_cap_choice(db, owner, srow, key, thread, seq) {
       match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
     }
     return Ok(())
   }
-  if !matches_last || (!is_limit && !is_auth && !is_borrow) { return Ok(()) }
-  let pinned = match sql_db::row_val(srow,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
-  let old_rt = text_column(srow,"runtime")
-  let moved = if pinned { None } else {
-    let listed = parse_session_profiles(srow)
-    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true, speed=kept_speed(srow)) {
-      Ok((rt, p)) => Some((rt, p.id))
-      Err(_) => None
+  if !matches_last || (!is_limit && !is_rate_limit && !is_auth && !is_borrow) {
+    return if is_explicit { Err((409, "notice is not the latest failed turn")) } else { Ok(()) }
+  }
+  let cfg = match disk_json(w, owner.data + "/config.json") {
+    Ok(c) => c
+    Err(err) => return Err((500, err))
+  }
+  let home = home_workspace(w, owner.data)
+  let now_ms = owner.wall_ms(w)
+  let cur_is_billed = match parse_profile_config(cfg, owner.data, cur_profile, old_rt) {
+    Ok(p) => station_drivers::billed_per_use(p)
+    Err(_) => false
+  }
+  let only_paid = !cur_is_billed
+  // Enforce hard billing boundary before any selection or DB write: subscription sessions can never widen to billed-per-use.
+  if let Some(pid) = opts.profile {
+    match reassign_entry_is_billed(cfg, owner.data, pid, old_rt) {
+      None => return Err((400, "unknown profile: " + pid))
+      Some(true) if only_paid => return Err((409, "cannot switch subscription session to billed-per-use account"))
+      _ => ()
+    }
+  }
+  if let Some(ps) = opts.profiles {
+    for pid in ps {
+      match reassign_entry_is_billed(cfg, owner.data, pid, old_rt) {
+        None => return Err((400, "unknown profile: " + pid))
+        Some(true) if only_paid => return Err((409, "cannot add billed-per-use account to subscription session"))
+        _ => ()
+      }
+    }
+  }
+  if (is_explicit || wants_own) && last_turn_id != "" {
+    let _ = ensure_held_columns_ready(db, Some(owner))
+  }
+  let retire_held_marks : Array[(Bool, base_codec::Json, base_codec::Json)] = []
+  if held_batch_newest.is_some() && last_turn_id != "" {
+    if let Some(p) = owner.failover.pending_held_stamps.get(key) && p.turn == last_turn_id {
+      for m in p.marks { retire_held_marks.push((m.letter, m.thread, m.n)) }
+    }
+  }
+  // Own-account recovery takes priority: explicit `retryOwn` (or `profile == cur_profile`) accepts both `rate_limit:`
+  // and `limit:`, validates `cur_profile` is healthy under the billing guard, and resumes locked to `cur_profile`
+  // (`keep_own_profile=true` / `locked_profile=Some(cur_profile)`) so concurrent races can never fall back to another profile.
+  let auto_own = is_rate_limit && !wants_own && opts.profile.is_none() && cur_profile != ""
+  if wants_own || auto_own {
+    if wants_own && !is_rate_limit && !is_limit {
+      return Err((409, "notice is not a rate limit failure"))
+    }
+    if cur_profile == "" {
+      return Err((409, "selected account is not available"))
+    }
+    let own_ready = select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, [cur_profile], [], true, only_paid=only_paid, exclude_key=key, speed=speed).is_ok()
+    if own_ready {
+      let own_snap = if wants_own {
+        let sn = match station_store::snapshot_session_switch(db, key, turn_id=last_turn_id) {
+          Ok(s) => s
+          Err(err) => return Err((500, err.message))
+        }
+        match station_store::retire_wait_turn(db, key, last_turn_id, SWITCH_HELD_DETAIL, held_marks=retire_held_marks) {
+          Ok(0) if last_turn_id != "" => return Err((409, "session state changed"))
+          Ok(_) => ()
+          Err(err) => return Err((500, err.message))
+        }
+        sn
+      } else {
+        None
+      }
+      if let Some(held_newest) = held_batch_newest {
+        return deliver_targeted_held_batch(w, s, e, db, owner, key, cur_profile, only_paid, held_newest, own_snap, rest_turn=(last_turn_id, last_turn_ended_at))
+      }
+      let saved_waiting = owner.waiting.get(key)
+      owner.failover.explicit_target.set(key, ExplicitTargetLock::{ profile: cur_profile, only_paid, input_newest: None })
+      let res = resume_turn(w, s, e, db, owner, srow, key, thread, station_drivers::GO_ON_AFTER_SPENT, fail_on_plan_err=true, locked_target=Some((cur_profile, only_paid)))
+      match res {
+        Ok(ResumeTurnOutcome::Started) | Ok(ResumeTurnOutcome::Waiting) => {
+          clear_stale_wait_after_explicit_accept(owner, key)
+          if !wants_own { keep_own_try(db, owner, key) }
+          return Ok(())
+        }
+        Ok(ResumeTurnOutcome::TerminalNotice) => {
+          if wants_own {
+            if !owner.active.contains(key) {
+              owner.unclaim(key)
+              owner.release_slot(key)
+              owner.borrow.sync_local_active(owner)
+              if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+              if let Some(sn) = own_snap {
+                if let Err(rerr) = station_store::restore_session_switch(db, key, sn) { return Err((500, rerr.message)) }
+              }
+            }
+            return Err((409, "session could not start"))
+          }
+          keep_own_try(db, owner, key)
+          return Ok(())
+        }
+        Err(err) => {
+          if wants_own && !owner.active.contains(key) {
+            owner.unclaim(key)
+            owner.release_slot(key)
+            owner.borrow.sync_local_active(owner)
+            if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+            if let Some(sn) = own_snap {
+              if let Err(rerr) = station_store::restore_session_switch(db, key, sn) { return Err((500, rerr.message)) }
+            }
+          }
+          return Err(err)
+        }
+      }
+    } else if wants_own {
+      return Err((409, "selected account is not available"))
+    }
+  }
+  if pinned && !opts.unpin {
+    if is_explicit { return Err((409, "session profile is pinned")) }
+  }
+  let current_listed = parse_session_profiles(srow)
+  let single_pinned_own = pinned && cur_profile != "" && current_listed.length() == 1 && current_listed[0] == cur_profile
+  let eff_listed : Array[String] = match opts.profiles {
+    Some(ps) => {
+      let out = ps.copy()
+      if opts.allow_profile {
+        if let Some(pid) = opts.profile {
+          if !out.contains(pid) { out.push(pid) }
+        }
+      }
+      out
+    }
+    None => if opts.unpin && single_pinned_own {
+      []
+    } else if opts.allow_profile {
+      match opts.profile {
+        Some(pid) if current_listed.length() > 0 => {
+          let out = current_listed.copy()
+          if !out.contains(pid) { out.push(pid) }
+          out
+        }
+        _ => current_listed
+      }
+    } else {
+      current_listed
+    }
+  }
+  if let Some(pid) = opts.profile {
+    if eff_listed.length() > 0 && !eff_listed.contains(pid) {
+      return Err((409, "profile is not in session allowed profiles"))
+    }
+  }
+  let moved : Option[(String, String)] = if pinned && !opts.unpin {
+    None
+  } else {
+    match opts.profile {
+      Some(target_id) => {
+        if target_id == cur_profile {
+          return Err((409, "selected account is not available"))
+        }
+        match reassign_select_explicit_profile(w, db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, cur_profile, target_id, only_paid, key, speed) {
+          Ok((rt, p)) => Some((rt, p.id))
+          Err(why) => return Err((409, why))
+        }
+      }
+      None => match select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, eff_listed, [cur_profile], true, only_paid=only_paid, exclude_key=key, speed=speed) {
+        Ok((rt, p)) => Some((rt, p.id))
+        Err(why) => if is_explicit { return Err((409, why)) } else { None }
+      }
     }
   }
   match moved {
     Some((next_rt, id)) => {
-      let upd = if next_rt != old_rt {
-        let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-        switch_session_runtime(db, cfg, key, srow, next_rt, id, owner.wall_ms(w))
+      let snap = if is_explicit {
+        match station_store::snapshot_session_switch(db, key, turn_id=last_turn_id) {
+          Ok(sn) => sn
+          Err(err) => return Err((500, err.message))
+        }
       } else {
-        switch_session_profile(db, key, srow, id)
+        None
       }
-      match upd { Err(err) => return Err((500,err.message)); Ok(_) => () }
+      let next_profiles : Option[Array[String]] = if eff_listed.length() > 0 { Some(eff_listed) } else { None }
+      let upd = if next_rt != old_rt {
+        switch_session_runtime(
+          db,
+          cfg,
+          key,
+          srow,
+          next_rt,
+          id,
+          owner.wall_ms(w),
+          profiles=Some(next_profiles),
+          from=Some(cur_profile),
+          allow_pinned=opts.unpin,
+          retire_turn=if is_explicit { Some((last_turn_id, SWITCH_HELD_DETAIL)) } else { None },
+          retire_held_marks~,
+        )
+      } else if is_explicit {
+        station_store::set_session_profile_and_retire_wait(
+          db,
+          key,
+          id,
+          false,
+          last_turn_id,
+          SWITCH_HELD_DETAIL,
+          profiles=Some(next_profiles),
+          from=Some(cur_profile),
+          allow_pinned=opts.unpin,
+          held_marks=retire_held_marks,
+        )
+      } else {
+        station_store::set_session_profile(db, key, id, false, profiles=Some(next_profiles), from=Some(cur_profile), allow_pinned=opts.unpin)
+      }
+      let changed = match upd { Err(err) => return Err((500,err.message)); Ok(n) => n }
+      if changed == 0 {
+        return if is_explicit { Err((409, "session state changed")) } else { Ok(()) }
+      }
       // (its process ran on the account left: the next starts on the one taken)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+      if is_explicit {
+        if let Some(held_newest) = held_batch_newest {
+          return deliver_targeted_held_batch(w, s, e, db, owner, key, id, only_paid, held_newest, snap, rest_turn=(last_turn_id, last_turn_ended_at))
+        }
+        let saved_waiting = owner.waiting.get(key)
+        let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) {
+          Ok(Some(r)) => r
+          Ok(None) => {
+            if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+            if let Some(sn) = snap {
+              if let Err(err) = station_store::restore_session_switch(db, key, sn) { return Err((500, err.message)) }
+            }
+            return Err((404, "unknown session " + key))
+          }
+          Err(err) => {
+            if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+            if let Some(sn) = snap {
+              if let Err(rerr) = station_store::restore_session_switch(db, key, sn) { return Err((500, rerr.message)) }
+            }
+            return Err((500, err.message))
+          }
+        }
+        let go_on = if is_borrow {
+          station_drivers::GO_ON_AFTER_NETWORK
+        } else if is_auth {
+          station_drivers::GO_ON_AFTER_AUTH
+        } else {
+          station_drivers::GO_ON_AFTER_SPENT
+        }
+        owner.failover.explicit_target.set(key, ExplicitTargetLock::{ profile: id, only_paid, input_newest: None })
+        match resume_turn(w,s,e,db,owner,now_row,key,thread,go_on,fail_on_plan_err=true,locked_target=Some((id, only_paid))) {
+          Ok(ResumeTurnOutcome::Started) | Ok(ResumeTurnOutcome::Waiting) => {
+            clear_stale_wait_after_explicit_accept(owner, key)
+            return Ok(())
+          }
+          Ok(ResumeTurnOutcome::TerminalNotice) => {
+            if !owner.active.contains(key) {
+              owner.unclaim(key)
+              owner.release_slot(key)
+              owner.borrow.sync_local_active(owner)
+              if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+              if let Some(sn) = snap {
+                if let Err(err) = station_store::restore_session_switch(db, key, sn) { return Err((500, err.message)) }
+              }
+            }
+            return Err((409, "session could not start"))
+          }
+          Err(err) => {
+            if !owner.active.contains(key) {
+              owner.unclaim(key)
+              owner.release_slot(key)
+              owner.borrow.sync_local_active(owner)
+              if let Some(wt) = saved_waiting { owner.waiting.set(key, wt) }
+              if let Some(sn) = snap {
+                if let Err(rerr) = station_store::restore_session_switch(db, key, sn) { return Err((500, rerr.message)) }
+              }
+            }
+            return Err(err)
+          }
+        }
+      }
       wait_let_go(owner,key)
-      let went = if is_borrow && can_give(db, owner, key) {
+      let went : Result[Unit, (Int, String)] = if (is_borrow || is_rate_limit) && held_batch_newest.is_some() {
         clear_failed_input(owner, key)
         match deliver_pending(w, s, e, db, owner) {
           Err(err) => Err((500, err))
@@ -915,15 +1473,18 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         } else {
           station_drivers::GO_ON_AFTER_SPENT
         }
-        match resume_turn(w,s,e,db,owner,now_row,key,thread,go_on) { Err(err) => Err(err); Ok(_) => Ok(()) }
+        match resume_turn(w,s,e,db,owner,now_row,key,thread,go_on) {
+          Err(err) => Err(err)
+          Ok(_) => Ok(())
+        }
       }
       // (none begun: the station's own try goes on there)
       keep_own_try(db, owner, key)
       went
     }
     None => {
-      if is_limit && !pinned {
-        let now_ms = owner.wall_ms(w)
+      let may_wait = (is_limit || (is_rate_limit && !turn_produced_output_or_tools(db, owner, key, last_turn_id, detail))) && !pinned
+      if may_wait {
         let refill_at = session_refills_at(w, db, owner, srow, now_ms)
         if refill_at > now_ms {
           let wait_ms = refill_at - now_ms

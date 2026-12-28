@@ -442,6 +442,53 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = No
   if db.autocommit() { db.tx(ends) } else { ends(db) }
 }
 
+// Unified in-memory cleanup after an explicit switch/retry is accepted (Started or ParkedWait/Waiting).
+// The prior failed turn's DB wait marker was already retired atomically before acceptance; this clears
+// stale in-memory retry/wait state without disturbing the newly accepted `active` / `slot_asking` /
+// `cap_queue` / `login_holds` / `explicit_target`.
+fn clear_stale_wait_after_explicit_accept(owner : TurnOwner, key : String) -> Unit {
+  let _ = owner.failover.turn_ends.kept_waits.remove(key)
+  let _ = owner.failover.looked_after.remove(key)
+  let _ = owner.failover.owed.wait_stopped(key)
+  let _ = owner.waiting.remove(key)
+  net_forget(owner, key)
+  let _ = owner.failover.refill_failures.remove(key)
+  let _ = owner.failover.overloaded_retries.remove(key)
+  owner.inbox_changed = true
+}
+
+// Unified terminal cleanup when any locked async explicit switch/retry attempt fails or aborts
+// (409, 500, target unavailable, terminal notice, or session gone/away): clears the lock, FIFO queue,
+// parked loan/login holds, borrow slot, and in-memory wait state so no fallback to ordinary retry
+// (`keep_own_try`, `own_start_put_off`, `refill_failover`) or slot leak can occur.
+fn abort_locked_async_attempt(owner : TurnOwner, key : String) -> Unit {
+  let _ = owner.failover.explicit_target.remove(key)
+  let _ = owner.failover.looked_after.remove(key)
+  let _ = owner.failover.turn_ends.kept_waits.remove(key)
+  let _ = owner.failover.owed.wait_stopped(key)
+  let _ = owner.waiting.remove(key)
+  let _ = owner.failover.cap_queue.remove(key)
+  let _ = owner.failover.cap_queue.jumped_turns.remove(key)
+  owner.borrow.drop_parked_of(key)
+  borrow_cancel_wait(owner, key)
+  net_forget(owner, key)
+  let _ = owner.failover.refill_failures.remove(key)
+  let _ = owner.failover.overloaded_retries.remove(key)
+  if !owner.active.contains(key) {
+    owner.release_slot(key)
+    owner.unclaim(key)
+    owner.borrow.sync_local_active(owner)
+  }
+  owner.inbox_changed = true
+}
+
+fn intent_is_locked(intent : QueuedAutoTurn) -> Bool {
+  match intent {
+    ResumeWake(_, _, _, _, _, Some(_)) => true
+    _ => false
+  }
+}
+
 // All `key` waits for let go of here, a restart's resume put off too. Whether there was any that the store does not say.
 fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
   let kept = kept_wait_stands(owner, key)
@@ -659,6 +706,16 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     }
   }
   owner.retries.mid_waits.min_delay_ms(now_mono_ms, best)
+}
+
+// Exact count of undelivered `deliveries` and `letter_deliveries` rows for `key` using the same visibility filter
+// as `has_pending_delivery_checked`, propagating SQLite errors instead of swallowing them.
+fn count_pending_deliveries_and_letters(db : sql_db::Db, key : String) -> Result[Int, String] {
+  match db.first("SELECT COUNT(*) AS n FROM (SELECT session, thread FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => Ok(int_column(r, "n").to_int())
+    Ok(None) => Ok(0)
+    Err(e) => Err(e.message)
+  }
 }
 
 // Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`. `resting`: what
@@ -903,12 +960,19 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 
 fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedAutoTurn) -> Unit {
   if begins_held(owner, key) || moving_here(owner, key) || has_suspended_turn(owner, key) { return }
+  let is_locked = intent_is_locked(intent) || owner.failover.explicit_target.contains(key)
   let (row, said) = match own_turn(db, owner, key) {
     OwnTurn::May(row, said) => (row, said)
     // (its place stands, asked for again with the next look: right after its command, or as what was not read may be)
     OwnTurn::NotYet(why, _) => { if why != "" { look_failed(owner) }; return }
-    OwnTurn::Away => return
-    OwnTurn::Gone => { wait_let_go(owner, key); return }
+    OwnTurn::Away => {
+      if is_locked { abort_locked_async_attempt(owner, key) }
+      return
+    }
+    OwnTurn::Gone => {
+      if is_locked { abort_locked_async_attempt(owner, key) } else { wait_let_go(owner, key) }
+      return
+    }
   }
   // (it goes first, but for what is held for this very wait: not read now, neither goes)
   if cap_takes_place(Some(intent), said) && gives_now(db, owner, key, said || owner.notices.rouses(key)) && !held_for_retry_wait(db, owner, key) { return }
@@ -921,24 +985,35 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       // (one that waits yet, for a login or usage, has its timer, which puts it in its place again)
       let _ = run_waiting_wake(w, s, e, db, owner, key, row, last, secs, owner.mono_ms())
     }
-    ResumeWake(tid, _, _, _, restart) if restart != "" => {
+    ResumeWake(tid, _, _, _, restart, locked_target) if restart != "" => {
       // Parking for a loan publishes an active run, which would evict this FIFO entry.
       let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
       let pinned = row_flag(row, "profile_pinned").unwrap_or(false)
       let home = home_workspace(w, owner.data)
-      let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), row, key, pinned)
+      if locked_target.is_none() {
+        let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), row, key, pinned)
+      }
       let pinned_now = row_flag(row, "profile_pinned").unwrap_or(false)
-      if admit_auto(w, db, owner, cfg, home, row, key, pinned_now, owner.wall_ms(w), intent) {
+      if admit_auto(w, db, owner, cfg, home, row, key, pinned_now || locked_target.is_some(), owner.wall_ms(w), intent, forbid_enqueue=locked_target.is_some()) {
         launch_auto_resume_turn(w, s, e, db, owner, key, restart, tid)
+      } else if locked_target.is_some() {
+        abort_locked_async_attempt(owner, key)
       }
     }
-    ResumeWake(tid, words, strict, pending, _) => {
-      let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~)
+    ResumeWake(tid, words, strict, pending, _, locked_target) => {
+      let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, locked_target~, pending~)
       if let Err((_, err)) = went { io_eprintln(w, err) }
+      if locked_target.is_some() {
+        match went {
+          Ok(ResumeTurnOutcome::Started) | Ok(ResumeTurnOutcome::Waiting) => ()
+          Ok(ResumeTurnOutcome::TerminalNotice) | Err(_) => abort_locked_async_attempt(owner, key)
+        }
+        return
+      }
       // (a turn that waits, queued as its settings changed: `after_session_configured`)
       keep_own_try(db, owner, key)
       // (refused, and nothing but its place says that it goes on)
-      if went is Err(_) && !goes_on_here(owner, key) { own_start_put_off(db, owner, key, "", intent) }
+      if went.is_err() && !goes_on_here(owner, key) { own_start_put_off(db, owner, key, "", intent) }
     }
   }
 }

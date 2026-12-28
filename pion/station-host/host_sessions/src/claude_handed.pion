@@ -497,7 +497,7 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
   let queue = owner.failover.cap_queue
   for k in queue.order { keys.push(k) }
   for key in keys {
-    if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart)) && restart != "" {
+    if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart, _)) && restart != "" {
       let _ = queue.remove(key)
       owner.release_slot(key)
       owner.retries.drop_borrow_resume(key)
@@ -581,6 +581,7 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
         owner.borrow.drop_parked_of(key)
         let_go_login_hold(owner, key, release)
         owner.release_slot(key)
+        let _ = owner.failover.explicit_target.remove(key)
         if owner.stopping.get(key) == Some(turn) { let _ = owner.stopping.remove(key) }
         wake_turn_waiters(owner, key)
         // (said after the stop, it waited for that place alone)
@@ -596,7 +597,7 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
 // session put on another account, those cut off resumed by hand or as their workspace came back).
 enum ResumeFrom {
   ResumeAfterRestart(String, Int64)
-  ResumeInThread(Int64, String)
+  ResumeInThread(Int64, String, Bool, Option[(String, Bool)])
 }
 
 fn Borrowing::park(self : Borrowing, profile : String, p : Parked) -> Unit {
@@ -721,10 +722,15 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
       // to be resumed by hand)
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)
       // (on the session as it is now: one put on another account meanwhile resumes on that account's login)
-      ParkedResume(key, ResumeInThread(thread, words)) => go_on_with(w, s, e, db, owner, key, thread, words)
+      ParkedResume(key, ResumeInThread(thread, words, fail_on_plan_err, locked_target)) =>
+      go_on_with(w, s, e, db, owner, key, thread, words, fail_on_plan_err~, locked_target~)
     }
-    // (the station's own try came due and was let go of while this waited)
-    keep_own_try(db, owner, parked_key(p))
+    // (the station's own try came due and was let go of while this waited; locked explicit attempts never fall back to ordinary retry)
+    let is_locked = match p {
+      ParkedResume(_, ResumeInThread(_, _, _, Some(_))) => true
+      _ => false
+    }
+    if !is_locked { keep_own_try(db, owner, parked_key(p)) }
   }, db=Some(db))
 }
 
@@ -749,6 +755,7 @@ fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : 
         if parked_is_auto_compact(p) || owner.borrow.has_parked_auto_compact(key) { clear_stopped_auto_compact(db, key) }
         owner.borrow.drop_parked_of(key)
         owner.release_slot(key)
+        let _ = owner.failover.explicit_target.remove(key)
         if owner.stopping.get(key) == Some(turn) { let _ = owner.stopping.remove(key) }
         wake_turn_waiters(owner, key)
         // (said after the stop, it waited for that place alone)
