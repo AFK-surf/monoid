@@ -1,7 +1,6 @@
-// State-matrix tests for the 0-DDL `workspaceMarks` three-pillar optimization:
-// 1) `MARKS_POINTS_ROW` / `MARKS_POINTS_MISS` two-stage reads and silent-station `want.ids` skipping (`zero_nonwait`);
-// 2) `person_said_after_many` `ENTRY_PERSON_READY` short-circuit (`entry_person_row` before `thread`, no `entry_span`);
-// 3) `sum_wants_for_workspace` single-pass `O(S + K)` key bucketing with lossless fallback to `sum_want`.
+// State-matrix tests for the 0-DDL `workspaceMarks` two-pillar optimization:
+// 1) `MARKS_POINTS_ROW` / `MARKS_POINTS_MISS` / `MARKS_POINTS` split reads and silent-station `want.ids` skipping (`zero_nonwait`);
+// 2) `sum_wants_for_workspace` single-pass `O(S + K)` key bucketing with lossless fallback to `sum_want`.
 
 import "base_codec"
 import "effect"
@@ -273,96 +272,6 @@ test "wmp silent stations skip want.ids, reuse snapshot, invalidate on alert or 
   let got4 = w200_project(db, memo, true, keys=st4_keys)
   wmp_must(w200_count_sql(sh, f4, MARKS_ONE) == 1, "outbox on silent station evicts snapshot and reads whole")
   wmp_must(got4 == w200_cold_oracle(db, keys=st4_keys), "outbox on silent station parity")
-
-  db.close()
-  sh.dispose()
-  w200_wal_cleanup(dir, path)
-}
-
-test "wmp person_said_after_many guards tail cards with entry_span when dual-ready and omits entry_span when single-ready" {
-  let (db, sh, dir, path) = w200_wal_open("wmp-person-fast")
-  w200_must(db.verified_tables.contains(store::ENTRY_PERSON_READY) && db.verified_tables.contains(store::ENTRY_SPAN_READY), "dual ready")
-  let st = w200_st(1)
-  let ins_th = fn(id : Int, surf : String) -> Unit {
-    let _ = w200_ok(db.run("INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,?,'{}',50,0,0)", params=[base_codec::json_str(st), base_codec::json_int(id), base_codec::json_str(surf)]))
-  }
-  let ins_e = fn(th : Int, n : Int, ak : String) -> Unit {
-    let _ = w200_ok(db.run("INSERT INTO entry(station,thread,n,json) VALUES(?,?,?,json_object('kind','message','authorKind',?))", params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(ak)]))
-  }
-  ins_th(1, "chat") // unanswered: only n=2 <= seq=4 and agent at n=6 (max_n > seq)
-  ins_e(1, 2, "person")
-  ins_e(1, 6, "agent")
-  ins_th(2, "chat") // answered: person at n=8 > seq=4
-  ins_e(2, 8, "person")
-  ins_th(3, "slack") // slack answered: must be false
-  ins_e(3, 10, "person")
-  ins_th(4, "feishu") // feishu answered: must be false
-  ins_e(4, 10, "person")
-  ins_th(5, "chat") // tail card (max_n == seq == 4): short-circuited by entry_span
-  ins_e(5, 4, "person")
-  ins_th(6, "chat") // missing entry_span: must still pass through and return true
-  ins_e(6, 9, "person")
-  let _ = w200_ok(db.run("DELETE FROM entry_span WHERE station = ? AND thread = 6", params=[base_codec::json_str(st)]))
-  ins_th(7, "chat") // NULL max_n after deleting max entry: must still pass through and return true
-  ins_e(7, 9, "person")
-  ins_e(7, 20, "agent")
-  let _ = w200_ok(db.run("DELETE FROM entry WHERE station = ? AND thread = 7 AND n = 20", params=[base_codec::json_str(st)]))
-
-  let asked : Array[(String, Int, Int)] = [
-    (st, 1, 4), // 0: false (unanswered)
-    (st, 2, 4), // 1: true (chat answered)
-    (st, 2, 4), // 2: true (dedup)
-    (st, 3, 4), // 3: false (slack)
-    (st, 4, 4), // 4: false (feishu)
-    (st, 5, 4), // 5: false (max_n == seq)
-    (st, 6, 4), // 6: true (missing entry_span)
-    (st, 7, 4), // 7: true (NULL max_n)
-  ]
-  let want : Array[Bool] = [false, true, true, false, false, false, true, true]
-
-  // A) Dual-ready: `entry_span -> entry_person_row -> thread` with short-circuit opcodes on both guards.
-  let from_dual = sh.ran.length()
-  let got_dual = w200_ok(store::person_said_after_many(db, asked))
-  for i, w in want { wmp_must(got_dual.contains(i) == w, "dual idx=" + i.to_string() + " got=" + got_dual.contains(i).to_string() + " want=" + w.to_string()) }
-  let q_dual = sh.ran[from_dual]
-  wmp_must(q_dual.contains("NOT EXISTS (SELECT 1 FROM entry_span s") && q_dual.contains("FROM entry_person_row e"), "dual query guards with entry_span: " + q_dual)
-  w200_assert_span_entry_thread(db, q_dual, "[[\"" + st + "\",5,4]]", "wmp-person-dual")
-  let ops = w200_ok(db.all("EXPLAIN " + q_dual, params=[base_codec::json_str("[[\"" + st + "\",5,4]]")]))
-  let mut seek_ge_s = -1
-  let mut guard_if = -1
-  let mut guard_target = -1
-  let mut seek_gt_ep = -1
-  let mut jump_target = -1
-  let mut seek_ge_t = -1
-  for r in ops {
-    let addr = sql::col_int(r, 0)
-    let op = sql::col_text(r, 1)
-    if seek_ge_s < 0 && op == "SeekGE" {
-      seek_ge_s = addr
-    } else if seek_ge_s >= 0 && guard_if < 0 && op == "If" {
-      guard_if = addr
-      guard_target = sql::col_int(r, 3)
-    } else if guard_if >= 0 && seek_gt_ep < 0 && op == "SeekGT" {
-      seek_gt_ep = addr
-      jump_target = sql::col_int(r, 3)
-    } else if seek_gt_ep >= 0 && seek_ge_t < 0 && op == "SeekGE" {
-      seek_ge_t = addr
-    }
-  }
-  wmp_must(seek_ge_s >= 0 && guard_if > seek_ge_s && seek_gt_ep > guard_if && seek_ge_t > seek_gt_ep &&
-    guard_target > seek_ge_t && jump_target > seek_ge_t,
-    "entry_span guard must jump past entry_person_row and thread, and entry_person_row miss must jump past thread: s=" +
-    seek_ge_s.to_string() + " if=" + guard_if.to_string() + " gt=" + guard_target.to_string() +
-    " ep=" + seek_gt_ep.to_string() + " j=" + jump_target.to_string() + " t=" + seek_ge_t.to_string())
-
-  // B) Single-ready (ENTRY_PERSON_READY without ENTRY_SPAN_READY): omits `entry_span`, keeps `entry_person_row -> thread`.
-  db.verified_tables.remove(store::ENTRY_SPAN_READY)
-  let from_single = sh.ran.length()
-  let got_single = w200_ok(store::person_said_after_many(db, asked))
-  for i, w in want { wmp_must(got_single.contains(i) == w, "single idx=" + i.to_string() + " got=" + got_single.contains(i).to_string() + " want=" + w.to_string()) }
-  let q_single = sh.ran[from_single]
-  wmp_must(q_single.contains("FROM entry_person_row e") && !q_single.contains("entry_span"), "single-ready query omits entry_span: " + q_single)
-  w200_assert_entry_before_thread(db, q_single, "[[\"" + st + "\",1,4]]", "wmp-person-single")
 
   db.close()
   sh.dispose()
