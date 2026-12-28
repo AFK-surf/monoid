@@ -229,8 +229,8 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
     let resolved = host_upkeep::codex_binary_path(f_npm.real)
     let want_bin = station_sys::realpath(vendor_bin)
     debug_assert(resolved == want_bin, "npm launcher resolves platform vendor binary")
-    debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) is Some(_), "npm launcher missing companion diagnosed by codex_missing_host_with")
     let helper = dirname_of(want_bin.unwrap_or(vendor_bin)) + "/codex-code-mode-host"
+    debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) == Some(helper), "npm launcher uses its own missing companion")
     debug_assert(station_sys::write_file_atomic(helper, elf), "write companion")
     debug_assert(station_sys::chmod(helper, 493), "chmod 0755 companion")
     debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) is None, "npm launcher with companion present no longer needs repair")
