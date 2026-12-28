@@ -124,8 +124,8 @@ fn ScreenSess::pump(self : ScreenSess) -> Unit {
   match waiting {
     Some(d) => {
       if self.src.read_only {
-        d.state.set("failed")
         d.error = sfbase::read_only_words
+        d.state.set("failed")
         self.pump()
         return
       }
@@ -259,8 +259,9 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
 
 ///|
 fn ScreenSess::drop_failed(self : ScreenSess, d : ScreenDropItem, why : String) -> Unit {
-  d.state.set("failed")
+  // (why first: its row is told by its state)
   d.error = why
+  d.state.set("failed")
   self.pumping = false
   self.pump()
 }

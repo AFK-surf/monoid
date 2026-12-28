@@ -977,11 +977,15 @@ fn drop_row_node(r : view::View, s : ScreenSess, d : ScreenDropItem) -> Unit {
               }
             }, loc="src/sfpages/screen_stage.pion@stillfail")
           }
-          "failed" =>
-          sf::words_node(u, fn() { sf::t("android-misc.drive.upload.failed", args=[("error", d.error)]) }, fn() {
-            drop_failed_words
-          }, loc="src/sfpages/screen_stage.pion@stillfail")
-          |> ignore
+          "failed" => {
+            // (words this long end under the last key's mark, not at the card's edge)
+            u.padding(.Is((0.0, 0.0, (drop_key_side - drop_key_icon) / 2.0, 0.0)), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+            // (gone up, the device's own answer: it was not installed)
+            sf::words_node(u, fn() { if d.install && d.sent.get() == d.bytes.length() { d.error } else { sf::t("android-misc.drive.upload.failed", args=[("error", d.error)]) } }, fn() {
+              drop_failed_words
+            }, loc="src/sfpages/screen_stage.pion@stillfail")
+            |> ignore
+          }
           _ => {
             let size = d.bytes.length()
             // (its size known once it goes, as Android's provider says it then)
