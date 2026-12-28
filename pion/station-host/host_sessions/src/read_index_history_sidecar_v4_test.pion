@@ -375,28 +375,38 @@ test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold wri
   let wall = host_shim::wall_ms() + 3600000L
   let wall_fn = Some(fn() -> Int64 { wall })
 
-  // P1-2: recoverable_drop during active_is_new && !scan_done keeps writer open (0 reopen, 0 full verify).
+  // P1-2: recoverable_drop during active_is_new && !scan_done with real fg_writes preemption keeps writer open (0 reopen, 0 full verify).
   let d1 = rhs_tmp("v4-recdrop-keep")
   debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
   debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w"), "mkdir p1")
   rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
   rhs_write(d1 + "/prof/projects/-w/a.jsonl", rhsext_asst("recdrop_cold_a_1", 1))
-  rhs_write(d1 + "/prof/projects/-w/b.jsonl", rhsext_asst("recdrop_cold_b_2", 1))
+  rhs_write(d1 + "/prof/projects/-w/b.jsonl", rhsext_asst("recdrop_cold_b_2", 2))
   let db1 = rhsext_seed_store(d1, "a", "a")
+  debug_assert(db1.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('b','ember','t','claude','cc','/w/s','tok2',2,5,'b','W');").is_ok(), "seed b")
   let b1 = ReadIndexBuilder::new(d1 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  b1.enqueue_keys([KEY_HISTORY_SIDECAR])
   let st1 = HistorySidecarWorkerState::new()
   let _ = b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w))
   debug_assert(st1.writer.is_some() && st1.active_is_new && !st1.scan_done, "cold build active mid-scan with open writer")
   let before_fv = builders_search::history_sidecar_full_verify_count()
   let before_opens = st1.open_writer_count
+  b1.begin_fg_write()
+  debug_assert(b1.history_sidecar_keep_open_on_idle(), "keep_open_on_idle true during fg_write while pending")
   st1.flush_and_close(d1 + "/stillfail.db", wall_ms=wall, reason="recoverable_drop")
   debug_assert(st1.writer.is_some() && st1.active_is_new && !st1.scan_done, "recoverable_drop keeps unpublished cold writer open")
-  for _ in 0..<8 {
+  b1.end_fg_write()
+  debug_assert(b1.history_sidecar_keep_open_on_idle(), "keep_open_on_idle true right after fg_write ends while pending")
+  for _ in 0..<12 {
     match b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w)) { Ok(true) => break; _ => () }
   }
   debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "published V2(1) after recoverable_drop")
   debug_assert(st1.open_writer_count == before_opens, "zero writer reopen after recoverable_drop")
   debug_assert(builders_search::history_sidecar_full_verify_count() == before_fv, "zero full verify after recoverable_drop")
+  let r_rd = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d1, 1L), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match r_rd.query(["recdrop_cold_a_1"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recdrop a hit"); _ => panic("recdrop a missing") }
+  match r_rd.query(["recdrop_cold_b_2"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recdrop b hit"); _ => panic("recdrop b missing") }
+  r_rd.close()
   // Verify stop/low_disk still close an active unpublished writer.
   let st1b = HistorySidecarWorkerState::new()
   let d1b = rhs_tmp("v4-recdrop-close")

@@ -854,6 +854,7 @@ test "plugin_runtime_http_sse: overview exposes runtimePlugins and profile acp p
 
   let viewer = host_mesh::Viewer::{
     managed_by_org: false, org_mode: "",
+    no_download: false,
     sub: "sub-lin", email: "lin@example.com", name: "Lin",
     role: "admin", workspace: PR3_WS, device: "d1", home: true,
     lock_base: None, lock_proof: None,

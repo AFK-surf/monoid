@@ -22,6 +22,7 @@ struct WorkerConfig {
   feishu_domain : String
   feishu_threads : Bool
   feishu_direct_threads : Bool
+  feishu_shared : Bool
   feishu_bot_open_id : String
   comma_server : String
   comma_token : String
@@ -78,6 +79,7 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
     feishu_domain: self.feishu_domain,
     feishu_threads: self.feishu_threads,
     feishu_direct_threads: self.feishu_direct_threads,
+    feishu_shared: self.feishu_shared,
     feishu_bot_open_id: self.feishu_bot_open_id,
     comma_server: self.comma_server,
     comma_token: self.comma_token,
@@ -134,6 +136,7 @@ fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
     feishu_domain: self.feishu_domain,
     feishu_threads: self.feishu_threads,
     feishu_direct_threads: self.feishu_direct_threads,
+    feishu_shared: self.feishu_shared,
     feishu_bot_open_id: self.feishu_bot_open_id,
     comma_server: self.comma_server,
     comma_token: self.comma_token,

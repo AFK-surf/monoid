@@ -172,10 +172,39 @@ fn comma_finish_credential(comma : CommaProvider, flight : String, result : effe
   }
 }
 
+fn comma_mono_now_ms() -> Int64 {
+  unsafe { pion_core_mono_us() } / 1000L
+}
+
+fn comma_credential_renew_in_ms(
+  comma : CommaProvider,
+  key : String,
+  c : sync::MemberCredential,
+  now_sec : Int64,
+) -> Int {
+  if c.expires_at <= c.issued_at {
+    return 0
+  }
+  match comma.cred_received.get(key) {
+    Some((cred_str, received_wall_s, received_mono_ms)) if cred_str == c.credential => {
+      let wall_age = now_sec - received_wall_s
+      let mono_age = (comma_mono_now_ms() - received_mono_ms) / 1000L
+      let elapsed = if wall_age > mono_age { wall_age } else { mono_age }
+      let elapsed_pos = if elapsed > 0L { elapsed } else { 0L }
+      let rem_mono = (c.expires_at - c.issued_at) - elapsed_pos
+      let rem_wall = c.expires_at - now_sec
+      let rem = if rem_mono < rem_wall { rem_mono } else { rem_wall }
+      sync::credential_mesh_renew_in_ms_from_rem(rem)
+    }
+    _ => sync::credential_mesh_renew_in_ms(c.issued_at, c.expires_at, now_sec)
+  }
+}
+
 /// The credential kept for `ws` names an email or a role that was changed: it is given no more, and is deleted, after a
 /// restart too where it could not be before.
 fn comma_let_go_credential(sess : RuntimeSession, comma : CommaProvider, ws : String) -> Unit {
   let key = "credential/" + sess.core.membership.effective_sub() + "/" + ws
+  comma.cred_received.remove(key)
   comma.owed.remove(key)
   match sess.core.queue_credential_delete(key, fn(doc : base_codec::Json) -> Unit { queue_device_choice_for_slots(sess, doc) }) {
     Err(e) => log_runtime_warn(e)
@@ -207,7 +236,15 @@ fn comma_keep_owed(sess : RuntimeSession, comma : CommaProvider, deleted : Array
   }
 }
 
-fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws : String, device : String, fresh : Bool, k : (effect::Exit[sync::MemberCredential]) -> Unit) -> Unit {
+fn runtime_comma_credential_k(
+  sess : RuntimeSession,
+  comma : CommaProvider,
+  ws : String,
+  device : String,
+  fresh : Bool,
+  k : (effect::Exit[sync::MemberCredential]) -> Unit,
+  wait_refresh : Bool = false,
+) -> Unit {
   let sub = sess.core.membership.effective_sub()
   let sid = session_now(sess, sub).unwrap_or("")
   let gen = comma.generation
@@ -218,16 +255,52 @@ fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws :
     sess.core.membership.effective_sub() == sub && session_now(sess, sub).unwrap_or("") == sid
   }
   let changed : effect::Exit[sync::MemberCredential] = effect::Exit::Failed(effect::EffectError::Custom("account_context_changed"))
+  if fresh {
+    comma.cred_received.remove(key)
+  }
   storage_get_json_k(sess.sh, key, fn(read : Result[Option[base_codec::Json], String]) -> Unit {
     if !still() { k(changed); return }
     let now = sess.sh.rt.now() / 1000L
+    let mono_now = comma_mono_now_ms()
+    let effective_rem_ok = fn(c : sync::MemberCredential, wall_now_s : Int64, mono_ms : Int64) -> Bool {
+      if c.expires_at <= wall_now_s + 60L {
+        return false
+      }
+      match comma.cred_received.get(key) {
+        Some((cred_str, received_wall_s, received_mono_ms)) if cred_str == c.credential && c.expires_at > c.issued_at => {
+          let wall_age = wall_now_s - received_wall_s
+          let mono_age = (mono_ms - received_mono_ms) / 1000L
+          let elapsed = if wall_age > mono_age { wall_age } else { mono_age }
+          let elapsed_pos = if elapsed > 0L { elapsed } else { 0L }
+          (c.expires_at - c.issued_at) - elapsed_pos > 60L
+        }
+        _ => true
+      }
+    }
     let kept = match read {
-      Ok(Some(doc)) if !fresh && !sess.core.queued_credential_keys().contains(key) => comma_kept_credential(sess, ws, doc, device, sid, now)
+      Ok(Some(doc)) if !fresh && !sess.core.queued_credential_keys().contains(key) =>
+      match comma_kept_credential(sess, ws, doc, device, sid, now) {
+        Some(c) if effective_rem_ok(c, now, mono_now) => Some(c)
+        _ => None
+      }
       _ => None
     }
     match kept {
-      Some(c) if now - c.issued_at < sync::CREDENTIAL_FOR_S => { k(effect::Exit::Succeeded(c)); return }
-      _ => ()
+      Some(c) => {
+        let age_s = match comma.cred_received.get(key) {
+          Some((cred_str, received_wall_s, received_mono_ms)) if cred_str == c.credential => {
+            let wall_age = now - received_wall_s
+            let mono_age = (mono_now - received_mono_ms) / 1000L
+            if wall_age > mono_age { wall_age } else { mono_age }
+          }
+          _ => now - c.issued_at
+        }
+        if age_s < sync::credential_renew_after_s(c.issued_at, c.expires_at) {
+          k(effect::Exit::Succeeded(c))
+          return
+        }
+      }
+      None => ()
     }
     let flight = base_codec::json_stringify(base_codec::json_arr([
       base_codec::json_str(sub), base_codec::json_str(sid), base_codec::json_str(ws), base_codec::json_str(device),
@@ -246,7 +319,32 @@ fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws :
       comma_request_credential(sess, comma, ws, device, sid, key, flight, still)
     }
     match kept {
-      Some(c) => k(effect::Exit::Succeeded(c))
+      Some(c) if !wait_refresh => k(effect::Exit::Succeeded(c))
+      Some(c) => answer.wait_k(fn(ex : effect::Exit[effect::Exit[sync::MemberCredential]]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(effect::Exit::Succeeded(next_c)) if still() => k(effect::Exit::Succeeded(next_c))
+          effect::Exit::Succeeded(effect::Exit::Interrupted) | effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          _ =>
+          if !still() {
+            k(changed)
+          } else {
+            let mono_after = comma_mono_now_ms()
+            let waited_s = (mono_after - mono_now) / 1000L
+            let wall_rt = sess.sh.rt.now() / 1000L
+            let wall_mono = now + (if waited_s > 0L { waited_s } else { 0L })
+            let now_after = if wall_rt > wall_mono { wall_rt } else { wall_mono }
+            if effective_rem_ok(c, now_after, mono_after) {
+              k(effect::Exit::Succeeded(c))
+            } else {
+              match ex {
+                effect::Exit::Succeeded(reply) => k(reply)
+                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              }
+            }
+          }
+        }
+      })
       None => answer.wait_k(fn(ex : effect::Exit[effect::Exit[sync::MemberCredential]]) -> Unit {
         match ex {
           effect::Exit::Succeeded(reply) if still() => k(reply)
@@ -263,6 +361,8 @@ fn comma_request_credential(sess : RuntimeSession, comma : CommaProvider, ws : S
   let body = base_codec::json_obj([("device", base_codec::json_str(device))])
   let send = fn() -> Bool { still() && !comma.identifying }
   let changed : effect::Exit[sync::MemberCredential] = effect::Exit::Failed(effect::EffectError::Custom("account_context_changed"))
+  let ask_wall_s = sess.sh.rt.now() / 1000L
+  let ask_mono_ms = comma_mono_now_ms()
   comma_fetch_k(sess, comma, "POST", comma_workspace_path(ws) + "/station-credential", Some(body), send, fn(result : Result[base_codec::Json, (Int, protocol::CoreError)]) -> Unit {
     if !still() { comma_finish_credential(comma, flight, changed); return }
     let parsed = match result {
@@ -272,6 +372,10 @@ fn comma_request_credential(sess : RuntimeSession, comma : CommaProvider, ws : S
     match parsed {
       Err(e) => comma_finish_credential(comma, flight, effect::Exit::Failed(effect::EffectError::Custom(e)))
       Ok(c) => {
+        let recv_mono_ms = comma_mono_now_ms()
+        let elapsed_s = (recv_mono_ms - ask_mono_ms) / 1000L
+        let recv_wall_s = ask_wall_s + (if elapsed_s > 0L { elapsed_s } else { 0L })
+        comma.cred_received.set(key, (c.credential, recv_wall_s, recv_mono_ms))
         let doc = comma_credential_doc(device, sid, sess.core.viewer_marks.me, sess.core.membership.role_of(ws).unwrap_or(""), c)
         flush_credential_receipts(sess)
         if sess.core.queued_credential_keys().contains(key) {

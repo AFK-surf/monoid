@@ -1,0 +1,72 @@
+import "host_http"
+import "host_mesh"
+import "station_common"
+
+// Deterministic hard block for organization `no_download` (`no_dl: true` in member JWT).
+// Shared by single-request `member_refused`, `POST /batch` (`batch_line_at`, used by both streaming and whole-batch paths),
+// and defense-in-depth route guards. Zero overhead when `viewer.no_download == false`.
+
+fn no_download_reply() -> host_http::Reply {
+  reply(403, host_mesh::NO_DOWNLOAD_BODY)
+}
+
+/// Returns `true` when `(method, path)` must be hard-blocked with 403 `download_disabled`
+/// for a member whose JWT carries `no_dl: true`.
+///
+/// Blocked surfaces:
+/// - Session files, uploads, previews, exports, copies (except `GET /copies/settings`), board files/stage, job/rig logs
+/// - Drive reads, zips, staging, grants, transfers, and writes (retaining read-only metadata:
+///   `GET /drive`, `GET /drive/folders`, `GET /drive/list`, `GET /drive/stat`)
+/// - High-risk exfiltration bypasses: terminals, screens, port previews/forwards, and device file/ADB pull routes
+///   (retaining `GET /devices` list metadata)
+///
+/// Normal chat reading/sending (`/chats`, `/sessions`, `/threads`, `/threads/:id/messages`,
+/// `/inbox-state`, `/folders`, `/status`, `/changed/*`, etc.) remains allowed.
+pub fn no_download_denied_path(method : String, path : String) -> Bool {
+  let m = station_common::ascii_lower(method)
+  let clean = path.split("?")[0]
+  let parts : Array[String] = []
+  for seg in clean.split("/") {
+    if seg != "" { parts.push(seg) }
+  }
+  let n = parts.length()
+  if n == 0 { return false }
+  match parts[0] {
+    // A. Session files, uploads, previews, exports, copies, board files, logs
+    "sessions" => {
+      if n >= 3 {
+        let action = parts[2]
+        action == "files" || action == "parts" || action == "open" || action == "peek" ||
+        action == "poster" || action == "transcript" || action == "export" || action == "logs" || action == "log"
+      } else {
+        false
+      }
+    }
+    "files" | "uploads" | "parts" | "open" | "peek" | "poster" | "export" | "logs" => true
+    "copies" => !(m == "get" && n == 2 && parts[1] == "settings")
+    "board" => (n >= 2 && (parts[1] == "files" || parts[1] == "stage")) || (n >= 3 && parts[2] == "files")
+    "jobs" | "rigs" => n >= 3 && (parts[2] == "log" || parts[2] == "logs")
+    // B. Drive: retain read-only list metadata only; block read/zip/stage/grant/transfers/upload/etc.
+    "drive" => {
+      if m == "get" && (n == 1 || (n == 2 && (parts[1] == "folders" || parts[1] == "list" || parts[1] == "stat"))) {
+        false
+      } else {
+        true
+      }
+    }
+    // C. High-risk bypass channels: terminals, screens, port preview/proxy, device file/ADB sub-routes
+    "terminals" | "screens" | "screen" | "screen-service" | "preview" | "ports" => true
+    "devices" => {
+      if m == "get" && n == 1 {
+        false
+      } else if n >= 2 && (parts[1] == "adb" || parts[1] == "files") {
+        true
+      } else if n >= 3 && (parts[2] == "files" || parts[2] == "adb" || parts[2] == "screen" || parts[2] == "pull" || parts[2] == "download") {
+        true
+      } else {
+        false
+      }
+    }
+    _ => false
+  }
+}

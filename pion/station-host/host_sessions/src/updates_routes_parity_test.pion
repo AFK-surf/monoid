@@ -11,7 +11,7 @@ import "station_store"
 import "station_sys"
 
 fn ur_viewer(role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false,
     workspace: "ws1",
     home: true,
     sub: "u1",

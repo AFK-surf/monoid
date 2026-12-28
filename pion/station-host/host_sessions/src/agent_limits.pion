@@ -12,7 +12,7 @@ import "station_store"
 
 let OWN_CHATS_REFUSAL : String = "This organization restricts agents from reading, searching, or messaging other people's chats. Ask the other person to share the content, or contact a workspace admin. (Agent-tool soft guardrail; not OS/file-level isolation.)"
 
-let OWN_FEISHU_REFUSAL : String = "This organization restricts agents to this conversation's Feishu bot (or bots owned by its starter). Ask a workspace admin to bind the right Feishu connect, or use a separate workspace per department. (Agent-tool soft guardrail; not per-employee Feishu OAuth.)"
+let OWN_FEISHU_REFUSAL : String = "This organization restricts agents to this conversation's Feishu bot, bots owned by its starter, or bots marked shared by a workspace admin. Ask a workspace admin to bind or mark the right Feishu connect as shared, or use a separate workspace per department. (Agent-tool soft guardrail; not per-employee Feishu OAuth.)"
 
 let OWN_CHATS_ALLOWED_SEARCH_KINDS : ImmArray[String] = ["skill", "memory", "profile"]
 
@@ -314,11 +314,37 @@ fn feishu_connect_owned_by_starter(
   home_ws : String,
 ) -> Bool {
   if connect_id == "" || connect_id == "chat" { return false }
+  if remote_connect_of(data, connect_id).is_some() { return false }
   match local_connect_of_ws(data, connect_id, want_ws, home_ws) {
     Some(c) if c.kind == "feishu" && c.owner_email != "" => {
       let starter = resolve_session_starter(db, session)
       starter.email != "" && starter.email == c.owner_email
     }
+    _ => false
+  }
+}
+
+/// True if `connect_id` is an enabled Feishu connect in `want_ws` marked `shared: true`.
+/// Checks `remote-connects.json` first (matching `remote_api_station` / `remote_connect_post_open` routing):
+/// when a remote/Hub record exists for `connect_id`, ONLY that remote/Hub `described` decides (no local fallback).
+/// Missing `shared` on older peers/Hub fails closed (`false`).
+fn feishu_connect_is_shared(
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+) -> Bool {
+  if connect_id == "" || connect_id == "chat" { return false }
+  match remote_connect_of(data, connect_id) {
+    Some((_, desc)) => {
+      let route_ws = field(desc, "workspace")
+      let kind_ok = field(desc, "kind") == "feishu" || field(desc, "platform") == "lark"
+      return want_ws != "" && route_ws == want_ws && kind_ok && prop(desc, "shared") is Bool(true)
+    }
+    None => ()
+  }
+  match local_connect_of_ws(data, connect_id, want_ws, home_ws) {
+    Some(c) if c.enabled && c.kind == "feishu" && c.feishu_shared => true
     _ => false
   }
 }
@@ -333,7 +359,66 @@ fn feishu_connect_allowed_for_own_feishu(
   home_ws : String,
 ) -> Bool {
   feishu_connect_joined_by_session(db, session, session_connect, connect_id) ||
-  feishu_connect_owned_by_starter(db, data, session, connect_id, want_ws, home_ws)
+  feishu_connect_owned_by_starter(db, data, session, connect_id, want_ws, home_ws) ||
+  feishu_connect_is_shared(data, connect_id, want_ws, home_ws)
+}
+
+struct SharedFeishuConnect {
+  id : String
+  station : String
+  bind_profile : String
+  bind_runtime : String
+  bind_model : String
+}
+
+/// All enabled Feishu connects in `want_ws` marked `shared: true` (remote `remote-connects.json` first,
+/// then local `config.json`, deduplicated so a stale local entry never shadows a remote/Hub-hosted connect).
+fn shared_feishu_connects(
+  data : String,
+  want_ws : String,
+  home_ws : String,
+) -> Array[SharedFeishuConnect] {
+  let out : Array[SharedFeishuConnect] = []
+  let seen : Map[String, Bool] = Map::new()
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for kv in records {
+        let (local_key, rec) = kv
+        let station = field(rec, "station")
+        if station == "" { continue }
+        seen.set(local_key, true)
+        let desc = prop(rec, "described")
+        if want_ws != "" &&
+        field(desc, "workspace") == want_ws &&
+        (field(desc, "kind") == "feishu" || field(desc, "platform") == "lark") &&
+        prop(desc, "shared") is Bool(true) {
+          let bind = prop(desc, "bind")
+          out.push(SharedFeishuConnect::{
+            id: local_key,
+            station,
+            bind_profile: field(bind, "profile"),
+            bind_runtime: field(bind, "runtime"),
+            bind_model: field(bind, "model"),
+          })
+        }
+      }
+    }
+    _ => ()
+  }
+  let home_opt = home_ws_opt(home_ws)
+  for c in host_connects::read_connects_config_path(data) {
+    if c.enabled && c.kind == "feishu" && c.feishu_shared && connect_effective_ws(c, home_opt) == want_ws && !seen.contains(c.id) {
+      seen.set(c.id, true)
+      out.push(SharedFeishuConnect::{
+        id: c.id,
+        station: "",
+        bind_profile: c.bind_profile,
+        bind_runtime: c.bind_runtime,
+        bind_model: field(c.bind_json, "model"),
+      })
+    }
+  }
+  out
 }
 
 fn starter_owned_feishu_connects(
@@ -347,7 +432,17 @@ fn starter_owned_feishu_connects(
   let starter = resolve_session_starter(db, session)
   if starter.email == "" { return out }
   let home_opt = home_ws_opt(home_ws)
+  let remote_hosted : Map[String, Bool] = Map::new()
+  match remote_connects_kept(data) {
+    Obj(fs) => {
+      for kv in fs {
+        if field(kv.1, "station") != "" { remote_hosted.set(kv.0, true) }
+      }
+    }
+    _ => ()
+  }
   for c in host_connects::read_connects_config_path(data) {
+    if remote_hosted.contains(c.id) { continue }
     if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && c.owner_email != "" && c.owner_email == starter.email {
       out.push(c)
     }

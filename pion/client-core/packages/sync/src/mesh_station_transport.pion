@@ -21,6 +21,7 @@ pub struct MeshStationConfig {
   pub theirs : Option[Array[String]]
   pub off : Option[Array[String]]
   pub get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit
+  pub get_presented_k : Option[(String, Bool, EndpointClaim, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit]
   pub on_admission : Option[(MeshAdmission) -> Unit]
   pub on_station_removed : Option[() -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
@@ -57,6 +58,7 @@ pub fn MeshStationConfig::new(
   get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
   activity : Option[StationActivity] = None,
   backup_timing : Option[mesh::BackupTiming] = Some(mesh::BackupTiming::default()),
+  get_presented_k : Option[(String, Bool, EndpointClaim, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit] = None,
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -71,6 +73,7 @@ pub fn MeshStationConfig::new(
     theirs: theirs,
     off: off,
     get_credential_k: get_credential_k,
+    get_presented_k: get_presented_k,
     on_admission: on_admission,
     on_station_removed: on_station_removed,
     get_cred_epoch: get_cred_epoch,
@@ -1004,6 +1007,7 @@ pub fn MeshStationTransport::refresh_credential_k(
   credential : String,
   k : (effect::Exit[MeshAdmission]) -> Unit,
   cred_epoch : Option[Int64] = None,
+  renew_in_ms : Int = 0,
 ) -> Unit {
   let presented_epoch = match cred_epoch {
     Some(ep) => ep
@@ -1022,6 +1026,7 @@ pub fn MeshStationTransport::refresh_credential_k(
         return
       }
       let target_uid = link.uid
+      link.begin_external_renew()
       link.exchange_k(credential, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
         match ex {
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1032,22 +1037,25 @@ pub fn MeshStationTransport::refresh_credential_k(
           effect::Exit::Succeeded(ans) => {
             let adm = parse_mesh_admission(ans)
             self.last_admission = Some(adm)
-            if adm.error_code.is_none() && !adm.lock_unconfirmed && presented_epoch > 0L {
-              let prev = match self.link_admitted_epochs.get(target_uid) { Some(v) => v; None => 0L }
-              let next_ep = if presented_epoch > prev { presented_epoch } else { prev }
-              self.link_admitted_epochs.set(target_uid, next_ep)
-              if next_ep > self.admitted_cred_epoch {
-                self.admitted_cred_epoch = next_ep
-              }
-              let still_current = match self.active_link {
-                Some(cur) => cur.uid == target_uid && cur.usable()
-                None => false
-              }
-              if still_current {
-                self.live_link_admitted_epoch = next_ep
-                match self.on_admitted_epoch_cb {
-                  Some(cb) => cb(next_ep)
-                  None => ()
+            if adm.error_code.is_none() && !adm.lock_unconfirmed {
+              link.note_renewed(credential, renew_in_ms=renew_in_ms)
+              if presented_epoch > 0L {
+                let prev = match self.link_admitted_epochs.get(target_uid) { Some(v) => v; None => 0L }
+                let next_ep = if presented_epoch > prev { presented_epoch } else { prev }
+                self.link_admitted_epochs.set(target_uid, next_ep)
+                if next_ep > self.admitted_cred_epoch {
+                  self.admitted_cred_epoch = next_ep
+                }
+                let still_current = match self.active_link {
+                  Some(cur) => cur.uid == target_uid && cur.usable()
+                  None => false
+                }
+                if still_current {
+                  self.live_link_admitted_epoch = next_ep
+                  match self.on_admitted_epoch_cb {
+                    Some(cb) => cb(next_ep)
+                    None => ()
+                  }
                 }
               }
             }

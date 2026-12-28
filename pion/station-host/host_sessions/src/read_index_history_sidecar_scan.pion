@@ -23,7 +23,8 @@ let HISTORY_SIDECAR_MAX_RETRIES : Int = 3
 let HISTORY_SIDECAR_RACY_RETRY_MS : Int64 = 3000L
 let HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS : Int = 5
 let HISTORY_SIDECAR_RACY_RETRY_CAP : Int = 64
-let HISTORY_SIDECAR_COOLDOWN_MS : Int64 = 60000L
+let HISTORY_SIDECAR_PERM_ERRORS_FILE : String = "history-perm-errors.json"
+let HISTORY_SIDECAR_PERM_ERRORS_MAX_BYTES : Int64 = 262144L
 let HISTORY_SIDECAR_COOLDOWN_CAP : Int = 256
 let HISTORY_SIDECAR_SEAL_BUSY_ERR : String = "__history_seal_busy__"
 
@@ -377,8 +378,11 @@ struct HistorySidecarWorkerState {
   scan_seen_paths : Map[String, Bool]
   // Bounded delayed retry queue: (path, runtime, due_ms, force_rebuild, attempts).
   racy_retry : Array[(String, String, Int64, Bool, Int)]
-  // Bounded cooldown table for unindexable files so permanent content errors never thrash.
-  failed_cooldown : Map[String, Int64]
+  // Persistent permanent-error cache keyed by path -> (file_id, size, mtime_ns, is_zst).
+  mut perm_errors_data : String
+  mut perm_errors_loaded : Bool
+  mut perm_errors_dirty : Bool
+  perm_errors : Map[String, (String, Int64, Int64, Bool)]
   // Zero-PII numeric metrics for `history sidecar build`.
   mut build_start_us : Int64
   mut cnt_indexed : Int
@@ -431,7 +435,10 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     scan_finder: None,
     scan_seen_paths: Map::new(),
     racy_retry: [],
-    failed_cooldown: Map::new(),
+    perm_errors_data: "",
+    perm_errors_loaded: false,
+    perm_errors_dirty: false,
+    perm_errors: Map::new(),
     build_start_us: 0L,
     cnt_indexed: 0,
     cnt_delta: 0,
@@ -564,47 +571,145 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
   Some(clamp_rem(min_due - now))
 }
 
-fn HistorySidecarWorkerState::is_in_failed_cooldown(self : HistorySidecarWorkerState, fpath : String, now : Int64) -> Bool {
-  match self.failed_cooldown.get(fpath) {
-    Some(until_ms) => {
-      if until_ms > now {
-        true
-      } else {
-        let _ = self.failed_cooldown.remove(fpath)
+fn history_perm_errors_path(data : String) -> String {
+  builders_search::history_sidecar_dir(data) + "/" + HISTORY_SIDECAR_PERM_ERRORS_FILE
+}
+
+fn history_live_stamp_of(fpath : String) -> Option[(String, Int64, Int64, Bool)] {
+  match sql_db::file_stat_of(fpath) {
+    Some(s) if s.0 != "" => Some((s.0, s.1, s.2, false))
+    Some(_) => None
+    None => match sql_db::file_stat_of(fpath + ".zst") {
+      Some(s) if s.0 != "" => Some((s.0, s.1, s.2, true))
+      _ => None
+    }
+  }
+}
+
+fn HistorySidecarWorkerState::ensure_perm_errors_loaded(self : HistorySidecarWorkerState, data : String) -> Unit {
+  if self.perm_errors_loaded && self.perm_errors_data == data { return }
+  self.perm_errors.clear()
+  self.perm_errors_data = data
+  self.perm_errors_loaded = true
+  self.perm_errors_dirty = false
+  if data == "" { return }
+  let path = history_perm_errors_path(data)
+  if !history_is_regular_non_symlink(path) { return }
+  let raw = match station_sys::read_file_strict_capped(path, HISTORY_SIDECAR_PERM_ERRORS_MAX_BYTES) {
+    Ok(bytes) => bytes.to_string()
+    Err(_) => return
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(_) => return
+  }
+  let ver = match base_codec::json_get(parsed, "v") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return
+  }
+  let fmt = match base_codec::json_get(parsed, "fmt") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return
+  }
+  let parser = match base_codec::json_get(parsed, "parser") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return
+  }
+  if ver != 1 || fmt != builders_search::HISTORY_SIDECAR_FORMAT_VERSION || parser != builders_search::HISTORY_PARSER_TAG { return }
+  match base_codec::json_get(parsed, "entries") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for item in arr {
+        if self.perm_errors.length() >= HISTORY_SIDECAR_COOLDOWN_CAP { break }
+        match item {
+          base_codec::Json::Arr(tup) if tup.length() == 5 => {
+            let fpath = match tup[0] { base_codec::Json::Str(s) if s != "" => s; _ => continue }
+            let fid = match tup[1] { base_codec::Json::Str(s) if s != "" => s; _ => continue }
+            let sz = match tup[2] { base_codec::Json::Str(s) => match base_codec::parse_int64_str(s) { Some(v) if v >= 0L => v; _ => continue }; _ => continue }
+            let mt = match tup[3] { base_codec::Json::Str(s) => match base_codec::parse_int64_str(s) { Some(v) => v; None => continue }; _ => continue }
+            let is_zst = match tup[4] { base_codec::Json::Bool(b) => b; _ => continue }
+            self.perm_errors.set(fpath, (fid, sz, mt, is_zst))
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn HistorySidecarWorkerState::save_perm_errors_if_dirty(self : HistorySidecarWorkerState, data : String) -> Unit {
+  if !self.perm_errors_dirty || data == "" { return }
+  let dir = builders_search::history_sidecar_dir(data)
+  if !station_sys::mkdir_p(dir) { return }
+  let entries : Array[base_codec::Json] = []
+  for k in self.perm_errors.keys() {
+    match self.perm_errors.get(k) {
+      Some((fid, sz, mt, is_zst)) => {
+        entries.push(base_codec::json_arr([
+          base_codec::json_str(k),
+          base_codec::json_str(fid),
+          base_codec::json_str(sz.to_string()),
+          base_codec::json_str(mt.to_string()),
+          base_codec::json_bool(is_zst),
+        ]))
+      }
+      None => ()
+    }
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_VERSION)),
+    ("parser", base_codec::json_str(builders_search::HISTORY_PARSER_TAG)),
+    ("entries", base_codec::json_arr(entries)),
+  ]))
+  if sql_db::write_file_atomic(history_perm_errors_path(data), body) {
+    self.perm_errors_dirty = false
+  }
+}
+
+fn HistorySidecarWorkerState::should_skip_perm_error(self : HistorySidecarWorkerState, data : String, fpath : String) -> Bool {
+  if fpath == "" { return false }
+  self.ensure_perm_errors_loaded(data)
+  match self.perm_errors.get(fpath) {
+    None => false
+    Some(cached) => match history_live_stamp_of(fpath) {
+      Some(live) if live.0 == cached.0 && live.1 == cached.1 && live.2 == cached.2 && live.3 == cached.3 => true
+      _ => {
+        let _ = self.perm_errors.remove(fpath)
+        self.perm_errors_dirty = true
+        self.save_perm_errors_if_dirty(data)
         false
       }
     }
-    None => false
   }
 }
 
-fn HistorySidecarWorkerState::record_failed_cooldown(self : HistorySidecarWorkerState, fpath : String, now : Int64) -> Unit {
+fn HistorySidecarWorkerState::record_perm_error(self : HistorySidecarWorkerState, data : String, fpath : String, pre_stamp : Option[(String, Int64, Int64, Bool)]) -> Unit {
   if fpath == "" { return }
-  if !self.failed_cooldown.contains(fpath) && self.failed_cooldown.length() >= HISTORY_SIDECAR_COOLDOWN_CAP {
-    let expired : Array[String] = []
-    let mut earliest_key = ""
-    let mut earliest_due = 0L
-    for k in self.failed_cooldown.keys() {
-      let due = self.failed_cooldown.get(k).unwrap_or(0L)
-      if due <= now {
-        expired.push(k)
-      } else if earliest_key == "" || due < earliest_due {
-        earliest_key = k
-        earliest_due = due
-      }
-    }
-    for k in expired {
-      let _ = self.failed_cooldown.remove(k)
-    }
-    if self.failed_cooldown.length() >= HISTORY_SIDECAR_COOLDOWN_CAP && earliest_key != "" {
-      let _ = self.failed_cooldown.remove(earliest_key)
-    }
+  let live = match pre_stamp { Some(s) => s; None => return }
+  self.ensure_perm_errors_loaded(data)
+  match self.perm_errors.get(fpath) {
+    Some(prev) if prev.0 == live.0 && prev.1 == live.1 && prev.2 == live.2 && prev.3 == live.3 => return
+    _ => ()
   }
-  self.failed_cooldown.set(fpath, now + HISTORY_SIDECAR_COOLDOWN_MS)
+  if !self.perm_errors.contains(fpath) && self.perm_errors.length() >= HISTORY_SIDECAR_COOLDOWN_CAP {
+    let mut evict = ""
+    for k in self.perm_errors.keys() { evict = k; break }
+    if evict != "" { let _ = self.perm_errors.remove(evict) }
+  }
+  self.perm_errors.set(fpath, live)
+  self.perm_errors_dirty = true
+  self.save_perm_errors_if_dirty(data)
 }
 
-fn HistorySidecarWorkerState::clear_failed_cooldown(self : HistorySidecarWorkerState, fpath : String) -> Unit {
-  let _ = self.failed_cooldown.remove(fpath)
+fn HistorySidecarWorkerState::clear_perm_error(self : HistorySidecarWorkerState, data : String, fpath : String) -> Unit {
+  if fpath == "" { return }
+  self.ensure_perm_errors_loaded(data)
+  if self.perm_errors.contains(fpath) {
+    let _ = self.perm_errors.remove(fpath)
+    self.perm_errors_dirty = true
+    self.save_perm_errors_if_dirty(data)
+  }
 }
 
 fn HistorySidecarWorkerState::needs_main_db(self : HistorySidecarWorkerState) -> Bool {
@@ -625,6 +730,7 @@ fn HistorySidecarWorkerState::clear_active(self : HistorySidecarWorkerState) -> 
   self.opened_had_seal = false
   self.dirty = false
   self.need_prune_on_open = false
+  self.build_start_us = 0L
 }
 
 fn HistorySidecarWorkerState::close_writer_discard(self : HistorySidecarWorkerState) -> Unit {

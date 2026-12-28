@@ -27,6 +27,7 @@ fn test_feishu_cfg(
     feishu_domain: "feishu",
     feishu_threads: threads,
     feishu_direct_threads: direct_threads,
+    feishu_shared: false,
     feishu_bot_open_id: "ou_test_bot",
     comma_server: "",
     comma_token: "",
@@ -181,4 +182,43 @@ test "feishu_inbound_thread_ts tracks non-mention thread roots when requireMenti
     Err(_) => { debug_assert(false, "parse body_flat"); return }
   }
   debug_assert(base_codec::json_get(parsed_flat, "reply_in_thread").is_none(), "flat working card has no reply_in_thread")
+}
+
+test "feishu.shared: parses default false, overview omits false and emits true, fingerprint unchanged, patch sets/clears" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("feishu_shared")
+  let cfg_str = "{\"connects\":[" +
+  "{\"id\":\"fs-priv\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"enabled\":true,\"feishu\":{\"appId\":\"a1\",\"appSecret\":\"secret1234\"}}," +
+  "{\"id\":\"fs-pub\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"enabled\":true,\"feishu\":{\"appId\":\"a2\",\"appSecret\":\"secret5678\",\"shared\":true}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes()), "write config")
+  let parsed = read_connects_config_path(dir)
+  debug_assert(parsed.length() == 2, "2 connects parsed")
+  debug_assert(!parsed[0].feishu_shared && parsed[1].feishu_shared, "feishu_shared parsed accurately")
+
+  // Overview omits `shared` when false and emits `shared: true` when true.
+  let handle = cpf_make_handle(dir, [])
+  let ov = build_connects_overview(w, dir, handle, Map::new())
+  handle.browser.stop()
+  handle.browser.release(w)
+  debug_assert(ov.length() == 2, "2 overview items")
+  debug_assert(base_codec::json_get(base_codec::json_get(ov[0], "feishu").unwrap_or(base_codec::json_null()), "shared").is_none(), "overview omits shared when false")
+  debug_assert(base_codec::json_get(base_codec::json_get(ov[1], "feishu").unwrap_or(base_codec::json_null()), "shared") is Some(Bool(true)), "overview emits shared:true")
+
+  // Worker fingerprint does not change when feishu_shared toggles (avoids unnecessary reconnect).
+  let base = test_feishu_cfg("fs-fp", false, false, true)
+  let shared_cfg = LiveConnectConfig::{ ..base, feishu_shared: true }
+  debug_assert(connect_worker_fingerprint(dir, base) == connect_worker_fingerprint(dir, shared_cfg), "feishu_shared does not alter worker fingerprint")
+
+  // apply_connect_config_patch sets shared:true, removes key on shared:false, and rejects non-bool.
+  let root = match base_codec::json_parse(cfg_str) { Ok(Obj(fs)) => fs; _ => panic("parse") }
+  debug_assert(apply_connect_config_patch(root, "fs-priv", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_str("yes"))]))])) is Err("feishu.shared must be a boolean"), "non-bool patch rejected")
+  debug_assert(apply_connect_config_patch(root, "fs-priv", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(true))]))])) is Ok(true), "patch true")
+  let after_true = connects_of_config(base_codec::json_obj(root))
+  debug_assert(after_true[0].feishu_shared, "patched to shared=true")
+  debug_assert(apply_connect_config_patch(root, "fs-priv", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(false))]))])) is Ok(true), "patch false")
+  match base_codec::json_get(base_codec::json_obj(root), "connects") {
+    Some(Arr(cs)) => debug_assert(base_codec::json_get(base_codec::json_get(cs[0], "feishu").unwrap_or(base_codec::json_null()), "shared").is_none(), "patch false removes shared key")
+    _ => panic("connects arr")
+  }
 }

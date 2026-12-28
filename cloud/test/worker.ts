@@ -2,7 +2,7 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import { NO_CLOUD_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise";
+import { NO_CLOUD_ENTERPRISE, type CredentialDeviceContext, type DirectoryEnterprise } from "../src/enterprise";
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
@@ -16,7 +16,7 @@ import type { Load } from "../src/relay-metrics";
 import type { HubLoad } from "../src/hub-load";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
 import { testMovedPolicy } from "../src/directory/locks";
-import { sockets, type Delivery } from "../src/directory";
+import { DirectoryError, sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
 import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
@@ -472,10 +472,35 @@ export class OpenDirectory extends CoreDirectory {
 
 export class Directory extends ProductionDirectory {
   #signIn?: { sub: string; proof?: string };
+  #credentialChecks: Array<{ sub: string; workspace: string; ctx?: CredentialDeviceContext }> = [];
+  #credentialPolicy?: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string };
   // Delegate to super.createEnterprise so the enterprise overlay keeps its real DirectoryEnterprise in pre-deploy tests.
   protected override createEnterprise(...args: [never, never]): DirectoryEnterprise {
     const enterprise = (super.createEnterprise as (...a: unknown[]) => DirectoryEnterprise)(...args);
-    return { ...enterprise, onUserSignIn: (sub, email, proof) => { this.#signIn = { sub, proof }; enterprise.onUserSignIn(sub, email, proof); } };
+    return {
+      ...enterprise,
+      onUserSignIn: (sub, email, proof) => { this.#signIn = { sub, proof }; enterprise.onUserSignIn(sub, email, proof); },
+      checkCredentialAllowed: (sub, workspace, ctx) => {
+        this.#credentialChecks.push({ sub, workspace, ctx });
+        if (this.#credentialPolicy) {
+          if (this.#credentialPolicy.error) throw new DirectoryError(403, this.#credentialPolicy.error);
+          return {
+            role: this.#credentialPolicy.role ?? "member",
+            ...(this.#credentialPolicy.expiresAt !== undefined ? { expiresAt: this.#credentialPolicy.expiresAt } : {}),
+            ...(this.#credentialPolicy.noDownload !== undefined ? { noDownload: this.#credentialPolicy.noDownload } : {}),
+          };
+        }
+        return enterprise.checkCredentialAllowed(sub, workspace, ctx);
+      },
+    };
+  }
+  setCredentialPolicy(policy: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string } | null) {
+    this.#credentialPolicy = policy ?? undefined;
+  }
+  takeCredentialChecks() {
+    const checks = this.#credentialChecks;
+    this.#credentialChecks = [];
+    return checks;
   }
   signInProof(sub: string) {
     if (this.#signIn?.sub !== sub) throw new Error("missing sign-in");

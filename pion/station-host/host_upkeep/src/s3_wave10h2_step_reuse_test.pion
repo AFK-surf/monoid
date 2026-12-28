@@ -1,0 +1,613 @@
+// Wave 10H-2 deterministic regression tests:
+// 1. Non-`stored_refs` `vp.step.present` entries reuse on `hit` and `hit:partial` without rereading
+//    unchanged `c:`/`b:s:` leaves or packs, and survive `inv_refreshed` only for untouched buckets.
+// 2. Contended Phase 2 `live_verify_contended_deps` skips unchanged `plan.step_present` with 0 S3 I/O,
+//    fails closed (`Ok(None)`) when its bucket rotates or `c:` is deleted, and `round_swept` fails
+//    closed (`Retry(true)`) whenever `plan.step_present` is non-empty.
+// 3. `inv_state.refreshed == true` keeps untouched buckets' `reused_absent` (even with poisoned `p:`)
+//    and evicts rotated buckets so Step 3 skips untouched absent buckets and rereads rotated ones.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10h2_drop_heads(rig : LpuRig, cat : Catalog) -> Unit {
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  let head_keys : Array[String] = []
+  for k in objs.keys() {
+    if k.starts_with(cat.base + "/head/") || k.contains("/head/") { head_keys.push(k) }
+  }
+  for k in head_keys { let _ = objs.remove(k) }
+  for pair in live_ok(cat.entries("h:")) {
+    live_ok(cat.set(pair.0, None))
+  }
+  for pair in live_ok(cat.entries("f:")) {
+    live_ok(cat.set(pair.0, None))
+  }
+  live_ok(cat.commit([], 1700000002000L))
+}
+
+fn w10h2_plan(
+  level : S3Level, head : station_replica::Head, tf : Map[String, Int64],
+  open_l : () -> Result[Catalog, String], init : LiveInit, vp : Option[LiveVerifiedPacks],
+  ss : Option[S3StepStats], now_ms : Int64,
+) -> LivePlan {
+  match live_ok(live_build_plan(
+    level, head, true, Map::new(), tf, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init, LiveCarry::new(), vp, 60000L, fn() { false }, fn() { now_ms },
+    step_stats=ss, allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+}
+
+test "s3_wave10h2: non-stored_refs step_present hits on hit and hit:partial and keeps untouched buckets on inv_refreshed" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10h2-nonref-hit")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, p2_hash, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  // Drop all `h:` heads so every `c:`/`b:s:` object is outside `stored_refs`.
+  w10h2_drop_heads(rig, open_cat())
+  let cat_ref = open_cat()
+  let s1 = p1_hs[0]
+  let s2 = p2_hs[0]
+  let b_s1 = cat_ref.bucket("c:" + s1)
+  let b_s2 = cat_ref.bucket("c:" + s2)
+  let b_cas = cat_ref.bucket("c:" + cas_h)
+  let b_abs = cat_ref.bucket("c:" + abs_h)
+  debug_assert(b_s1 != b_s2 && b_s1 != b_cas && b_s2 != b_cas && b_s1 != b_abs && b_s2 != b_abs && b_cas != b_abs,
+    "non-stored_refs buckets pairwise disjoint")
+  let check_view = live_ok(LiveView::new(plain_level.client, "w1", ORIGIN, cat_ref))
+  debug_assert(live_ok(check_view.all_heads()).length() == 0 && live_ok(cat_ref.entries("f:")).length() == 0,
+    "no heads or f: rows remain so stored_refs is empty")
+
+  let pid_s1 = cat_ref.pages.get(b_s1).unwrap_or("")
+  let pid_s2 = cat_ref.pages.get(b_s2).unwrap_or("")
+  let pid_cas = cat_ref.pages.get(b_cas).unwrap_or("")
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut phase = 0
+  let mut s2_leaf_gets = 0
+  let mut s2_lists = 0
+  let mut s2_pack_gets = 0
+  let mut new_s1_pid = ""
+  let mut p_s1_gets = 0
+  let mut p_s2_gets = 0
+  let mut p_cas_gets = 0
+  let mut p_pack2_gets = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if phase == 2 {
+      if method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) { s2_leaf_gets += 1 }
+      if method == "GET" && url.contains("list-type=2") && (named.contains("/objects/cas") || named.contains("/objects/bundle") || url.contains("objects%2Fcas") || url.contains("objects%2Fbundle")) {
+        s2_lists += 1
+      }
+      if method == "GET" && named.contains("/objects/bundle/") { s2_pack_gets += 1 }
+    } else if phase == 3 {
+      if method == "GET" && named.contains("/idx/") {
+        let id = dcu_idx_id(named)
+        if id == new_s1_pid { p_s1_gets += 1 }
+        if id == pid_s2 { p_s2_gets += 1 }
+        if id == pid_cas { p_cas_gets += 1 }
+      }
+      if method == "GET" && named.contains("/objects/bundle/") && named.contains(p2_hash) { p_pack2_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let head = lps_head(10L, cas_files, all_chunks)
+  let vp = LiveVerifiedPacks::new()
+
+  // Step 1: cold inventory verifies non-stored_refs CAS and small bundles and seeds vp.step.
+  let cat1 = w10d_open_pinned(level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(level, cat1)
+  vp.prepare(init1.sweep_seq)
+  let plan1 = w10h2_plan(level, head, all_chunks, open_l, init1, Some(vp), None, 1000L)
+  debug_assert(plan1.existing.length() == 0 && plan1.step_present.length() == 0, "step 1 has empty existing/step_present")
+  live_seed_step_reuse_from_plan(Some(vp), plan1, fn() { 1000L })
+  debug_assert(vp.step.present.contains(cas_h) && vp.step.present.contains(s1) && vp.step.present.contains(s2),
+    "step 1 seeded non-stored_refs entries in vp.step.present")
+  debug_assert(vp.step.absent.contains(abs_h), "step 1 seeded abs_h")
+
+  // Step 2: full `hit` reuses non-stored_refs entries via plan.step_present with 0 leaf GETs/LISTs/pack GETs.
+  let cat2 = w10d_open_pinned(level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(level, cat2)
+  let ss2 = S3StepStats::new()
+  phase = 2
+  let plan2 = w10h2_plan(level, head, all_chunks, open_l, init2, Some(vp), Some(ss2), 2000L)
+  phase = 0
+  let expected_total = cas_files.length() + all_chunks.length()
+  debug_assert(ss2.step_reuse == "hit", "step 2 expected hit, got " + ss2.step_reuse)
+  debug_assert(plan2.existing.length() == 0, "step 2 existing remains empty without stored_refs")
+  debug_assert(plan2.step_present.contains(cas_h) && plan2.step_present.contains(s1) && plan2.step_present.contains(s2),
+    "step 2 reused non-stored_refs entries via step_present")
+  debug_assert(plan2.inv.present.contains(cas_h) && plan2.inv.present.contains(s1) && plan2.inv.present.contains(s2),
+    "step 2 synced step_present into inv.present")
+  debug_assert(ss2.step_reused == expected_total && ss2.step_reread == 0,
+    "step 2 expected reused=" + expected_total.to_string() + " reread=0, got " + ss2.step_reused.to_string() + "/" + ss2.step_reread.to_string())
+  debug_assert(s2_leaf_gets == 0 && s2_lists == 0 && s2_pack_gets == 0,
+    "step 2 must perform 0 leaf GETs/LISTs/pack GETs, got " + s2_leaf_gets.to_string() + "/" + s2_lists.to_string() + "/" + s2_pack_gets.to_string())
+
+  // Rotate only b_s1; Step 2b hits `hit:partial`, reuses cas_h/s2 without rereading them, and rereads b_s1.
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), b_s1, "w10h2-rot-s1", 1700000010000L, pin_box=Some(pin_box))
+  new_s1_pid = open_cat().pages.get(b_s1).unwrap_or("")
+  debug_assert(new_s1_pid != "" && new_s1_pid != pid_s1, "b_s1 rotated")
+  debug_assert(open_cat().pages.get(b_s2) == Some(pid_s2) && open_cat().pages.get(b_cas) == Some(pid_cas), "b_s2 and b_cas untouched")
+  let cat3 = w10d_open_pinned(level.client, pin_box)
+  cat3.loaded_limit = LIVE_LOADED_LIMIT
+  cat3.ensure_warm_loaded_capacity()
+  let init3 = w10f_init(level, cat3)
+  let ss3 = S3StepStats::new()
+  phase = 3
+  let plan3 = w10h2_plan(level, head, all_chunks, open_l, init3, Some(vp), Some(ss3), 3000L)
+  phase = 0
+  debug_assert(ss3.step_reuse == "hit:partial", "step 3 expected hit:partial, got " + ss3.step_reuse)
+  debug_assert(plan3.existing.length() == 0, "step 3 existing remains empty")
+  debug_assert(plan3.step_present.contains(cas_h) && plan3.step_present.contains(s2), "step 3 reused untouched cas_h and s2")
+  debug_assert(!plan3.step_present.contains(s1), "step 3 did not reuse rotated s1")
+  debug_assert(plan3.inv.present.contains(cas_h) && plan3.inv.present.contains(s2) && plan3.inv.present.contains(s1),
+    "step 3 kept cas_h/s2 and re-verified s1")
+  let mut exp_s3_reused = 0
+  let mut exp_s3_reread = 0
+  for h in cas_files.keys() {
+    let cb = cat_ref.bucket("c:" + h)
+    if cb == b_s1 || (h == abs_h && !cat_ref.pages.contains(cb)) { exp_s3_reread += 1 } else { exp_s3_reused += 1 }
+  }
+  for h in all_chunks.keys() {
+    if cat_ref.bucket("c:" + h) == b_s1 { exp_s3_reread += 1 } else { exp_s3_reused += 1 }
+  }
+  debug_assert(ss3.step_reused == exp_s3_reused && ss3.step_reread == exp_s3_reread,
+    "step 3 expected reused=" + exp_s3_reused.to_string() + " reread=" + exp_s3_reread.to_string() + ", got " + ss3.step_reused.to_string() + "/" + ss3.step_reread.to_string())
+  debug_assert(p_s1_gets >= 1 && p_s2_gets == 0 && p_cas_gets == 0 && p_pack2_gets == 0,
+    "step 3 must reread b_s1 only, got s1=" + p_s1_gets.to_string() + " s2=" + p_s2_gets.to_string() + " cas=" + p_cas_gets.to_string() + " p2=" + p_pack2_gets.to_string())
+
+  // `live_seed_step_reuse_from_plan` with `inv_refreshed == true` keeps untouched step_present and drops rotated one.
+  let vp_ref = LiveVerifiedPacks::new()
+  vp_ref.prepare(init3.sweep_seq)
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), b_cas, "w10h2-rot-cas", 1700000011000L, pin_box=Some(pin_box))
+  let cat_ref_after = w10d_open_pinned(level.client, pin_box)
+  let plan_ref = LivePlan::{ ..plan3, cat: cat_ref_after, inv_refreshed: true }
+  live_seed_step_reuse_from_plan(Some(vp_ref), plan_ref, fn() { 3500L })
+  debug_assert(vp_ref.step.present.contains(s2), "inv_refreshed from_plan kept untouched step_present s2")
+  debug_assert(!vp_ref.step.present.contains(cas_h), "inv_refreshed from_plan dropped rotated step_present cas_h")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10h2: step_present contention and sweep fail closed with 0 locked S3 reads" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10h2-nonref-guard")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  w10h2_drop_heads(rig, open_cat())
+  let cat_ref = open_cat()
+  let s1 = p1_hs[0]
+  let s2 = p2_hs[0]
+  let b_s1 = cat_ref.bucket("c:" + s1)
+  let b_s2 = cat_ref.bucket("c:" + s2)
+  let b_cas = cat_ref.bucket("c:" + cas_h)
+  let b_abs = cat_ref.bucket("c:" + abs_h)
+  debug_assert(b_s1 != b_s2 && b_s1 != b_cas && b_s2 != b_cas && b_s1 != b_abs && b_s2 != b_abs && b_cas != b_abs,
+    "guard buckets pairwise disjoint")
+
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let locked_s3_calls = AtomicInt::new(0)
+  let obs_level = lpu_level(target, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { let _ = locked_s3_calls.fetch_add(1) }
+    base_send(method, url, headers, body)
+  })
+  let open_obs = fn() { Ok(w10d_open_pinned(obs_level.client, pin_box)) }
+  let single_cas : Map[String, Int64] = Map::new()
+  single_cas.set(cas_h, cas_files[cas_h])
+  let tf_s2 : Map[String, Int64] = Map::new()
+  tf_s2.set(s2, all_chunks[s2])
+  let head = lps_head(10L, single_cas, tf_s2)
+  let vp = LiveVerifiedPacks::new()
+
+  let cat1 = w10d_open_pinned(obs_level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(obs_level, cat1)
+  vp.prepare(init1.sweep_seq)
+  let plan1 = w10h2_plan(obs_level, head, tf_s2, open_obs, init1, Some(vp), None, 1000L)
+  live_seed_step_reuse_from_plan(Some(vp), plan1, fn() { 1000L })
+
+  // Step 2 produces a plan whose cas_h and s2 come strictly from plan.step_present.
+  let cat2 = w10d_open_pinned(obs_level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(obs_level, cat2)
+  let plan2 = w10h2_plan(obs_level, head, tf_s2, open_obs, init2, Some(vp), None, 2000L)
+  debug_assert(plan2.existing.length() == 0 && plan2.verified_cas.length() == 0 && plan2.verified_small.length() == 0,
+    "plan2 relies strictly on step_present")
+  debug_assert(plan2.step_present.contains(cas_h) && plan2.step_present.contains(s2),
+    "plan2 holds cas_h and s2 in step_present")
+
+  // (a) Unrelated bucket rotation keeps untouched step_present entries with 0 S3 reads under lock.
+  let stager_meta_cas : Map[String, station_replica::FileMeta] = Map::new()
+  stager_meta_cas.set(cas_h, live_raw_meta(cas_h, cas_files[cas_h]))
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), b_s1, "w10h2-unrelated", 1700000020000L, pin_box=Some(pin_box))
+  let cat_unrel = w10d_open_pinned(obs_level.client, pin_box)
+  cat_unrel.forbid_remote_leaf_reads = true
+  let view_unrel = live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, cat_unrel))
+  locked_s3_calls.store(0)
+  let ok_deps = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_verify_contended_deps(cat_unrel, view_unrel, Map::new(), head, true, Map::new(), tf_s2, plan2, stager_meta_cas, Map::new(), Map::new())
+  }, op="w10h2_unrel"))
+  debug_assert(locked_s3_calls.load() == 0, "unchanged step_present must do 0 S3 reads under lock")
+  match ok_deps {
+    Some((inv_ok, _)) => debug_assert(inv_ok.present.contains(cas_h) && inv_ok.present.contains(s2), "unchanged step_present preserved")
+    None => panic("expected Some for untouched step_present buckets")
+  }
+
+  // (a2) Unrelated edit in the SAME c: bucket (b_cas) keeps cas_h via need_c_check with 0 locked S3 reads when page is warm.
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), b_cas, "w10h2-same-leaf", 1700000020500L, pin_box=Some(pin_box))
+  let cat_same = w10d_open_pinned(obs_level.client, pin_box)
+  debug_assert(live_ok(cat_same.page(b_cas)).contains("c:" + cas_h), "warm-loaded rotated b_cas still holds c:<cas_h>")
+  cat_same.forbid_remote_leaf_reads = true
+  let view_same = live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, cat_same))
+  locked_s3_calls.store(0)
+  let same_deps = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_verify_contended_deps(cat_same, view_same, Map::new(), head, true, Map::new(), tf_s2, plan2, stager_meta_cas, Map::new(), Map::new())
+  }, op="w10h2_same_leaf"))
+  debug_assert(locked_s3_calls.load() == 0, "same-leaf unrelated edit must do 0 S3 reads under lock when warm")
+  match same_deps {
+    Some((inv_same, _)) => debug_assert(inv_same.present.contains(cas_h) && inv_same.present.contains(s2), "same-leaf unrelated edit keeps step_present cas_h and s2")
+    None => panic("same-leaf unrelated edit must not fall back to Ok(None) when c:<cas_h> is valid in memory")
+  }
+
+  // (b) Deleting c:<cas_h> fails closed (Ok(None) / Retry(true)) with 0 S3 reads under lock when warm.
+  let sc_del = w10d_open_pinned(plain_level.client, pin_box)
+  live_ok(sc_del.set("c:" + cas_h, None))
+  live_ok(sc_del.commit([], 1700000021000L))
+  let _ = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] { Ok(()) }, op="w10h2_bump")
+  let cat_del = w10d_open_pinned(obs_level.client, pin_box)
+  let _ = live_ok(cat_del.page(b_cas))
+  cat_del.forbid_remote_leaf_reads = true
+  let view_del = live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, cat_del))
+  locked_s3_calls.store(0)
+  let del_deps = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_verify_contended_deps(cat_del, view_del, Map::new(), head, true, Map::new(), tf_s2, plan2, stager_meta_cas, Map::new(), Map::new())
+  }, op="w10h2_del"))
+  debug_assert(locked_s3_calls.load() == 0, "deleted c:<cas_h> must fail closed with 0 S3 reads under lock when warm")
+  debug_assert(del_deps.is_none(), "deleted c:<cas_h> must return Ok(None) fail-closed")
+  let stager_del = live_ok(LiveStagedPass::new(plan2.view))
+  stager_del.meta.set(cas_h, live_raw_meta(cas_h, cas_files[cas_h]))
+  let vp_del = LiveVerifiedPacks::new()
+  vp_del.step.pin = "pinned"
+  let del_commit = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(obs_level, head, true, Map::new(), tf_s2, false, fn(_) {}, open_obs,
+      plan2, stager_del, LiveCarry::new(), Map::new(), fn(f) { f() }, verified_packs=Some(vp_del))
+  }, op="w10h2_del_commit"))
+  match del_commit {
+    Retry(true) => debug_assert(vp_del.step.pin == "", "deleted c:<cas_h> Retry(true) cleared vp.step")
+    Retry(false) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Retry(false)")
+    Committed(_) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Committed")
+    Stepped => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Stepped")
+  }
+
+  // (b2) Replacing c:<cas_h> with an invalid object value also fails closed (Ok(None)).
+  let sc_bad = w10d_open_pinned(plain_level.client, pin_box)
+  live_ok(sc_bad.set("c:" + cas_h, Some("bad-ref")))
+  live_ok(sc_bad.commit([], 1700000021500L))
+  let _ = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] { Ok(()) }, op="w10h2_bump_bad")
+  let cat_bad = w10d_open_pinned(obs_level.client, pin_box)
+  let _ = live_ok(cat_bad.page(b_cas))
+  cat_bad.forbid_remote_leaf_reads = true
+  let view_bad = live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, cat_bad))
+  locked_s3_calls.store(0)
+  let bad_deps = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_verify_contended_deps(cat_bad, view_bad, Map::new(), head, true, Map::new(), tf_s2, plan2, stager_meta_cas, Map::new(), Map::new())
+  }, op="w10h2_bad"))
+  debug_assert(locked_s3_calls.load() == 0, "invalid c:<cas_h> must fail closed with 0 S3 reads under lock when warm")
+  debug_assert(bad_deps.is_none(), "invalid c:<cas_h> must return Ok(None) fail-closed")
+
+  // (c) Concurrent sweep (round_swept == true) fails closed with Retry(true) and clears vp.step.
+  let stager_sw = live_ok(LiveStagedPass::new(plan2.view))
+  debug_assert(stager_sw.verified_logs.length() == 0, "no verified logs so only step_present triggers sweep guard")
+  catalog_note_sweep(target, "w1", ORIGIN)
+  let vp_sw = LiveVerifiedPacks::new()
+  vp_sw.step.pin = "pinned"
+  let sw_out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(obs_level, head, true, Map::new(), tf_s2, false, fn(_) {}, open_obs,
+      plan2, stager_sw, LiveCarry::new(), Map::new(), fn(f) { f() }, verified_packs=Some(vp_sw))
+  }, op="w10h2_sweep"))
+  match sw_out {
+    Retry(true) => ()
+    _ => panic("round_swept with non-empty step_present must return Retry(true)")
+  }
+  debug_assert(vp_sw.step.pin == "", "sweep Retry(true) cleared vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10h2: inv_state.refreshed keeps untouched reused_absent bucket and evicts rotated bucket" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10h2-absent-refresh")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let cb = open_cat()
+  let picked = w10f_pick_disjoint_b_hashes(cb, cas_files, 3)
+  let h1 = picked[0]
+  let h2 = picked[1]
+  let trig_h = picked[2]
+  let b1 = cb.bucket("c:" + h1)
+  let b2 = cb.bucket("c:" + h2)
+  let b_trig = cb.bucket("c:" + trig_h)
+  debug_assert(b1 != b2 && b1 != b_trig && b2 != b_trig, "h1, h2, and trig_h buckets pairwise disjoint")
+  let pid_b1_old = cb.pages.get(b1).unwrap_or("")
+  let pid_b2 = cb.pages.get(b2).unwrap_or("")
+  let pid_trig_old = cb.pages.get(b_trig).unwrap_or("")
+  debug_assert(pid_b1_old != "" && pid_b2 != "" && pid_trig_old != "", "initial bucket pids present")
+
+  // Make h1 and h2 absent in the catalog while trig_h remains a live lookup triggering refresh.
+  live_ok(cb.set("c:" + h1, None))
+  live_ok(cb.set("c:" + h2, None))
+  live_ok(cb.commit([], 1700000001000L))
+  let cat_s1 = open_cat()
+  let b1_s1_pid = cat_s1.pages.get(b1).unwrap_or("")
+  let b2_s1_pid = cat_s1.pages.get(b2).unwrap_or("")
+  let trig_s1_pid = cat_s1.pages.get(b_trig).unwrap_or("")
+  debug_assert(b1_s1_pid != "" && b2_s1_pid != "" && trig_s1_pid != "", "step 1 bucket pids present")
+
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let mut arm_refresh = false
+  let mut did_refresh = false
+  let mut track_s3 = false
+  let mut b1_new_pid = ""
+  let mut s3_b1_gets = 0
+  let mut s3_b2_gets = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if arm_refresh && !did_refresh && method == "GET" && named.contains("/idx/") && dcu_idx_id(named) == trig_s1_pid {
+      did_refresh = true
+      // Rotate b_trig (forcing snap.refresh() on 404) and b1 concurrently; leave b2 untouched.
+      let mut m_trig = ""
+      let mut m_b1 = ""
+      for i in 0..<20000 {
+        let cand = "x:" + crypto::sha256_hex(("w10h2-ref-" + i.to_string()).to_bytes()).slice(0, 32)
+        if m_trig == "" && cat_s1.bucket(cand) == b_trig { m_trig = cand }
+        if m_b1 == "" && cat_s1.bucket(cand) == b1 { m_b1 = cand }
+        if m_trig != "" && m_b1 != "" { break }
+      }
+      debug_assert(m_trig != "" && m_b1 != "", "found marker keys for b_trig and b1")
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000030000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = w10d_open_pinned(side_client, pin_box)
+        sc.set(m_trig, Some(crypto::sha256_hex("trig".to_bytes())))?
+        sc.set(m_b1, Some(crypto::sha256_hex("b1".to_bytes())))?
+        sc.commit([], 1700000030000L)
+      }, try_only=true, op="w10h2_refresh_rotate")
+      debug_assert(side.is_ok(), "concurrent rotation succeeded")
+      let _ = rig.bucket.objects_in(target.bucket).remove(named)
+    }
+    if track_s3 && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if id == b1_new_pid { s3_b1_gets += 1 }
+      if id == b2_s1_pid { s3_b2_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let want_s1 : Map[String, Int64] = Map::new()
+  want_s1.set(h1, cas_files[h1])
+  want_s1.set(h2, cas_files[h2])
+  let head1 = lps_head(10L, want_s1, Map::new())
+  let want_s2 = want_s1.copy()
+  want_s2.set(trig_h, cas_files[trig_h])
+  let head2 = lps_head(10L, want_s2, Map::new())
+  let vp = LiveVerifiedPacks::new()
+
+  // Step 1: cold scan seeds vp.step with absent h1 and h2 (leaving trig_h out so Step 2 reads b_trig).
+  let cat1 = w10d_open_pinned(level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(level, cat1)
+  vp.prepare(init1.sweep_seq)
+  let plan1 = w10h2_plan(level, head1, Map::new(), open_l, init1, Some(vp), None, 1000L)
+  live_seed_step_reuse_from_plan(Some(vp), plan1, fn() { 1000L })
+  debug_assert(vp.step.absent.contains(h1) && vp.step.absent.contains(h2), "step 1 cached absent h1 and h2")
+  debug_assert(!vp.step.present.contains(trig_h), "trig_h left uncached so step 2 reads b_trig")
+
+  // Step 2: h1 and h2 enter reused_absent; reading trig_h hits 404 and triggers inv_state.refreshed = true.
+  let cat2 = w10d_open_pinned(level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(level, cat2)
+  let ss2 = S3StepStats::new()
+  arm_refresh = true
+  let plan2 = w10h2_plan(level, head2, Map::new(), open_l, init2, Some(vp), Some(ss2), 2000L)
+  arm_refresh = false
+  debug_assert(did_refresh && plan2.inv_refreshed, "step 2 triggered in-inventory refresh")
+  debug_assert(ss2.step_reuse == "hit", "step 2 started with hit, got " + ss2.step_reuse)
+  b1_new_pid = plan2.cat.pages.get(b1).unwrap_or("")
+  debug_assert(b1_new_pid != "" && b1_new_pid != b1_s1_pid, "b1 rotated during step 2 refresh")
+  debug_assert(plan2.cat.pages.get(b2) == Some(b2_s1_pid), "b2 stayed untouched during step 2 refresh")
+  debug_assert(live_same_page(plan2.cat, "c:" + h2, plan2.verified_c_pages, h2), "untouched h2 retained in verified_c_pages")
+  debug_assert(!live_same_page(plan2.cat, "c:" + h1, plan2.verified_c_pages, h1), "rotated h1 evicted from verified_c_pages")
+  live_seed_step_reuse_from_plan(Some(vp), plan2, fn() { 2500L })
+  debug_assert(vp.step.absent.contains(h2) && !vp.step.absent.contains(h1) && vp.step.present.contains(trig_h),
+    "vp.step.absent kept untouched h2, evicted rotated h1, and cached trig_h")
+
+  // Step 3: reuses h2 (absent) and trig_h (present) (0 GETs on b2) and rereads h1 (>=1 GET on b1_new_pid).
+  let cat3 = w10d_open_pinned(level.client, pin_box)
+  cat3.loaded_limit = LIVE_LOADED_LIMIT
+  cat3.ensure_warm_loaded_capacity()
+  let init3 = w10f_init(level, cat3)
+  let ss3 = S3StepStats::new()
+  track_s3 = true
+  let plan3 = w10h2_plan(level, head2, Map::new(), open_l, init3, Some(vp), Some(ss3), 3000L)
+  track_s3 = false
+  debug_assert(ss3.step_reuse == "hit", "step 3 expected hit, got " + ss3.step_reuse)
+  debug_assert(ss3.step_reused == 2 && ss3.step_reread == 1,
+    "step 3 expected reused=2 reread=1, got " + ss3.step_reused.to_string() + "/" + ss3.step_reread.to_string())
+  debug_assert(s3_b2_gets == 0 && s3_b1_gets >= 1,
+    "step 3 must skip b2 and reread b1, got b2=" + s3_b2_gets.to_string() + " b1=" + s3_b1_gets.to_string())
+  let mut has_h2_abs = false
+  for h in plan3.inv_absent { if h == h2 { has_h2_abs = true } }
+  debug_assert(has_h2_abs && !plan3.inv.present.contains(h2), "step 3 kept h2 absent")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10h2: full live_publish commit writes f:/c: and restores bytes for step_present entries" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10h2-full-commit")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let open_cat = fn() { lpu_open(level.client) }
+  let (cas_files, all_chunks, _p1_hs, _p1, p2_hs, _p2, _abs_h, cas_h) = w10g_seed_two_packs(rig, level, open_cat, 60)
+  w10h2_drop_heads(rig, open_cat())
+  let s2 = p2_hs[0]
+  debug_assert(live_ok(open_cat().entries("h:")).length() == 0 && live_ok(open_cat().entries("f:")).length() == 0,
+    "heads and f: cleared")
+  let pin_box = W10dPinBox::from_client(level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let tf : Map[String, Int64] = Map::new()
+  tf.set(s2, all_chunks[s2])
+  tf.set(cas_h, cas_files[cas_h])
+  let head = lps_head(10L, Map::new(), tf)
+  let vp = LiveVerifiedPacks::new()
+
+  let cat1 = w10d_open_pinned(level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(level, cat1)
+  vp.prepare(init1.sweep_seq)
+  let plan1 = w10h2_plan(level, head, tf, open_l, init1, Some(vp), None, 1000L)
+  live_seed_step_reuse_from_plan(Some(vp), plan1, fn() { 1000L })
+  debug_assert(vp.step.present.contains(s2) && vp.step.present.contains(cas_h), "step 1 seeded s2 and cas_h")
+
+  let ss2 = S3StepStats::new()
+  let pub_res = live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "stamp", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false }, verified_packs=Some(vp), now_mono_ms=fn() { 2000L },
+    step_stats=Some(ss2))
+  debug_assert(live_ok(pub_res) == 0, "live_publish completed with 0 missing")
+  debug_assert(ss2.step_reuse == "hit" && ss2.step_reused == 2 && ss2.step_reread == 0 && ss2.uploaded_chunks == 0,
+    "expected hit reused=2 reread=0 uploaded=0, got " + ss2.step_reuse + " " + ss2.step_reused.to_string() + "/" + ss2.step_reread.to_string() + " up=" + ss2.uploaded_chunks.to_string())
+  let after = open_cat()
+  for h in [s2, cas_h] {
+    debug_assert(live_ok(after.get("c:" + h)).is_some() && live_ok(after.get("f:" + h)).is_some(), "f: and c: exist for " + h)
+  }
+  let (view, held) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  for h in [s2, cas_h] {
+    match live_ok(view.read(held, "", h)) {
+      Some(b) => debug_assert(crypto::sha256_hex(b) == h, "restored exact bytes for " + h)
+      None => panic("missing restored bytes for " + h)
+    }
+  }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10h2: allow_inv_yield hands off non-stored_refs step_present via seed_existing" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10h2-yield-handoff")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, _abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  w10h2_drop_heads(rig, open_cat())
+  let s1 = p1_hs[0]
+  let s2 = p2_hs[0]
+  let cat_ref = open_cat()
+  let b_s2 = cat_ref.bucket("c:" + s2)
+  let b_cas = cat_ref.bucket("c:" + cas_h)
+  let pid_s2 = cat_ref.pages.get(b_s2).unwrap_or("")
+  let pid_cas = cat_ref.pages.get(b_cas).unwrap_or("")
+  debug_assert(pid_s2 != "" && pid_cas != "" && b_s2 != b_cas, "distinct bucket pids")
+
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let mut track_s3 = false
+  let mut s3_s2_gets = 0
+  let mut s3_cas_gets = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    if track_s3 && method == "GET" {
+      let named = lpu_key_from_url(target.bucket, url)
+      if named.contains("/idx/") {
+        let id = dcu_idx_id(named)
+        if id == pid_s2 { s3_s2_gets += 1 }
+        if id == pid_cas { s3_cas_gets += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let tf1 : Map[String, Int64] = Map::new()
+  tf1.set(s2, all_chunks[s2])
+  let cas1 : Map[String, Int64] = Map::new()
+  cas1.set(cas_h, cas_files[cas_h])
+  let head1 = lps_head(10L, cas1, tf1)
+  let tf2 = tf1.copy()
+  tf2.set(s1, all_chunks[s1])
+  let head2 = lps_head(10L, cas1, tf2)
+  let vp = LiveVerifiedPacks::new()
+
+  // Step 1: cold inventory seeds s2 and cas_h (not in stored_refs); s1 stays uncached.
+  let cat1 = w10d_open_pinned(level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(level, cat1)
+  vp.prepare(init1.sweep_seq)
+  let plan1 = w10h2_plan(level, head1, tf1, open_l, init1, Some(vp), None, 1000L)
+  live_seed_step_reuse_from_plan(Some(vp), plan1, fn() { 1000L })
+  debug_assert(vp.step.present.contains(s2) && vp.step.present.contains(cas_h) && !vp.step.present.contains(s1),
+    "step 1 seeded s2 and cas_h only")
+
+  // Step 2: allow_inv_yield yields after verifying s1's pack; step_present must survive via seed_existing.
+  let cat2 = w10d_open_pinned(level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(level, cat2)
+  let ss2 = S3StepStats::new()
+  let res2 = live_build_plan(
+    level, head2, true, Map::new(), tf2, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init2, LiveCarry::new(), Some(vp), 0L, fn() { true }, fn() { 2000L },
+    step_stats=Some(ss2), allow_inv_yield=true,
+  )
+  match res2 {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    Err(e) => panic("expected LIVE_STEP_YIELDED from allow_inv_yield, got Err(" + e + ")")
+    Ok(PlanRetry(_)) => panic("expected LIVE_STEP_YIELDED from allow_inv_yield, got PlanRetry")
+    Ok(Planned(_)) => panic("expected LIVE_STEP_YIELDED from allow_inv_yield, got Planned")
+  }
+  debug_assert(ss2.step_reuse == "hit" && ss2.packs_added == 1,
+    "step 2 expected hit packs_added=1, got " + ss2.step_reuse + " packs_added=" + ss2.packs_added.to_string())
+  debug_assert(vp.step.present.contains(s2) && vp.step.present.contains(cas_h) && vp.step.present.contains(s1),
+    "yield handoff kept step_present s2 and cas_h alongside newly verified s1")
+
+  // Step 3: reuses s2 and cas_h via step_present (plus s1) with 0 GETs on b_s2 and b_cas.
+  let cat3 = w10d_open_pinned(level.client, pin_box)
+  cat3.loaded_limit = LIVE_LOADED_LIMIT
+  cat3.ensure_warm_loaded_capacity()
+  let init3 = w10f_init(level, cat3)
+  let ss3 = S3StepStats::new()
+  track_s3 = true
+  let plan3 = w10h2_plan(level, head2, tf2, open_l, init3, Some(vp), Some(ss3), 3000L)
+  track_s3 = false
+  debug_assert(ss3.step_reuse == "hit" && ss3.step_reused == 3 && ss3.step_reread == 0,
+    "step 3 expected hit 3/0, got " + ss3.step_reuse + " " + ss3.step_reused.to_string() + "/" + ss3.step_reread.to_string())
+  debug_assert(plan3.existing.length() == 0 && plan3.step_present.contains(s2) && plan3.step_present.contains(cas_h) && plan3.step_present.contains(s1),
+    "step 3 reused all three via step_present")
+  debug_assert(s3_s2_gets == 0 && s3_cas_gets == 0,
+    "step 3 must do 0 GETs on b_s2 and b_cas, got " + s3_s2_gets.to_string() + "/" + s3_cas_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

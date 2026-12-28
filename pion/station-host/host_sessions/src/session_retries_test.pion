@@ -198,6 +198,7 @@ test "session retries: handover snapshot round-trips silent, net, and mid_turn_w
     } else if k == "s_net" {
       saw_net = true
       debug_assert(prop(j, "netWaiting") is Bool(true), "JSON netWaiting=true for network")
+      debug_assert(base_codec::json_stringify(prop(j, "netFailures")) == "2", "JSON netFailures=2 for network")
     } else if k == "s_mid" {
       saw_mid = true
       debug_assert(base_codec::json_stringify(prop(j, "midWaitingSeconds")) == "90", "JSON midWaitingSeconds=90")
@@ -224,7 +225,7 @@ test "session retries: handover snapshot round-trips silent, net, and mid_turn_w
   settle_and_restore_handed(db, next, claimed, now + 1000L, mono + 1000L)
 
   debug_assert(silent_retries_of(next, "s_sil") == 1 && is_silent_wait(next, "s_sil"), "silent retry restored")
-  debug_assert(net_failures_of(next, "s_net") >= 1 && !is_silent_wait(next, "s_net"), "s_net restored as network wait")
+  debug_assert(net_failures_of(next, "s_net") == 2 && !is_silent_wait(next, "s_net"), "s_net restored exact netFailures=2")
   debug_assert(net_model_waited_on(next, "agy"), "s_net waits on its model again")
   debug_assert(mid_turn_wait_left(next, "s_mid", "t_mid", mono + 1000L).is_some(), "mid_turn_wait restored")
 

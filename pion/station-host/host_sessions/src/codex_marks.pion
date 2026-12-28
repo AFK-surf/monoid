@@ -11,8 +11,10 @@ import "host_runtime"
 // A text as a mark says it: never the words themselves.
 fn codex_text_name(text : String) -> String { "sha256:" + crypto::sha256_hex(text.to_bytes()) }
 
-// What is in flight has the text itself, or its name where the station before wrote it.
-fn codex_text_named(text : String) -> String { if text == "" || text.starts_with("sha256:") { text } else { codex_text_name(text) } }
+// What is in flight has the text itself, or its name alone where the station before wrote it ("": not even that).
+fn codex_name_alone(text : String) -> Bool { text == "" || text.starts_with("sha256:") }
+
+fn codex_text_named(text : String) -> String { if codex_name_alone(text) { text } else { codex_text_name(text) } }
 
 // Whether `text` is what was expected, by itself or by its name.
 fn codex_same_text(expected : String, text : String) -> Bool { expected == text || (expected.starts_with("sha256:") && expected == codex_text_name(text)) }

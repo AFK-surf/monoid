@@ -2,9 +2,11 @@
 // compaction resume, late-subscribe ext_gen, published racy backoff, and readdir/wait guards.
 
 import "builders_search"
+import "fs"
 import "host_native"
 import "host_runtime"
 import "host_shim"
+import "ioerr"
 import "sql_db"
 import "station_sys"
 
@@ -386,4 +388,219 @@ test "read_index_history_sidecar_v3: online compaction gen 2 resumes after low d
   rg.close()
   debug_assert(sql_db::file_stat_of(old_g1).is_some() && rhsv3_read_meta_app(old_g1) == "keep_kv", "replaced foreign gen 1 preserved")
   db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+}
+
+test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us reset, and persistent perm errors" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // 1. >4 MiB append: intact prefix uses Appended (0 fb_file, recalls prefix + tail, enqueues urgent);
+  //    middle tamper falls back to Stale (0-FN); head tamper fast-rejects via 4 KiB anchor;
+  //    mid-verify deadline/cancel inside verify_plain_full_prefix_crc returns Fallback without fb_file and enqueues urgent.
+  let d1 = rhs_tmp("v3-big-append")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  let client = builders_core::ShellClient::new()
+  debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w-s"), "mkdir p1")
+  rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let fpath = d1 + "/prof/projects/-w-s/bigv3.jsonl"
+  let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "ordinary padding line 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let head_a = rhs_make_line("2026-10-18T08:00:00Z", "head marker BIG_HEAD_ALPHA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456")
+  let head_b = rhs_make_line("2026-10-18T08:00:00Z", "head marker BIG_HEAD_GAMMA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456")
+  let mid_a = rhs_make_line("2026-10-18T08:00:01Z", "mid marker BIG_MID_ALPHA_01 0123456789abcdef0123456789abcdef0123456789abcdef012345678")
+  let mid_b = rhs_make_line("2026-10-18T08:00:01Z", "mid marker BIG_MID_GAMMA_01 0123456789abcdef0123456789abcdef0123456789abcdef012345678")
+  debug_assert(head_a.length() == head_b.length() && mid_a.length() == mid_b.length(), "same len")
+  let mid_idx = 2000
+  let mid_off = (head_a.length() + (mid_idx - 1) * pad_line.length()).to_int64()
+  let sb = StringBuilder::new()
+  for i in 0..<28000 {
+    if i == 0 { sb.write_string(head_a) } else if i == mid_idx { sb.write_string(mid_a) } else { sb.write_string(pad_line) }
+  }
+  rhs_write(fpath, sb.to_string())
+  let sz0 = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+  debug_assert(sz0 > 4194304L, "bigv3.jsonl > 4 MiB")
+  let (db_p1, db1) = rhs_open_db(d1)
+  debug_assert(db1.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'bigv3','W');").is_ok(), "seed s1")
+  let b1 = ReadIndexBuilder::new(db_p1, host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
+  rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "tail marker BIG_TAIL_BETA_02"))
+  let r1 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d1, 1L), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let fb_cnt = [0]
+  let fb_fn = fn(_fp : String, _rt : String, _b : Int, _wt : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    fb_cnt[0] = fb_cnt[0] + 1
+    Ok((0L, []))
+  }
+  builders_search::clear_history_sidecar_urgent_queue()
+  match r1.collect_session_with_fallback(w, [(fpath, "claude")], ["big_mid_alpha_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1 && st.files_appended == 1 && st.files_fallback == 0 && fb_cnt[0] == 0, "prefix hit via Appended with 0 fb_file")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("expected Appended prefix hit, got " + e)
+  }
+  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, ">4MiB append enqueued urgent")
+  match r1.collect_session_with_fallback(w, [(fpath, "claude")], ["big_tail_beta_02"], 10, fb_fn, trust_append_only=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1 && st.files_appended == 1 && st.files_fallback == 0 && fb_cnt[0] == 0, "tail hit via Appended with 0 fb_file")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("expected Appended tail hit, got " + e)
+  }
+  // Mid-verify cancel inside verify_plain_full_prefix_crc returns Fallback("cancelled"), 0 fb_file, and enqueues urgent.
+  let c_opened = [false]
+  let c_checks = [0]
+  builders_search::clear_history_sidecar_urgent_queue()
+  match r1.collect_session_with_fallback(
+    w, [(fpath, "claude")], ["big_mid_alpha_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall,
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] { c_opened[0] = true; fs::open_read(w2, p) }),
+    is_cancelled=Some(fn() -> Bool { if !c_opened[0] { return false }; c_checks[0] = c_checks[0] + 1; c_checks[0] >= 2 }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("cancelled") => {
+      debug_assert(c_opened[0] && c_checks[0] >= 2 && fb_cnt[0] == 0, "mid-verify cancel skips fb_file")
+      debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "mid-verify cancel enqueues urgent")
+    }
+    _ => panic("expected Fallback(cancelled)")
+  }
+  // Mid-verify deadline inside verify_plain_full_prefix_crc returns Fallback("deadline_exceeded"), 0 fb_file, and enqueues urgent.
+  let d_opened = [false]
+  let d_checks = [0]
+  builders_search::clear_history_sidecar_urgent_queue()
+  match r1.collect_session_with_fallback(
+    w, [(fpath, "claude")], ["big_mid_alpha_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall,
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] { d_opened[0] = true; fs::open_read(w2, p) }),
+    now_ms=Some(fn() -> Int64 { if !d_opened[0] { return 100L }; d_checks[0] = d_checks[0] + 1; if d_checks[0] >= 2 { 200L } else { 100L } }),
+    deadline_ms=150L,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("deadline_exceeded") => {
+      debug_assert(d_opened[0] && d_checks[0] >= 2 && fb_cnt[0] == 0, "mid-verify deadline skips fb_file")
+      debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "mid-verify deadline enqueues urgent")
+    }
+    _ => panic("expected Fallback(deadline_exceeded)")
+  }
+  // Middle tamper (head/tail intact) falls back to fb_file (Stale).
+  rhsl_write_at_inplace(client, fpath, mid_off, mid_b)
+  fb_cnt[0] = 0
+  match r1.collect_session_with_fallback(w, [(fpath, "claude")], ["big_mid_gamma_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(_, st) => debug_assert(st.files_fallback == 1 && fb_cnt[0] == 1, "middle tamper must trigger Stale fallback")
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback: " + e)
+  }
+  // Head anchor tamper fast-rejects with exactly 4096 bytes read into Stale fallback.
+  rhsl_write_at_inplace(client, fpath, 0L, head_b)
+  fb_cnt[0] = 0
+  match r1.collect_session_with_fallback(w, [(fpath, "claude")], ["big_head_gamma_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(_, st) => {
+      debug_assert(st.files_fallback == 1 && fb_cnt[0] == 1 && st.source_bytes_read == 4096L, "head tamper fast-rejects via 4096B anchor")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback head: " + e)
+  }
+  r1.close(); db1.close(); host_native::release_shell(); rhs_cleanup(d1)
+
+  // 2. build_start_us reset: after UpToDate close + 20-minute monotonic jump, urgent log reports ms < 60000.
+  let d2 = rhs_tmp("v3-build-us")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w"), "mkdir p2")
+  rhs_write(d2 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let f_a = d2 + "/prof/projects/-w/a.jsonl"
+  let f_b = d2 + "/prof/projects/-w/b.jsonl"
+  rhs_write(f_a, rhsext_asst("build_us_a", 1))
+  let db2 = rhsext_seed_store(d2, "a", "a")
+  let b2 = ReadIndexBuilder::new(d2 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st2 = HistorySidecarWorkerState::new()
+  let logs2 : Array[String] = []
+  let mono_us = [1000000L]
+  let now_us_fn = Some(fn() -> Int64 { mono_us[0] })
+  for _ in 0..<8 {
+    match b2.step_history_sidecar(Some(db2), st2, now_us=now_us_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) })) { Ok(true) => break; _ => () }
+  }
+  // Open writer for an UpToDate file (no dirty write), then close idle -> build_start_us MUST reset to 0.
+  builders_search::enqueue_history_sidecar_path(f_a, runtime="claude")
+  for _ in 0..<8 {
+    match b2.step_history_sidecar(Some(db2), st2, now_us=now_us_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) })) { Ok(true) => break; _ => () }
+  }
+  debug_assert(st2.build_start_us == 0L, "build_start_us must reset to 0 after UpToDate close")
+  // Jump monotonic clock forward 20 minutes, then index one urgent file.
+  mono_us[0] = mono_us[0] + 1200000000L
+  rhs_write(f_b, rhsext_asst("build_us_b", 2))
+  let logs_before_u = logs2.length()
+  builders_search::enqueue_history_sidecar_path(f_b, runtime="claude")
+  for _ in 0..<8 {
+    match b2.step_history_sidecar(Some(db2), st2, now_us=now_us_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) })) { Ok(true) => break; _ => () }
+  }
+  let mut saw_fresh_ms = false
+  for i in logs_before_u..<logs2.length() {
+    let l = logs2[i]
+    if l.contains("reason=urgent") && l.contains("ms=0") { saw_fresh_ms = true }
+  }
+  debug_assert(saw_fresh_ms, "urgent log after 20m jump must report fresh ms=0, not 1200000")
+  db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+
+  // 3. Persistent permanent errors: bad .zst + oversized line survive fresh HistorySidecarWorkerState restart
+  //    with 0 repeat skipped logs, auto-invalidate when replaced, reject stale parser/fmt tags, and fail open on corrupt JSON.
+  let d3 = rhs_tmp("v3-perm-err")
+  debug_assert(host_native::acquire_shell(d3 + "/shell"), "shell d3")
+  debug_assert(station_sys::mkdir_p(d3 + "/prof/projects/-w"), "mkdir p3")
+  rhs_write(d3 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let ok_p = d3 + "/prof/projects/-w/ok.jsonl"
+  let bad_base = d3 + "/prof/projects/-w/badz.jsonl"
+  let bad_zst = bad_base + ".zst"
+  let ovf_p = d3 + "/prof/projects/-w/ovf.jsonl"
+  rhs_write(ok_p, rhsext_asst("perm_ok_tok", 1))
+  rhs_write(bad_zst, "not_valid_zstd")
+  let mut big_chunk = "0123456789abcdef"
+  for _ in 0..<10 { big_chunk = big_chunk + big_chunk }
+  let ovf_sb = StringBuilder::new()
+  ovf_sb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"")
+  for _ in 0..<2049 { ovf_sb.write_string(big_chunk) }
+  ovf_sb.write_string("\"}]}}\n")
+  rhs_write(ovf_p, ovf_sb.to_string())
+  debug_assert(match sql_db::file_stat_of(ovf_p) { Some(s) => s.1 > 33554432L; None => false }, "ovf.jsonl > 32 MiB")
+  let db3 = rhsext_seed_store(d3, "ok", "ok")
+  let b3 = ReadIndexBuilder::new(d3 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st3 = HistorySidecarWorkerState::new()
+  let logs3 : Array[String] = []
+  rhs_run_builder_to_idle(b3, db3, st3, w, wall, logs3)
+  builders_search::enqueue_history_sidecar_path(bad_base, runtime="claude")
+  rhs_run_builder_to_idle(b3, db3, st3, w, wall, logs3)
+  builders_search::enqueue_history_sidecar_path(ovf_p, runtime="claude")
+  rhs_run_builder_to_idle(b3, db3, st3, w, wall, logs3)
+  let mut saw_zst_v3 = false
+  let mut saw_ovf_v3 = false
+  for l in logs3 {
+    if l.contains("reason=zst_error") { saw_zst_v3 = true }
+    if l.contains("reason=line_exceeds_parse_limit") { saw_ovf_v3 = true }
+  }
+  debug_assert(saw_zst_v3 && saw_ovf_v3, "initial scan must log zst_error and line_exceeds_parse_limit")
+  debug_assert(st3.should_skip_perm_error(d3, bad_base) && st3.should_skip_perm_error(d3, ovf_p), "both perm errors cached")
+  let perm_path = history_perm_errors_path(d3)
+  debug_assert(sql_db::file_stat_of(perm_path).is_some(), "history-perm-errors.json persisted")
+  // Restart with a fresh HistorySidecarWorkerState: 0 repeat skipped logs.
+  let st3_re = HistorySidecarWorkerState::new()
+  let logs3_re : Array[String] = []
+  builders_search::enqueue_history_sidecar_path(bad_base, runtime="claude")
+  rhs_run_builder_to_idle(b3, db3, st3_re, w, wall, logs3_re)
+  builders_search::enqueue_history_sidecar_path(ovf_p, runtime="claude")
+  rhs_run_builder_to_idle(b3, db3, st3_re, w, wall, logs3_re)
+  for l in logs3_re {
+    debug_assert(!l.contains("reason=zst_error") && !l.contains("reason=line_exceeds_parse_limit"), "restart must not re-log perm errors: " + l)
+  }
+  // Replace oversized file with valid content -> auto-invalidates cache and indexes cleanly.
+  rhs_write(ovf_p, rhsext_asst("perm_recovered_ovf_99", 3))
+  builders_search::enqueue_history_sidecar_path(ovf_p, runtime="claude")
+  rhs_run_builder_to_idle(b3, db3, st3_re, w, wall, logs3_re)
+  debug_assert(!st3_re.should_skip_perm_error(d3, ovf_p), "replaced file evicted from perm errors")
+  let rp = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d3, 1L), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match rp.query(["perm_recovered_ovf_99"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "recovered file indexed"); _ => panic("recovered file missing") }
+  rp.close()
+  // Stale parser tag in history-perm-errors.json fails open as empty map.
+  let (bz_fid, bz_sz, bz_mt) = match sql_db::file_stat_of(bad_zst) { Some(s) => s; None => panic("stat bad_zst") }
+  rhs_write(perm_path, "{\"v\":1,\"fmt\":\"" + builders_search::HISTORY_SIDECAR_FORMAT_VERSION + "\",\"parser\":\"old_parser_v0\",\"entries\":[[\"" + bad_base + "\",\"" + bz_fid + "\",\"" + bz_sz.to_string() + "\",\"" + bz_mt.to_string() + "\",true]]}")
+  let st3_p = HistorySidecarWorkerState::new()
+  debug_assert(!st3_p.should_skip_perm_error(d3, bad_base), "stale parser tag fails open")
+  // Corrupt history-perm-errors.json fails open as empty map.
+  rhs_write(perm_path, "{corrupt_json")
+  let st3_c = HistorySidecarWorkerState::new()
+  debug_assert(!st3_c.should_skip_perm_error(d3, bad_base), "corrupt perm errors file fails open")
+  db3.close(); host_native::release_shell(); rhs_cleanup(d3)
 }
