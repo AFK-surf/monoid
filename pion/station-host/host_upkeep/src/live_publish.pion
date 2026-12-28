@@ -291,10 +291,11 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
   }
   // Use the original attachment length or the stored transcript length. Raw chunks use no attachment budget.
   if (attachment || pack_chunks) && station_replica::bundle_eligible(bytes.length()) {
+    let cold = attachment && path != "" && stat(path).kind == 0
     let load = match resolve {
       Some(again) if !attachment => live_chunk_loader(path,stored,bytes.length(),again,on_chunk_miss=on_chunk_miss,data=data,stop=stop)
-      Some(again) => live_attachment_reload_loader(cat.attachment_loader(path,meta,body,data=data,stop=stop),meta,path,hash,again,on_chunk_miss,data=data,stop=stop)
-      None => cat.attachment_loader(path,meta,body,data=data,stop=stop)
+      Some(again) => live_attachment_reload_loader(cat.attachment_loader(path,meta,body,data=data,stop=stop,trust_kept=cold),meta,path,hash,again,on_chunk_miss,data=data,stop=stop)
+      None => cat.attachment_loader(path,meta,body,data=data,stop=stop,trust_kept=cold)
     }
     cat.stage_small(stored,bytes.length(),"",load)?
   } else {
@@ -530,6 +531,7 @@ fn live_publish(
   hot_chunks : Option[Map[String, Bool]] = None,
   step_stats : Option[S3StepStats] = None, on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {},
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
+  on_cold_unreadable : (String) -> Unit = fn(_) {},
   allow_inv_yield : Bool = true,
   open_plan : Option[() -> Result[LiveInit,String]] = None,
   on_step_progress : () -> Unit = fn() {},
@@ -547,6 +549,7 @@ fn live_publish(
     if tf.contains(hash) && tf[hash] != head.files[hash] { return match s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") { Ok(v) => Ok(v); Err(e) => Err(live_clear_step_on_err(verified_packs, e)) } }
   }
   // What an earlier pass of this call sent or checked: while a head still claims it, it is not checked again.
+  let cold_logged : Map[String,Bool] = Map::new()
   let proven : Map[String,Bool] = Map::new()
   let carry = LiveCarry::new()
   if let Some(rl) = retained_logs { live_retained_logs_load(rl, gen, head.batches, carry.logs) }
@@ -593,7 +596,7 @@ fn live_publish(
           retained_complete = rc; note_up()
           if rc && has_newer_head() { on_step_progress(); log_yielded = true; Ok(true) } else { emit_progress(); Ok(false) }
         }
-        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_log_step=on_log_step) {
+        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_cold_unreadable=fn(h) { if !cold_logged.contains(h) { cold_logged.set(h,true); on_cold_unreadable(h) } },on_log_step=on_log_step) {
           Ok(s) => {
             note_up()
             retained_complete = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }

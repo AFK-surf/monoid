@@ -29,9 +29,13 @@ fn cas_attachment_load(
   check : () -> Result[Unit, String],
   data : String = "",
   stop : Option[host_runtime::CancelToken] = None,
+  trust_kept : Bool = false,
 ) -> () -> Result[Bytes, String] {
   fn() -> Result[Bytes, String] {
     check()?
+    if trust_kept {
+      match kept { Some(bytes) => return Ok(bytes); None => () }
+    }
     let size = meta.orig_size.to_int()
     let input = match read_verified_own(path, meta.orig_sha256, size, data=data, stop=stop)? {
       Some(bytes) if bytes.length() == size => bytes

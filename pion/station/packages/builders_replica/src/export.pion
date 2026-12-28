@@ -5029,17 +5029,19 @@ fn cold_archive_rel_segs_ok(segs : Array[String]) -> Bool {
 
 fn cold_archive_norm_parts(path : String, sep : String) -> Option[Array[String]] {
   let win = sep == "\\"
+  let win_abs = is_win_abs_path(path)
   if path == "" || path.contains("\x00") {
     return None
   }
   let pb = path.to_bytes()
-  if !win && (pb[0].to_int() & 0xFF) != 47 {
+  if !win && !win_abs && (pb[0].to_int() & 0xFF) != 47 {
     return None
   }
   let out : Array[String] = []
+  let floor = if win_abs { 1 } else { 0 }
   let mut start = 0
   for i in 0..<(pb.length() + 1) {
-    let is_sep = i == pb.length() || (pb[i].to_int() & 0xFF) == 47 || (win && (pb[i].to_int() & 0xFF) == 92)
+    let is_sep = i == pb.length() || (pb[i].to_int() & 0xFF) == 47 || ((win || win_abs) && (pb[i].to_int() & 0xFF) == 92)
     if !is_sep {
       continue
     }
@@ -5049,7 +5051,7 @@ fn cold_archive_norm_parts(path : String, sep : String) -> Option[Array[String]]
       continue
     }
     if seg == ".." {
-      if out.length() > 0 {
+      if out.length() > floor {
         let _ = out.pop()
       }
     } else {
@@ -5059,8 +5061,8 @@ fn cold_archive_norm_parts(path : String, sep : String) -> Option[Array[String]]
   Some(out)
 }
 
-fn cold_archive_join_parts(parts : Array[String], n : Int, sep : String) -> String {
-  if sep != "\\" {
+fn cold_archive_join_parts(parts : Array[String], n : Int, sep : String, win_abs : Bool = false) -> String {
+  if sep != "\\" && !win_abs {
     let sb = StringBuilder::new()
     for i in 0..<n {
       sb.write_string("/")
@@ -5071,7 +5073,7 @@ fn cold_archive_join_parts(parts : Array[String], n : Int, sep : String) -> Stri
     let sb = StringBuilder::new()
     for i in 0..<n {
       if i > 0 {
-        sb.write_string("\\")
+        sb.write_string(sep)
       }
       sb.write_string(parts[i])
     }
@@ -5079,8 +5081,37 @@ fn cold_archive_join_parts(parts : Array[String], n : Int, sep : String) -> Stri
   }
 }
 
-fn cold_archive_has_path_pure(data_dir : String, path : String, sep : String, lstat_kind : (String) -> Option[String]) -> Bool {
+fn cold_archive_join_child(base : String, seg : String, sep : String) -> String {
+  if base == sep { sep + seg } else { base + sep + seg }
+}
+
+fn cold_archive_parts_eq(a : Array[String], b : Array[String], n : Int, ci : Bool) -> Bool {
+  if n != b.length() {
+    return false
+  }
+  for i in 0..<n {
+    let x = if ci { str_to_ascii_lower(a[i]) } else { a[i] }
+    let y = if ci { str_to_ascii_lower(b[i]) } else { b[i] }
+    if x != y {
+      return false
+    }
+  }
+  true
+}
+
+fn cold_archive_has_path_pure(
+  data_dir : String,
+  path : String,
+  sep : String,
+  lstat_kind : (String) -> Option[String],
+  real_of : (String) -> Option[String] = fn(_ : String) -> Option[String] { None },
+) -> Bool {
   if data_dir == "" {
+    return false
+  }
+  let d_win_abs = is_win_abs_path(data_dir)
+  let p_win_abs = is_win_abs_path(path)
+  if d_win_abs != p_win_abs {
     return false
   }
   let dparts = match cold_archive_norm_parts(data_dir, sep) {
@@ -5092,47 +5123,71 @@ fn cold_archive_has_path_pure(data_dir : String, path : String, sep : String, ls
     None => return false
   }
   // Must match `<data_dir>/sessions/<surface>/<chat>/workspace/<rel...>`.
-  if pparts.length() < dparts.length() + 5 {
+  if pparts.length() < 5 {
     return false
   }
-  let win = sep == "\\"
-  for i in 0..<dparts.length() {
-    let a = if win { str_to_ascii_lower(dparts[i]) } else { dparts[i] }
-    let b = if win { str_to_ascii_lower(pparts[i]) } else { pparts[i] }
-    if a != b {
+  let ci = sep == "\\" || d_win_abs
+  let d_str = cold_archive_join_parts(dparts, dparts.length(), sep, d_win_abs)
+  let real_str = real_of(if d_win_abs && dparts.length() == 1 { d_str + sep } else { d_str })
+  let r_win_abs = match real_str {
+    Some(r) => is_win_abs_path(r)
+    None => d_win_abs
+  }
+  let root_parts = match real_str {
+    Some(r) => match cold_archive_norm_parts(r, sep) {
+      Some(rp) => rp
+      None => dparts
+    }
+    None => dparts
+  }
+  for i in 0..<(pparts.length() - 4) {
+    let sessions_seg = if ci { str_to_ascii_lower(pparts[i]) } else { pparts[i] }
+    let ws_seg = if ci { str_to_ascii_lower(pparts[i + 3]) } else { pparts[i + 3] }
+    if sessions_seg != "sessions" || ws_seg != "workspace" {
+      continue
+    }
+    let mut matched = cold_archive_parts_eq(pparts, dparts, i, ci) || cold_archive_parts_eq(pparts, root_parts, i, ci)
+    if !matched {
+      let pfx = cold_archive_join_parts(pparts, i, sep, p_win_abs)
+      let pfx_arg = if p_win_abs && i == 1 { pfx + sep } else { pfx }
+      match real_of(pfx_arg) {
+        Some(r) => match cold_archive_norm_parts(r, sep) {
+          Some(rp) => if cold_archive_parts_eq(rp, root_parts, rp.length(), ci) { matched = true }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    if !matched {
+      continue
+    }
+    if !cold_archive_rel_segs_ok([pparts[i + 1], pparts[i + 2]]) {
       return false
     }
-  }
-  let base = dparts.length()
-  let sessions_seg = if win { str_to_ascii_lower(pparts[base]) } else { pparts[base] }
-  let ws_seg = if win { str_to_ascii_lower(pparts[base + 3]) } else { pparts[base + 3] }
-  if sessions_seg != "sessions" || ws_seg != "workspace" {
-    return false
-  }
-  if pparts[base + 1] == "" || pparts[base + 2] == "" {
-    return false
-  }
-  let rel : Array[String] = []
-  for i in (base + 4)..<pparts.length() {
-    rel.push(pparts[i])
-  }
-  if !cold_archive_rel_segs_ok(rel) {
-    return false
-  }
-  let sessions_dir = cold_archive_join_parts(pparts, base + 1, sep)
-  let surface_dir = cold_archive_join_parts(pparts, base + 2, sep)
-  let room = cold_archive_join_parts(pparts, base + 3, sep)
-  for d in [sessions_dir, surface_dir, room] {
-    match lstat_kind(d) {
-      Some("dir") => ()
-      _ => return false
+    let rel : Array[String] = []
+    for j in (i + 4)..<pparts.length() {
+      rel.push(pparts[j])
+    }
+    if !cold_archive_rel_segs_ok(rel) {
+      return false
+    }
+    let base_root = cold_archive_join_parts(root_parts, root_parts.length(), sep, r_win_abs)
+    let sessions_dir = cold_archive_join_child(base_root, pparts[i], sep)
+    let surface_dir = cold_archive_join_child(sessions_dir, pparts[i + 1], sep)
+    let room = cold_archive_join_child(surface_dir, pparts[i + 2], sep)
+    for d in [sessions_dir, surface_dir, room] {
+      match lstat_kind(d) {
+        Some("dir") => ()
+        _ => return false
+      }
+    }
+    let archive = cold_archive_join_child(room, "workspace.tar.zst", sep)
+    return match lstat_kind(archive) {
+      Some("file") => true
+      _ => false
     }
   }
-  let archive = room + sep + "workspace.tar.zst"
-  match lstat_kind(archive) {
-    Some("file") => true
-    _ => false
-  }
+  false
 }
 
 fn Exporter::cold_archive_has_path(self : Exporter, path : String) -> Bool {
@@ -5141,23 +5196,18 @@ fn Exporter::cold_archive_has_path(self : Exporter, path : String) -> Bool {
   }
   let resolved_data = self.files.resolve(self.data_dir)
   let resolved_path = self.files.resolve(path)
-  let room = match self.files.session_room_of_path(resolved_data, resolved_path) {
-    Some(r) => r
-    None => return false
-  }
-  let rel = match self.files.under_of(self.files.join([room, "workspace"]), resolved_path) {
-    Some(r) if r != "" => r
-    _ => return false
-  }
-  if !cold_archive_rel_segs_ok(self.files.segments(rel)) {
-    return false
-  }
-  cold_archive_has_path_pure(resolved_data, resolved_path, self.files.sep, fn(p : String) -> Option[String] {
-    match self.files.lstat(p) {
-      Some((k, _, _, _)) => Some(k)
-      None => None
-    }
-  })
+  cold_archive_has_path_pure(
+    resolved_data,
+    resolved_path,
+    self.files.sep,
+    fn(p : String) -> Option[String] {
+      match self.files.lstat(p) {
+        Some((k, _, _, _)) => Some(k)
+        None => None
+      }
+    },
+    fn(p : String) -> Option[String] { self.files.real(p) },
+  )
 }
 
 pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_json::JValue, String] {

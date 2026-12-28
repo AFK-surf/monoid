@@ -677,7 +677,7 @@ fn S3Backup::sync(
       state.to = to
       state.at = Some(now_ms())
       self.record(slot,state,None,overview=overview)
-    }, retire_older_gens=retire_wm > 0L, published_partial=Some(fn(_) {}), on_oversized=fn(h) { log_err(s3_oversized_attachment_line(target.id, h)) })?
+    }, retire_older_gens=retire_wm > 0L, published_partial=Some(fn(_) {}), on_oversized=fn(h) { log_err(s3_oversized_attachment_line(target.id, h)) }, on_cold_unreadable=fn(h) { log_err(s3_cold_unreadable_attachment_line(target.id, h)) })?
     if !held.capped && missing == 0 {
       match held.head {
         Some(current) => {

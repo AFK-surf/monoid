@@ -4,6 +4,10 @@ fn w10k_fake_lstat(entries : Map[String, String]) -> (String) -> Option[String] 
   fn(path : String) -> Option[String] { entries.get(path) }
 }
 
+fn w10k_fake_real(links : Map[String, String]) -> (String) -> Option[String] {
+  fn(path : String) -> Option[String] { links.get(path) }
+}
+
 test "s3 wave10k: cold_archive_has_path_pure gates canonical rooms, nested paths, and symlinks" {
   let data = "/data"
   let room = data + "/sessions/chat/c1"
@@ -66,4 +70,29 @@ test "s3 wave10k: cold_archive_has_path_pure gates canonical rooms, nested paths
   link_dir.set(data + "/sessions", "link")
   link_dir.set(room, "dir")
   debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(link_dir)), "symlink sessions rejected")
+
+  // Symlinked data_dir above /sessions/ aligns cleanly while symlinked sessions/ stays rejected.
+  let links : Map[String, String] = Map::new()
+  links.set("/link-data", data)
+  links.set(data, data)
+  links.set("/other-data", "/other-data")
+  debug_assert(cold_archive_has_path_pure("/link-data", "/link-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(entries), real_of=w10k_fake_real(links)), "symlink data_dir aligned")
+  debug_assert(cold_archive_has_path_pure(data, "/link-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(entries), real_of=w10k_fake_real(links)), "symlink path prefix aligned")
+  debug_assert(!cold_archive_has_path_pure(data, "/other-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(entries), real_of=w10k_fake_real(links)), "foreign root rejected")
+  let sym_sess : Map[String, String] = Map::new()
+  sym_sess.set("/sym-data/sessions", "link")
+  sym_sess.set("/sym-data/sessions/chat", "dir")
+  sym_sess.set("/sym-data/sessions/chat/c1", "dir")
+  sym_sess.set("/sym-data/sessions/chat/c1/workspace.tar.zst", "file")
+  links.set("/sym-data", "/sym-data")
+  debug_assert(!cold_archive_has_path_pure("/sym-data", "/sym-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(sym_sess), real_of=w10k_fake_real(links)), "symlink sessions under real data rejected")
+
+  // Windows-style C:/ paths work even when sep is "/".
+  let win_entries : Map[String, String] = Map::new()
+  win_entries.set("C:/data/sessions", "dir")
+  win_entries.set("C:/data/sessions/chat", "dir")
+  win_entries.set("C:/data/sessions/chat/c1", "dir")
+  win_entries.set("C:/data/sessions/chat/c1/workspace.tar.zst", "file")
+  debug_assert(cold_archive_has_path_pure("C:/data", "c:/data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(win_entries)), "C:/ path with slash sep")
+  debug_assert(!cold_archive_has_path_pure("C:/data", "/data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(win_entries)), "drive vs posix mismatch rejected")
 }

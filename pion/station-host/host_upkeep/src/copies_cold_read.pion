@@ -10,6 +10,21 @@ import "station_sys"
 
 let COLD_ARCHIVE_LOCK_MS : Int64 = 30000L
 let COLD_ARCHIVE_WAIT_MS : Int64 = 25L
+let COLD_ARCHIVE_CACHE_MAX : Int = 512
+let COLD_ARCHIVE_BUSY_TTL_US : Int64 = 60000000L
+let COLD_ARCHIVE_UNREADABLE_PREFIX : String = "cold archive unreadable: "
+
+struct ColdArchiveCache {
+  missing : Map[String, Bool]
+  corrupt : Map[String, Bool]
+  busy_until_us : Map[String, Int64]
+}
+
+let COLD_ARCHIVE_CACHE : Mutex[ColdArchiveCache] = Mutex::new(ColdArchiveCache::{
+  missing: Map::new(),
+  corrupt: Map::new(),
+  busy_until_us: Map::new(),
+})
 
 struct ColdArchiveTarget {
   root : String
@@ -33,62 +48,75 @@ fn cold_is_stopped(stop : Option[host_runtime::CancelToken], stopped : Option[()
   }
 }
 
-fn cold_match_sessions_rel(norm_path : String, base_dir : String, win : Bool) -> Option[String] {
-  let clean_base = slashed_on(base_dir, win)
-  let trimmed = if clean_base.length() > 1 && clean_base.ends_with("/") {
-    clean_base.slice(0, clean_base.length() - 1)
-  } else {
-    clean_base
+fn cold_norm_clean(win : Bool, p : String) -> String {
+  let s = slashed_on(station_ops::platform_path_clean(win, p), win)
+  if s.length() > 1 && s.ends_with("/") { s.slice(0, s.length() - 1) } else { s }
+}
+
+fn cold_eq_path(win : Bool, a : String, b : String) -> Bool {
+  if win { station_common::ascii_lower(a) == station_common::ascii_lower(b) } else { a == b }
+}
+
+fn cold_real_arg(win : Bool, p : String) -> String {
+  if win && p.length() == 2 && p.ends_with(":") { p + "/" } else { p }
+}
+
+// Match the prefix before `/sessions/` against `data` (resolving links above `/sessions/` only).
+fn cold_find_sessions_rel(norm_path : String, norm_data : String, real_root : String, win : Bool) -> Option[String] {
+  let hay = if win { station_common::ascii_lower(norm_path) } else { norm_path }
+  let needle = "/sessions/"
+  let mut from = 0
+  while from + needle.length() <= hay.length() {
+    let off = hay.slice(from, hay.length()).index_of(needle)
+    if off < 0 { return None }
+    let idx = from + off
+    let prefix = if idx == 0 { "/" } else { norm_path.slice(0, idx) }
+    let matched = cold_eq_path(win, prefix, norm_data) ||
+    cold_eq_path(win, prefix, real_root) ||
+    (match real_path(cold_real_arg(win, prefix)) {
+      Some(r) => cold_eq_path(win, cold_norm_clean(win, r), real_root)
+      None => false
+    })
+    if matched {
+      return Some(norm_path.slice(idx + needle.length(), norm_path.length()))
+    }
+    from = idx + 1
   }
-  let prefix = if trimmed == "/" { "/sessions/" } else { trimmed + "/sessions/" }
-  let hit = if win {
-    station_common::ascii_lower(norm_path).starts_with(station_common::ascii_lower(prefix))
-  } else {
-    norm_path.starts_with(prefix)
-  }
-  if hit { Some(norm_path.slice(prefix.length(), norm_path.length())) } else { None }
+  None
 }
 
 fn cold_archive_target(data : String, path : String) -> Option[ColdArchiveTarget] {
   if data == "" || path == "" || data.contains("\x00") || path.contains("\x00") { return None }
   let win = station_sys::os_name() == "win32"
-  let clean_data = station_ops::platform_path_clean(win, data)
-  let clean_path = station_ops::platform_path_clean(win, path)
-  let norm_data = slashed_on(clean_data, win)
-  let norm_path = slashed_on(clean_path, win)
-  let candidates : Array[String] = [norm_data]
-  match real_path(clean_data) {
-    Some(r) => {
-      let nr = slashed_on(station_ops::platform_path_clean(win, r), win)
-      if nr != norm_data { candidates.push(nr) }
-    }
-    None => ()
+  let norm_data = cold_norm_clean(win, data)
+  let norm_path = cold_norm_clean(win, path)
+  let real_root = match real_path(cold_real_arg(win, norm_data)) {
+    Some(r) => cold_norm_clean(win, r)
+    None => return None
   }
-  for base in candidates {
-    let rel = match cold_match_sessions_rel(norm_path, base, win) {
-      Some(r) => r
-      None => continue
-    }
-    let parts = rel.split("/")
-    if parts.length() < 4 || parts[2] != "workspace" { continue }
-    let surface = parts[0]
-    let chat = parts[1]
-    if !cold_seg_ok(surface) || !cold_seg_ok(chat) { return None }
-    let wanted : Array[String] = []
-    for i in 3..<parts.length() {
-      if !cold_seg_ok(parts[i]) { return None }
-      wanted.push(parts[i])
-    }
-    if wanted.length() == 0 { return None }
-    return Some(ColdArchiveTarget::{ root: base, surface: surface, chat: chat, wanted: wanted })
+  let rel = match cold_find_sessions_rel(norm_path, norm_data, real_root, win) {
+    Some(r) => r
+    None => return None
   }
-  None
+  let parts = rel.split("/")
+  if parts.length() < 4 || parts[2] != "workspace" { return None }
+  let surface = parts[0]
+  let chat = parts[1]
+  if !cold_seg_ok(surface) || !cold_seg_ok(chat) { return None }
+  let wanted : Array[String] = []
+  for i in 3..<parts.length() {
+    if !cold_seg_ok(parts[i]) { return None }
+    wanted.push(parts[i])
+  }
+  if wanted.length() == 0 { return None }
+  Some(ColdArchiveTarget::{ root: real_root, surface: surface, chat: chat, wanted: wanted })
 }
 
 // Verify `sessions -> <surface> -> <chat>` are real directories (never symlinks) and
-// `workspace.tar.zst` is a regular non-symlink file. Returns `Ok(false)` only on ENOENT.
-fn cold_check_archive_path(target : ColdArchiveTarget, orig_path : String) -> Result[Bool, String] {
-  let sessions = target.root + "/sessions"
+// `workspace.tar.zst` is a regular non-symlink file. Returns `Ok(Some(raw_sig))` on hit,
+// `Ok(None)` only on ENOENT.
+fn cold_check_archive_path(target : ColdArchiveTarget, orig_path : String) -> Result[Option[String], String] {
+  let sessions = if target.root == "/" { "/sessions" } else { target.root + "/sessions" }
   let surface = sessions + "/" + target.surface
   let room = surface + "/" + target.chat
   for d in [sessions, surface, room] {
@@ -96,21 +124,72 @@ fn cold_check_archive_path(target : ColdArchiveTarget, orig_path : String) -> Re
       Ok(raw) if raw.starts_with("dir|") => ()
       Ok(raw) if raw.starts_with("link|") => return Err("a link in a copy's path")
       Ok(_) => return Err("not a file: " + orig_path)
-      Err(-2) => return Ok(false)
-      Err(_) => return Err("unreadable: " + orig_path)
+      Err(-2) => return Ok(None)
+      Err(_) => return Err(COLD_ARCHIVE_UNREADABLE_PREFIX + orig_path)
     }
   }
   let archive = room + "/workspace.tar.zst"
   match station_sys::lstat_raw_err(archive) {
-    Ok(raw) if raw.starts_with("file|") => Ok(true)
+    Ok(raw) if raw.starts_with("file|") => Ok(Some(raw))
     Ok(raw) if raw.starts_with("link|") => Err("a link in a copy's path")
     Ok(_) => Err("not a file: " + orig_path)
-    Err(-2) => Ok(false)
-    Err(_) => Err("unreadable: " + orig_path)
+    Err(-2) => Ok(None)
+    Err(_) => Err(COLD_ARCHIVE_UNREADABLE_PREFIX + orig_path)
+  }
+}
+
+fn cold_cache_check(archive : String, room : String, raw_sig : String, missing_key : String, now_us : Int64) -> Option[Bool] {
+  let corrupt_key = archive + "\x00" + raw_sig
+  COLD_ARCHIVE_CACHE.with_lock(fn(c) {
+    if c.corrupt.contains(corrupt_key) { return Some(false) }
+    if c.missing.contains(missing_key) { return Some(true) }
+    match c.busy_until_us.get(room) {
+      Some(until) if now_us < until => return Some(false)
+      Some(_) => { let _ = c.busy_until_us.remove(room) }
+      None => ()
+    }
+    None
+  })
+}
+
+fn cold_cache_note_missing(key : String) -> Unit {
+  COLD_ARCHIVE_CACHE.with_lock(fn(c) {
+    if c.missing.length() >= COLD_ARCHIVE_CACHE_MAX { c.missing.clear() }
+    c.missing.set(key, true)
+  })
+}
+
+fn cold_cache_note_corrupt(archive : String, raw_sig : String) -> Unit {
+  let key = archive + "\x00" + raw_sig
+  COLD_ARCHIVE_CACHE.with_lock(fn(c) {
+    if c.corrupt.length() >= COLD_ARCHIVE_CACHE_MAX { c.corrupt.clear() }
+    c.corrupt.set(key, true)
+  })
+}
+
+fn cold_cache_note_busy(room : String, now_us : Int64) -> Unit {
+  COLD_ARCHIVE_CACHE.with_lock(fn(c) {
+    if c.busy_until_us.length() >= COLD_ARCHIVE_CACHE_MAX { c.busy_until_us.clear() }
+    c.busy_until_us.set(room, now_us + COLD_ARCHIVE_BUSY_TTL_US)
+  })
+}
+
+fn cold_cache_clear_busy(room : String) -> Unit {
+  COLD_ARCHIVE_CACHE.with_lock(fn(c) {
+    let _ = c.busy_until_us.remove(room)
+  })
+}
+
+fn cold_clean_stale_temps(room : String) -> Unit {
+  for name in station_sys::read_dir(room).unwrap_or([]) {
+    if name.starts_with("workspace.tar.zst.reading-") {
+      let _ = station_sys::unlink_under_nofollow(room, name)
+    }
   }
 }
 
 fn cold_acquire_archive_lock(
+  room : String,
   lock_path : String,
   orig_path : String,
   stop : Option[host_runtime::CancelToken],
@@ -122,18 +201,20 @@ fn cold_acquire_archive_lock(
     if cold_is_stopped(stop, stopped) { return Err(S3_STOPPED) }
     match station_sys::flock_try_nofollow(lock_path, true) {
       Acquired(h) => return Ok(h)
-      Missing | Error => return Err("unreadable: " + orig_path)
+      Missing | Error => return Err(COLD_ARCHIVE_UNREADABLE_PREFIX + orig_path)
       Busy => {
         if cold_is_stopped(stop, stopped) { return Err(S3_STOPPED) }
-        if clock_monotonic_us() - started >= COLD_ARCHIVE_LOCK_MS * 1000L {
-          return Err("unreadable: " + orig_path)
+        let now = clock_monotonic_us()
+        if now - started >= COLD_ARCHIVE_LOCK_MS * 1000L {
+          cold_cache_note_busy(room, now)
+          return Err(COLD_ARCHIVE_UNREADABLE_PREFIX + orig_path)
         }
         // timer: retry flock on archive.lock until free, 30s deadline, or stop cancellation
         let _ = wait_ch.recv_timeout(COLD_ARCHIVE_WAIT_MS)
       }
     }
   }
-  Err("unreadable: " + orig_path)
+  Err(COLD_ARCHIVE_UNREADABLE_PREFIX + orig_path)
 }
 
 fn cold_parse_tar_file_found(said : String) -> Option[Bool] {
@@ -155,26 +236,54 @@ fn read_own_cold_archive(
     Some(t) => t
     None => return Ok(None)
   }
-  if !cold_check_archive_path(target, path)? { return Ok(None) }
-  let workspace = target.root + "/sessions/" + target.surface + "/" + target.chat + "/workspace"
+  let raw_sig = match cold_check_archive_path(target, path)? {
+    Some(s) => s
+    // Re-check hot file once in case an unfreeze completed between the first read_own and lstat.
+    None => return read_own(path, most)
+  }
+  let sessions = if target.root == "/" { "/sessions" } else { target.root + "/sessions" }
+  let workspace = sessions + "/" + target.surface + "/" + target.chat + "/workspace"
   let room = match session_room(data, workspace) {
     Some(r) => r
     None => return Ok(None)
   }
-  let lock_handle = cold_acquire_archive_lock(room + "/archive.lock", path, stop, stopped)?
+  let archive = room + "/workspace.tar.zst"
+  let wanted_joined = target.wanted.join("/")
+  let missing_key = archive + "\x00" + raw_sig + "\x00" + wanted_joined
+  if cold_is_stopped(stop, stopped) { return Err(S3_STOPPED) }
+  match cold_cache_check(archive, room, raw_sig, missing_key, clock_monotonic_us()) {
+    Some(true) => return Ok(None)
+    Some(false) => return Err(COLD_ARCHIVE_UNREADABLE_PREFIX + path)
+    None => ()
+  }
+  let lock_handle = cold_acquire_archive_lock(room, room + "/archive.lock", path, stop, stopped)?
   let result = fn() -> Result[Option[Bytes], String] {
+    cold_cache_clear_busy(room)
+    cold_clean_stale_temps(room)
     // Re-check hot file first in case the room was thawed while waiting for archive.lock.
     match read_own(path, most)? {
       Some(b) => return Ok(Some(b))
       None => ()
     }
-    if !cold_check_archive_path(target, path)? { return Ok(None) }
+    let locked_sig = match cold_check_archive_path(target, path)? {
+      Some(s) => s
+      None => return Ok(None)
+    }
+    let locked_missing_key = archive + "\x00" + locked_sig + "\x00" + wanted_joined
+    match cold_cache_check(archive, room, locked_sig, locked_missing_key, clock_monotonic_us()) {
+      Some(true) => return Ok(None)
+      Some(false) => return Err(COLD_ARCHIVE_UNREADABLE_PREFIX + path)
+      None => ()
+    }
     if most < 0 { return Err("too large") }
-    let out = "workspace.tar.zst.reading-" + station_sys::random_hex(8)?
+    let hex = match station_sys::random_hex(8) {
+      Ok(h) => h
+      Err(_) => return Err(COLD_ARCHIVE_UNREADABLE_PREFIX + path)
+    }
+    let out = "workspace.tar.zst.reading-" + hex
     let out_path = room + "/" + out
     let wanted_json : Array[base_codec::Json] = []
     for seg in target.wanted { wanted_json.push(base_codec::json_str(seg)) }
-    let archive = room + "/workspace.tar.zst"
     let args = base_codec::json_obj([
       ("path", base_codec::json_str(archive)),
       ("wanted", base_codec::json_arr(wanted_json)),
@@ -187,12 +296,21 @@ fn read_own_cold_archive(
           Err(-6) => Err("too large")
           Err(-2) => Ok(None)
           Err(-5) => Err("a link in a copy's path")
-          Err(_) => Err("unreadable: " + path)
+          Err(_) => Err(COLD_ARCHIVE_UNREADABLE_PREFIX + path)
         }
-        Some(false) => Ok(None)
-        None => Err("unreadable: " + path)
+        Some(false) => {
+          cold_cache_note_missing(locked_missing_key)
+          Ok(None)
+        }
+        None => {
+          cold_cache_note_corrupt(archive, locked_sig)
+          Err(COLD_ARCHIVE_UNREADABLE_PREFIX + path)
+        }
       }
-      Err(_) => Err("unreadable: " + path)
+      Err(_) => {
+        cold_cache_note_corrupt(archive, locked_sig)
+        Err(COLD_ARCHIVE_UNREADABLE_PREFIX + path)
+      }
     }
     let _ = station_sys::unlink(out_path)
     got
