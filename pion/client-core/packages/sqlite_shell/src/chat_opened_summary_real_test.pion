@@ -73,24 +73,32 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let rows = cor_ok(store::chat_opened_summary_active(reader, group))
     let mut counted = false
     let mut probed = false
-    let main_q = sh.ran[sh.ran.length() - 1]
+    let ran_n = sh.ran.length() - start
+    let split = mixed && scan
+    let want_n = if split { 3 } else if n >= 32 { 2 } else { 1 }
     for i in start..<sh.ran.length() {
       let q = sh.ran[i]
       if q.contains("chat_counts") { counted = true }
       if q.contains("LIMIT 1 OFFSET") { probed = true }
     }
-    let filtered = if !scan {
+    let filtered = if split {
+      let scan_q = sh.ran[start + 1]
+      let point_q = sh.ran[start + 2]
+      cor_must(!scan_q.contains("INDEXED BY chat_session") && !point_q.contains("INDEXED BY chat_listed_id"), "mixed split separates scan and sparse point")
+      scan_q.contains("INDEXED BY chat_listed_id") && scan_q.contains("c.session <> c.id") && scan_q.contains("MATERIALIZED") &&
+      point_q.contains("INDEXED BY chat_named_id") && point_q.contains("INDEXED BY chat_session") && point_q.contains("json_each(s.value)")
+    } else if !scan {
+      let main_q = sh.ran[sh.ran.length() - 1]
       cor_must(!main_q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
       main_q.contains("INDEXED BY chat_named_id") && main_q.contains("INDEXED BY chat_session") && main_q.contains("json_each(s.value)")
     } else {
+      let main_q = sh.ran[sh.ran.length() - 1]
       cor_must(!main_q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
       main_q.contains("INDEXED BY chat_listed_id") && main_q.contains("c.session <> c.id") && main_q.contains("MATERIALIZED")
     }
     cor_must(counted == (n >= 32), "small batches consult no counts")
     cor_must(probed == (n >= 32), "dense batches run bounded probe")
-    let ran_n = sh.ran.length() - start
-    let want_n = if n >= 32 { 2 } else { 1 }
-    cor_must(ran_n == want_n, "fused single SQL n=" + n.to_string() + " ran=" + ran_n.to_string())
+    cor_must(ran_n == want_n, "fused SQL count n=" + n.to_string() + " ran=" + ran_n.to_string() + " want=" + want_n.to_string())
     cor_must(filtered, "SQLite filters the active names")
     let expected = cor_ok(store::chat_named_many(reader, group, false))
     cor_must(rows.length() == 5, "only requested station pairs")
@@ -119,9 +127,11 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let cold_rows = cor_ok(store::chat_opened_summary_active(cold_mixed, mixed_500))
   let cold_misses = cold_file.cache_misses() - cold_miss0
   cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
-  cor_must(sh.ran.length() - cold_start == 2, "cold mixed active summary uses 1 SQL and the counts: " + (sh.ran.length() - cold_start).to_string())
-  let cold_sql = sh.ran[cold_start + 1]
-  cor_must(cold_sql.contains("INDEXED BY chat_listed_id") && cold_sql.contains("c.session <> c.id") && cold_sql.contains("MATERIALIZED") && !cold_sql.contains("INDEXED BY chat_session"), "cold mixed uses listed materialized scan")
+  cor_must(sh.ran.length() - cold_start == 3, "cold mixed active summary uses probe + scan(ws/a) + point(ws/b): " + (sh.ran.length() - cold_start).to_string())
+  let cold_scan_sql = sh.ran[cold_start + 1]
+  let cold_point_sql = sh.ran[cold_start + 2]
+  cor_must(cold_scan_sql.contains("INDEXED BY chat_listed_id") && cold_scan_sql.contains("c.session <> c.id") && cold_scan_sql.contains("MATERIALIZED") && !cold_scan_sql.contains("INDEXED BY chat_session"), "cold mixed scans ws/a")
+  cor_must(!cold_point_sql.contains("INDEXED BY chat_listed_id") && cold_point_sql.contains("INDEXED BY chat_named_id") && cold_point_sql.contains("INDEXED BY chat_session"), "cold mixed point-reads sparse ws/b")
   cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
   let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
   cor_must(cold_rows.length() == 5, "cold mixed five active pairs")

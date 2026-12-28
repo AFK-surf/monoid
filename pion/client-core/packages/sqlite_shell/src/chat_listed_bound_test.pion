@@ -182,27 +182,37 @@ fn clb_check_against_named_many(db : sql::Sql, targets : Array[(String, String)]
 }
 
 fn clb_assert_mode(sh : SqliteShell, db : sql::Sql, targets : Array[(String, String)], want_sqls : Int, want_probe : Bool, want_scan : Bool, label : String) -> (String, String) {
+  clb_assert_split(sh, db, targets, want_sqls, if want_probe { 1 } else { 0 }, want_scan, !want_scan, label)
+}
+
+fn clb_assert_split(sh : SqliteShell, db : sql::Sql, targets : Array[(String, String)], want_sqls : Int, want_probes : Int, want_scan : Bool, want_point : Bool, label : String) -> (String, String) {
+  let check_run = fn(kind : String, s0 : Int) -> Unit {
+    let n = sh.ran.length() - s0
+    cor_must(n == want_sqls, label + " " + kind + " sqls=" + n.to_string() + " want=" + want_sqls.to_string())
+    for i in 0..<want_probes {
+      let p = sh.ran[s0 + i]
+      cor_must(p.contains("LIMIT 1 OFFSET"), label + " " + kind + " probe bounded: " + p)
+    }
+    let mut next = s0 + want_probes
+    if want_scan {
+      let q_scan = sh.ran[next]
+      cor_must(q_scan.contains("INDEXED BY chat_listed_id"), label + " " + kind + " scan sql: " + q_scan)
+      next += 1
+    }
+    if want_point {
+      let q_point = sh.ran[next]
+      cor_must(!q_point.contains("INDEXED BY chat_listed_id") && q_point.contains("INDEXED BY chat_named_id") && q_point.contains("INDEXED BY chat_session"), label + " " + kind + " point sql: " + q_point)
+      next += 1
+    }
+    cor_must(next == sh.ran.length(), label + " " + kind + " sql count mismatch")
+  }
   let s0 = sh.ran.length()
   let got_m = clb_snapshot(db, targets, false)
-  let n_m = sh.ran.length() - s0
-  cor_must(n_m == want_sqls, label + " matches sqls=" + n_m.to_string() + " want=" + want_sqls.to_string())
-  let q_m = sh.ran[sh.ran.length() - 1]
-  cor_must(q_m.contains("INDEXED BY chat_listed_id") == want_scan, label + " matches scan=" + want_scan.to_string() + " q=" + q_m)
-  if want_probe {
-    let p = sh.ran[s0]
-    cor_must(p.contains("LIMIT 1 OFFSET"), label + " matches probe bounded: " + p)
-  }
+  check_run("matches", s0)
 
   let s1 = sh.ran.length()
   let got_s = clb_snapshot(db, targets, true)
-  let n_s = sh.ran.length() - s1
-  cor_must(n_s == want_sqls, label + " summary sqls=" + n_s.to_string() + " want=" + want_sqls.to_string())
-  let q_s = sh.ran[sh.ran.length() - 1]
-  cor_must(q_s.contains("INDEXED BY chat_listed_id") == want_scan, label + " summary scan=" + want_scan.to_string() + " q=" + q_s)
-  if want_probe {
-    let p = sh.ran[s1]
-    cor_must(p.contains("LIMIT 1 OFFSET"), label + " summary probe bounded: " + p)
-  }
+  check_run("summary", s1)
   (got_m, got_s)
 }
 
@@ -241,15 +251,24 @@ test "listed bound: differential parity across small scan, led-dense point looku
   let (dm, ds) = clb_assert_mode(sh_small, small_db, edge, 2, true, true, "small with counts+plain")
   cor_must(dm == base_m && ds == base_s, "small scan matches truth")
 
-  let (dnm, dns) = clb_assert_mode(sh_dense, dense_db, edge, 2, true, false, "dense with counts+plain")
-  cor_must(dnm == base_m && dns == base_s, "dense point lookup matches small scan byte-for-byte")
+  let edge_ab : Array[(String, String)] = []
+  for p in edge { if p.0 != "ws/c" { edge_ab.push(p) } }
+  let (ab_base_m, ab_base_s) = clb_check_against_named_many(dense_db, edge_ab, "edge_ab dense")
+
+  // ws/c stays compact on dense_db while ws/a and ws/b are padded with 3,300 led=1 rows each:
+  // edge splits into 1 probe + 1 scan (ws/c) + 1 point (ws/a, ws/b) = 3 SQLs, while edge_ab stays all-point (2 SQLs).
+  let (dnm, dns) = clb_assert_split(sh_dense, dense_db, edge, 3, 1, true, true, "dense mixed with counts+plain")
+  cor_must(dnm == base_m && dns == base_s, "dense mixed matches small scan byte-for-byte")
+  let (dabm, dabs) = clb_assert_mode(sh_dense, dense_db, edge_ab, 2, true, false, "dense ab point with counts+plain")
+  cor_must(dabm == ab_base_m && dabs == ab_base_s, "dense ab matches truth")
 
   // Without chat_counts
   small_db.verified_tables.remove("chat_counts")
   dense_db.verified_tables.remove("chat_counts")
   let (snm, sns) = clb_assert_mode(sh_small, small_db, edge, 2, true, true, "small no counts")
-  let (dncm, dncs) = clb_assert_mode(sh_dense, dense_db, edge, 2, true, false, "dense no counts")
-  cor_must(snm == base_m && sns == base_s && dncm == base_m && dncs == base_s, "no chat_counts parity")
+  let (dncm, dncs) = clb_assert_split(sh_dense, dense_db, edge, 3, 1, true, true, "dense mixed no counts")
+  let (dabnm, dabns) = clb_assert_mode(sh_dense, dense_db, edge_ab, 1, false, false, "dense ab no counts")
+  cor_must(snm == base_m && sns == base_s && dncm == base_m && dncs == base_s && dabnm == ab_base_m && dabns == ab_base_s, "no chat_counts parity")
   small_db.verified_tables.set("chat_counts", true)
   dense_db.verified_tables.set("chat_counts", true)
 
@@ -257,7 +276,7 @@ test "listed bound: differential parity across small scan, led-dense point looku
   small_db.verified_tables.remove("chat_summary_plain")
   dense_db.verified_tables.remove("chat_summary_plain")
   let (spm, sps) = clb_assert_mode(sh_small, small_db, edge, 2, true, true, "small no plain")
-  let (dpm, dps) = clb_assert_mode(sh_dense, dense_db, edge, 2, true, false, "dense no plain")
+  let (dpm, dps) = clb_assert_split(sh_dense, dense_db, edge, 3, 1, true, true, "dense mixed no plain")
   cor_must(spm == base_m && sps == base_s && dpm == base_m && dps == base_s, "no chat_summary_plain parity")
   small_db.verified_tables.set("chat_summary_plain", true)
   dense_db.verified_tables.set("chat_summary_plain", true)
@@ -339,11 +358,12 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(cor_ok(store::chat_opened_summary_active(db, t64)).length() == 64, "512 active matches all 64")
   cor_must(sh.ran.length() - s0 == 2, "512 active uses 2 SQL")
   let probe_id = sh.ran[s0]
+  cor_must(probe_id.contains("LIMIT 32") && !probe_id.contains("json_each") && !probe_id.contains("UNION ALL"), "single-station probe shape: " + probe_id)
   cor_must(sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id"), "512 <= cap(64)=512 scans")
-  let plan_id = clb_plan(db, probe_id, [base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])
-  cor_must(plan_id.contains("COVERING INDEX chat_listed_id") && !plan_id.contains("SCAN c") && plan_id.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !plan_id.contains("SCAN cc"), "EQP chat_listed_id: " + plan_id)
+  let plan_id = clb_plan(db, probe_id, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
+  cor_must(plan_id.contains("COVERING INDEX chat_listed_id") && !plan_id.contains("SCAN c") && plan_id.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !plan_id.contains("SCAN cc") && !plan_id.contains("BLOOM"), "EQP chat_listed_id: " + plan_id)
   let mut explain_id = ""
-  for r in cor_ok(db.all("EXPLAIN " + probe_id, params=[base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])) {
+  for r in cor_ok(db.all("EXPLAIN " + probe_id, params=[base_codec::json_str("ws/a"), base_codec::json_int(512)])) {
     explain_id = explain_id + sql::col_text(r, 1) + "\n"
   }
   cor_must(!explain_id.contains("OpenEphemeral"), "fused probe avoids OpenEphemeral: " + explain_id)
@@ -418,7 +438,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   db.close()
   sh.dispose()
 
-  // Bounded chat_counts probe with 1,500 distinct project groups on one station (no OpenEphemeral, stops at LIMIT cap + 1).
+  // Bounded chat_counts probe (LIMIT 32) with 1,500 distinct 1-chat project groups on one station.
   let (sh_grp, grp_db) = clb_open("clb-groups")
   clb_exec(grp_db, "BEGIN IMMEDIATE")
   clb_exec(grp_db,
@@ -430,15 +450,32 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(!cor_ok(store::derive_chat_step_in(grp_db, 1600)), "derived 1500 project groups")
   clb_exec(grp_db, "COMMIT")
   cor_must(ur_count(grp_db, "SELECT count(*) FROM chat_counts WHERE station = 'ws/a'") == 1500, "1500 distinct chat_counts rows")
-  let _ = clb_assert_mode(sh_grp, grp_db, clb_targets_n("gs-", 64), 2, true, false, "1500 project groups short-circuit")
+  let g64 = clb_targets_n("gs-", 64)
+  let (g64_m, g64_s) = clb_check_against_named_many(grp_db, g64, "1500 groups k=64")
+  let (g64_gm, g64_gs) = clb_assert_mode(sh_grp, grp_db, g64, 2, true, false, "1500 project groups k=64")
+  cor_must(g64_gm == g64_m && g64_gs == g64_s, "1500 groups k=64 parity")
   let grp_probe = sh_grp.ran[sh_grp.ran.length() - 2]
-  let grp_plan = clb_plan(grp_db, grp_probe, [base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])
+  cor_must(grp_probe.contains("LIMIT 32"), "1500 groups probe uses LIMIT 32: " + grp_probe)
+  let grp_plan = clb_plan(grp_db, grp_probe, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
   cor_must(grp_plan.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !grp_plan.contains("SCAN cc") && !grp_plan.contains("BLOOM"), "EQP 1500 groups: " + grp_plan)
   let mut grp_op = ""
-  for r in cor_ok(grp_db.all("EXPLAIN " + grp_probe, params=[base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])) {
+  for r in cor_ok(grp_db.all("EXPLAIN " + grp_probe, params=[base_codec::json_str("ws/a"), base_codec::json_int(512)])) {
     grp_op = grp_op + sql::col_text(r, 1) + "\n"
   }
   cor_must(!grp_op.contains("OpenEphemeral"), "1500 groups probe avoids OpenEphemeral")
+  let g200 = clb_targets_n("gs-", 200)
+  let (g200_m, g200_s) = clb_check_against_named_many(grp_db, g200, "1500 groups k=200")
+  let (g200_gm, g200_gs) = clb_assert_mode(sh_grp, grp_db, g200, 2, true, true, "1500 project groups k=200")
+  cor_must(g200_gm == g200_m && g200_gs == g200_s, "1500 groups k=200 parity")
+  let new_probe_200 = sh_grp.ran[sh_grp.ran.length() - 2]
+  let _ = cor_ok(sql::meter(grp_db.shell, take=true))
+  let _ = cor_ok(grp_db.all(new_probe_200, params=[base_codec::json_str("ws/a"), base_codec::json_int(1600)]))
+  let new_probe_steps = clb_meter_steps(grp_db)
+  let old_probe_sql = "SELECT CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM json_each(?1) AS s CROSS JOIN chat_counts AS cc ON cc.station = s.value WHERE cc.n > 0 LIMIT ?2 + 1)) > ?2 THEN 0 WHEN EXISTS (SELECT 1 FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed_id WHERE c.station = s.value AND c.archived = 0 LIMIT 1 OFFSET ?2) THEN 0 ELSE 1 END"
+  let _ = cor_ok(sql::meter(grp_db.shell, take=true))
+  let _ = cor_ok(grp_db.all(old_probe_sql, params=[base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(1600)]))
+  let old_probe_steps = clb_meter_steps(grp_db)
+  cor_must(new_probe_steps * 2L < old_probe_steps, "LIMIT 32 cuts K=200 probe steps: new=" + new_probe_steps.to_string() + " old=" + old_probe_steps.to_string())
   grp_db.close()
   sh_grp.dispose()
 
@@ -453,9 +490,9 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(cor_ok(store::chat_opened_summary_active(old_db, t64)).length() == 64, "legacy 512 matches")
   cor_must(sh_old.ran.length() - l0 == 2, "legacy 512 uses 2 SQL")
   let probe_old = sh_old.ran[l0]
-  cor_must(probe_old.contains("INDEXED BY chat_listed") && probe_old.contains("LIMIT 1 OFFSET"), "legacy probe SQL: " + probe_old)
+  cor_must(probe_old.contains("INDEXED BY chat_listed") && probe_old.contains("LIMIT 1 OFFSET") && probe_old.contains("LIMIT 32"), "legacy probe SQL: " + probe_old)
   cor_must(sh_old.ran[l0 + 1].contains("INDEXED BY chat_listed WHERE"), "legacy 512 scans chat_listed")
-  let plan_old = clb_plan(old_db, probe_old, [base_codec::json_str("[\"ws/a\"]"), base_codec::json_int(512)])
+  let plan_old = clb_plan(old_db, probe_old, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
   cor_must(plan_old.contains("COVERING INDEX chat_listed (station=? AND archived=?)") && !plan_old.contains("SCAN c"), "EQP chat_listed: " + plan_old)
 
   clb_exec(old_db, "BEGIN IMMEDIATE")
@@ -467,4 +504,231 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   cor_must(sh_old.ran.length() - l1 == 2 && sh_old.ran[l1].contains("INDEXED BY chat_listed") && !sh_old.ran[l1 + 1].contains("INDEXED BY chat_listed"), "legacy 513 falls back to point lookup")
   old_db.close()
   sh_old.dispose()
+}
+
+fn clb_meter_steps(db : sql::Sql) -> Int64 {
+  let m = cor_ok(sql::meter(db.shell, take=true))
+  let mut steps = 0L
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        steps += sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => panic("missing meter entries")
+  }
+  steps
+}
+
+fn clb_meter_list(db : sql::Sql) -> Array[Int64] {
+  let m = cor_ok(sql::meter(db.shell, take=true))
+  let out : Array[Int64] = []
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        out.push(sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0))
+      }
+    }
+    _ => panic("missing meter entries")
+  }
+  out
+}
+
+fn clb_mk_wal_dir(tag : String) -> String {
+  let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
+  let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let template = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { po_mkdtemp(bytes_data_ptr(template)) }) { panic("mkdtemp") }
+  unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+}
+
+test "listed bound: cross-station A+B isolation stays scan on A and flat across B growth 100->5000" {
+  let targets : Array[(String, String)] = []
+  for i in 1..=32 { targets.push(("ws/a", "as-" + i.to_string())) }
+  targets.push(("ws/b", "bs-1"))
+
+  let misses_all : Array[Int64] = []
+  let probe_steps_all : Array[Int64] = []
+  let scan_steps_all : Array[Int64] = []
+  for b_n in [100, 101, 5000] {
+    let dir = clb_mk_wal_dir("clb-ab")
+    let path = dir + "/account"
+    let sh = SqliteShell::new(effect::Runtime::new())
+    seed_empty_account_file(path)
+    sh.keep_wal_file("ab", path)
+    let db = cor_ok(store::open_account_db(sh.sh, "ab")).db
+    clb_exec(db, "BEGIN IMMEDIATE")
+    clb_exec(db,
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 50) " +
+      "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+      "SELECT 'ws/a', 'a-'||i, 'as-'||i, 'a', i, 0, CAST(i AS REAL), 0, " +
+      "json_object('id','a-'||i,'session','as-'||i,'title','a','thread',i,'opener',json_object('led',json('true')),'pad',hex(zeroblob(1500))) FROM r"
+    )
+    clb_exec(db,
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + b_n.to_string() + ") " +
+      "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+      "SELECT 'ws/b', 'b-'||i, 'bs-'||i, 'b', 10000+i, 0, CAST(10000+i AS REAL), 0, " +
+      "json_object('id','b-'||i,'session','bs-'||i,'title','b','thread',10000+i,'opener',json_object('led',json('true')),'pad',hex(zeroblob(1500))) FROM r"
+    )
+    cor_must(!cor_ok(store::derive_chat_step_in(db, b_n + 200)), "derived A+B")
+    clb_exec(db, "COMMIT")
+    db.close()
+
+    let cold = cor_ok(store::open_account_db(sh.sh, "ab")).db
+    let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
+    let _ = clb_meter_list(cold)
+    let s0 = sh.ran.length()
+    let m0 = file.cache_misses()
+    let got = cor_ok(store::chat_opened_summary_active(cold, targets))
+    let misses = file.cache_misses() - m0
+    let steps = clb_meter_list(cold)
+    cor_must(sh.ran.length() - s0 == 3, "A+B uses probe + scan + point")
+    cor_must(!sh.ran[s0].contains("UNION ALL") && sh.ran[s0].contains("LIMIT 32"), "B is not probed: " + sh.ran[s0])
+    cor_must(sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id"), "A stays on scan: " + sh.ran[s0 + 1])
+    cor_must(!sh.ran[s0 + 2].contains("INDEXED BY chat_listed_id") && sh.ran[s0 + 2].contains("INDEXED BY chat_session"), "B uses point: " + sh.ran[s0 + 2])
+    cor_must(got.length() == 33, "33 active matches")
+    let (bm, bs) = clb_check_against_named_many(cold, targets, "A+B b_n=" + b_n.to_string())
+    let (gm, gs) = clb_assert_split(sh, cold, targets, 3, 1, true, true, "A+B split b_n=" + b_n.to_string())
+    cor_must(gm == bm && gs == bs, "A+B parity b_n=" + b_n.to_string())
+    misses_all.push(misses)
+    // `sql::meter` sorts entries by duration; sort steps to match scan (largest), probe, point (smallest) for this fixture.
+    let mut s_scan = 0L
+    let mut s_probe = 0L
+    for v in steps {
+      if v > s_scan { s_probe = s_scan; s_scan = v }
+      else if v > s_probe { s_probe = v }
+    }
+    scan_steps_all.push(s_scan)
+    probe_steps_all.push(s_probe)
+    cold.close()
+    sh.dispose()
+    let _ = unsafe { po_unlink(path.as_cstr()) }
+    let _ = unsafe { po_rmdir(dir.as_cstr()) }
+  }
+  cor_must(misses_all[2] - misses_all[0] <= 2L, "cold misses stay flat across B 100->5000: " + misses_all[0].to_string() + "," + misses_all[1].to_string() + "," + misses_all[2].to_string())
+  cor_must(probe_steps_all[0] == probe_steps_all[1] && probe_steps_all[1] == probe_steps_all[2], "probe steps independent of B")
+  cor_must(scan_steps_all[0] == scan_steps_all[1] && scan_steps_all[1] == scan_steps_all[2], "A scan steps independent of B")
+}
+
+test "listed bound: dual-dense split, dense A + sparse B no mis-scan, and 18-station chunk boundary" {
+  // 1. Dual-dense A (32 req / 50 active) + B (32 req / 500 led=1) -> 1 UNION ALL probe + scan(A) + point(B) = 3 SQLs.
+  let (sh_dd, dd) = clb_open("clb-dual-dense")
+  clb_exec(dd, "BEGIN IMMEDIATE")
+  clb_exec(dd,
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 50) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'a-'||i, 'as-'||i, 'a', i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id','a-'||i,'session','as-'||i,'opener',json_object('led',json('true'))) FROM r"
+  )
+  clb_exec(dd,
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 500) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/b', 'b-'||i, 'bs-'||i, 'b', 1000+i, 0, CAST(1000+i AS REAL), 0, " +
+    "json_object('id','b-'||i,'session','bs-'||i,'opener',json_object('led',json('true'))) FROM r"
+  )
+  cor_must(!cor_ok(store::derive_chat_step_in(dd, 700)), "dual dense derived")
+  clb_exec(dd, "COMMIT")
+  let dd_targets : Array[(String, String)] = []
+  for i in 1..=32 { dd_targets.push(("ws/a", "as-" + i.to_string())); dd_targets.push(("ws/b", "bs-" + i.to_string())) }
+  let (dd_bm, dd_bs) = clb_check_against_named_many(dd, dd_targets, "dual dense")
+  let dd_s0 = sh_dd.ran.length()
+  let (dd_gm, dd_gs) = clb_assert_split(sh_dd, dd, dd_targets, 3, 1, true, true, "dual dense split")
+  cor_must(dd_gm == dd_bm && dd_gs == dd_bs, "dual dense parity")
+  let dd_probe = sh_dd.ran[dd_s0]
+  cor_must(dd_probe.contains("SELECT 0,") && dd_probe.contains(" UNION ALL SELECT 1,") && !dd_probe.contains("SELECT 2,"), "dual dense UNION ALL probe: " + dd_probe)
+  let dd_params = [base_codec::json_str("ws/a"), base_codec::json_int(256), base_codec::json_str("ws/b"), base_codec::json_int(256)]
+  let dd_plan = clb_plan(dd, dd_probe, dd_params)
+  cor_must(dd_plan.contains("SEARCH cc USING PRIMARY KEY (station=?)") && dd_plan.contains("COVERING INDEX chat_listed_id") && !dd_plan.contains("SCAN cc") && !dd_plan.contains("SCAN c") && !dd_plan.contains("BLOOM"), "dual dense EQP: " + dd_plan)
+  let mut dd_op = ""
+  for r in cor_ok(dd.all("EXPLAIN " + dd_probe, params=dd_params)) { dd_op = dd_op + sql::col_text(r, 1) + "\n" }
+  cor_must(!dd_op.contains("OpenEphemeral"), "dual dense probe avoids OpenEphemeral")
+  dd.close()
+  sh_dd.dispose()
+
+  // 2. Dense A (64 req / 80 active) + sparse B (1 req / 400 active, total 480 < 8*65=520) -> B not probed, not scanned.
+  let (sh_sp, sp) = clb_open("clb-dense-sparse")
+  clb_exec(sp, "BEGIN IMMEDIATE")
+  clb_exec(sp,
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 80) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'a-'||i, 'as-'||i, 'a', i, 0, CAST(i AS REAL), 0, json_object('id','a-'||i,'session','as-'||i) FROM r"
+  )
+  clb_exec(sp,
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 10) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/b', 'b-'||i, 'bs-'||i, 'b', 1000+i, 0, CAST(1000+i AS REAL), 0, json_object('id','b-'||i,'session','bs-'||i) FROM r"
+  )
+  cor_must(!cor_ok(store::derive_chat_step_in(sp, 200)), "dense+sparse initial derived")
+  clb_exec(sp, "COMMIT")
+  let sp_targets : Array[(String, String)] = []
+  for i in 1..=64 { sp_targets.push(("ws/a", "as-" + i.to_string())) }
+  sp_targets.push(("ws/b", "bs-1"))
+  let _ = clb_meter_list(sp)
+  let _ = cor_ok(store::chat_listed_active_matches(sp, sp_targets))
+  let sp_steps_10 = clb_meter_list(sp)
+
+  clb_exec(sp, "BEGIN IMMEDIATE")
+  clb_exec(sp,
+    "WITH RECURSIVE r(i) AS (VALUES(11) UNION ALL SELECT i+1 FROM r WHERE i < 400) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/b', 'b-'||i, 'bs-'||i, 'b', 1000+i, 0, CAST(1000+i AS REAL), 0, json_object('id','b-'||i,'session','bs-'||i) FROM r"
+  )
+  cor_must(!cor_ok(store::derive_chat_step_in(sp, 500)), "dense+sparse 400 derived")
+  clb_exec(sp, "COMMIT")
+  let _ = clb_meter_list(sp)
+  let sp_s0 = sh_sp.ran.length()
+  let _ = cor_ok(store::chat_listed_active_matches(sp, sp_targets))
+  let sp_steps_400 = clb_meter_list(sp)
+  cor_must(sh_sp.ran.length() - sp_s0 == 3 && !sh_sp.ran[sp_s0].contains("UNION ALL"), "sparse B skipped by probe")
+  let mut max10 = 0L
+  let mut max400 = 0L
+  for v in sp_steps_10 { if v > max10 { max10 = v } }
+  for v in sp_steps_400 { if v > max400 { max400 = v } }
+  cor_must(max10 == max400, "A scan steps unchanged when B grows 10->400: " + max10.to_string() + " vs " + max400.to_string())
+  let (sp_bm, sp_bs) = clb_check_against_named_many(sp, sp_targets, "dense A + sparse B")
+  let (sp_gm, sp_gs) = clb_assert_split(sh_sp, sp, sp_targets, 3, 1, true, true, "dense A + sparse B split")
+  cor_must(sp_gm == sp_bm && sp_gs == sp_bs, "dense A + sparse B parity")
+  // Also verify has_counts=false with unique >= 128 and sparse B.
+  sp.verified_tables.remove("chat_counts")
+  let sp_128 : Array[(String, String)] = []
+  for i in 1..=128 { sp_128.push(("ws/a", "as-" + i.to_string())) }
+  sp_128.push(("ws/b", "bs-1"))
+  let (nc_bm, nc_bs) = clb_check_against_named_many(sp, sp_128, "no counts dense A + sparse B")
+  let nc_s0 = sh_sp.ran.length()
+  let (nc_gm, nc_gs) = clb_assert_split(sh_sp, sp, sp_128, 3, 1, true, true, "no counts dense A + sparse B split")
+  cor_must(!sh_sp.ran[nc_s0].contains("chat_counts") && !sh_sp.ran[nc_s0].contains("UNION ALL"), "no counts omits chat_counts and sparse B: " + sh_sp.ran[nc_s0])
+  cor_must(nc_gm == nc_bm && nc_gs == nc_bs, "no counts dense A + sparse B parity")
+  sp.close()
+  sh_sp.dispose()
+
+  // 3. Chunk boundary: 18 candidate stations (> 16) mixing scan (even) and point (odd) -> 2 UNION ALL probes + scan + point = 4 SQLs.
+  let (sh_18, db18) = clb_open("clb-18st")
+  let t18 : Array[(String, String)] = []
+  clb_exec(db18, "BEGIN IMMEDIATE")
+  for s in 0..<18 {
+    let st = "ws/s" + (if s < 10 { "0" } else { "" }) + s.to_string()
+    let rows = if s % 2 == 0 { 30 } else { 200 }
+    clb_exec(db18,
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + rows.to_string() + ") " +
+      "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+      "SELECT '" + st + "', 'c-'||i, 'cs-'||i, '" + st + "', " + (s * 1000).to_string() + "+i, 0, CAST(i AS REAL), 0, " +
+      "json_object('id','c-'||i,'session','cs-'||i,'opener',json_object('led',json('true'))) FROM r"
+    )
+    for i in 1..=16 { t18.push((st, "cs-" + i.to_string())) }
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db18, 3000)), "18 stations derived")
+  clb_exec(db18, "COMMIT")
+  let (b18_m, b18_s) = clb_check_against_named_many(db18, t18, "18 stations")
+  let s18 = sh_18.ran.length()
+  let (g18_m, g18_s) = clb_assert_split(sh_18, db18, t18, 4, 2, true, true, "18 stations chunked")
+  cor_must(g18_m == b18_m && g18_s == b18_s, "18 stations parity")
+  cor_must(sh_18.ran[s18].contains("SELECT 15,") && !sh_18.ran[s18].contains("SELECT 16,"), "first chunk has 16 branches: " + sh_18.ran[s18])
+  cor_must(sh_18.ran[s18 + 1].contains("SELECT 1,") && !sh_18.ran[s18 + 1].contains("SELECT 2,"), "second chunk has 2 branches: " + sh_18.ran[s18 + 1])
+  db18.verified_tables.remove("chat_counts")
+  let s18_nc = sh_18.ran.length()
+  let (g18_ncm, g18_ncs) = clb_assert_split(sh_18, db18, t18, 4, 2, true, true, "18 stations no counts chunked")
+  cor_must(g18_ncm == b18_m && g18_ncs == b18_s && !sh_18.ran[s18_nc].contains("chat_counts"), "18 stations no counts parity")
+  db18.close()
+  sh_18.dispose()
 }
