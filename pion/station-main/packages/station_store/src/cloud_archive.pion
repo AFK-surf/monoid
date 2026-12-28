@@ -376,8 +376,11 @@ let AWAY_TARGET_CTES_SQL : String =
 
 let AWAY_SKIP_CTES_SQL : String =
 "wss(ws) AS (" +
-"SELECT MIN(ws) FROM main.cloud_archives INDEXED BY cloud_archives_ws_evicted " +
-"WHERE EXISTS (SELECT 1 FROM main.cloud_archives INDEXED BY cloud_archives_evicted WHERE evicted_at IS NOT NULL) " +
+"SELECT CASE WHEN EXISTS (" +
+"SELECT 1 FROM main.cloud_archives ev INDEXED BY cloud_archives_evicted WHERE ev.evicted_at IS NOT NULL" +
+") THEN (" +
+"SELECT MIN(ws) FROM main.cloud_archives INDEXED BY cloud_archives_ws_evicted" +
+") END " +
 "UNION ALL " +
 "SELECT (SELECT MIN(ws) FROM main.cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE ws > w.ws) " +
 "FROM wss w WHERE w.ws IS NOT NULL" +
@@ -411,7 +414,7 @@ let AWAY_INDEXED_BASE_SQL : String =
 let AWAY_FALLBACK_BASE_SQL : String =
 "WITH " + AWAY_TARGET_CTES_SQL +
 "per_cw AS MATERIALIZED (" + AWAY_PER_CW_SELECT_SQL +
-"FROM cloud_archives c " +
+"FROM main.cloud_archives c " +
 "WHERE c.evicted_at IS NOT NULL "
 
 let AWAY_INDEXED_TAIL_SQL : String =
@@ -436,7 +439,7 @@ let AWAY_FALLBACK_TAIL_SQL : String =
 "ROW_NUMBER() OVER (PARTITION BY p.anchor ORDER BY p.bytes DESC, p.rec_tid COLLATE BINARY ASC, p.ws COLLATE BINARY ASC) AS rn2 " +
 "FROM per_cw p " +
 "WHERE p.rn = 1 AND NOT EXISTS (" +
-"SELECT 1 FROM t_own k CROSS JOIN cloud_archives o " +
+"SELECT 1 FROM t_own k CROSS JOIN main.cloud_archives o " +
 "WHERE p.anchor IS NOT NULL AND k.ws = p.ws " +
 "AND o.conversation_key = p.anchor AND o.evicted_at IS NOT NULL " +
 "AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
@@ -456,7 +459,7 @@ let AWAY_COUNTS_CAND_SELECT_SQL : String =
 let AWAY_COUNTS_ALIVE_CAND_SQL : String =
 "alive_cand AS MATERIALIZED (" +
 "SELECT cd.anchor, cd.ws, cd.rec_tid, cd.rec_scope, cd.bytes " +
-"FROM cand cd JOIN alive_cw a ON a.anchor = cd.anchor AND a.ws = cd.ws" +
+"FROM cand cd JOIN alive_cw a ON a.anchor IS cd.anchor AND a.ws = cd.ws" +
 "), "
 
 let AWAY_COUNTS_TAIL_SQL : String =
@@ -521,13 +524,13 @@ let AWAY_COUNTS_INDEXED_PREFIX_SQL : String =
 let AWAY_COUNTS_FALLBACK_PREFIX_SQL : String =
 "WITH " + AWAY_TARGET_CTES_SQL +
 "cand AS MATERIALIZED (" + AWAY_COUNTS_CAND_SELECT_SQL +
-"FROM cloud_archives c " +
+"FROM main.cloud_archives c " +
 "WHERE c.evicted_at IS NOT NULL " + AWAY_NO_EXCEPT_FILTER_SQL +
 "), " +
 "alive_cw AS MATERIALIZED (" +
 "SELECT d.anchor, d.ws FROM (SELECT DISTINCT anchor, ws FROM cand) d " +
 "WHERE NOT EXISTS (" +
-"SELECT 1 FROM t_own k CROSS JOIN cloud_archives o " +
+"SELECT 1 FROM t_own k CROSS JOIN main.cloud_archives o " +
 "WHERE d.anchor IS NOT NULL AND k.ws = d.ws " +
 "AND o.conversation_key = d.anchor AND o.evicted_at IS NOT NULL " +
 "AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
