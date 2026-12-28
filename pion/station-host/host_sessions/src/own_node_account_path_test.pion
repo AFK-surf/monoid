@@ -1,0 +1,194 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+fn fb290_os_slug(os : String) -> String {
+  if os == "darwin" { "darwin" } else if os == "win32" { "win" } else { "linux" }
+}
+
+fn fb290_make_own_node(data : String, os : String, arch : String) -> (String, String) {
+  let own_bin = data + "/node/node-v24.22.1-" + fb290_os_slug(os) + "-" + arch + "/bin"
+  let global_bin = data + "/node/global/bin"
+  debug_assert(station_sys::mkdir_p(own_bin), "mkdir own_bin")
+  debug_assert(station_sys::write_file_mode(own_bin + "/npm", "#!/bin/sh\nexit 0\n".to_bytes(), 493, false), "write npm")
+  (own_bin, global_bin)
+}
+
+test "fb290: account_child_env enriches PATH with own node bins, stays no-op without them, and passes codex/pi checks" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let root = station_sys::tmpdir() + "/sf-fb290-ace-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  let min_sys = root + "/min-sys"
+  let bare_data = root + "/bare-data"
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(min_sys), "mkdir min_sys")
+  debug_assert(station_sys::mkdir_p(bare_data), "mkdir bare_data")
+  debug_assert(station_sys::mkdir_p(data + "/homes/cx"), "mkdir codex home")
+  debug_assert(station_sys::mkdir_p(data + "/homes/pi"), "mkdir pi home")
+  debug_assert(station_sys::write_file_atomic(bare_data + "/config.json", "{\"profiles\":[]}".to_bytes()), "bare config")
+
+  // Without <data>/node/, account_child_env is a strict no-op on env_set.
+  let bare_set : Map[String, String] = Map::new()
+  let bare_unset : Array[String] = []
+  debug_assert(account_child_env(w, bare_data, "", bare_set, bare_unset, station_env=[("PATH", min_sys)], os=os, arch=arch) is Ok(_), "bare ok")
+  debug_assert(bare_set.length() == 0, "no own node bins: env_set stays empty")
+
+  // With <data>/node/node-v*/bin + global/bin, account_child_env appends them behind existing PATH.
+  let (own_bin, global_bin) = fb290_make_own_node(data, os, arch)
+  let cfg = "{\"agentEnv\":{\"PATH\":\"" + min_sys + "\"},\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"pi-u\",\"runtime\":\"pi\",\"home\":\"homes/pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "data config")
+
+  let set1 : Map[String, String] = Map::new()
+  let unset1 : Array[String] = []
+  debug_assert(account_child_env(w, data, "cx", set1, unset1, station_env=[("PATH", min_sys)], os=os, arch=arch) is Ok(_), "enriched ok")
+  debug_assert(set1.get("PATH") == Some(min_sys + ":" + own_bin), "own_bin appended behind min_sys: " + set1.get("PATH").unwrap_or("none"))
+
+  // End-to-end codex login status and pi auth check succeed when binaries live only in own_bin.
+  let fake_codex = "#!/bin/sh\nif [ \"$1\" = \"login\" ] && [ \"$2\" = \"status\" ]; then\n  echo \"Logged in using ChatGPT\"\n  exit 0\nfi\nexit 1\n"
+  let fake_pi = "#!/bin/sh\nif [ \"$1\" = \"auth\" ] && [ \"$2\" = \"check\" ]; then\n  echo '{\"status\":\"ready\"}'\n  exit 0\nfi\nexit 1\n"
+  debug_assert(station_sys::write_file_mode(own_bin + "/codex", fake_codex.to_bytes(), 493, false), "write fake codex")
+  debug_assert(station_sys::write_file_mode(own_bin + "/pi", fake_pi.to_bytes(), 493, false), "write fake pi")
+
+  let stop = host_runtime::CancelToken::new()
+  let cx_res = check_profile_full(w, stop, data, profile_entry_json(w, data, "cx"), false)
+  debug_assert(field(cx_res, "state") == "ok", "codex check passes via own_bin: " + base_codec::json_stringify(cx_res))
+
+  let pi_res = check_profile_full(w, stop, data, profile_entry_json(w, data, "pi-u"), false)
+  debug_assert(field(pi_res, "state") == "ok", "pi ultra check passes via own_bin: " + base_codec::json_stringify(pi_res))
+
+  // global/bin precedes node-v*/bin and stays behind min_sys.
+  debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+  let set2 : Map[String, String] = Map::new()
+  let unset2 : Array[String] = []
+  debug_assert(account_child_env(w, data, "cx", set2, unset2, station_env=[("PATH", min_sys)], os=os, arch=arch) is Ok(_), "enriched global ok")
+  debug_assert(set2.get("PATH") == Some(min_sys + ":" + global_bin + ":" + own_bin), "global_bin ahead of own_bin: " + set2.get("PATH").unwrap_or("none"))
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "fb290: sign_in_env includes global/bin ahead of node-v*/bin behind station PATH" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let root = station_sys::tmpdir() + "/sf-fb290-signin-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  let data = root + "/data"
+  let min_sys = root + "/min-sys"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(station_sys::mkdir_p(min_sys), "mkdir min_sys")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
+  let (own_bin, global_bin) = fb290_make_own_node(data, os, arch)
+  debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+
+  let env = sign_in_env(data, is_scrubbed_login_var, station_env=[("PATH", min_sys)], os=os, arch=arch)
+  let got = station_drivers::env_get(env, "PATH").unwrap_or("")
+  let want = min_sys + ":" + global_bin + ":" + own_bin
+  debug_assert(got == want, "sign_in_env PATH order: got=" + got + " want=" + want)
+
+  let login_path = login_path_for(os, got, root + "/shims", None)
+  debug_assert(login_path == root + "/shims:" + want, "login_path_for preserves own node bins: " + login_path)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "fb290: codex_reset_launch and codex_catalog find codex in station-owned node bin" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let root = station_sys::tmpdir() + "/sf-fb290-codex-cat-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  let data = root + "/data"
+  let min_sys = root + "/min-sys"
+  debug_assert(station_sys::mkdir_p(min_sys), "mkdir min_sys")
+  debug_assert(station_sys::mkdir_p(data + "/homes/cx"), "mkdir home")
+  let (own_bin, _) = fb290_make_own_node(data, os, arch)
+  let cfg = "{\"agentEnv\":{\"PATH\":\"" + min_sys + "\"},\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "config")
+
+  let fake_codex = "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *\"\\\"method\\\":\\\"initialize\\\"\"*)\n      echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"userAgent\":\"fake\"}}'\n      ;;\n    *\"\\\"method\\\":\\\"model/list\\\"\"*)\n      echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"data\":[{\"id\":\"gpt-5.4\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"medium\"}],\"defaultReasoningEffort\":\"medium\"}]}}'\n      exit 0\n      ;;\n  esac\ndone\n"
+  debug_assert(station_sys::write_file_mode(own_bin + "/codex", fake_codex.to_bytes(), 493, false), "write fake codex")
+
+  let profile = profile_entry_json(w, data, "cx")
+  match codex_reset_launch(w, data, profile, [("PATH", min_sys)], allow_raw=true, allow_disabled=true) {
+    Ok((_, env_set, _)) => debug_assert(env_set.get("PATH") == Some(min_sys + ":" + own_bin), "codex_reset_launch PATH: " + env_set.get("PATH").unwrap_or("none"))
+    Err(e) => panic("codex_reset_launch failed: " + e)
+  }
+
+  let stop = host_runtime::CancelToken::new()
+  match codex_catalog(w, stop, data, profile) {
+    Ok(cat) => debug_assert(cat.models.contains("gpt-5.4"), "codex_catalog discovered model via own_bin")
+    Err(e) => panic("codex_catalog must find codex in own_bin: " + e)
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "fb290: catalog_launch_env appends own node bins on Linux/macOS without breaking Windows override" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let root = station_sys::tmpdir() + "/sf-fb290-cat-env-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  let data = root + "/data"
+  let min_sys = root + "/min-sys"
+  debug_assert(station_sys::mkdir_p(min_sys), "mkdir min_sys")
+  let (own_bin, global_bin) = fb290_make_own_node(data, os, arch)
+  debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+
+  let profile = station_drivers::Profile::default("p", Some(station_drivers::RuntimeKind::Agy), root)
+  let base = station_drivers::OpenOptions::new("p", profile, root, "", "", root, fn(_ : String) -> Bool { false }, fresh_id)
+  let opts = station_drivers::OpenOptions::{ ..base, os_name: os, data_dir: data }
+  let spec = make_test_launch_spec(station_drivers::RuntimeKind::Agy, "agy", [("PATH", min_sys)])
+  let out = catalog_launch_env(spec, opts, arch=arch)
+  let got = spec_env_path(out.to_imm(), "", os)
+  let want = min_sys + ":" + global_bin + ":" + own_bin
+  debug_assert(got == want, "catalog_launch_env on " + os + ": got=" + got + " want=" + want)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "fb290: resolve_login_program resolves Windows .cmd on child PATH before desktop fallback and desktop_argv reads Path case-insensitively" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-fb290-win-login-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  let global_bin = root + "/node/global"
+  debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+  let codex_cmd = global_bin + "\\codex.cmd"
+  debug_assert(station_sys::write_file_atomic(global_bin + "/codex.cmd", "@echo ok\r\n".to_bytes()), "write codex.cmd")
+  let desktop_bin = root + "/desktop/codex.exe"
+  let mut desktop_calls = 0
+  let desktop = fn(cli : String) -> Option[String] {
+    desktop_calls = desktop_calls + 1
+    if cli == "codex" { Some(desktop_bin) } else { None }
+  }
+
+  // On win32, resolve_program_on_path_for_os joins with "\\" unless dir already ends with "/".
+  // Passing trailing "/" lets the test run deterministically on POSIX hosts too.
+  let child_path = root + "/empty/;" + global_bin + "/"
+  let resolved = resolve_login_program("codex", child_path, "win32", desktop)
+  debug_assert(resolved == global_bin + "/codex.cmd", "resolved to .cmd on child PATH: " + resolved)
+  debug_assert(desktop_calls == 0, "did not fall back to desktop app when present on child PATH")
+  let _ = codex_cmd
+
+  // When missing on child PATH, falls back to desktop app.
+  let missing_path = root + "/empty/"
+  let fallback = resolve_login_program("codex", missing_path, "win32", desktop)
+  debug_assert(fallback == desktop_bin && desktop_calls == 1, "fell back to desktop app: " + fallback)
+
+  // env_map_path_for_os reads Windows Path key case-insensitively.
+  let m : Map[String, String] = Map::new()
+  m.set("Path", child_path)
+  debug_assert(env_map_path_for_os(m, "win32") == Some(child_path), "win32 reads Path key")
+  debug_assert(env_map_path_for_os(m, "linux").is_none(), "linux stays case-sensitive")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

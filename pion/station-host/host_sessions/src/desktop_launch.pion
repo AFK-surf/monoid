@@ -1,4 +1,5 @@
 import "host_upkeep"
+import "station_common"
 import "station_drivers"
 
 // A `claude` or `codex` that is on no PATH, run from the desktop app that brings it (host_upkeep desktop_apps.pion,
@@ -37,10 +38,22 @@ fn desktop_launch(spec : station_drivers::DriverLaunchSpec, path : String, os : 
   }
 }
 
+fn env_map_path_for_os(env_set : Map[String, String], os : String) -> Option[String] {
+  if os != "win32" { return env_set.get("PATH") }
+  match env_set.get("PATH") {
+    Some(p) => return Some(p)
+    None => ()
+  }
+  for k in env_set.keys() {
+    if station_common::ascii_lower(k) == "path" { return Some(env_set[k]) }
+  }
+  None
+}
+
 // `argv` with its command so named, looked for on the PATH its process is given. (None on Linux: nothing is looked at.)
 fn desktop_argv(w : World, argv : Array[String], env_set : Map[String, String], os : String) -> Array[String] {
   if os == "linux" || argv.length() == 0 { return argv }
-  let path = match env_set.get("PATH") { Some(p) => p; None => session_env_get(w, "PATH").unwrap_or("") }
+  let path = match env_map_path_for_os(env_set, os) { Some(p) => p; None => session_env_get(w, "PATH").unwrap_or("") }
   match desktop_command(argv[0], path, os, fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }) {
     Some(bin) => {
       let out = [bin]

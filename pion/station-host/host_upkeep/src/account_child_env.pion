@@ -244,7 +244,9 @@ fn env_argv_parts(args : Array[String]) -> (Map[String, String], Array[String], 
 // `any_exit`: what it wrote is answered however it exits, as a status command says "signed out" (`claude auth status`).
 fn account_command(w : World, t : host_runtime::CancelToken, data : String, args : Array[String], timeout : Int, own_proxy~ : Array[(String, String)] = [], any_exit~ : Bool = false) -> Result[String, String] {
   let (set, unset, run) = env_argv_parts(args)
-  account_env_over(station_env_pairs(), agent_env_at(data), own_proxy, set, unset)
+  let station_env = station_env_pairs()
+  account_env_over(station_env, agent_env_at(data), own_proxy, set, unset)
+  apply_own_nodes_to_env_map(set, unset, station_env, data, station_sys::os_name(), station_sys::arch_name())
   if run.length() == 0 { return Err("no command") }
   if station_sys::os_name() == "win32" {
     let argv = ["env"]

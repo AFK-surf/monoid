@@ -310,3 +310,76 @@ pub fn apply_own_nodes_to_env(env : Array[(String, String)], base_path : String,
     env.push(("PATH", merge_own_node_bins(base_path, data, bins, os)))
   }
 }
+
+/// Enriches `env_set` with installed station-owned Node bins under `<data>/node/` (behind existing PATH entries).
+/// Reads the effective PATH from `env_set` if present, otherwise from `station_env` (unless unset in `env_unset`).
+/// Only writes back when `enriched != cur_path` (strict no-op when `<data>/node/` has no installed Node bins).
+/// On Windows, avoids duplicate `Path`/`PATH` keys in `env_set` and removes matching keys from `env_unset`.
+pub fn apply_own_nodes_to_env_map(
+  env_set : Map[String, String],
+  env_unset : Array[String],
+  station_env : Array[(String, String)],
+  data : String,
+  os : String,
+  arch : String,
+) -> Unit {
+  if data == "" { return }
+  let is_win = os == "win32"
+  let is_path_key = fn(k : String) -> Bool {
+    if is_win { station_common::ascii_lower(k) == "path" } else { k == "PATH" }
+  }
+  let mut set_key : Option[String] = None
+  let mut cur_path = ""
+  for k in env_set.keys() {
+    if is_path_key(k) {
+      set_key = Some(k)
+      cur_path = env_set[k]
+      break
+    }
+  }
+  if set_key.is_none() {
+    let mut path_unset = false
+    for u in env_unset {
+      if is_path_key(u) { path_unset = true; break }
+    }
+    if !path_unset {
+      for kv in station_env {
+        if is_path_key(kv.0) {
+          cur_path = kv.1
+          break
+        }
+      }
+    }
+  }
+  let enriched = path_with_own_nodes_for(cur_path, data, os, arch)
+  if enriched == cur_path { return }
+  let target_key = match set_key {
+    Some(k) => k
+    None => {
+      let mut sk = "PATH"
+      if is_win {
+        for kv in station_env {
+          if is_path_key(kv.0) { sk = kv.0; break }
+        }
+      }
+      sk
+    }
+  }
+  if is_win {
+    let dup : Array[String] = []
+    for k in env_set.keys() {
+      if k != target_key && is_path_key(k) { dup.push(k) }
+    }
+    for k in dup { let _ = env_set.remove(k) }
+  }
+  env_set.set(target_key, enriched)
+  let kept : Array[String] = []
+  for u in env_unset {
+    let drop = if set_key.is_some() { u == target_key } else { is_path_key(u) }
+    if !drop { kept.push(u) }
+  }
+  if kept.length() != env_unset.length() {
+    env_unset.truncate(0)
+    for u in kept { env_unset.push(u) }
+  }
+}
