@@ -1,0 +1,61 @@
+// `stationMove` with `to == ""` fills `to` from `last.station` so clients see the target id matching `toName`/`title`
+// without guessing, while keeping `to == ""` when there is no last move.
+
+import "effect"
+
+test "stationMove with empty to fills to from last.station while keeping empty when no last move" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st2", "{}")
+
+  // Case 1: last.station is a known station currently unavailable (offline/old -> why != "").
+  let _ = ch_topic(core, 1, bt_move("", ""))
+  let _ = rt.run_ready()
+  st1.answer(
+    "GET",
+    "/move?to=",
+    200,
+    "{\"modules\":[{\"id\":\"chats\",\"done\":0,\"total\":92,\"items\":[{\"id\":\"c1\",\"label\":\"Fix\",\"state\":\"failed\",\"error\":\"disk full\"}]}],\"stopped\":[],\"last\":{\"station\":\"st2\",\"failed\":{\"item\":\"chats c1\",\"error\":\"disk full\"}}}",
+  )
+  let _ = rt.run_ready()
+  let v1 = bt_told(core, 1)
+  ch_must(
+    v1.contains("\"to\":\"st2\"") && v1.contains("\"toName\":\"Elm\"") && v1.contains("\"title\":\"迁移到 Elm\"") && v1.contains("\"active\":true") && v1.contains("\"note\":\"1 项失败\""),
+    "known unavailable last.station fills to/toName/title/note: " + v1,
+  )
+
+  // Case 2: last.station is absent from targets (deleted/unlisted).
+  let _ = ch_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+  let _ = ch_topic(core, 2, bt_move("", ""))
+  let _ = rt.run_ready()
+  st1.answer(
+    "GET",
+    "/move?to=",
+    200,
+    "{\"modules\":[{\"id\":\"chats\",\"done\":0,\"total\":92,\"items\":[{\"id\":\"c1\",\"label\":\"Fix\",\"state\":\"failed\",\"error\":\"gone\"}]}],\"stopped\":[],\"last\":{\"station\":\"g1\",\"failed\":{\"item\":\"chats c1\",\"error\":\"gone\"}}}",
+  )
+  let _ = rt.run_ready()
+  let v2 = bt_told(core, 2)
+  ch_must(
+    v2.contains("\"to\":\"g1\"") && v2.contains("\"toName\":\"g1\"") && v2.contains("\"title\":\"迁移到 g1\"") && v2.contains("\"active\":true") && v2.contains("\"note\":\"1 项失败\""),
+    "unlisted last.station fills to/toName/title/note: " + v2,
+  )
+
+  // Case 3: no last move keeps to and toName empty and active false.
+  let _ = ch_wire(core, "{\"id\":2,\"unsubscribe\":true}")
+  let _ = ch_topic(core, 3, bt_move("", ""))
+  let _ = rt.run_ready()
+  st1.answer(
+    "GET",
+    "/move?to=",
+    200,
+    "{\"modules\":[{\"id\":\"chats\",\"done\":0,\"total\":5}],\"stopped\":[],\"last\":null}",
+  )
+  let _ = rt.run_ready()
+  let v3 = bt_told(core, 3)
+  ch_must(
+    v3.contains("\"to\":\"\"") && v3.contains("\"toName\":\"\"") && v3.contains("\"active\":false"),
+    "no last move keeps empty to/toName: " + v3,
+  )
+}
