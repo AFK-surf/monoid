@@ -482,7 +482,17 @@ test "handoff_named: a record that cannot be read is neither lost nor taken for 
   let next = hco_prepared(w, b, "station-a", "h-next")
   debug_assert(b.owner.failover.handoff_sweep_next_mono > 0L && next == "a record of the handoff could not be read", "looked at again, nothing done meanwhile: " + next)
   read_again()
-  // (nor while the store cannot take it in)
+  // (nor while the store cannot say whose the chat is, one that began there too)
+  let kept = match handoff_record(record) { Ok(Some(m)) => m; _ => panic("no record") }
+  for state in ["active", "prepared"] {
+    debug_assert(handoff_write_json(record, with_key(kept, "state", base_codec::json_str(state))), state)
+    jno_must_run(b.db, "ALTER TABLE sessions RENAME TO away", [])
+    b.owner.failover.handoff_sweep_next_mono = 0L
+    let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 20000L)
+    jno_must_run(b.db, "ALTER TABLE away RENAME TO sessions", [])
+    debug_assert(b.owner.failover.handoff_sweep_next_mono > 0L && hn_stands(b, id) == "unknown" && handoff_record(record) is Ok(Some(_)), state + ": looked at again, and still there")
+  }
+  // (nor while it cannot take it in)
   jno_must_run(b.db, "CREATE TRIGGER no_way BEFORE INSERT ON handed_in BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
   b.owner.failover.handoff_sweep_next_mono = 0L
   let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 20000L)

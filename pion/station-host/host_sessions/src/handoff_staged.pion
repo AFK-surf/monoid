@@ -88,13 +88,24 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }
 
-/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says.
+/// Whether a file about a chat, of what `meta` says, can be written here now: a chat of which none can is not taken, as it would not
+/// begin (`handoff_chat_begin`). Nothing is left of it: that file is there for a chat that began alone.
+fn handoff_can_keep(data : String, meta : base_codec::Json) -> Bool {
+  let path = handoff_dir(data) + "/try.json"
+  handoff_write_json(path, meta) && station_sys::unlink(path)
+}
+
+/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says. No move goes by the file about it, but whoever asks
+/// where a chat here came from, and where its agent ran last, does: so it begins only once that is written.
 fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : base_codec::Json, said : base_codec::Json) -> Result[Bool, String] {
   let key = field(meta, "session")
-  let cleared_moved = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), meta, said)?
-  // (a copy, for who asks where a chat here came from: no move goes by it)
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
-  let _ = handoff_write_json(handoff_in_path(data, key), with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole))
+  let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
+  if !handoff_write_json(handoff_in_path(data, key), came) { return Err("the handoff could not be kept on the target station") }
+  let begun = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), meta, said)
+  // (a station from before, gone back to, would take that file's word for it)
+  if begun is Err(_) { let _ = station_sys::unlink(handoff_in_path(data, key)) }
+  let cleared_moved = begun?
   handoff_settle_prepared(owner, key)
   // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)
   if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key) }

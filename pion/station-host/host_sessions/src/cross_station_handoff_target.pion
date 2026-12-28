@@ -226,7 +226,7 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     }
     let sk = field(meta, "session")
     let prepared = field(meta, "state") == "prepared"
-    let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { if prepared { look_again = true }; continue } }
+    let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { look_again = true; continue } }
     if field(meta, "kind") == "chat" {
       match handoff_take_in_record(db, owner, meta) {
         Ok(_) => if prepared || row.is_none() { let _ = station_sys::unlink(fpath); verified_or_cleaned.push(sk) }

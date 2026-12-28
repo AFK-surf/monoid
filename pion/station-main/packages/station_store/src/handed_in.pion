@@ -1,8 +1,9 @@
 // The moves by which chats come here from another station without their files (host_sessions
 // cross_station_handoff_chat_target.pion), each by its hand-over's name. How one stands, and what its last station said of it, is
 // written in the transaction that writes the chat's own rows: neither is ever here without the other. A move with the files
-// writes the rows of the same chats on a thread of its own, so it asks here in its transactions too. A move that began or was
-// called off is kept for good: a word of it may come after any time, the chat moved on or deleted by then.
+// brings the same chats on a thread of its own: one that it shows here is no more what an earlier one without them brought
+// (`handed_in_begins`). A move that began or was called off is kept for good: a word of it may come after any time, the chat
+// moved on or deleted by then.
 import "base_codec"
 import "sql_db"
 

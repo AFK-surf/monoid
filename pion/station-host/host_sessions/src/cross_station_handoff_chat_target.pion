@@ -458,10 +458,9 @@ fn handoff_handle_chat_prepare(
       ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
     ])
-    ix(station_store::handed_in_keep(
-      t, handoff_id, session_key, station_store::HANDED_STAGED,
-      record=if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta },
-    ))
+    let record = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
+    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record~))?
+    if handoff_can_keep(data, record) { Ok(()) } else { Err("the handoff could not be kept on the target station") }
   }, fn(e : sql_db::SqlError) -> String { e.message })
   write_res?
   enqueue_usage_maintenance()

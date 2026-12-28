@@ -16,7 +16,7 @@ fn hsa_meta(w : World, dir : String) -> base_codec::Json {
 
 fn hsa_refused(ins : HandIns, reply : Result[base_codec::Json, String], key : String = "shownAlready") -> Unit {
   match reply {
-    Err(e) => hsa_check(e == why_in(ins.lang, key, [("station", ins.here)]), e)
+    Err(e) => hsa_check(e == why_in(ins.lang, key, []), e)
     Ok(j) => panic("accepted after show: " + base_codec::json_stringify(j))
   }
 }

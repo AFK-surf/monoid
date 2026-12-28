@@ -418,32 +418,59 @@ test "handoff_recover: a chat of which the other station cannot say that it bega
   } }
 }
 
-test "handoff_recover: a chat begins once, by what the store says alone, whatever can be written or read beside that" (w : World) {
+test "handoff_recover: a chat begins once, by what the store says alone, and only once it is written where it came from" (w : World) {
   station_sys::set_world(w)
-  let a = lr_first("rec-begins")
-  let b = lr_station("rec-begins", "station-b")
-  let (id, said) = hrc_went(w, a, b)
-  let has = hn_has(b)
-  let starts = fn(looks : Bool) -> LrStation {
-    let b = LrStation::{ ..b, owner: csh_chat_owner(b.dir) }
-    handoff_load_prepared_on_start(b.db, b.dir, b.owner)
-    debug_assert((b.owner.failover.handoff_sweep_next_mono > 0L) == looks, "looked at as it starts: " + looks.to_string())
-    b
+  // ("again": that station had it before, and has a record of how it came then)
+  for again in [false, true] {
+    let a = lr_first("rec-begins")
+    let b = lr_station("rec-begins", "station-b")
+    if again {
+      lr_move(w, a, b, 1000L)
+      lr_move(w, b, a, 2000L)
+    }
+    let files = fn(mode : Int) -> Unit { debug_assert(station_sys::mkdir_p(handoff_dir(b.dir)) && station_sys::chmod(handoff_dir(b.dir), mode), "its directory") }
+    let was = hn_has(b)
+    files(320)
+    let out = lr_ask(w, a, [b], 9000L)
+    debug_assert(!out.ok && out.error.contains("could not be kept") && hn_has(b) == was, "not taken where nothing can be written of it: " + out.error + ", " + hn_has(b))
+    files(448)
+    let (id, said) = hrc_went(w, a, b)
+    let has = hn_has(b)
+    let starts = fn() -> LrStation {
+      let b = LrStation::{ ..b, owner: csh_chat_owner(b.dir) }
+      handoff_load_prepared_on_start(b.db, b.dir, b.owner)
+      debug_assert(b.owner.failover.handoff_sweep_next_mono > 0L, "looked at as it starts")
+      b
+    }
+    debug_assert(has == "coming:ws-1, prepared " + id + ", held" && hn_has(starts()) == has, "staged there, held as it starts again too: " + has)
+    // (it is told to begin, or finds that the chat is its own)
+    host_runtime::cancel(b.owner.stop)
+    let stays = fn(why : String) -> Unit {
+      let told = hrc_told(w, b, id, said)
+      debug_assert(told is Err(e) && e.contains(why) && hn_has(b) == has && hn_stands(b, id) == "staged", why + ", told: " + hn_has(b))
+      b.owner.failover.handoff_sweep_next_mono = 0L
+      hn_hears(w, b, id, "here", answer=base_codec::json_stringify(said), after=0L)
+      debug_assert(hn_has(b) == has && hn_stands(b, id) == "staged" && b.owner.failover.handoff_sweep_next_mono > 0L, why + ", asked: looked at again: " + hn_has(b))
+    }
+    files(320)
+    stays("could not be kept")
+    files(448)
+    jno_must_run(b.db, "CREATE TRIGGER no_way BEFORE INSERT ON moved_notes BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
+    stays("no way")
+    debug_assert(handoff_read_json(handoff_in_path(b.dir, LR_KEY)).is_none() && hn_has(starts()) == has, "no file says that it began: " + hn_has(starts()))
+    jno_must_run(b.db, "DROP TRIGGER no_way", [])
+    let begun = fn(state : String, what : String) -> Unit {
+      debug_assert(hrc_told(w, b, id, said).is_ok(), what)
+      debug_assert(hn_has(b) == "ws-1, active " + id && ha_state(b) == state && hn_stands(b, id) == "whole", what + ": " + hn_has(b) + ", " + ha_state(b) + ", " + hn_stands(b, id))
+    }
+    begun("4 waits", "told")
+    let ran = handoff_last_ran_ro(b.dir, LR_KEY, "station-b", handoff_read_json(handoff_in_path(b.dir, LR_KEY)))
+    debug_assert(ran == "station-a", "its agent ran where it came from: " + ran)
+    lr_run(b, "UPDATE deliveries SET delivered_at=10500 WHERE session=?1")
+    begun("4 given", "told again")
+    debug_assert(!starts().owner.failover.handoff_prepared.contains(LR_KEY), "it starts again: held for nothing")
+    for s in [a, b] { s.db.close() }
   }
-  debug_assert(has == "coming:ws-1, prepared " + id + ", held" && hn_has(starts(true)) == has, "staged there, held as it starts again too: " + has)
-  jno_must_run(b.db, "CREATE TRIGGER no_way BEFORE INSERT ON moved_notes BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
-  debug_assert(hrc_told(w, b, id, said) is Err(e) && e.contains("no way") && hn_has(b) == has && hn_stands(b, id) == "staged", "cut short: " + hn_has(b))
-  jno_must_run(b.db, "DROP TRIGGER no_way", [])
-  debug_assert(station_sys::mkdir_p(handoff_dir(b.dir)) && station_sys::chmod(handoff_dir(b.dir), 320), "nothing can be written there")
-  let begun = fn(state : String, what : String) -> Unit {
-    debug_assert(hn_has(b) == "ws-1, no record" && ha_state(b) == state && hn_stands(b, id) == "whole", what + ": " + hn_has(b) + ", " + ha_state(b) + ", " + hn_stands(b, id))
-  }
-  debug_assert(hrc_told(w, b, id, said).is_ok(), "asked")
-  begun("4 waits", "asked")
-  lr_run(b, "UPDATE deliveries SET delivered_at=10500 WHERE session=?1")
-  debug_assert(hrc_told(w, b, id, said).is_ok(), "asked again")
-  begun("4 given", "asked again")
-  debug_assert(!starts(false).owner.failover.handoff_prepared.contains(LR_KEY), "it starts again: held for nothing")
   // (a station whose store cannot say, as it starts, what is staged there holds nothing for it, and looks again)
   let staged = lr_station("rec-begins", "station-c")
   for sql in ["CREATE TABLE handed_in(other)", "INSERT INTO handed_in VALUES(1)"] { jno_must_run(staged.db, sql, []) }
@@ -451,8 +478,7 @@ test "handoff_recover: a chat begins once, by what the store says alone, whateve
   debug_assert(staged.owner.failover.handoff_prepared.length() == 0 && staged.owner.failover.handoff_sweep_next_mono > 0L, "looked at as it starts")
   let _ = handoff_sweep_stale_files(staged.db, staged.owner, staged.dir, 20000L)
   debug_assert(staged.owner.failover.handoff_sweep_backoff_ms > 0L, "and looked at again")
-  debug_assert(station_sys::chmod(handoff_dir(b.dir), 448), "written again")
-  for s in [a, b, staged] { s.db.close() }
+  staged.db.close()
 }
 
 test "handoff_recover: a late word of a move is none of the one that brings the chat back since, with its files or without" (w : World) {

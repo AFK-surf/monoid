@@ -46,16 +46,6 @@ fn described_identities_of(described : base_codec::Json) -> Array[String] {
   out
 }
 
-// Refuses the rows of `keys` once a move without the files brought one of them here, since the move that sends these
-// began: what is here of it is that one's (station_store `handed_in`).
-fn not_brought_since(lang : Words, here : String, t : sql_db::Db, keys : Array[String]) -> Result[Unit, String] {
-  if live_of(t, keys)?.length() > 0 { return Err(why_in(lang, "liveThere", [("station", here)])) }
-  match station_store::handed_in_all_staged(t) {
-    Ok(staged) => { for s in staged { if keys.contains(s.session) { return Err(why_in(lang, "chatHandingAlready", [])) } }; Ok(()) }
-    Err(e) => Err(e.message)
-  }
-}
-
 fn is_native_surface(surface : String) -> Bool {
   surface == station_store::STILLFAIL_SURFACE || surface == "stillfail" || surface == "ember"
 }
