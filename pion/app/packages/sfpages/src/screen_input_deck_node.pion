@@ -1084,6 +1084,7 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
   // 全屏's tools opened: never found up later, nor with them)
   st.reacts(fn() { !s.driving_now() || u.covered.get() }, fn(gone) { if gone { hide() } })
   st.reacts(fn() { pg.typing_on() || u.tools_open.get() || u.keys_tray.get() }, at_start=false, fn(on) { if on { hide() } })
+  st.reacts(fn() { typing_now(st) }, at_start=false, fn(on) { if on { hide() } })
   // (a fixture's, asked as it is made: up once the screen is driven; `deck-shift`, ⇧ locked and ⌃ held for the next
   // key as it comes up)
   st.reacts(fn() { (u.asked_panel.get(), s.driving_now()) }, fn(now) {
@@ -1102,7 +1103,11 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
       |> ignore
     }
   })
-  st.show(at_once=true, fn() { u.input_deck.get() && s.driving_now() && !s.simulator() }, fn(o) {
+  // While a deck request is deferred behind an active soft keyboard, allow app Back to cancel the pending request.
+  st.show(at_once=true, fn() { u.input_deck.get() && typing_now(st) && s.driving_now() && !s.simulator() }, fn(pending) {
+    pending.takes_back(hide) |> ignore
+  }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+  st.show(at_once=true, fn() { u.input_deck.get() && !typing_now(st) && s.driving_now() && !s.simulator() }, fn(o) {
     o.over(.Is(true), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     // (as 按键's tray: over the foot's capsules upright, the system's foot with it in 全屏)
     let under = fn() {

@@ -34,8 +34,10 @@ test "every mark 远程, a station's screen and terminal and the strip draw is o
     if !(sf::icon_numbers(name) is Some(_)) { panic("no icon \{name} for a tab") }
   }
   // (the keys row's)
-  for k in screen_row_keys() {
-    if k.icon != "" && !(sf::icon_numbers(k.icon) is Some(_)) { panic("no icon \{k.icon} for a key") }
+  for mac in [true, false] {
+    for k in screen_row_keys(mac) {
+      if k.icon != "" && !(sf::icon_numbers(k.icon) is Some(_)) { panic("no icon \{k.icon} for a key") }
+    }
   }
 }
 

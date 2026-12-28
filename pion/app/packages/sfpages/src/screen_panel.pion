@@ -84,13 +84,20 @@ fn combos_window_for(os : String) -> Array[Combo] {
 }
 
 ///|
-/// The system the screen's station runs on, in words (its host's `os`, the workspace's stations' view); "" until known.
-fn screen_os(src : sfbase::Source, station : String) -> String {
+/// The `stations` topic signal for `station`'s workspace scope (resolved outside reactive closures).
+fn screen_stations_sig(src : sfbase::Source, station : String) -> signals::Computed[sfbase::TopicState] {
   let scope_ = match utf16::find(station, "/") {
     Some(i) => utf16::exact_view(station, end=i)
     None => station
   }
-  match sfbase::station_rows(src, scope_).value {
+  let (name, params) = sfbase::station_rows_ask(scope_)
+  src.topic(name, params)
+}
+
+///|
+/// The host `os` for `station` in a `stations` topic value; "" until known.
+fn screen_os_in(value : Option[codec::Json], station : String) -> String {
+  match value {
     Some(codec::Json::Array(list)) => {
       let mut os = ""
       for s in list {
@@ -103,6 +110,12 @@ fn screen_os(src : sfbase::Source, station : String) -> String {
     }
     _ => ""
   }
+}
+
+///|
+/// The system the screen's station runs on, in words (its host's `os`, the workspace's stations' view); "" until known.
+fn screen_os(src : sfbase::Source, station : String) -> String {
+  screen_os_in(screen_stations_sig(src, station).get().value, station)
 }
 
 ///|

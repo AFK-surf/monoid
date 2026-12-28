@@ -1,0 +1,591 @@
+import "collections"
+import "hostapi"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// Focused PR A tests for #17984:
+// 1. OS-aware keys_row_node (macOS ⌘ ⌃ ⌥ ⇧ vs Windows/Linux Ctrl Win Alt Shift, single-line zero clipping, pinned
+//    trailing dismiss button at narrow landscape 480×390).
+// 2. Dynamic remote OS switches apply only at the start of a real painted frame (`ui::on_before_frame`) when no press
+//    is active, replacing modifier node IDs cleanly via `pick(contents=true)`:
+//    - same-frame rapid second tap & post-cancel re-tap with non-zero `input_at` gap (`1 ms` & `0.7 * frame_period`,
+//      0 painted frames in between) across 120 / 60 / 24 / 7 fps;
+//    - pre-touch OS arrival between frames from both `"" -> macOS` and `Windows -> macOS` (release after draw & same-
+//      frame release);
+//    - queued `hostapi::a11y_channel` `activate` for a stale `Control` node ID after OS flip to macOS never executes
+//      `mod_meta`, and live `semantics()` labels always match tap dispatch.
+// 3. Full keyboard deck (`input_deck`) auto-hides on soft keyboard inset, defers mounting when requested while
+//    `ime_inset > 0` until `ime_inset` returns to 0, and clears pending deferred requests on app `Back`.
+
+///|
+test "17984-A: keys_row_node adapts modifier labels and accessible names to station OS with single-line zero clipping" {
+  for pose in [(466.0, 678.0), (951.0, 669.0), (390.0, 844.0)] {
+    let (w, h) = pose
+    for os in ["Windows 11 Pro", "Ubuntu 24.04", "macOS 26.6.2"] {
+      let mac = combos_mac(os)
+      let r = screen_rig(w=w, h=h, os=os, comma=true)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      let kb = if w > h { 220.0 } else { 266.0 }
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      let expected_caps = if mac { ["⌘", "⌃", "⌥", "⇧"] } else { ["Ctrl", "Win", "Alt", "Shift"] }
+      let expected_names = if mac {
+        [tr("android-misc.screen.key.command"), tr("android-misc.screen.key.control"), tr("android-misc.screen.key.option"), tr("android-misc.screen.key.shift")]
+      } else {
+        [tr("android-misc.screen.key.control"), "Windows", "Alt", tr("android-misc.screen.key.shift")]
+      }
+      for cap in expected_caps {
+        if r.t.find(cap) is Option::None {
+          panic("missing keycap \{cap} for \{os} at \{w}×\{h}")
+        }
+      }
+      for name in expected_names {
+        let found = collections::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label == name })
+        match found {
+          Some(n) => {
+            if !(n.rect.3 <= 44.0 && n.rect.2 >= 36.0) {
+              panic("bad pill geometry for \{name} (\{os} \{w}×\{h}): \{n.rect.2}×\{n.rect.3}")
+            }
+          }
+          Option::None => panic("missing accessible button \{name} for \{os} at \{w}×\{h}")
+        }
+      }
+      if !mac {
+        r.press_key("Windows")
+        if !(r.ui().held.held_now() == mod_meta) { panic("Win did not arm mod_meta") }
+        r.press_key("Windows")
+        r.press_key("Windows")
+        r.press_key("Alt")
+        if !(r.ui().held.held_now() == mod_alt) { panic("Alt did not arm mod_alt") }
+        r.press_key("Alt")
+        r.press_key("Alt")
+      }
+      { let f = r.t.words_over_now(); if f != [] { panic("\{os} \{w}×\{h} words_over: " + f.join("; ")) } }
+      { let f = r.t.squeeze_faults(); if f != [] { panic("\{os} \{w}×\{h} squeeze: " + f.join("; ")) } }
+      { let f = r.t.audit(); if f != [] { panic("\{os} \{w}×\{h} audit: " + f.join("; ")) } }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984-A: landscape dismiss button stays pinned on-screen at 480x390 for both Windows and macOS" {
+  let (w, h, kb) = (480.0, 390.0, 190.0)
+  for os in ["Windows 11 Pro", "macOS 26.6.2"] {
+    let r = screen_rig(w=w, h=h, os=os, comma=true)
+    desktop_live(r)
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    let hide_rect = r.label_rect(tr("web-pages.terminal.hideKeyboard"))
+    if !(hide_rect.0 >= 0.0 && hide_rect.0 + hide_rect.2 <= w + 0.5) {
+      panic("dismiss button scrolled off-screen for \{os} at 480x390: \{hide_rect.0}..\{hide_rect.0 + hide_rect.2}")
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984-A: dynamic OS switch mid-press keeps hit boxes and bindings locked across non-zero same-frame input_at gaps at 120/60/24/7 fps" {
+  for fps in [120.0, 60.0, 24.0, 7.0] {
+    let period = 1000.0 / fps
+    for gap in [1.0, period * 0.7] {
+      let (w, h, kb) = (600.0, 678.0, 266.0)
+      let os_sig = signals::signal("Windows 11 Pro")
+      let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+      r.t.set_frame_period(period)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      // 1) Release then non-zero same-frame re-tap on Ctrl right edge (0 frames painted in between):
+      // must lock mod_ctrl (never Ctrl+Meta).
+      let ctrl_rect = r.label_rect(tr("android-misc.screen.key.control"))
+      let cx = ctrl_rect.0 + ctrl_rect.2 - 4.0
+      let cy = ctrl_rect.1 + ctrl_rect.3 / 2.0
+      r.t.touch(0, cx, cy)
+      r.t.draw()
+      os_sig.set("macOS 26.6.2")
+      r.t.draw()
+      r.t.touch(2, cx, cy)
+      if !(r.ui().held.holds(mod_ctrl) && !r.ui().held.holds(mod_meta)) {
+        panic("first tap after mid-press OS switch armed wrong mods at \{fps} fps gap=\{gap}: \{r.ui().held.held_now()}")
+      }
+      let f0 = r.t.frames
+      r.t.input_at(r.t.time() + gap)
+      if r.t.frames != f0 {
+        panic("expected 0 painted frames during same-frame gap=\{gap} at \{fps} fps")
+      }
+      r.t.touch(0, cx, cy)
+      r.t.touch(2, cx, cy)
+      if !(r.ui().held.is_locked(mod_ctrl) && !r.ui().held.holds(mod_meta)) {
+        panic("same-frame rapid second tap on Ctrl right edge misbound at \{fps} fps gap=\{gap}: held=\{r.ui().held.held_now()}")
+      }
+      // Next frame swaps modifier keys atomically -> macOS captions & Command arms mod_meta
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("⌘") is Option::None || r.t.find("⌃") is Option::None {
+        panic("keys_row_node did not update captions to macOS after frame draw at \{fps} fps")
+      }
+      r.ui().held.clear()
+      r.press_key(tr("android-misc.screen.key.command"))
+      if r.ui().held.held_now() != mod_meta {
+        panic("post-layout Command did not arm mod_meta at \{fps} fps: \{r.ui().held.held_now()}")
+      }
+      // 2) Release then non-zero same-frame re-tap on Shift center & right edge (0 frames painted in between):
+      // must lock Shift with zero ArrowLeft strokes.
+      for right_edge in [false, true] {
+        os_sig.set("Windows 11 Pro")
+        r.t.run_for(ui::move_most_ms)
+        r.ui().held.clear()
+        let shift_rect = r.label_rect(tr("android-misc.screen.key.shift"))
+        let sx = if right_edge { shift_rect.0 + shift_rect.2 - 4.0 } else { shift_rect.0 + shift_rect.2 / 2.0 }
+        let sy = shift_rect.1 + shift_rect.3 / 2.0
+        let from = r.inputs().length()
+        r.t.touch(0, sx, sy)
+        r.t.draw()
+        os_sig.set("macOS 26.6.2")
+        r.t.draw()
+        let shift_while_held = r.label_rect(tr("android-misc.screen.key.shift"))
+        if !(shift_while_held.0 + shift_while_held.2 >= sx) {
+          panic("Shift cap shrank out from under held finger at \{fps} fps: \{shift_while_held.0 + shift_while_held.2} < \{sx}")
+        }
+        r.t.touch(2, sx, sy)
+        let f1 = r.t.frames
+        r.t.input_at(r.t.time() + gap)
+        if r.t.frames != f1 {
+          panic("expected 0 painted frames before Shift second tap at \{fps} fps gap=\{gap}")
+        }
+        r.t.touch(0, sx, sy)
+        r.t.touch(2, sx, sy)
+        let arrows = strokes_of(r.keys_since(from), "ArrowLeft")
+        if !(r.ui().held.is_locked(mod_shift) && arrows == 0) {
+          panic("same-frame rapid tap on Shift (edge=\{right_edge}) at \{fps} fps gap=\{gap}: held=\{r.ui().held.held_now()} locked=\{r.ui().held.is_locked(mod_shift)} arrows=\{arrows}")
+        }
+        r.t.run_for(ui::move_most_ms)
+        if r.t.find("⇧") is Option::None {
+          panic("keys_row_node did not apply macOS Shift caption after draw at \{fps} fps")
+        }
+      }
+      // 3) Cancel mid-press on Ctrl right edge & Shift right edge, then same-frame re-tap after non-zero gap:
+      // must bind to the still-painted Windows keys (never Meta or ArrowLeft).
+      os_sig.set("Windows 11 Pro")
+      r.t.run_for(ui::move_most_ms)
+      r.ui().held.clear()
+      let ctrl2 = r.label_rect(tr("android-misc.screen.key.control"))
+      let c2x = ctrl2.0 + ctrl2.2 - 4.0
+      let c2y = ctrl2.1 + ctrl2.3 / 2.0
+      r.t.touch(0, c2x, c2y)
+      r.t.draw()
+      os_sig.set("macOS 26.6.2")
+      r.t.draw()
+      r.t.touch(3, c2x, c2y)
+      let f2 = r.t.frames
+      r.t.input_at(r.t.time() + gap)
+      if r.t.frames != f2 {
+        panic("expected 0 painted frames after cancel at \{fps} fps gap=\{gap}")
+      }
+      r.t.touch(0, c2x, c2y)
+      r.t.touch(2, c2x, c2y)
+      if !(r.ui().held.held_now() == mod_ctrl && !r.ui().held.holds(mod_meta)) {
+        panic("post-cancel same-frame re-tap on Ctrl right edge misbound at \{fps} fps gap=\{gap}: held=\{r.ui().held.held_now()}")
+      }
+      r.t.run_for(ui::move_most_ms)
+      // Also verify post-cancel same-frame re-tap on Shift right edge -> arms mod_shift with zero ArrowLeft
+      os_sig.set("Windows 11 Pro")
+      r.t.run_for(ui::move_most_ms)
+      r.ui().held.clear()
+      let shift2 = r.label_rect(tr("android-misc.screen.key.shift"))
+      let s2x = shift2.0 + shift2.2 - 4.0
+      let s2y = shift2.1 + shift2.3 / 2.0
+      let from2 = r.inputs().length()
+      r.t.touch(0, s2x, s2y)
+      r.t.draw()
+      os_sig.set("macOS 26.6.2")
+      r.t.draw()
+      r.t.touch(3, s2x, s2y)
+      let f3 = r.t.frames
+      r.t.input_at(r.t.time() + gap)
+      if r.t.frames != f3 {
+        panic("expected 0 painted frames after Shift cancel at \{fps} fps gap=\{gap}")
+      }
+      r.t.touch(0, s2x, s2y)
+      r.t.touch(2, s2x, s2y)
+      let arrows2 = strokes_of(r.keys_since(from2), "ArrowLeft")
+      if !(r.ui().held.held_now() == mod_shift && arrows2 == 0) {
+        panic("post-cancel same-frame re-tap on Shift right edge misbound at \{fps} fps gap=\{gap}: held=\{r.ui().held.held_now()} arrows=\{arrows2}")
+      }
+      r.t.run_for(ui::move_most_ms)
+      r.ui().held.clear()
+      r.press_key(tr("android-misc.screen.key.command"))
+      if r.ui().held.held_now() != mod_meta {
+        panic("post-draw Command emitted wrong modifier at \{fps} fps: \{r.ui().held.held_now()}")
+      }
+      { let f = r.t.unasked_faults(); if f != [] { panic("unasked_faults at \{fps} fps: " + f.join("; ")) } }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984-A: pre-touch OS arrival between frames from empty or Windows never re-lays out ahead of last painted frame at 120/60/24/7 fps" {
+  for initial_os in ["", "Windows 11 Pro"] {
+    for fps in [120.0, 60.0, 24.0, 7.0] {
+      let period = 1000.0 / fps
+      let (w, h, kb) = (600.0, 678.0, 266.0)
+      let os_sig = signals::signal(initial_os)
+      let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+      r.t.set_frame_period(period)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      // 1) OS arrives between frames -> user taps last-painted Ctrl center, releases AFTER a drawn frame -> must arm mod_ctrl (never mod_meta)
+      let ctrl = collections::opt_unwrap(r.labelled(tr("android-misc.screen.key.control")))
+      let f0 = r.t.frames
+      os_sig.set("macOS 26.6.2")
+      r.t.input_at(r.t.time() + 1.0)
+      if r.t.frames != f0 {
+        panic("unexpected frame before pre-touch Ctrl down at \{fps} fps (init=\{initial_os})")
+      }
+      r.t.touch(0, ctrl.0, ctrl.1)
+      r.t.draw()
+      r.t.touch(2, ctrl.0, ctrl.1)
+      if !(r.ui().held.held_now() == mod_ctrl && !r.ui().held.holds(mod_meta)) {
+        panic("pre-touch OS arrival (init=\{initial_os}) misbound Ctrl center at \{fps} fps: held=\{r.ui().held.held_now()}")
+      }
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("⌘") is Option::None {
+        panic("keys_row_node did not catch up to macOS after Ctrl release at \{fps} fps")
+      }
+      // 2) OS arrives between frames -> user taps last-painted Shift right edge (same-frame release) -> must arm mod_shift, zero ArrowLeft
+      os_sig.set(initial_os)
+      r.t.run_for(ui::move_most_ms)
+      r.ui().held.clear()
+      let shift_rect = r.label_rect(tr("android-misc.screen.key.shift"))
+      let sx = shift_rect.0 + shift_rect.2 - 4.0
+      let sy = shift_rect.1 + shift_rect.3 / 2.0
+      let from = r.inputs().length()
+      let f1 = r.t.frames
+      os_sig.set("macOS 26.6.2")
+      r.t.input_at(r.t.time() + 1.0)
+      if r.t.frames != f1 {
+        panic("unexpected frame before pre-touch Shift down at \{fps} fps (init=\{initial_os})")
+      }
+      r.t.touch(0, sx, sy)
+      r.t.touch(2, sx, sy)
+      let arrows = strokes_of(r.keys_since(from), "ArrowLeft")
+      if !(r.ui().held.held_now() == mod_shift && arrows == 0) {
+        panic("pre-touch OS arrival (init=\{initial_os}) misbound Shift right edge at \{fps} fps: held=\{r.ui().held.held_now()} arrows=\{arrows}")
+      }
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("⇧") is Option::None {
+        panic("keys_row_node did not catch up to macOS after Shift release at \{fps} fps")
+      }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984-A: queued a11y_channel Activate for stale Control node ID never executes Command after OS flip" {
+  for fps in [120.0, 60.0, 24.0, 7.0] {
+    let (w, h, kb) = (600.0, 678.0, 266.0)
+    let os_sig = signals::signal("Windows 11 Pro")
+    let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+    r.t.set_frame_period(1000.0 / fps)
+    r.t.set_a11y(true)
+    desktop_live(r)
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    let ctrl_sem = match collections::arr_iter(r.t.semantics()).find_first(fn(s) {
+      !s.hidden && s.role is view::Role::Button && s.label == tr("android-misc.screen.key.control")
+    }) {
+      Some(n) => n
+      Option::None => panic("missing Control semantic node at \{fps} fps")
+    }
+    let ctrl_id = ctrl_sem.id
+    // 1) While a press holds the Windows layout active across an OS flip, activating the still-live Control node ID
+    // executes mod_ctrl (matching its live semantic label), never mod_meta.
+    let esc = collections::opt_unwrap(r.labelled("Esc"))
+    r.t.touch(0, esc.0, esc.1)
+    r.t.draw()
+    os_sig.set("macOS 26.6.2")
+    r.t.post(hostapi::a11y_channel, "{\"action\":\"activate\",\"id\":\{ctrl_id}}")
+    r.t.draw()
+    if !(r.ui().held.held_now() == mod_ctrl && !r.ui().held.holds(mod_meta)) {
+      panic("pre-flip Control a11y Activate armed wrong modifier at \{fps} fps: held=\{r.ui().held.held_now()}")
+    }
+    r.t.touch(3, esc.0, esc.1)
+    r.t.run_for(ui::move_most_ms)
+    // 2) Flip back to Windows, capture Control ID, flip to macOS without holding, and deliver a stale host a11y
+    // Activate for the previously announced Control ID: node IDs were replaced via pick, so the stale ID is cleanly
+    // ignored (never remapped to mod_meta).
+    os_sig.set("Windows 11 Pro")
+    r.t.run_for(ui::move_most_ms)
+    r.ui().held.clear()
+    let ctrl_sem2 = match collections::arr_iter(r.t.semantics()).find_first(fn(s) {
+      !s.hidden && s.role is view::Role::Button && s.label == tr("android-misc.screen.key.control")
+    }) {
+      Some(n) => n
+      Option::None => panic("missing second Control semantic node at \{fps} fps")
+    }
+    let ctrl_id2 = ctrl_sem2.id
+    os_sig.set("macOS 26.6.2")
+    r.t.post(hostapi::a11y_channel, "{\"action\":\"activate\",\"id\":\{ctrl_id2}}")
+    r.t.draw()
+    if r.ui().held.holds(mod_meta) {
+      panic("stale Control a11y Activate executed mod_meta after OS flip at \{fps} fps: held=\{r.ui().held.held_now()}")
+    }
+    // Live semantics now expose fresh macOS Command & Control node IDs matching their press dispatch
+    let cmd_sem = match collections::arr_iter(r.t.semantics()).find_first(fn(s) {
+      !s.hidden && s.role is view::Role::Button && s.label == tr("android-misc.screen.key.command")
+    }) {
+      Some(n) => n
+      Option::None => panic("missing Command semantic node after OS flip at \{fps} fps")
+    }
+    if cmd_sem.id == ctrl_id2 {
+      panic("Command reused old Control node ID \{ctrl_id2} across OS flip at \{fps} fps")
+    }
+    r.ui().held.clear()
+    r.t.post(hostapi::a11y_channel, "{\"action\":\"activate\",\"id\":\{cmd_sem.id}}")
+    r.t.draw()
+    if r.ui().held.held_now() != mod_meta {
+      panic("fresh Command a11y Activate did not arm mod_meta at \{fps} fps: held=\{r.ui().held.held_now()}")
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984-A: hidden or unpresented frames never swap keys_row before the first presented frame after visibility restore" {
+  for fps in [120.0, 60.0, 24.0, 7.0] {
+    for by_unpresented in [true, false] {
+      let (w, h, kb) = (600.0, 678.0, 266.0)
+      let os_sig = signals::signal("Windows 11 Pro")
+      let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+      r.t.set_frame_period(1000.0 / fps)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      let ctrl = collections::opt_unwrap(r.labelled(tr("android-misc.screen.key.control")))
+      let tab = collections::opt_unwrap(r.labelled("Tab"))
+      let hidden = signals::ref_new(true)
+      let host = hostapi::host()
+      if by_unpresented {
+        host.frame_unpresented = Some(fn() { hidden.v })
+      } else {
+        r.t.app_state(false, false)
+      }
+      // OS flips while window is occluded/hidden and multiple frames build unpresented:
+      // shown_mac must stay Windows until a real presented visible frame draws.
+      os_sig.set("macOS 26.6.2")
+      r.t.draw()
+      r.t.draw()
+      if r.t.find("⌘") is Some(_) {
+        host.frame_unpresented = None
+        r.t.app_state(true, true)
+        panic("keys_row swapped to macOS during hidden/unpresented frame (unpresented=\{by_unpresented}) at \{fps} fps")
+      }
+      // Visibility restored:
+      // - when unpresented frames end before a presented frame renders, a touch landing on last-visible Ctrl must
+      //   still emit Ctrl+Tab (mod_ctrl), never Meta+Tab (mod_meta);
+      // - when Tester::app_state(true, true) restores visibility (and renders the first presented frame), the pending
+      //   OS change must commit automatically on that presented frame.
+      if by_unpresented {
+        hidden.v = false
+        host.frame_unpresented = None
+        let from = r.inputs().length()
+        r.t.touch(0, ctrl.0, ctrl.1)
+        r.t.touch(2, ctrl.0, ctrl.1)
+        if !(r.ui().held.held_now() == mod_ctrl && !r.ui().held.holds(mod_meta)) {
+          panic("first touch after visibility restore misbound Ctrl at \{fps} fps: held=\{r.ui().held.held_now()}")
+        }
+        r.t.touch(0, tab.0, tab.1)
+        r.t.touch(2, tab.0, tab.1)
+        let keys = r.keys_since(from)
+        let mut tab_mods = -1
+        for k in keys {
+          if k.0 == "down" && k.1 == "Tab" {
+            tab_mods = k.2
+          }
+        }
+        if tab_mods != mod_ctrl {
+          panic("first Ctrl+Tab after visibility restore sent mods=\{tab_mods} instead of mod_ctrl at \{fps} fps")
+        }
+        r.t.run_for(ui::move_most_ms)
+      } else {
+        r.t.app_state(true, true)
+        r.t.run_for(ui::move_most_ms)
+      }
+      // Once the first presented visible frame renders, keys_row catches up to macOS cleanly.
+      if r.t.find("⌘") is Option::None || r.t.find("⌃") is Option::None {
+        panic("keys_row did not catch up to macOS on first presented frame after visibility restore (unpresented=\{by_unpresented}) at \{fps} fps")
+      }
+      r.press_key(tr("android-misc.screen.key.command"))
+      if r.ui().held.held_now() != mod_meta {
+        panic("post-restore Command did not arm mod_meta at \{fps} fps: held=\{r.ui().held.held_now()}")
+      }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984-A: OS switch preserves horizontal end-scroll position and trailing key alignment across 480/620/654 landscape widths" {
+  for w in [480.0, 620.0, 654.0] {
+    for fps in [120.0, 60.0] {
+      let (h, kb) = (390.0, 190.0)
+      let os_sig = signals::signal("Windows 11 Pro")
+      let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+      r.t.set_frame_period(1000.0 / fps)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      // Scroll all the way to the right end so ArrowRight sits cleanly left of the pinned dismiss button.
+      let right_label = tr("android-misc.screen.key.right")
+      let _ = r.key_to(right_label)
+      r.t.run_for(ui::move_most_ms)
+      let hide_rect = r.label_rect(tr("web-pages.terminal.hideKeyboard"))
+      let right_win = r.label_rect(right_label)
+      if !(right_win.0 + right_win.2 <= hide_rect.0 + 0.5) {
+        panic("ArrowRight not visible left of dismiss button before switch at \{w}×390 \{fps} fps")
+      }
+      // Switch Windows -> macOS: stable modifier slot widths keep scroll end and ArrowRight position intact.
+      os_sig.set("macOS 26.6.2")
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("⌘") is Option::None {
+        panic("missing ⌘ after Win->Mac switch at \{w}×390 \{fps} fps")
+      }
+      let right_mac = r.label_rect(right_label)
+      if (right_mac.0 - right_win.0).abs() > 0.5 || !(right_mac.0 + right_mac.2 <= hide_rect.0 + 0.5) {
+        panic("Win->Mac switch shifted end-scrolled ArrowRight at \{w}×390 \{fps} fps: \{right_win.0} -> \{right_mac.0} (hide=\{hide_rect.0})")
+      }
+      // Switch macOS -> Windows: end-scroll position remains intact.
+      os_sig.set("Windows 11 Pro")
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("Ctrl") is Option::None {
+        panic("missing Ctrl after Mac->Win switch at \{w}×390 \{fps} fps")
+      }
+      let right_win2 = r.label_rect(right_label)
+      if (right_win2.0 - right_win.0).abs() > 0.5 || !(right_win2.0 + right_win2.2 <= hide_rect.0 + 0.5) {
+        panic("Mac->Win switch shifted end-scrolled ArrowRight at \{w}×390 \{fps} fps: \{right_win.0} -> \{right_win2.0} (hide=\{hide_rect.0})")
+      }
+      { let f = r.t.words_over_now(); if f != [] { panic("\{w}×390 words_over: " + f.join("; ")) } }
+      { let f = r.t.squeeze_faults(); if f != [] { panic("\{w}×390 squeeze: " + f.join("; ")) } }
+      { let f = r.t.audit(); if f != [] { panic("\{w}×390 audit: " + f.join("; ")) } }
+      screen_done(r.t)
+    }
+  }
+  // Wide centered capsule (951×669 unfolded Duo): Win↔Mac OS switch stays steady with zero audit/layout faults.
+  for fps in [120.0, 60.0] {
+    let (w, h, kb) = (951.0, 669.0, 220.0)
+    let os_sig = signals::signal("Windows 11 Pro")
+    let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+    r.t.set_frame_period(1000.0 / fps)
+    desktop_live(r)
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    os_sig.set("macOS 26.6.2")
+    r.t.run_for(ui::move_most_ms)
+    if r.t.find("⌘") is Option::None { panic("missing ⌘ at 951×669 \{fps} fps") }
+    os_sig.set("Windows 11 Pro")
+    r.t.run_for(ui::move_most_ms)
+    if r.t.find("Ctrl") is Option::None { panic("missing Ctrl at 951×669 \{fps} fps") }
+    { let f = r.t.audit(); if f != [] { panic("951×669 audit: " + f.join("; ")) } }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984-A: full keyboard deck auto-hides on IME inset, defers mount while IME is up, and cancels pending request on Back" {
+  // 1) Deck open -> soft keyboard inset rises without pg.typing_on -> closes permanently (stays closed after IME dismiss)
+  for pose in [(466.0, 678.0), (951.0, 669.0)] {
+    let (w, h) = pose
+    let r = deck_rig(w=w, h=h, os="macOS 26.6.2")
+    deck_up(r)
+    if !deck_shown(r) { panic("deck not shown at \{w}×\{h}") }
+    r.t.set_ime_inset(260.0)
+    r.t.resize(w, h - 260.0)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) || r.ui().input_deck.get() || signals::untracked(fn() { r.ui().deck_h.get() }) != 0.0 {
+      panic("deck stayed open over soft keyboard inset at \{w}×\{h}")
+    }
+    r.t.set_ime_inset(0.0)
+    r.t.resize(w, h)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) {
+      panic("closed deck unexpectedly reopened on IME dismiss at \{w}×\{h}")
+    }
+    screen_done(r.t)
+  }
+  // 2) Soft keyboard already up -> deck_toggled defers mount until IME returns to 0 (both Sideways and Duo Native)
+  let (w, h, kb) = (951.0, 669.0, 260.0)
+  for native in [false, true] {
+    let r = screen_rig(w=w, h=h, touch="direct", os="macOS 26.6.2", comma=true)
+    if native {
+      sf::native_bars.on.set(true)
+      sf::native_bars.side.set(84.0)
+    }
+    desktop_live(r)
+    let u = r.ui()
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    deck_toggled(u)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) || signals::untracked(fn() { u.deck_h.get() }) != 0.0 {
+      panic("input_deck mounted on top of active soft keyboard (native=\{native})")
+    }
+    if !(signals::untracked(fn() { u.foot_over() }) == keys_over_clear) {
+      panic("expected foot_over == keys_over_clear while soft keyboard is up (native=\{native})")
+    }
+    r.t.set_ime_inset(0.0)
+    r.t.resize(w, h)
+    r.t.run_for(ui::move_most_ms)
+    if !deck_shown(r) || !(signals::untracked(fn() { u.deck_h.get() }) > 0.0) {
+      panic("deferred input_deck did not mount after ime_inset returned to 0 (native=\{native})")
+    }
+    sf::native_bars.on.set(false)
+    sf::native_bars.side.set(0.0)
+    screen_done(r.t)
+  }
+  // 3) App-delivered Back clears pending deferred input_deck while soft keyboard is up
+  let r = screen_rig(w=w, h=h, touch="direct", os="macOS 26.6.2", comma=true)
+  desktop_live(r)
+  let u = r.ui()
+  r.t.set_ime_inset(kb)
+  r.t.resize(w, h - kb)
+  r.t.run_for(ui::move_most_ms)
+  deck_toggled(u)
+  r.t.run_for(ui::move_most_ms)
+  if !u.input_deck.get() || deck_shown(r) {
+    panic("expected pending deferred input_deck behind IME")
+  }
+  r.t.back() |> ignore
+  r.t.run_for(ui::move_most_ms)
+  if u.input_deck.get() {
+    panic("Back did not clear pending deferred input_deck")
+  }
+  r.t.set_ime_inset(0.0)
+  r.t.resize(w, h)
+  r.t.run_for(ui::move_most_ms)
+  if deck_shown(r) {
+    panic("cancelled deferred input_deck mounted after IME dismissed")
+  }
+  screen_done(r.t)
+}

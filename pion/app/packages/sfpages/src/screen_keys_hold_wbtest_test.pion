@@ -12,7 +12,7 @@ import "ui"
 ///|
 /// A phone driving a desktop's screen at `fps`, the keyboard raised (the keys row with it).
 fn keys_hold_rig(fps : Double) -> ScreenRig {
-  let r = screen_rig()
+  let r = screen_rig(os="macOS 26.6.2")
   r.t.set_frame_period(1000.0 / fps)
   r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
   r.config()
