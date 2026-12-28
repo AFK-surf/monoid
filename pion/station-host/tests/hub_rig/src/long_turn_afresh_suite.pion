@@ -121,23 +121,28 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   rig_assert(t5.prompt.contains("what you had under way there goes on here") && !t5.prompt.contains(goes_on), "the message alone, its work not forgotten: " + t5.prompt)
   rig_assert(notices("afreshContinuing") == 2L && notices("stopped") == 0L, "its chat told so again")
 
-  // One that cannot be let go of has nothing begin in it, and goes on by itself in a new one once it can.
-  t5.set_runtime_id("last-" + runtime)
-  lta_compacts(rig, t5)
-  lta_told(rig, t5, 2)
-  lta_taken(rig, t5)
-  lta_put(rig, "CREATE TRIGGER lta_kept BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END")
-  t5.fail("agent stopped")
-  rig.wait_idle(key)
-  rig.advance_ms(60_000L)
-  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none() && rig.session_field(key, "runtime_session_id") == "last-" + runtime, "nothing begun in it")
-  lta_put(rig, "DROP TRIGGER lta_kept")
-  rig.advance_ms(60_000L)
-  let t6 = rig.wait_turn()
-  lta_anew(rig, t6, goes_on)
+  // One that cannot be let go of has nothing begin in it, whatever people say; once it can, that goes on by itself in a new one.
+  let mut last = t5
+  for said in ["", "and one more"] {
+    let old = "last-" + runtime + said
+    last.set_runtime_id(old)
+    lta_compacts(rig, last)
+    lta_told(rig, last, 2)
+    lta_taken(rig, last)
+    lta_put(rig, "CREATE TRIGGER lta_kept BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END")
+    last.fail("agent stopped")
+    rig.wait_idle(key)
+    if said != "" { rig_assert(rig.send_message(tid, said).status == 200, "send") }
+    rig.advance_ms(60_000L)
+    rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none() && rig.session_field(key, "runtime_session_id") == old, "nothing begun in it")
+    lta_put(rig, "DROP TRIGGER lta_kept")
+    rig.advance_ms(60_000L)
+    last = rig.wait_turn()
+    lta_anew(rig, last, if said == "" { goes_on } else { said })
+  }
 
-  let _ = rig.mcp_ok(t6.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
-  t6.complete()
+  let _ = rig.mcp_ok(last.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+  last.complete()
   rig.wait_idle(key)
   rig.advance_ms(60_000L)
   rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing left to go on with")

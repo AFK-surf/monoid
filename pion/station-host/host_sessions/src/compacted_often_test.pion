@@ -97,7 +97,10 @@ test "a turn is not told to ask where it would be refused, nor once it said its 
     engine.close()
   }
 
-  // (an outside person's chat: its agent has no tool to read the conversation before back with)
+  // (an outside person's chat: its agent has no tool to read the conversation before back with. Every other's has, and one that
+  // Comma drives through tools of its own too)
+  cac_check(mcp_tool_hidden_for_session(false, "session_history", external=true), "an outside person's agent reads no conversation back")
+  for tool in ["chat_state", "session_history"] { cac_check(!mcp_tool_hidden_for_session(true, tool), "one that Comma drives has " + tool) }
   let (engine, db, owner, input) = co_station("outside", CO_LIMIT_8, 3)
   co_put(db, "UPDATE sessions SET created_by='plugin:abc:eve' WHERE key=?1", [base_codec::json_str(CO_KEY)])
   cac_check(co_told(db, owner, input, 8) == "", "an outside person's chat stays as it is")
@@ -118,9 +121,13 @@ test "a turn is not told to ask where it would be refused, nor once it said its 
 
 test "a turn that takes no words now is told to ask at its next compaction, and of a long chat with its next prompt as ever" (w : World) {
   station_sys::set_world(w)
-  for messages in [3, 21] { for how in ["not now", "refused"] {
+  for messages in [3, 21] { for how in ["not now", "refused", "stopped"] {
     let (engine, db, owner, input) = co_station("deaf-" + messages.to_string() + "-" + how.replace(" ", "-"), CO_LIMIT_8, messages)
-    if how == "refused" { input.stop() } else { owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], steerable: false }) }
+    match how {
+      "refused" => input.stop()
+      "stopped" => owner.stopping.set(CO_KEY, "t1")
+      _ => owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], steerable: false })
+    }
     cac_check(handle_compacted(db, owner, CO_KEY, "t1", now_ms=1000L) == (messages > 20), how + " in a chat of " + messages.to_string())
     cac_check(!(input.try_recv() is Ok(Some(_))) && owner.long_chat_pending.contains(CO_KEY) == (messages > 20), how + ", kept in a chat of " + messages.to_string())
     engine.close()
@@ -138,6 +145,19 @@ test "a turn is given a new conversation as it asks: stopped at once, its old on
   let again = co_asks(db, owner)
   cac_check(again.contains("\"isError\":true") && again.contains("The station cannot do that at this moment."), "asked again: " + again)
   cac_check(owner.clearing.get(CO_KEY) == Some(("t1", true)) && af_row(db, CO_KEY).0 == "rs-1", "as it was")
+  engine.close()
+}
+
+test "a conversation that can be neither let go of nor read as its turn ended is let go of before anything starts in it" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, _) = co_station("unread", CO_LIMIT_8, 3)
+  cac_check(!co_asks(db, owner).contains("isError"), "taken")
+  let _ = owner.active.remove(CO_KEY)
+  co_put(db, "ALTER TABLE sessions RENAME COLUMN runtime_session_id TO away", [])
+  cac_check(!clear_after_stopped_with(None, db, owner, CO_KEY, "t1", 3000L) && owner.afresh_pending.contains(CO_KEY), "kept to be done")
+  co_put(db, "ALTER TABLE sessions RENAME COLUMN away TO runtime_session_id", [])
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(CO_KEY)]) { Ok(Some(r)) => r; _ => panic("no row") }
+  cac_check(ensure_pending_afresh(None, db, owner, row, CO_KEY, 4000L) is Ok(true) && af_row(db, CO_KEY).0 == "", "done before the next start: " + af_row(db, CO_KEY).0)
   engine.close()
 }
 
