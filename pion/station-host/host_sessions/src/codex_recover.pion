@@ -134,7 +134,8 @@ fn codex_given(state : CodexState, turn : ThreadTurn) -> Unit {
       Started(t) if t.request.input.turn == input.turn => {
         let _ = state.pending.remove(id)
         (state.waits.names.read)(input.turn,id.to_string())
-        if t.wait.quiet.begun { codex_read_anew(state,t) } else { let _ = input.report(Request::Written(input.key,input.turn)) }
+        // (one begun again gave its own words before: codex_quiet.pion)
+        if !t.wait.quiet.begun { let _ = input.report(Request::Written(input.key,input.turn)) }
         return
       }
       _ => ()

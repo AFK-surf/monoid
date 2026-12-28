@@ -226,6 +226,7 @@ fn codex_heard(clock : CodexClock, turn : ThreadTurn, method : String, params : 
     w.on_person = match prop(prop(params, "status"), "activeFlags") { Arr(flags) => flags.length() > 0; _ => false }
     return
   }
+  if method == "hook/started" || method == "hook/completed" { w.quiet.hook(method, prop(params, "run")) }
   let item = prop(params, "item")
   let id = field(item, "id")
   if method == "item/completed" {

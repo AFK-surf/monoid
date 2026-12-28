@@ -8,11 +8,12 @@ import "station_drivers"
 // `CODEX_QUIET_MS` is interrupted there and begun again at once with them, which opens a new connection. All within the
 // station's turn: its work goes on, and only its model is told, by a line of the station's.
 // - Codex drops what it took and did not read as it is interrupted, so the new start gives that, in its order. It is read
-//   once Codex takes that start. Till then its names stand with the runner (codex_marks.pion), and a turn that ends first
-//   leaves it to the next one, as ever.
-// - Only while its model alone is waited on. A tool under way would end with the turn, a person is not hurried, and a
-//   compaction or a connection Codex tries again itself is not begun anew. Codex's scripts that ran on in the background do
-//   end with it, which its model is told. The processes they began do not.
+//   once Codex echoes that start. Till then its names stand with the runner (codex_marks.pion), and a turn that ends first,
+//   or a station that goes, leaves it to the next one, as ever.
+// - Never before Codex echoed the start before, which would be dropped as well: hooks run first, for as long as they take.
+// - Only while its model alone is waited on. A tool or a hook under way would end with the turn, a person is not hurried,
+//   and a compaction or a connection Codex tries again itself is not begun anew. Codex's scripts that ran on in the
+//   background do end with it, which its model is told. The processes they began do not.
 // - `CODEX_QUIET_TRIES` times until something of its work is heard again, each after twice as long: a slow service is let
 //   answer, and one that is gone is left to the limits of codex_patience.pion.
 // - Of what the station before wrote only the name is known here, so that is waited for as before.
@@ -20,9 +21,13 @@ let CODEX_QUIET_MS : Int64 = 12000L
 let CODEX_QUIET_TRIES : Int = 3
 
 struct CodexQuiet {
+  // The request that started its turn there, until that is echoed (-1: it was).
+  mut start : Int
+  // The hooks under way that Codex waits for, by their runs' ids.
+  hooks : Map[String,Bool]
   // Since when words wait to be read (-1: none do).
   mut since : Int64
-  // How often it was begun again since something of its work was heard, and whether it ever was: its own prompt was read long ago.
+  // How often it was begun again since something of its work was heard, and whether it ever was: its own prompt was read before.
   mut tries : Int
   mut begun : Bool
   // Since when it is interrupted for this (-1: it is not), and whether it was heard to end.
@@ -32,7 +37,12 @@ struct CodexQuiet {
   words : Array[(Int,String,Int)]
 }
 
-fn CodexQuiet::new() -> CodexQuiet { CodexQuiet::{ since: -1L, tries: 0, begun: false, asked: -1L, ended: false, words: [] } }
+fn CodexQuiet::new() -> CodexQuiet { CodexQuiet::{ start: -1, hooks: Map::new(), since: -1L, tries: 0, begun: false, asked: -1L, ended: false, words: [] } }
+
+fn CodexQuiet::hook(self : CodexQuiet, method : String, run : base_codec::Json) -> Unit {
+  let id = field(run, "id")
+  if method == "hook/completed" { let _ = self.hooks.remove(id) } else if field(run, "executionMode") != "async" { self.hooks.set(id, true) }
+}
 
 // `turn/start` with `text`, named to the runner by `mark`.
 fn codex_start(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, text : String, mark~ : String = "") -> Result[Unit,String] {
@@ -40,13 +50,14 @@ fn codex_start(write : (String) -> Result[Unit,String], state : CodexState, turn
   let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))]
   match base_codec::json_parse(turn.request.service_tier) { Ok(t) => fields.push(("serviceTier",t)); Err(_) => () }
   codex_mark(state, mark, text)
+  turn.wait.quiet.start = state.next_id
   codex_send(write, state, "turn/start", base_codec::json_obj(fields), Answer::Started(turn))
 }
 
 // Whether its model alone is waited on.
 fn codex_on_model(turn : ThreadTurn) -> Bool {
   let w = turn.wait
-  if turn.interrupt_sent || w.unknown || w.on_person || w.auth_first >= 0L || w.net_first >= 0L || turn.overload_retries > 0 { return false }
+  if turn.interrupt_sent || w.unknown || w.quiet.hooks.length() > 0 || w.on_person || w.auth_first >= 0L || w.net_first >= 0L || turn.overload_retries > 0 { return false }
   for id in w.open.keys() { if w.open.get(id) == Some(false) { return false } }
   true
 }
@@ -79,7 +90,7 @@ fn codex_ask_anew(write : (String) -> Result[Unit,String], state : CodexState, r
     return Ok(false)
   }
   let unread = match codex_unread(state, turn) { Some(u) => u; None => return Ok(false) }
-  if unread.length() == 0 { q.since = -1L; return Ok(false) }
+  if unread.length() == 0 || q.start >= 0 { q.since = -1L; return Ok(false) }
   if q.since < 0L { q.since = clock.at }
   let heard = if turn.wait.heard > q.since { turn.wait.heard } else { q.since }
   if q.tries >= CODEX_QUIET_TRIES || !codex_on_model(turn) || !clock.over(heard, CODEX_QUIET_MS * (1 << q.tries).to_int64()) { return Ok(false) }
@@ -109,6 +120,7 @@ fn codex_begin_anew(write : (String) -> Result[Unit,String], state : CodexState,
   turn.turn_id = ""
   turn.interrupt_sent = false
   for id in w.open.keys() { let _ = w.open.remove(id) }
+  for id in q.hooks.keys() { let _ = q.hooks.remove(id) }
   // (what a crash reads again begins after the end just heard, or that would end the turn there)
   run.from.set(turn.request.input.key, codex_from_now(run))
   w.prompted(state.waits.clock.at)
@@ -118,13 +130,19 @@ fn codex_begin_anew(write : (String) -> Result[Unit,String], state : CodexState,
   Ok(true)
 }
 
-// Codex took the new start: what it gave is read.
-fn codex_read_anew(state : CodexState, turn : ThreadTurn) -> Unit {
-  let input = turn.request.input
-  let words = turn.wait.quiet.words
-  while words.length() > 0 {
-    let (id, _, seq) = words.remove(0)
-    (state.waits.names.read)(input.turn, id.to_string())
-    let _ = input.receipt(seq, BatchReceipt::Echo)
+// Codex echoed what request `id` gave it (-1: not known): whether that started a turn there. What waited is read with a new start.
+fn codex_start_read(state : CodexState, id : Int) -> Bool {
+  for key in state.turns.keys() {
+    let q = state.turns[key].wait.quiet
+    if id < 0 || q.start != id { continue }
+    q.start = -1
+    let input = state.turns[key].request.input
+    while q.words.length() > 0 {
+      let (steer, _, seq) = q.words.remove(0)
+      (state.waits.names.read)(input.turn, steer.to_string())
+      let _ = input.receipt(seq, BatchReceipt::Echo)
+    }
+    return true
   }
+  false
 }

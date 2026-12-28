@@ -380,6 +380,8 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
   let tid = field(params, "threadId")
   let remote = field(params, "turnId")
   if tid == "" || remote == "" { return }
+  let named = codex_echo_of(field(prop(params, "item"), "clientId"))
+  if codex_start_read(state, named.unwrap_or(-1)) { return }
   let text = match prop(prop(params, "item"), "content") {
     Arr(parts) if parts.length() == 1 => field(parts[0], "text")
     _ => ""
@@ -387,7 +389,6 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
   if text == "" { return }
   // By the request it says it is of. One from a Codex that names none is by its text, for equal text the earliest
   // unmatched steer's, even when its RPC answer is still in flight.
-  let named = codex_echo_of(field(prop(params, "item"), "clientId"))
   let mut first = -1
   for id in state.pending.keys() {
     if named.is_some() && named != Some(id) { continue }
