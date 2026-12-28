@@ -91,8 +91,7 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
       let whole = prop(meta, "activatedByOrigin") is Bool(true)
       ix(station_store::handed_in_brings(t, handoff_id, key, whole, with_key(meta, "state", base_codec::json_str("active"))))?
       // (nor did the store know of it as the chat went on from here)
-      let went = !live || ix(t.first("SELECT 1 FROM handed_over WHERE session=?1", [base_codec::json_str(key)]))?.is_some()
-      return if went { ix(station_store::handed_in_left(t, key)) } else { Ok(()) }
+      return if live { Ok(()) } else { ix(station_store::handed_in_left(t, key)) }
     }
     if row != Some("coming:" + field(meta, "workspace")) || handoff_staged_chat(t, key)?.is_some() {
       // (it was let go of, and only its file could not go)
@@ -117,7 +116,11 @@ fn handoff_chat_begin(
 ) -> Result[Bool, String] {
   let key = field(meta, "session")
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
-  let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
+  // (who refused the chat is known by what holds it here, which is told of that now if it was not. The store may still say a list that
+  // is over, `refused_over`)
+  if !owner.failover.handoff_prepared.contains(key) { handoff_hold_prepared(owner, key, meta, staged=false) }
+  let heard = if owner.failover.handoff_refused.contains(key) { meta } else { without_key(meta, "refused") }
+  let came = with_key(with_key(heard, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
   let (cleared_moved, changed_jobs) = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said, now_ms~, w_opt~)?
   // (for a station from before, should this one go back to it: that takes the file's word that the chat began here, so none says so
   // before it did. This one asks it only who refused the chat, `refused_told`)

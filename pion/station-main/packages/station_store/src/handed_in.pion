@@ -1,11 +1,12 @@
 // The moves by which chats come here from another station without their files (host_sessions
 // cross_station_handoff_chat_target.pion), each by its hand-over's name. How one stands, and what its last station said of it, is
 // written in the transaction that writes the chat's own rows: neither is ever here without the other. The last one that a chat
-// began here by says where the chat came from as well, till the chat is deleted (`handed_in_last`). Once the chat goes on from here,
-// its last station has no more to say of it here, and how it ran before it came is of the past. The store itself sees to that, in
-// the transaction that gives the chat away: whichever kind of move, and whichever version of this station, does so
-// (`handed_in_left_sql`). That a move began or was called off is kept for good: a word of it may come after any time, the chat
-// moved on or deleted by then.
+// began here by says where the chat came from as well, till the chat is deleted (`handed_in_last`). Once the chat went on from here,
+// its last station has no more to say of it here, and how it ran before it came is of the past (`handed_in_left_sql`). A move
+// without the files settles that as it commits, with what goes along. One with them may be taken back yet, and takes along what
+// comes meanwhile: the store itself settles that as the chat's row says that it is handed on, whichever version of this station
+// writes so. That a move began or was called off is kept for good: a word of it may come after any time, the chat moved on or
+// deleted by then.
 import "base_codec"
 import "sql_db"
 
@@ -29,7 +30,7 @@ pub struct HandedIn {
   pub record : base_codec::Json
 }
 
-// What ends for chat `of` (its key, as the statement names it) as it goes on from here: there is no more to come of the hand-over
+// What ends for chat `of` (its key, as the statement names it) once it went on from here: there is no more to come of the hand-over
 // that it began here by, and where its agent ran last and who refused it are the next station's to know.
 fn handed_in_left_sql(of : String) -> String {
   "UPDATE handed_in SET state='whole', record=json_remove(record, '$.lastRan', '$.refused') WHERE session=" + of + " AND state IN ('began','whole') AND record IS NOT NULL"
@@ -74,7 +75,7 @@ pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state 
   if !t.has_schema("table", "handed_in")? {
     t.exec(HANDED_IN_DDL)?
     t.exec(HANDED_IN_SAID_DDL)?
-    t.exec("CREATE TRIGGER IF NOT EXISTS handed_in_left AFTER INSERT ON handed_over BEGIN __LEFT__; END".replace("__LEFT__", handed_in_left_sql("NEW.session")))?
+    t.exec("CREATE TRIGGER IF NOT EXISTS handed_in_left AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN __LEFT__; END".replace("__LEFT__", handed_in_left_sql("NEW.key")))?
   }
   let _ = t.run(
     "INSERT INTO handed_in(handoff,session,state,record) VALUES(?1,?2,?3,?4) ON CONFLICT(handoff) DO UPDATE SET state=excluded.state, record=excluded.record",
@@ -86,9 +87,9 @@ pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state 
   Ok(())
 }
 
-/// Chat `session` went on from here since it began here, and the store was told of its coming only now.
+/// Chat `session` went on from here, with what this station has of it by now.
 pub fn handed_in_left(t : sql_db::Db, session : String) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run(handed_in_left_sql("?1"), [base_codec::json_str(session)])?
+  if t.has_schema("table", "handed_in")? { let _ = t.run(handed_in_left_sql("?1"), [base_codec::json_str(session)])? }
   Ok(())
 }
 

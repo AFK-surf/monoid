@@ -259,6 +259,7 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
+    ix(station_store::handed_in_left(t, key))?
     // (among the rows that go with it, and only if it goes)
     if in_link_room {
       match link_tell_in_tx(t, data, key, "station.link.told.moving", now_ms) { Ok(_) => (); Err(e) => return Err(e.message) }
