@@ -1488,14 +1488,17 @@ impl X11InputDriver {
         self.height = height.max(1);
     }
 
-    /// Claims X11 `CLIPBOARD` with `text`, sends XTest `Ctrl+V` (preserving client-held Ctrl if
-    /// `ctrl_already_held` is true), and waits until the recipient actually requests and receives
-    /// the clipboard payload via ICCCM `SelectionRequest` -> `SelectionNotify`.
+    /// Claims X11 `CLIPBOARD` with `text`, temporarily releases any non-Ctrl modifiers in
+    /// `held_other_mods`, sends XTest `Ctrl+V` (preserving client-held Ctrl if `ctrl_already_held`
+    /// is true), immediately restores the temporarily released modifiers, and waits until the
+    /// recipient actually requests and receives the clipboard payload via ICCCM
+    /// `SelectionRequest` -> `SelectionNotify`.
     pub fn apply_paste(
         &mut self,
         text: &str,
         timeout: Duration,
         ctrl_already_held: bool,
+        held_other_mods: &[u32],
         is_cancelled: &dyn Fn() -> bool,
     ) -> bool {
         if text.is_empty() || is_cancelled() {
@@ -1519,11 +1522,36 @@ impl X11InputDriver {
         // Send XTest Ctrl+V (evdev 29 = ControlLeft -> keycode 37, evdev 47 = KeyV -> keycode 55).
         let ctrl_kc: u8 = 29 + 8;
         let v_kc: u8 = 47 + 8;
-        let sent = (ctrl_already_held
-            || self
+        // Temporarily release any held non-Ctrl modifiers (e.g. MetaLeft during macOS Cmd+V) so
+        // the target sees a clean Ctrl+V instead of Super+Ctrl+V.
+        let mut released_mods: Vec<u8> = Vec::new();
+        let mut release_ok = true;
+        for &evdev in held_other_mods {
+            let kc_u32 = evdev.saturating_add(8);
+            if kc_u32 > 255 {
+                continue;
+            }
+            let kc = kc_u32 as u8;
+            if kc == ctrl_kc || released_mods.contains(&kc) {
+                continue;
+            }
+            if self
                 .conn
-                .xtest_fake_input(KEY_PRESS_EVENT, ctrl_kc, CURRENT_TIME, self.root, 0, 0, 0)
-                .is_ok())
+                .xtest_fake_input(KEY_RELEASE_EVENT, kc, CURRENT_TIME, self.root, 0, 0, 0)
+                .is_ok()
+            {
+                released_mods.push(kc);
+            } else {
+                release_ok = false;
+                break;
+            }
+        }
+        let sent = release_ok
+            && (ctrl_already_held
+                || self
+                    .conn
+                    .xtest_fake_input(KEY_PRESS_EVENT, ctrl_kc, CURRENT_TIME, self.root, 0, 0, 0)
+                    .is_ok())
             && self
                 .conn
                 .xtest_fake_input(KEY_PRESS_EVENT, v_kc, CURRENT_TIME, self.root, 0, 0, 0)
@@ -1544,6 +1572,22 @@ impl X11InputDriver {
                 .ok()
                 .and_then(|c| c.reply().ok())
                 .is_some();
+        // Always restore temporarily released modifiers so X11 stays symmetric with InputQueue.held_keys
+        // and the client's subsequent KeyUp releases them cleanly without sticking.
+        if !released_mods.is_empty() {
+            for &kc in &released_mods {
+                let _ = self.conn.xtest_fake_input(
+                    KEY_PRESS_EVENT,
+                    kc,
+                    CURRENT_TIME,
+                    self.root,
+                    0,
+                    0,
+                    0,
+                );
+            }
+            let _ = self.conn.flush();
+        }
         if !sent {
             return false;
         }
@@ -1921,7 +1965,7 @@ impl X11InputDriver {
                 }
             }
             InputOp::Paste { text, .. } => {
-                let _ = self.apply_paste(text, Duration::from_millis(3000), false, is_cancelled);
+                let _ = self.apply_paste(text, Duration::from_millis(3000), false, &[], is_cancelled);
             }
         }
     }
@@ -2095,8 +2139,8 @@ mod tests {
         let driver_thread = thread::spawn(|| {
             let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
             let never = || false;
-            let ok1 = driver.apply_paste("A\r\n1\t\x08", Duration::from_millis(3000), false, &never);
-            let ok2 = driver.apply_paste("B\r\n2\t\x08", Duration::from_millis(3000), false, &never);
+            let ok1 = driver.apply_paste("A\r\n1\t\x08", Duration::from_millis(3000), false, &[], &never);
+            let ok2 = driver.apply_paste("B\r\n2\t\x08", Duration::from_millis(3000), false, &[], &never);
             (ok1, ok2)
         });
 
@@ -2160,7 +2204,7 @@ mod tests {
 
         let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
         let never = || false;
-        let ok = driver.apply_paste("KEEP_A", Duration::from_millis(150), false, &never);
+        let ok = driver.apply_paste("KEEP_A", Duration::from_millis(150), false, &[], &never);
         assert!(!ok, "paste with no clipboard consumer must time out as false");
 
         // Owner must remain alive and still serve KEEP_A to a late reader.
@@ -2211,7 +2255,7 @@ mod tests {
             let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
             let never = || false;
             driver.apply(&InputOp::Key { evdev: 29, down: true }, &never);
-            let ok = driver.apply_paste("CTRL_KEEP", Duration::from_millis(3000), true, &never);
+            let ok = driver.apply_paste("CTRL_KEEP", Duration::from_millis(3000), true, &[], &never);
             let ctrl_still_held = driver
                 .conn
                 .query_keymap()
@@ -2240,6 +2284,130 @@ mod tests {
         assert!(ok, "paste with held Ctrl must confirm delivery");
         assert_eq!(received.as_deref(), Some("CTRL_KEEP"));
         assert!(ctrl_still_held, "ControlLeft (keycode 37) must remain held after apply_paste(ctrl_already_held=true)");
+    }
+
+    #[test]
+    fn paste_temporarily_releases_held_meta_and_other_modifiers() {
+        if !live_xvfb_test_enabled() {
+            return;
+        }
+        let _guard = CLIP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+        let root = conn.setup().roots[screen_num].root;
+        let win = conn.generate_id().expect("window id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            0,
+            0,
+            200,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::KEY_PRESS | EventMask::PROPERTY_CHANGE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.map_window(win).unwrap().check().unwrap();
+        conn.set_input_focus(InputFocus::POINTER_ROOT, win, CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.flush().unwrap();
+
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        let utf8 = conn.intern_atom(false, b"UTF8_STRING").unwrap().reply().unwrap().atom;
+        let prop = conn.intern_atom(false, b"STILLFAIL_TEST_META").unwrap().reply().unwrap().atom;
+
+        let driver_thread = thread::spawn(|| {
+            let mut driver = X11InputDriver::open(1280, 900).expect("open X11InputDriver");
+            let never = || false;
+            let key_is_down = |driver: &X11InputDriver, evdev: u32| -> bool {
+                let kc = (evdev + 8) as usize;
+                driver
+                    .conn
+                    .query_keymap()
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|r| r.keys[kc / 8] & (1 << (kc % 8)) != 0)
+            };
+
+            driver.apply(&InputOp::Key { evdev: 125, down: true }, &never);
+            driver.apply(&InputOp::Key { evdev: 42, down: true }, &never);
+            let ok = driver.apply_paste(
+                "META_PASTE",
+                Duration::from_millis(3000),
+                false,
+                &[125, 42],
+                &never,
+            );
+            let meta_still_held = key_is_down(&driver, 125);
+            let shift_still_held = key_is_down(&driver, 42);
+
+            driver.apply(&InputOp::Key { evdev: 125, down: false }, &never);
+            driver.apply(&InputOp::Key { evdev: 42, down: false }, &never);
+            let meta_released = !key_is_down(&driver, 125);
+            let shift_released = !key_is_down(&driver, 42);
+
+            (
+                ok,
+                meta_still_held,
+                shift_still_held,
+                meta_released,
+                shift_released,
+            )
+        });
+
+        let mut received: Option<String> = None;
+        let mut observed_v_state: Option<KeyButMask> = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.is_none() && Instant::now() < deadline {
+            if let Ok(Some(Event::KeyPress(kp))) = conn.poll_for_event() {
+                if kp.detail == 47 + 8 {
+                    observed_v_state = Some(kp.state);
+                    if let Some(bytes) = read_clipboard_once(&conn, win, clipboard, utf8, prop) {
+                        received = Some(String::from_utf8(bytes).expect("utf8"));
+                    }
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let (ok, meta_still_held, shift_still_held, meta_released, shift_released) =
+            driver_thread.join().expect("join driver thread");
+        let v_state = observed_v_state.expect("target window must receive KeyV KeyPress");
+        assert!(
+            v_state.contains(KeyButMask::CONTROL),
+            "KeyV must carry CONTROL modifier, got {v_state:?}"
+        );
+        assert!(
+            !v_state.contains(KeyButMask::MOD4)
+                && !v_state.contains(KeyButMask::SHIFT)
+                && !v_state.contains(KeyButMask::MOD1),
+            "KeyV must not carry MOD4/SHIFT/MOD1 modifiers, got {v_state:?}"
+        );
+        assert!(ok, "paste with held Meta+Shift must confirm delivery");
+        assert_eq!(received.as_deref(), Some("META_PASTE"));
+        assert!(
+            meta_still_held,
+            "MetaLeft (keycode 133) must remain held after apply_paste restores modifiers"
+        );
+        assert!(
+            shift_still_held,
+            "ShiftLeft (keycode 50) must remain held after apply_paste restores modifiers"
+        );
+        assert!(
+            meta_released,
+            "MetaLeft (keycode 133) must release cleanly on subsequent KeyUp"
+        );
+        assert!(
+            shift_released,
+            "ShiftLeft (keycode 50) must release cleanly on subsequent KeyUp"
+        );
     }
 
     #[test]

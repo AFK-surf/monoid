@@ -621,6 +621,7 @@ fn x11_pool_write_firefox_prefs(
   sb.write_string("user_pref(\"toolkit.telemetry.reportingpolicy.firstRun\", false);\n")
   sb.write_string("user_pref(\"network.captive-portal-service.enabled\", false);\n")
   sb.write_string("user_pref(\"network.connectivity-service.enabled\", false);\n")
+  sb.write_string("user_pref(\"media.webspeech.synth.dont_notify_on_error\", true);\n")
   let dl = download_dir.trim()
   if dl != "" {
     sb.write_string("user_pref(\"browser.download.folderList\", 2);\n")
