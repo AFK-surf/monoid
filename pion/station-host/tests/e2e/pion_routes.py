@@ -26,12 +26,12 @@ SESSIONS = "pion/station-host/host_sessions/src/"
 CONNECTS = "pion/station-host/host_connects/src/"
 
 SCREEN_MEMBER = (SESSIONS + "members.pion", [
-    'bits[1] == "screens"', "MemberScreens(MemberScreens::{connects,ask,path,data:owner.data})",
+    'bits[1] == "screens"', "MemberScreens(MemberScreens::{connects,ask,path,data:owner.data,asked_at:clock_monotonic_us()})",
 ])
 SCREEN_POOL = (SESSIONS + "pool.pion", ["Some(MemberScreens(job)) => job.run(w, stop_tok)"])
 SCREEN_REPLY = (SESSIONS + "member_screens.pion", ["let rep = self.read(w,stop)", "self.ask.answer(rep.status"])
 SIM_CALL = (SESSIONS + "member_screens.pion", [
-    "host_connects::simulator_screen_id(parts[2]).is_some()", "self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,",
+    "host_connects::simulator_screen_id(parts[2]).is_some()", "self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),name,self.asked_at)",
 ])
 
 BROWSER_MEMBER = (SESSIONS + "members.pion", [
@@ -57,7 +57,7 @@ SCREEN_MOUNTS = [
     {"fn": "simulator_actions", "file": CONNECTS + "simulator_screens.pion", "prefix": "", "strip": "", "methods": None,
      "segments": (("screens",), 3, "verb"), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL,
          (CONNECTS + "simulator_screens.pion", ['let verb = parts[3]', 'if parts.length() != 4',
-             "simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording)"])],
+             "simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording,asked_at)"])],
     },
     {"fn": "ConnectsHandle::desktop_screen_route", "file": CONNECTS + "screen_routes.pion", "prefix": "", "strip": "", "methods": None,
      "evidence": (SESSIONS + "members.pion", ["if let Some(response) = connects.desktop_screen_route(", "return Some(response)"])},

@@ -14,7 +14,7 @@ fn SimulatorScreen::upload_at(self : SimulatorScreen, path : String) -> Option[S
   if expected.is_none() || parent != expected { return None }
   let name = drive_base_name(path)
   let lower = station_common::ascii_lower(name)
-  if name.starts_with("-") || !(lower.ends_with(".ipa") || lower.ends_with(".zip")) { return None }
+  if !(lower.ends_with(".ipa") || lower.ends_with(".zip")) { return None }
   Some(name)
 }
 

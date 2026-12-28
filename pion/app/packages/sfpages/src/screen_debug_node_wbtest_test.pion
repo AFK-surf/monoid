@@ -3058,47 +3058,78 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
 }
 
 ///|
-test "the key that takes an app off, a press gone down on it before it stood there for a double click's time, heard late, the app at a standstill meanwhile, or let go once it had: it takes nothing off, and is faint till it stood there anew; that time counted from the frame that draws the question, however late the press that chose the app is heard; a press made after it takes the app off" {
+test "the key that takes an app off, pressed while the app was at a standstill, as the question came or as it stood there, and heard only after, before the next frame or after it: it takes nothing off; it can be pressed by itself once the question was drawn, however late or long that took, and stood there for a double click's time, and one press then takes the app off" {
   for how in [("a phone", 390.0, 844.0, 2), ("a small phone", 320.0, 568.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     let (where_, w, h, platform) = how
-    let (r, _) = rs_rig(w, h, platform)
+    let (r, ways) = rs_rig(w, h, platform)
     if w > 1000.0 { rs_pane(r, true) }
-    let sent = fn() { collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") }).join("|") }
-    let ask = fn() {
+    let taken = fn() { r.told("screen.uninstall").length() }
+    let pressed = fn(at : (Double, Double, Double, Double), made : Double) {
+      for up in [false, true] { r.t.touch_at(if up { 2 } else { 0 }, at.0 + at.2 / 2.0, at.1 + at.3 / 2.0, if up { made + 60.0 } else { made }) }
+    }
+    // (asked whether to, by a press heard `late`, the frame that draws it `long_` in the making: when that was made)
+    let ask = fn(late : Double, long_ : Double) {
       rs_more(r)
       rs_press(r, rs_word("uninstall"))
-      let (x, y, wide, high) = rs_key(r, "Other").rect
+      let row = rs_key(r, "Other").rect
       let at = r.t.time()
-      r.t.tap(x + wide / 2.0, y + high / 2.0)
+      r.t.advance(late + 60.0)
+      ui::after_drawn_frame(fn() { r.t.advance(long_) })
+      pressed(row, at)
       r.t.draw()
       at
     }
-    ask() |> ignore
-    logs_rest(r)
-    let (x, y, wide, high) = rs_key(r, rs_off()).rect
-    rs_shut(r)
-    let not_yet = fn(when : String) {
-      if sent() != "" { panic("\{where_}, \{when}: taken off \{sent()}") }
+    // (with the frames a device draws: none that nothing asks for)
+    let comes = fn(when : String, ms : Double) {
+      r.t.run_shown(ms)
+      if rs_key(r, rs_off()).disabled { panic("\{where_}, \{when}: its key never to be pressed") }
+    }
+    ask(0.0, 0.0) |> ignore
+    comes("left alone", ui::move_most_ms + ui::double_click_ms + 100.0)
+    let key = rs_key(r, rs_off()).rect
+    let faint = fn(when : String, n : Int) {
       if !rs_key(r, rs_off()).disabled { panic("\{where_}, \{when}: its key as one to be pressed") }
+      r.t.tap(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0)
+      if taken() != n { panic("\{where_}, \{when}: taken off by one more press") }
     }
-    for made in [450.0, 900.0, 980.0] {
-      let at = ask()
+    let takes = fn(when : String, n : Int, press : () -> Unit) {
+      if taken() != n { panic("\{where_}, \{when}: taken off by what was pressed before") }
+      press()
+      if taken() != n + 1 { panic("\{where_}, \{when}: not taken off by a press of now") }
+      rs_answer(r, ways, rs_yes())
+    }
+    let tap = fn() { r.t.tap(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0) }
+    takes("left alone", 0, tap)
+    let mut n = 1
+    for drawn in [false, true] {
+      let tag = if drawn { "heard after a frame" } else { "heard before a frame" }
+      let at = ask(0.0, 0.0)
       r.t.run_for(120.0)
-      r.t.advance(1500.0)
-      // (a frame drawn before the press is heard: the key has stood by then)
+      r.t.advance(1400.0)
+      if drawn { r.t.draw() }
+      for made in [300.0, 700.0, 1200.0] { pressed(key, at + made) }
       r.t.draw()
-      r.t.touch_at(0, x + wide / 2.0, y + high / 2.0, at + made)
-      r.t.touch_at(2, x + wide / 2.0, y + high / 2.0, at + made + 60.0)
+      faint("at a standstill as it came, \{tag}", n)
+      comes("at a standstill as it came, \{tag}", ui::double_click_ms + 100.0)
+      takes("at a standstill as it came, \{tag}", n, tap)
+      n += 1
+      let at = ask(0.0, 0.0)
+      r.t.run_for(700.0)
+      r.t.advance(800.0)
+      // (that frame 200 ms in the making, the last of them made meanwhile)
+      if drawn {
+        ui::after_drawn_frame(fn() { r.t.advance(200.0) })
+        r.t.draw()
+      }
+      for made in [800.0, 960.0, 1200.0, 1600.0] { if drawn || made < 1500.0 { pressed(key, at + made) } }
       r.t.draw()
-      not_yet("a press made \{made} ms after")
-      logs_rest(r)
-      if sent() != "" || rs_key(r, rs_off()).disabled { panic("\{where_}, a press made \{made} ms after, long gone: taken off \{sent()}, its key faint \{rs_key(r, rs_off()).disabled}") }
-      rs_shut(r)
+      takes("at a standstill as it stood there, \{tag}", n, tap)
+      n += 1
     }
-    // (by the keys too, that come to it only as it can be pressed: both heard then)
-    let at = ask()
-    r.t.run_for(120.0)
-    r.t.advance(1500.0)
+    // (by the keys, that come to it only once it can be pressed: both heard then)
+    let at = ask(0.0, 0.0)
+    r.t.run_for(700.0)
+    r.t.advance(800.0)
     r.t.draw()
     let mut turns = 0
     while !rs_key(r, rs_off()).focused {
@@ -3108,25 +3139,20 @@ test "the key that takes an app off, a press gone down on it before it stood the
     }
     r.t.key_told(ui::key_enter, 0, at + 960.0)
     r.t.draw()
-    not_yet("Enter 960 ms after")
-    logs_rest(r)
-    rs_shut(r)
-    rs_more(r)
-    rs_press(r, rs_word("uninstall"))
-    let (rx, ry, rw, rh) = rs_key(r, "Other").rect
-    let at = r.t.time()
-    r.t.advance(700.0)
-    r.t.touch_at(0, rx + rw / 2.0, ry + rh / 2.0, at)
-    r.t.touch_at(2, rx + rw / 2.0, ry + rh / 2.0, at + 60.0)
-    r.t.draw()
-    r.t.run_for_exact(570.0)
-    r.t.tap(x + wide / 2.0, y + high / 2.0)
-    r.t.draw()
-    not_yet("a press 570 ms after the question came, 700 ms late")
-    logs_rest(r)
-    rs_press(r, rs_off())
-    logs_rest(r)
-    if sent() != "app.Other" { panic("\{where_}, once it stood there: taken off \{sent()}") }
+    takes("Enter while at a standstill", n, fn() { r.t.key_told(ui::key_enter, 0, r.t.time()) })
+    n += 1
+    for how in [("the press that asks heard late", 700.0, 0.0), ("the frame that draws the question long", 0.0, 1500.0)] {
+      let (when, late, long_) = how
+      let at = ask(late, long_)
+      pressed(key, at + 230.0)
+      r.t.draw()
+      if long_ > 0.0 { pressed(key, at + 1200.0) }
+      r.t.run_for_exact(ui::move_most_ms + 70.0)
+      faint(when, n)
+      comes(when, ui::double_click_ms + 100.0)
+      takes(when, n, tap)
+      n += 1
+    }
     if w > 1000.0 { rs_pane(r, false) }
     screen_done(r.t)
   }

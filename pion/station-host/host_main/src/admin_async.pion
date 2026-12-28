@@ -36,7 +36,7 @@ enum AdminTask {
   Search(AdminSearchReq, host_http::Pending)
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
-  Screens(String, String, String, host_http::Pending)
+  Screens(String, String, String, Int64, host_http::Pending)
   ChangeScreenService(String, host_http::Pending)
   CheckUpdates(String, host_upkeep::UpdatesDoor, host_http::Pending)
   BootstrapGet(host_upkeep::BootstrapState, host_upkeep::UpdatesDoor, host_http::Pending)
@@ -286,7 +286,7 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Search(_, d) => d
     Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
-    Screens(_, _, _, d) => d
+    Screens(_, _, _, _, d) => d
     ChangeScreenService(_, d) => d
     CheckUpdates(_, _, d) => d
     BootstrapGet(_, _, d) => d
@@ -330,8 +330,8 @@ fn run_admin_task(
       }
       let _ = done.send(reply)
     }
-    Screens(method,path,raw,done) => {
-      let _ = done.send(local_screens(w,stop,data,ui_ctx.connects,method,path,raw))
+    Screens(method,path,raw,asked_at,done) => {
+      let _ = done.send(local_screens(w,stop,data,ui_ctx.connects,method,path,raw,asked_at))
     }
     UpkeepPass(now, done) => {
       // (asked by hand: what the jobs' cache holds is read again, as an end edited since would be missed)

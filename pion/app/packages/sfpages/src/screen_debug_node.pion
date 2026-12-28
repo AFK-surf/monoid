@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -313,11 +314,17 @@ fn debug_uninstall_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
 }
 
 ///|
+/// `run` once what `v` has now was drawn `ms` ago: counted from when the next frame is done, however late or long that is.
+fn debug_drawn_for(v : view::View, ms : Double, run : () -> Unit) -> Unit {
+  ui::after_drawn_frame(fn() { v.at_moment(hostapi::now() + ms, run, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore })
+}
+
+///|
 /// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is and what goes with it, and
 /// at its foot the key that does it, turning while that one is being taken off already. There is no way back from its
-/// key: faint, and taking no press, till a frame drew the question and it came to its place and stood there for a double
-/// click's time, so that the second click of whoever chose the app is no answer. One made before that and heard after,
-/// the app at a standstill meanwhile, has it stand there anew.
+/// key: faint, and taking no press, till the question was drawn, then drawn in its place, and stood there for a double
+/// click's time, so that the second click of whoever chose the app is no answer, nor one more while the app was at a
+/// standstill.
 fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugApp) -> Unit {
   let d = u.logs
   debug_panel_open(u, "uninstall", at, sf::t("web-pages.screen.debug.uninstall"), fn(v, _) {
@@ -325,26 +332,16 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let stood = signals::signal(false)
-    let from = signals::ref_new(0.0)
-    let stands = fn() {
-      ui::after_drawn_frame(fn() {
-        guard f.alive() else { return }
-        from.v = ui::clock_now() + ui::move_most_ms + ui::double_click_ms
-        f.at_moment(from.v, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+    // (when a frame first drew it as one to press: what was pressed before that and heard only after is no answer)
+    let from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+    debug_drawn_for(f, ui::move_most_ms, fn() {
+      debug_drawn_for(f, ui::double_click_ms, fn() {
+        stood.set(true)
+        ui::after_drawn_frame(fn() { from.v = Some(hostapi::now()) })
       })
-    }
-    // (whether what is told now was made before that and heard after: one of the hand's told as it goes down, before what
-    // it lands on takes it)
-    let before = fn() {
-      guard stood.untracked() && f.cause_at() < from.v else { return false }
-      stood.set(false)
-      stands()
-      true
-    }
-    stands()
-    f.reacts(fn() { f.window_downs() }, fn(_) { before() |> ignore }, at_start=false)
+    })
     sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
-      if before() { return }
+      guard from.v is Some(at) && f.cause_at() >= at else { return }
       here.close()
       debug_uninstall(s, d, app)
     }, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")

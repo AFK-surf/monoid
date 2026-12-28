@@ -44,8 +44,8 @@ pub struct SimulatorScreens {
   last_ok : AtomicInt
   good : AtomicInt // the last read that set the list, by its number in `began` (stored in the lock of `entries`)
   entries : Mutex[ImmArray[SimulatorEntry]]
-  // How many apps are being installed on a device, by its id, or, below 0, taken off it (`app_work`).
-  app_works : Mutex[Map[String,Int]]
+  // How many apps are being installed on a device or (`off`) taken off it, and when the last of them was done (`app_work`).
+  app_works : Mutex[Map[String,(Int,Int64)]]
 }
 
 pub fn SimulatorScreens::new(views : ScreenViews, debug : Option[SimulatorDebug], types : Mutex[Map[String,SimDeviceType]], simctl : String = SIMCTL, devices_dir : String = "", darwin : Bool = station_sys::os_name() == "darwin", list_timeout_ms : Int = 5000) -> SimulatorScreens {
@@ -411,7 +411,8 @@ fn simulator_empty(result : Result[String,String]) -> Result[String,String] {
   Ok("{}")
 }
 
-pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, method : String, uri : String, raw : String, read_only : Bool, by : String) -> host_http::Reply {
+// `asked_at`: when the client asked (the monotonic clock), however long it then waited for its turn.
+pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, method : String, uri : String, raw : String, read_only : Bool, by : String, asked_at : Int64) -> host_http::Reply {
   let question = uri.index_of("?")
   let path = if question < 0 { uri } else { uri.slice(0,question) }
   let views = self.screen_views
@@ -483,7 +484,7 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
     return self.simulator_record(w,stop,words,device,Some(tab_string(args,"panel")))
   }
   let recording = match self.simulator_debug { Some(debug) => debug.recording(device.udid); None => false }
-  simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording)
+  simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording,asked_at)
 }
 
 fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, device : SimulatorScreen, start : Option[String]) -> host_http::Reply {
@@ -501,14 +502,14 @@ fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : hos
 fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,String]) -> host_http::Reply {
   match result {
     Ok(body) => simulator_response(200,body)
-    // (a command that failed says no more than where its program is)
-    Err(e) if e.ends_with(" failed or was cancelled") => screen_admin_error(502,words.tr("station.screen.notDone",[]))
+    // (a command that failed, or is not there, says no more than where its program is)
+    Err(e) if e.ends_with(" failed or was cancelled") || e.starts_with("ENOENT: ") => screen_admin_error(502,words.tr("station.screen.notDone",[]))
     Err(e) => screen_admin_error(502,words.tr("station.screen.debugFailed",[("said",e)]))
   }
 }
 
 // (`run`: a command and how long it may take, done otherwise in the tests)
-fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool, run? : (Array[String],Int) -> Result[String,String]) -> host_http::Reply {
+fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool, asked_at : Int64, run? : (Array[String],Int) -> Result[String,String]) -> host_http::Reply {
   let run = match run { Some(run) => run; None => fn(argv : Array[String], timeout : Int) -> Result[String,String] { host_upkeep::command(w,stop,argv,timeout) } }
   let done = fn(result : Result[String,String]) -> host_http::Reply { simulator_debug_response(words,result) }
   let busy = fn() -> host_http::Reply { screen_admin_error(409,words.tr("station.screen.appsBusy",[])) }
@@ -520,7 +521,7 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
     ("POST","screenshot") => done(device.shot(w,stop))
     ("POST","install") => {
       let path = tab_string(args,"path")
-      match simulators.app_work(device.id,false,fn() { device.install(w,stop,path,run) }) {
+      match simulators.app_work(device.id,false,asked_at,fn() { device.install(w,stop,path,run) }) {
         Some(Ok(Some(id))) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
         Some(Ok(None)) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
         Some(Err(e)) => done(Err(e))
@@ -540,7 +541,7 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
           }
         })
       }
-      match if verb == "uninstall" { simulators.app_work(device.id,true,act) } else { Some(act()) } {
+      match if verb == "uninstall" { simulators.app_work(device.id,true,asked_at,act) } else { Some(act()) } {
         Some(Ok(true)) => simulator_response(200,"{}")
         Some(Ok(false)) => screen_admin_error(404,words.tr("station.screen.noApp",[]))
         Some(Err(e)) => done(Err(e))
