@@ -681,8 +681,8 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
   }
 }
 
-/// Whether `ddl` defines the `chat_client` partial covering index `(station, client_key) WHERE client_key IS NOT NULL`
-/// with no extra filter such as `archived`.
+/// Whether `ddl` defines the `chat_client` partial covering index on `chat (station, client_key) WHERE client_key IS NOT NULL`
+/// with no extra filter such as `archived`. Tolerates compact spacing around parentheses and commas.
 pub fn chat_client_index_ok(ddl : String) -> Bool {
   let raw = spaced(sqlite_kept_ddl(ddl))
   let sb = StringBuilder::new()
@@ -691,8 +691,8 @@ pub fn chat_client_index_ok(ddl : String) -> Bool {
     let c = bytes[i].to_int()
     sb.write_byte(if c >= 65 && c <= 90 { (c + 32).to_byte() } else { bytes[i] })
   }
-  let s = sb.to_string()
-  s.contains("(station, client_key)") && s.ends_with(" where client_key is not null") && !s.contains("archived")
+  let s = sb.to_string().replace(" (", "(").replace("( ", "(").replace(" )", ")").replace(", ", ",").replace(" ,", ",").replace(")where ", ") where ")
+  !s.contains("archived") && (s.ends_with(" on chat(station,client_key) where client_key is not null") || s.ends_with(" on \"chat\"(station,client_key) where client_key is not null"))
 }
 
 /// The indexes of `names` (by `include`) missing or in `outdated`: made now (dropping any old version first) where
@@ -706,18 +706,19 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
     Some(m) => m
     None => {
       let m : Map[String, Bool] = Map::new()
-      match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
+      match db.all("SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
           let mut retired = false
           for row in rows {
             let n = sql::col_text(row, 0)
             let q = sql::col_text(row, 1)
+            let tbl = sql::col_text(row, 2)
             if CHAT_INDEXES_RETIRED.contains(n) {
               retired = true
               db.verified_tables.set(n, true)
             }
-            if chat_index_current(n, q) {
+            if (n != "chat_client" || tbl == "chat") && chat_index_current(n, q) {
               m.set(n, true)
             } else if chat_index_wider(n, q) {
               wider.set(n, true)
