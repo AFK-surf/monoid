@@ -753,9 +753,16 @@ fn profile_block_node(b : view::View, core : settings::Core, here : () -> settin
 }
 
 ///|
-/// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for the machine's own
-/// and a copy) and the runtimes it serves, what it is (its station's name where it is on several), its last check and
-/// when, checking again (its allowance read again with it); its ⋯.
+/// Whether profile `p` on station `s` (overview `o`) may be renamed by the user.
+fn profile_can_rename(core : settings::Core, s : Option[codec::Json], o : Option[codec::Json], p : Option[codec::Json]) -> Bool {
+  let console_only = settings::text(o, "profileMode") == "console_only" || settings::station_console_only(s)
+  core.read_only == "" && !profile_copy(p) && !console_only && (!settings::flag(p, "machine") || settings::flag(o, "profileMachineRename"))
+}
+
+///|
+/// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for a copy, a
+/// console-only station, or a machine login on an older station) and the runtimes it serves, what it is (its station's
+/// name where it is on several), its last check and when, checking again (its allowance read again with it); its ⋯.
 fn profile_head_node(h : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], detail : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], ov_ver : () -> Int) -> Unit {
   // what it is, in a line: its kind, its plan, the address signed in (when not its name), where it is
   let facts = fn() {
@@ -783,7 +790,7 @@ fn profile_head_node(h : view::View, core : settings::Core, here : () -> setting
     m.pick(at_once=true, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(l, k) {
       sf::provider_logo_node(l, k.0, k.1, glyph, k.2, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=pf_asker(core, address, id, "name").busy, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { sfbase::str_entries_of(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
+  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { let sv = s(); profile_can_rename(core, sv, settings::field(sv, "overview"), p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=pf_asker(core, address, id, "name").busy, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { sfbase::str_entries_of(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|
@@ -961,7 +968,8 @@ fn profile_more_node(a : view::View, core : settings::Core, here : () -> setting
     } else if console_only {
       false
     } else if settings::flag(pv, "machine") && profile_disabled_here(pv) {
-      profile_enable_here_state(core, here(), address, s(), detail(), pv, open.ws_sync, ov_ver) != .Hidden
+      let sv = s()
+      profile_can_rename(core, sv, settings::field(sv, "overview"), pv) || profile_enable_here_state(core, here(), address, sv, detail(), pv, open.ws_sync, ov_ver) != .Hidden
     } else {
       true
     }
@@ -1441,8 +1449,10 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
     })
   }
   let items : Array[Option[sf::MenuItem]] = []
-  if !machine && !copy && !console_only {
+  if profile_can_rename(core, sv, ov, p) {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { profile_rename(core, address, p) })))
+  }
+  if !machine && !copy && !console_only {
     if !keyed && !sign_asked(p) {
       items.push(Some(sf::menu_item_of(sf::t("web-pages.signIn.again"), icon="log-in", disabled=settings::is_doing(core, ["profile.login"], on), fn() { settings::act(core, sf::t("web-pages.profiles.signIn"), "profile.login", settings::obj([("station", settings::str(address)), ("id", settings::str(id))])) }),))
       let command = settings::text(p, "loginCommand")

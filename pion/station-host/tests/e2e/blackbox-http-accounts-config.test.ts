@@ -193,8 +193,8 @@ test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refu
       assert.deepEqual(readJson(join(a.data, "config.json")), cfg, "written whole, as given");
     }
 
-    // 3. A config from before providers loads as it was: each key runs every runtime it can, an env profile its own; a
-    //    profile on the machine's login loses the 「本机」 it was named with, another keeps its name as written.
+    // 3. A config from before providers loads as it was: each key runs every runtime it can, an env profile its own;
+    //    custom display names on machine profiles (including 「本机」 / "Local ") are preserved verbatim without stripping.
     const sub = { runtime: "codex", home: "homes/m", access: { kind: "subscription" } };
     assert.equal(await put({ language: "en", profiles: [
       { id: "go", home: "homes/go", access: { kind: "opencode-go", key: "k" } },
@@ -208,7 +208,7 @@ test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refu
     ] }), "accepted");
     const want: Record<string, [string | undefined, string[]]> = {
       go: [undefined, ["claude", "codex", "dsh", "pi"]], an: [undefined, ["claude", "dsh", "pi"]], e: [undefined, ["codex"]], p: [undefined, ["dsh", "pi"]],
-      "machine-codex": ["b@x.com", ["codex"]], "machine-claude": ["Claude Code", ["codex"]], other: ["a@x.com（本机）", ["codex"]],
+      "machine-codex": ["b@x.com（本机）", ["codex"]], "machine-claude": ["Local Claude Code", ["codex"]], other: ["a@x.com（本机）", ["codex"]],
     };
     const ov = await given("the overview read with the new config", async () => {
       const r = await ask("GET", "/overview");

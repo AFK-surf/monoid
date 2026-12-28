@@ -390,6 +390,7 @@ fn build_overview_fields(
     ("profileModelDelta", base_codec::json_bool(true)),
     ("profileModelPolicy", base_codec::json_bool(true)),
     ("profileWithheld", base_codec::json_bool(true)),
+    ("profileMachineRename", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", model_makers),
     ("contextCaps", context_caps),

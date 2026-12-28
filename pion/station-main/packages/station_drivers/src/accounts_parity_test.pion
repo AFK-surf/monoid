@@ -267,7 +267,7 @@ fn check_cfg_err(raw : String) -> String {
   }
 }
 
-test "accounts-config parity: check_config refusals, passthrough, pre-providers, machine name stripping, and google-vertex ADC env" {
+test "accounts-config parity: check_config refusals, passthrough, pre-providers, and google-vertex ADC env" {
   // Full config accepted + maxConcurrentTurns ignored + cloudflare/future passthrough (TS lines 29-94).
   debug_assert(
     check_cfg_err("{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"og\",\"home\":\"/abs/og\",\"access\":{\"kind\":\"opencode-go\",\"key\":\" k \"}}],\"connects\":[{\"id\":\"ds\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"codex\",\"effort\":\"high\"}}],\"warmMinutes\":5}") == "accepted",
@@ -332,11 +332,6 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   let ds_p = Profile::{ ..Profile::default("p", None, "homes/p"), access_kind: AccessKind::ApiProvider, access_provider: Some("deepseek"), access_key: "k" }
   let ds_rts = profile_runtimes(ds_p)
   debug_assert(ds_rts.length() == 3 && ds_rts[2] is Mar && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh, pi and mar")
-
-  // Machine-login name stripping (TS lines 170-178).
-  debug_assert(strip_machine_profile_name("b@x.com（本机）", true) == "b@x.com", "strips （本机） suffix")
-  debug_assert(strip_machine_profile_name("Local Claude Code", true) == "Claude Code", "strips Local prefix")
-  debug_assert(strip_machine_profile_name("a@x.com（本机）", false) == "a@x.com（本机）", "non-machine profile keeps name")
 
   // Google Vertex AI check_config + billed_per_use + ADC env with custom overrides (TS lines 180-218).
   let sa = "{\"type\":\"service_account\",\"project_id\":\"demo-project\",\"client_email\":\"bot@demo-project.iam.gserviceaccount.com\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nfake\\n-----END PRIVATE KEY-----\\n\"}"

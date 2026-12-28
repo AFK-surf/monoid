@@ -4,6 +4,7 @@ import "host_http"
 import "host_mesh"
 import "host_upkeep"
 import "http"
+import "js_json"
 import "sql_db"
 import "station_ops"
 import "station_sessions"
@@ -188,7 +189,8 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
     ask,
     overview,
     check=stored_check_json(db, id),
-    on_updated=Some(fn(body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+    on_updated=Some(fn(applied_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+      if applied_keys.length() == 1 && applied_keys[0] == "name" { return }
       let _ = self.tokens.check_retry_backoff.remove(id)
       self.tokens.clear_quota_backoff(id)
       if prop(next_prof, "enabled") is Bool(false) {
@@ -217,13 +219,13 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
           let _ = self.submit_quota(id, next_prof, None)
         }
       }
-      if field(next_prof,"runtime") == "acp" && (body_keys.contains("acp") || body_keys.contains("env") || body_keys.contains("home")) {
+      if field(next_prof,"runtime") == "acp" && (applied_keys.contains("acp") || applied_keys.contains("env") || applied_keys.contains("home")) {
         match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='acp' AND archived_at IS NULL", [base_codec::json_str(id)]) {
           Ok(rows) => { for row in rows { evict_idle_runner(owner,text_column(row,"key")) } }
           Err(_) => ()
         }
       }
-      self.maybe_recheck_after_edit(db, id, body_keys, next_prof)
+      self.maybe_recheck_after_edit(db, id, applied_keys, next_prof)
       retire_withdrawn_profiles_from_disk(w, db, owner)
     }),
     on_login_invalidated=Some(fn() -> Unit {
@@ -329,14 +331,27 @@ fn ProfileDoor::edit_profile_with(
   }
   let allowed = ["labels", "name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "allowedModels", "modelPolicy", "expectedPolicy", "models", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "directQuota", "fast", "backgroundOnMessage", "claudeArtifacts", "env", "runtime", "home", "model", "acp"]
   let patch : Map[String, base_codec::Json] = Map::new()
-  let body_keys : Array[String] = []
-  // (accounts/index.ts `putProfile`: one on the machine's login is the machine's: only which of its models are used,
-  // and how it runs, are chosen here)
-  let machine_own = ["labels", "model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault", "withheld", "workspaces"]
+  let applied_keys : Array[String] = []
+  // (accounts/index.ts `putProfile`: one on the machine's login is the machine's: only its display name, which of its
+  // models are used, and how it runs, are chosen here)
+  let machine_own = ["labels", "name", "model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault", "withheld", "workspaces"]
   let on_machine = prop(existing, "machine") is Bool(true)
   for kv in body {
-    body_keys.push(kv.0)
-    if allowed.contains(kv.0) && (!on_machine || machine_own.contains(kv.0)) { patch.set(kv.0, kv.1) }
+    if allowed.contains(kv.0) && (!on_machine || machine_own.contains(kv.0)) {
+      if !applied_keys.contains(kv.0) { applied_keys.push(kv.0) }
+      patch.set(kv.0, kv.1)
+    }
+  }
+  match patch.get("name") {
+    None => ()
+    Some(Str(s)) => {
+      let trimmed = js_json::trim_js(s)
+      if trimmed == "" || js_json::utf16_len(trimmed) > 200 {
+        return Some(said_json(400, "name must be a non-empty string of at most 200 characters"))
+      }
+      patch.set("name", base_codec::json_str(trimmed))
+    }
+    Some(_) => return Some(said_json(400, "name must be a non-empty string of at most 200 characters"))
   }
   let model_patch = match parse_profile_model_patch(patch) {
     Ok(v) => v
@@ -690,21 +705,24 @@ fn ProfileDoor::edit_profile_with(
     Ok(true)
   }) {
     Ok(_) => {
+      let name_only = !creating && applied_keys.length() == 1 && applied_keys[0] == "name"
       if login_changed {
         let _ = self.tokens.bump_login_generation(id)
       }
-      if body_keys.contains("labels") { self.profile_scheduling_changed() } else { account_summary_due() }
-      match (on_updated, updated_profile) {
-        (Some(cb), Some(np)) => cb(body_keys, np)
-        _ => ()
-      }
-      if login_changed && self.tokens.checks.get(id).is_none() {
-        match on_login_invalidated {
-          Some(cb) => cb()
-          None => ()
+      if applied_keys.contains("labels") { self.profile_scheduling_changed() } else { account_summary_due() }
+      if !name_only {
+        match (on_updated, updated_profile) {
+          (Some(cb), Some(np)) => cb(applied_keys, np)
+          _ => ()
         }
+        if login_changed && self.tokens.checks.get(id).is_none() {
+          match on_login_invalidated {
+            Some(cb) => cb()
+            None => ()
+          }
+        }
+        self.logins.dirty = true
       }
-      self.logins.dirty = true
       self.answer_overview(ask, Direct, overview())
       None
     }

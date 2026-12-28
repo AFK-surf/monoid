@@ -220,6 +220,7 @@ pub struct TypedStationOverview {
   pub runtime_plugins : Option[Rows[TypedOverviewRuntimePlugin]]
   pub profile_disabled_models : Option[Bool]
   pub profile_withheld : Option[Bool]
+  pub profile_machine_rename : Option[Bool]
   pub profile_mode : Option[String]
   pub console_managed : Option[Bool]
   #json(default = Rows::of([]))
@@ -647,6 +648,7 @@ pub fn station_overview_of(
     },
     profile_disabled_models: tc_opt_bool(v, "profileDisabledModels"),
     profile_withheld: tc_opt_bool(v, "profileWithheld"),
+    profile_machine_rename: tc_opt_bool(v, "profileMachineRename"),
     profile_mode: bopt_text(v, "profileMode"),
     console_managed: tc_opt_bool(v, "consoleManaged"),
     updates,
@@ -690,6 +692,7 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       x.runtime_plugins == y.runtime_plugins &&
       x.profile_disabled_models == y.profile_disabled_models &&
       x.profile_withheld == y.profile_withheld &&
+      x.profile_machine_rename == y.profile_machine_rename &&
       x.profile_mode == y.profile_mode &&
       x.console_managed == y.console_managed &&
       rows_same(x.updates.items, y.updates.items) &&
