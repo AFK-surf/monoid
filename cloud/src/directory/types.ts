@@ -5,7 +5,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import { CLIENT_FEATURE_KEYS, ORG_DEFAULT_OFF_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
+import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -306,16 +306,16 @@ type FeatureRule = ClientFeatureRule;
 /** Make the standalone defaults explicit before the workspace starts inheriting the org defaults. */
 export function preserveUiPolicyForOrg(current: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
   const features = { ...current?.features };
-  for (const key of ORG_DEFAULT_OFF_FEATURES) features[key] ??= "all";
+  for (const key of ORG_MANAGED_FEATURES) features[key] ??= "all";
   return orgPolicyOf({ chats_mine_only: current?.chats_mine_only === true, features });
 }
 
-const ORG_DEFAULT_OFF: ReadonlySet<ClientFeatureKey> = new Set(ORG_DEFAULT_OFF_FEATURES);
+const ORG_MANAGED: ReadonlySet<ClientFeatureKey> = new Set(ORG_MANAGED_FEATURES);
 
-/** What a feature is with nothing kept for it: an org's workspace keeps what runs and manages it off
- * (`ORG_DEFAULT_OFF_FEATURES`), anything else shows it to everyone. */
-export function defaultFeatureRule(key: ClientFeatureKey, org: boolean): "all" | "off" {
-  return org && ORG_DEFAULT_OFF.has(key) ? "off" : "all";
+/** What a feature is with nothing kept for it: an org's workspace shows what runs and manages it to its
+ * owners and admins (`ORG_MANAGED_FEATURES`), who could not set it up otherwise; anything else is shown to everyone. */
+export function defaultFeatureRule(key: ClientFeatureKey, org: boolean): "all" | "managers" {
+  return org && ORG_MANAGED.has(key) ? "managers" : "all";
 }
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sortedSet = (xs: string[]) => [...new Set(xs)].sort();
@@ -398,7 +398,7 @@ export function namesAudience(policy: WorkspaceUiPolicy | null | undefined): boo
 /** What a policy turns off for one reader (`WorkspaceUiConfig`), null with nothing: `chats_mine_only` holds members
  * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and the people of each
  * department it names and of every department under it (org-iam.ts `UNDER`: a path under another begins with it).
- * What the policy keeps nothing for is the workspace's default: an org's turns some off with no policy at all. */
+ * What the policy keeps nothing for is the workspace's default: an org's hides some from its members with no policy at all. */
 export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ctx: UiReader): WorkspaceUiConfig | null {
   const org = ctx.org === true;
   if (!policy && !org) return null;
@@ -512,7 +512,7 @@ export function orgPolicyOf(policy: WorkspaceUiPolicy | null): WorkspaceUiPolicy
 }
 
 /** A policy (an org's workspace's) with departments or accounts taken out of every audience naming them (they are
- * gone): an audience left naming no one becomes `off` or `managers`, `off` kept as nothing where it is the feature's
+ * gone): an audience left naming no one becomes `off` or `managers`, kept as nothing where it is the feature's
  * default. Undefined for a policy that named none of them; null for one left with nothing apart from the defaults. */
 function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | "users", ids: ReadonlySet<string>): WorkspaceUiPolicy | null | undefined {
   if (!policy?.features) return undefined;
