@@ -407,7 +407,7 @@ fn Mesh::release_pinned(self : Mesh) -> Unit {
   let note = fn(link : Link) -> Unit {
     match link.pin {
       Some(p) =>
-      if link.usable() {
+      if link.usable() && !link.close_sent && !link.released_idle {
         used.set(p, true)
       }
       None => ()
@@ -437,6 +437,21 @@ fn Mesh::release_pinned(self : Mesh) -> Unit {
   }
   for i in 0..<self.retiring.length() {
     note(self.retiring[i])
+  }
+  // Keep pinned endpoints alive across the dial-to-adoption handoff and race grace period.
+  for i in 0..<self.live.length() {
+    note(self.live[i])
+  }
+  let rks = self.racing.keys()
+  for i in 0..<rks.length() {
+    match self.racing.get(rks[i]) {
+      Some(race) =>
+      match race.next {
+        Some(next) => note(next)
+        None => ()
+      }
+      None => ()
+    }
   }
   let pks = self.pinned.keys()
   for i in 0..<pks.length() {

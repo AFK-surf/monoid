@@ -1,0 +1,471 @@
+// Regression tests for `Mesh::release_pinned` protecting live and racing pinned candidates
+// while reclaiming orphaned pinned endpoints immediately (`ways_dial.pion`, `health.pion`, `mesh.pion`).
+
+import "effect"
+import "base_codec"
+import "shell"
+
+fn rpr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("release_pinned_race_test: " + msg)
+  }
+}
+
+struct RprTap {
+  main_ep_id : Array[Int]
+  hold_main_connect : Array[Bool]
+  held : Array[(Int64, String, base_codec::Json, Option[Bytes])]
+}
+
+fn rpr_tap(net : SimNet) -> RprTap {
+  let tap = RprTap::{ main_ep_id: [-1], hold_main_connect: [false], held: [] }
+  let original = net.shells[0]
+  net.shells[0] = shell::Shell::stood_in(
+    net.rt,
+    fn(id, op, args, bytes) {
+      if op == "iroh.connect" && tap.hold_main_connect[0] && sim_handle_id(args) == tap.main_ep_id[0] {
+        tap.held.push((id, op, args, bytes))
+        return
+      }
+      net.call(0, id, op, args, bytes)
+    },
+    fn(op, args) { net.ask(0, op, args) },
+    fn(n) { original.random(n) },
+  )
+  tap
+}
+
+fn rpr_release_held(net : SimNet, tap : RprTap) -> Unit {
+  tap.hold_main_connect[0] = false
+  let held = tap.held.copy()
+  tap.held.clear()
+  for h in held {
+    net.call(0, h.0, h.1, h.2, h.3)
+  }
+}
+
+fn rpr_ep(json : base_codec::Json) -> String {
+  base_codec::json_stringify(json)
+}
+
+fn rpr_said_closed(net : SimNet, ep : String) -> Bool {
+  let want = "iroh.close " + ep
+  for s in net.said[0] {
+    if s == want {
+      return true
+    }
+  }
+  false
+}
+
+fn rpr_pinned_ep(client : Mesh, way : String) -> String {
+  match client.pinned.get(way) {
+    Some(p) =>
+    match p.endpoint {
+      Some(ep) => rpr_ep(ep)
+      None => panic("release_pinned_race_test: " + way + " still binding")
+    }
+    None => panic("release_pinned_race_test: nothing pinned on " + way)
+  }
+}
+
+fn rpr_must_link(
+  net : SimNet,
+  client : Mesh,
+  peer : String,
+  tag : String,
+  at_scope : String = "",
+  off : Option[Array[String]] = None,
+) -> Link {
+  let box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      peer,
+      sim_creds(tag),
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      link_scope=at_scope,
+      off=off,
+    )
+  })
+  net.rt.advance(400)
+  match box[0] {
+    Some(l) => l
+    None => panic("release_pinned_race_test: no link " + tag)
+  }
+}
+
+fn rpr_close(net : SimNet, tap : Option[RprTap], door : SimDoor, client : Mesh, server : Mesh) -> Unit {
+  door.quiet = false
+  match tap {
+    Some(t) => rpr_release_held(net, t)
+    None => ()
+  }
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  net.rt.advance(200)
+}
+
+/// Drive scope `""` into `race_grace_ms` with `old` on the main endpoint (`pin == None`) and
+/// `race.next` on pinned `sim_r2`, with `client.dialing == 0`.
+fn rpr_enter_grace(
+  net : SimNet,
+  client : Mesh,
+  door : SimDoor,
+  tap : RprTap,
+  peer : String,
+  old : Link,
+) -> (Link, String) {
+  let place_a = Place::{ link_scope: "", peer: peer }
+  let pk_a = place_a.map_key()
+  tap.main_ep_id[0] = sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))
+  tap.hold_main_connect[0] = true
+  door.quiet = true
+  let mut steps = 0
+  while steps < 400 {
+    net.rt.advance(50)
+    steps += 1
+    match client.racing.get(pk_a) {
+      Some(race) =>
+      match race.next {
+        Some(next) => {
+          rpr_must(client.dialing == 0, "dialing returned to 0 when race.next entered grace")
+          rpr_must(next.pin == Some(sim_r2), "race.next pinned to sim_r2, got " + next.pin.unwrap_or("main"))
+          rpr_must(
+            match client.current(peer) { Some(c) => c.uid == old.uid; None => false },
+            "old link still current during grace",
+          )
+          return (next, rpr_pinned_ep(client, sim_r2))
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  panic("release_pinned_race_test: never entered grace with pinned race.next (missed=" + old.missed.to_string() +
+    ", racing=" + client.racing.contains(pk_a).to_string() + ", held=" + tap.held.length().to_string() + ")")
+}
+
+test "release_pinned: cross-scope retire expiry during race grace keeps candidate alive and promotes it" {
+  let net = SimNet::new()
+  let tap = rpr_tap(net)
+  let _ = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  door.quiet_holds = true
+  let peer = server.device_id()
+
+  let old = rpr_must_link(net, client, peer, "a-main")
+  rpr_must(old.pin.is_none(), "scope A starts on main endpoint")
+  let place_b = Place::{ link_scope: "b", peer: peer }
+  let b_link = rpr_must_link(net, client, peer, "b-r1", at_scope="b", off=Some([direct_name, sim_r2]))
+  rpr_must(b_link.pin == Some(sim_r1), "scope B pinned to sim_r1 (distinct from sim_r2)")
+
+  // Wait for A's first healthy ping so answered_ms < ping_timeout_ms / 2.
+  net.rt.advance(tick_ms + 200)
+  rpr_must(old.answered_ms.is_some() && old.missed == 0, "scope A recorded healthy RTT")
+
+  // Retire B so its 10 s retire timer fires inside A's 1 s grace window:
+  // A's next ping misses at ~+8 s, hedge launches at +11 s, grace spans ~+11.06 s .. +12.06 s.
+  net.rt.advance(500)
+  client.retire(place_b, b_link)
+  rpr_must(client.retiring.length() == 1, "scope B link queued for retire")
+
+  let (next, r2_ep) = rpr_enter_grace(net, client, door, tap, peer, old)
+  // Advance until B's retire timer expires while A is still inside race_grace_ms.
+  let mut b_retired = false
+  for _ in 0..<20 {
+    net.rt.advance(50)
+    if client.retiring.length() == 0 {
+      b_retired = true
+      break
+    }
+  }
+  rpr_must(b_retired, "scope B retire timer expired inside A's grace window")
+  rpr_must(b_link.close_sent, "scope B retired link closed on expiry")
+  rpr_must(client.pinned.contains(sim_r2), "sim_r2 pinned endpoint survived scope B retire expiry")
+  rpr_must(!rpr_said_closed(net, r2_ep), "sim_r2 endpoint was never iroh.close'd")
+  rpr_must(next.usable(), "race.next remained usable after scope B retire expiry")
+
+  // Wait for grace window to finish and verify promotion.
+  net.rt.advance(race_grace_ms + 200)
+  match client.current(peer) {
+    Some(cur) => {
+      rpr_must(cur.uid == next.uid, "race.next promoted to current after grace")
+      rpr_must(cur.pin == Some(sim_r2), "promoted link uses sim_r2 pinned endpoint")
+    }
+    None => panic("release_pinned_race_test: scope A lost its link after grace")
+  }
+  rpr_close(net, Some(tap), door, client, server)
+}
+
+test "release_pinned: cross-scope drop_link, drop_way, and direct release_pinned keep race candidate alive" {
+  let net = SimNet::new()
+  let tap = rpr_tap(net)
+  let _ = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  door.quiet_holds = true
+  let peer = server.device_id()
+
+  let old = rpr_must_link(net, client, peer, "a-main")
+  rpr_must(old.pin.is_none(), "scope A on main endpoint")
+  let b1 = rpr_must_link(net, client, peer, "b-r1", at_scope="b", off=Some([direct_name, sim_r2]))
+  rpr_must(b1.pin == Some(sim_r1), "scope B pinned to sim_r1")
+  let b2 = rpr_must_link(net, client, peer, "c-r1", at_scope="c", off=Some([direct_name, sim_r2]))
+  rpr_must(b2.pin == Some(sim_r1), "scope C pinned to sim_r1")
+
+  net.rt.advance(tick_ms + 200)
+  let (next, r2_ep) = rpr_enter_grace(net, client, door, tap, peer, old)
+
+  client.drop_way(peer, link_scope="b")
+  client.drop_link(peer, link_scope="c")
+  client.release_pinned()
+
+  rpr_must(client.pinned.contains(sim_r2), "sim_r2 survived cross-scope drop_way/drop_link/release_pinned")
+  rpr_must(!rpr_said_closed(net, r2_ep), "sim_r2 endpoint was never closed")
+  rpr_must(next.usable(), "race.next remained usable")
+
+  net.rt.advance(race_grace_ms + 200)
+  match client.current(peer) {
+    Some(cur) => rpr_must(cur.uid == next.uid && cur.pin == Some(sim_r2), "race.next promoted after grace")
+    None => panic("release_pinned_race_test: scope A lost its link after cross-scope drops")
+  }
+  rpr_close(net, Some(tap), door, client, server)
+}
+
+test "release_pinned: self.live pinned link without race.next is protected until close_sent or released_idle" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let place = Place::{ link_scope: "", peer: peer }
+
+  let ep = match run_sync(net.rt, fn(k : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
+    client.pinned_endpoint_k(sim_r2, k)
+  }) {
+    effect::Exit::Succeeded(Some(e)) => e
+    _ => panic("release_pinned_race_test: pinned bind failed")
+  }
+  let r2_ep = rpr_ep(ep)
+
+  // Open directly via open_k so the link lives solely in self.live (not links/ways_of/retiring/racing).
+  let live_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.open_k(
+      place,
+      sim_creds("handoff"),
+      false,
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => live_box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      on=Some((sim_r2, ep)),
+    )
+  })
+  net.rt.advance(300)
+  let link = match live_box[0] {
+    Some(l) => l
+    None => panic("release_pinned_race_test: handoff open_k failed")
+  }
+  rpr_must(client.dialing == 0, "dialing == 0")
+  rpr_must(client.links.length() == 0 && client.ways_of.length() == 0 && client.retiring.length() == 0 && client.racing.length() == 0, "link lives solely in self.live")
+  rpr_must(link.usable() && !link.close_sent && !link.released_idle, "handoff link is active")
+
+  client.release_pinned()
+  rpr_must(client.pinned.contains(sim_r2), "self.live handoff link protected its pinned endpoint")
+  rpr_must(!rpr_said_closed(net, r2_ep), "pinned endpoint was not closed during handoff")
+
+  // Marking released_idle frees the pin immediately without waiting for gone.
+  link.released_idle = true
+  client.release_pinned()
+  rpr_must(client.pinned.length() == 0, "released_idle link releases pinned endpoint immediately")
+  rpr_must(rpr_said_closed(net, r2_ep), "released_idle closed pinned endpoint")
+
+  // Repeat for close_sent == true.
+  let ep2 = match run_sync(net.rt, fn(k : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
+    client.pinned_endpoint_k(sim_r2, k)
+  }) {
+    effect::Exit::Succeeded(Some(e)) => e
+    _ => panic("release_pinned_race_test: second pinned bind failed")
+  }
+  let r2_ep2 = rpr_ep(ep2)
+  let live_box2 : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.open_k(
+      place,
+      sim_creds("handoff2"),
+      false,
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => live_box2[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      on=Some((sim_r2, ep2)),
+    )
+  })
+  net.rt.advance(300)
+  let link2 = match live_box2[0] {
+    Some(l) => l
+    None => panic("release_pinned_race_test: second handoff open_k failed")
+  }
+  client.release_pinned()
+  rpr_must(client.pinned.contains(sim_r2), "second handoff link protected")
+  link2.close()
+  client.release_pinned()
+  rpr_must(client.pinned.length() == 0, "close_sent link releases pinned endpoint immediately")
+  rpr_must(rpr_said_closed(net, r2_ep2), "close_sent closed pinned endpoint")
+  rpr_close(net, None, door, client, server)
+}
+
+test "release_pinned: no endpoint leak on Won::Old, drop_link, end_race, and remote close" {
+  // (4a) Won::Old recovers old link during grace -> race.next closed and pin reclaimed immediately.
+  {
+    let net = SimNet::new()
+    let tap = rpr_tap(net)
+    let _ = net.relay(sim_r1, 20)
+    let _ = net.relay(sim_r2, 20)
+    let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+    door.quiet_holds = true
+    let peer = server.device_id()
+    let old = rpr_must_link(net, client, peer, "old-win")
+    net.rt.advance(tick_ms + 200)
+    let (next, r2_ep) = rpr_enter_grace(net, client, door, tap, peer, old)
+
+    door.quiet = false
+    net.rt.advance(200)
+    rpr_must(match client.current(peer) { Some(c) => c.uid == old.uid; None => false }, "old link won race")
+    rpr_must(next.close_sent, "discarded race.next closed")
+    rpr_must(client.pinned.length() == 0, "Won::Old reclaimed sim_r2 pinned endpoint immediately")
+    rpr_must(rpr_said_closed(net, r2_ep), "Won::Old sent iroh.close")
+    rpr_close(net, Some(tap), door, client, server)
+  }
+
+  // (4b) drop_link during grace (let_go calls end_race before release_pinned).
+  {
+    let net = SimNet::new()
+    let tap = rpr_tap(net)
+    let _ = net.relay(sim_r1, 20)
+    let _ = net.relay(sim_r2, 20)
+    let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+    door.quiet_holds = true
+    let peer = server.device_id()
+    let old = rpr_must_link(net, client, peer, "drop-race")
+    net.rt.advance(tick_ms + 200)
+    let (next, r2_ep) = rpr_enter_grace(net, client, door, tap, peer, old)
+
+    client.drop_link(peer)
+    rpr_must(next.close_sent, "drop_link closed race.next")
+    rpr_must(client.pinned.length() == 0, "drop_link reclaimed sim_r2 pinned endpoint immediately")
+    rpr_must(rpr_said_closed(net, r2_ep), "drop_link sent iroh.close")
+    rpr_close(net, Some(tap), door, client, server)
+  }
+
+  // (4c) end_race directly while old link stays open on main endpoint.
+  {
+    let net = SimNet::new()
+    let tap = rpr_tap(net)
+    let _ = net.relay(sim_r1, 20)
+    let _ = net.relay(sim_r2, 20)
+    let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+    door.quiet_holds = true
+    let peer = server.device_id()
+    let old = rpr_must_link(net, client, peer, "end-race")
+    net.rt.advance(tick_ms + 200)
+    let (next, r2_ep) = rpr_enter_grace(net, client, door, tap, peer, old)
+
+    client.end_race(Place::{ link_scope: "", peer: peer })
+    rpr_must(match client.current(peer) { Some(c) => c.uid == old.uid; None => false }, "old link remained current")
+    rpr_must(next.close_sent, "end_race closed race.next")
+    rpr_must(client.pinned.length() == 0, "end_race reclaimed sim_r2 pinned endpoint immediately")
+    rpr_must(rpr_said_closed(net, r2_ep), "end_race sent iroh.close")
+    rpr_close(net, Some(tap), door, client, server)
+  }
+
+  // (4d) Remote close (close_sent == false) reclaims pin inside Mesh::said.
+  {
+    let net = SimNet::new()
+    let _ = net.relay(sim_r1, 20)
+    let _ = net.relay(sim_r2, 20)
+    let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+    let peer = server.device_id()
+    let link = rpr_must_link(net, client, peer, "remote-close", off=Some([direct_name, sim_r1]))
+    rpr_must(link.pin == Some(sim_r2), "link pinned to sim_r2")
+    let r2_ep = rpr_pinned_ep(client, sim_r2)
+    rpr_must(client.pinned.length() == 1 && !link.close_sent, "pinned link active without close_sent")
+
+    net.end_conn_side(
+      net.conn_of(link),
+      0,
+      base_codec::json_obj([("kind", base_codec::json_str("transport")), ("reason", base_codec::json_str("remote_closed"))]),
+    )
+    net.rt.advance(100)
+    rpr_must(!link.close_sent, "remote close never set close_sent")
+    rpr_must(link.gone.is_done(), "remote close resolved link.gone")
+    rpr_must(client.pinned.length() == 0, "Mesh::said reclaimed orphaned pinned endpoint on remote close")
+    rpr_must(rpr_said_closed(net, r2_ep), "Mesh::said sent iroh.close")
+    rpr_close(net, None, door, client, server)
+  }
+}
+
+test "release_pinned: 7 s RTT slow link in-flight POST completes without interruption" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 3500)
+  let (client, server, door, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("slow-7s"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => link_box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(8000)
+  let link = match link_box[0] {
+    Some(l) => l
+    None => panic("release_pinned_race_test: 7 s RTT link failed to open")
+  }
+  let status = [0]
+  let got = [""]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.request_k(
+      "POST",
+      "/slow",
+      fn(rex : effect::Exit[Reply]) -> Unit {
+        match rex {
+          effect::Exit::Succeeded(reply) => {
+            status[0] = reply.status
+            reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
+              match bex {
+                effect::Exit::Succeeded(bytes) => got[0] = wire::utf8_decode_lossy(bytes)
+                _ => ()
+              }
+              k(effect::Exit::Succeeded(()))
+            })
+          }
+          _ => k(effect::Exit::Succeeded(()))
+        }
+      },
+      body="hello-7s-rtt".to_bytes(),
+    )
+  })
+  net.rt.advance(16000)
+  rpr_must(status[0] == 200, "in-flight POST returned status 200, got " + status[0].to_string())
+  rpr_must(got[0] == "echo:/slow:hello-7s-rtt", "in-flight POST body matched, got " + got[0])
+  rpr_must(link.usable(), "slow link remained usable after POST")
+  rpr_close(net, None, door, client, server)
+}

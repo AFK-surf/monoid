@@ -1084,8 +1084,8 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
     }
     None => ()
   }
-  self.release_pinned()
   self.end_race(place)
+  self.release_pinned()
   self.unheed_replaced(pk, "left")
   self.changed()
   self.tell_health(place)
@@ -1118,6 +1118,9 @@ fn Mesh::said(self : Mesh, link : Link) -> Unit {
       }
     }
     self.live = kept
+    if link.pin.is_some() && !self.closed {
+      self.release_pinned()
+    }
     self.eased()
   }
 }
