@@ -131,7 +131,7 @@ struct WsBallRig {
 /// A control 600 pt wide with snow on it, its top edge at `top`, its layer over a window of 800 x `h`; `over`: what
 /// stands right over it, 36 pt high.
 fn ws_ball_rig(key : String, top~ : Double = 400.0, h~ : Double = 500.0, over? : (view::View, () -> Unit) -> Unit, behind? : SnowBehind, chat~ : signals::Signal[Int] = signals::signal(0), same_key~ : Bool = true) -> WsBallRig {
-  sfbase::christmas_recap_feature.set(true)
+  ws_test_on.set(true)
   recap_reset()
   let spy = WsGpuSpy::new()
   let tapped = signals::ref_new(0)
@@ -226,7 +226,7 @@ fn WsBallRig::put_away(self : WsBallRig) -> Unit {
 
 ///|
 fn WsBallRig::done(self : WsBallRig, base_sh : Int, base_tgt : Int, label : String) -> Unit {
-  sfbase::christmas_recap_feature.set(false)
+  ws_test_on.set(false)
   self.t.draw()
   ws_assert_gpu_baseline(base_sh, base_tgt, label)
   ws_spy_cleanup()

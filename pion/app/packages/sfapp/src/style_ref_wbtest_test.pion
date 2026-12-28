@@ -92,39 +92,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // (one instance fewer, the chevron not drawn); the wide ones as they were.
   // Invar #2639, #2732: a still box's edges and hairlines lie on whole pixels. At most 3 instances of a list move, by at most
   // 0.25pt; as many instances of the same kinds.
+  // Desktop rail no longer mounts the 2026 Christmas replay button icon: all 16 narrow lists match byte for byte; wide lists drop that icon.
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 19854:7381c943
-    #|waiting wide 15439:75fb33a5
+    #|waiting wide 15141:ab39c2a0
     #|waiting-dark narrow 19773:263889fe
-    #|waiting-dark wide 15375:a16caa
+    #|waiting-dark wide 15079:f4f0d393
     #|finding narrow 19323:51bf16bc
-    #|finding wide 17563:5c04bbb2
+    #|finding wide 17165:adf0dfc4
     #|finding-dark narrow 19198:22e5d047
-    #|finding-dark wide 17455:9e219fa7
+    #|finding-dark wide 17059:3b747c55
     #|code narrow 19834:3ad223a3
-    #|code wide 15398:82f46593
+    #|code wide 15100:b7aa0856
     #|code-dark narrow 19708:47d1f222
-    #|code-dark wide 15289:c823f1d2
+    #|code-dark wide 14993:ae139583
     #|wrong narrow 20406:3849dc46
-    #|wrong wide 15870:ec8ec465
+    #|wrong wide 15572:41dc770
     #|wrong-dark narrow 20235:21ec954d
-    #|wrong-dark wide 15716:61d50924
+    #|wrong-dark wide 15420:25a31335
     #|checking narrow 16579:552fac35
-    #|checking wide 15328:8923a00c
+    #|checking wide 14933:7a418535
     #|checking-dark narrow 16489:6e3da47a
-    #|checking-dark wide 15255:cf6d939b
+    #|checking-dark wide 14862:688d5772
     #|none narrow 23400:7447813e
-    #|none wide 17976:54bef101
+    #|none wide 17678:b030a6c
     #|none-dark narrow 23283:a4eaa7db
-    #|none-dark wide 17876:cd0c3826
+    #|none-dark wide 17580:4fac90f
     #|failed narrow 12840:7fe078cd
-    #|failed wide 10223:903de63c
+    #|failed wide 9928:fcd0f1f1
     #|failed-dark narrow 12783:4b74cf56
-    #|failed-dark wide 10183:b7e89e67
+    #|failed-dark wide 9890:56a9f3a6
     #|nocode narrow 19854:7381c943
-    #|nocode wide 15439:75fb33a5
+    #|nocode wide 15141:ab39c2a0
     #|nocode-dark narrow 19773:263889fe
-    #|nocode-dark wide 15375:a16caa
+    #|nocode-dark wide 15079:f4f0d393
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -221,19 +222,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // Drawing at the default display rate changes only those coordinates in the narrow lists.
   // Invar #2639, #2732: a still box's edges and hairlines lie on whole pixels. Instances move by at most 0.17pt, as many
   // of the same kinds; the narrow station lists are shorter for their numbers alone, whole now.
+  // Desktop rail no longer mounts the 2026 Christmas replay button icon: all 6 narrow lists match byte for byte; wide lists drop that icon.
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 32988:341b5d05
     #|station narrow 68560:a757b86
     #|me-reading narrow 41291:22ba276a
-    #|settings wide 75788:b3d06a45
-    #|station wide 91652:fa029a69
-    #|me-reading wide 64985:278e35a1
+    #|settings wide 75310:7e6dd8fa
+    #|station wide 91172:84298717
+    #|me-reading wide 64504:a4d1b5c2
     #|settings-dark narrow 33021:94e5a123
     #|station-dark narrow 68265:4c0367bc
     #|me-reading-dark narrow 41337:f80cc90e
-    #|settings-dark wide 75632:7c452e35
-    #|station-dark wide 91284:ee64fe72
-    #|me-reading-dark wide 64914:87759b7
+    #|settings-dark wide 75155:4cd898f2
+    #|station-dark wide 90803:7b62c17d
+    #|me-reading-dark wide 64433:f422a508
     #|
 
   ), "style_ref_wbtest.mbt:186")

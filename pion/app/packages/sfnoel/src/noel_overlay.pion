@@ -133,9 +133,10 @@ pub fn parse_noel_command(raw : String) -> Bool {
 }
 
 ///|
-/// Whether `raw` is a `/noel` this device acts on: for a newcomer it is words like any others. Read untracked (a press's).
+/// Whether `raw` is a `/noel` this device acts on: retired in production (sent as normal words); only
+/// `STILLFAIL_NOEL=1` enables it. Read untracked (a press's).
 pub fn noel_command_on(raw : String) -> Bool {
-  signals::untracked(fn() { sfbase::christmas_recap_feature.get() }) && parse_noel_command(raw)
+  ui::env("STILLFAIL_NOEL") == "1" && parse_noel_command(raw)
 }
 
 ///|
@@ -756,8 +757,10 @@ pub fn noel_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> 
 
 ///|
 /// Static golden Christmas star shown beside a chat composer when reduced motion is enabled
-/// (or when GPU rendering is unavailable). Clicking it dismisses the star.
+/// (or when GPU rendering is unavailable). Clicking it dismisses the star. Retired in production; only
+/// `STILLFAIL_NOEL=1` mounts it.
 pub fn noel_star_node(parent : view::View, chat_key : String, tips : sf::TipLayer) -> Unit {
+  guard ui::env("STILLFAIL_NOEL") == "1" else { return }
   parent.show(at_once=true, fn() { noel_star_shown(chat_key) }, fn(slot) {
     let side = sf::theme().round.side
     sf::action_box_node(slot, fn() { sf::t("web-main.noel.starLabel") }, fn(_) {

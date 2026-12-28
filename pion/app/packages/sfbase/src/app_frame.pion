@@ -85,9 +85,9 @@ pub fn remote_workspace_off_reset() -> Unit {
 }
 
 ///|
-/// Whether 2026's Christmas (the recap, its replay buttons, the winter snow, `/noel`) is on: for everyone but a newcomer
-/// (the prefs' `newcomer`), once the prefs have come (features_from_prefs), so nothing of it shows before what says the
-/// recap was seen. Followed.
+/// Whether the manual 2026 Christmas Recap replay (Settings › About, its internal frosted cards, and closing the recap on
+/// sign-out) is available: for everyone but a newcomer (the prefs' `newcomer`), once the prefs have come
+/// (`features_from_prefs`). Followed.
 // monoid-process-global: the device's prefs have come, one for every window as they are
 pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 

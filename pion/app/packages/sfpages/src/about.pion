@@ -130,7 +130,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
           sf::row_box_node(g, fn() { sf::t("web-pages.settings.nav.changelog") }, press=fn() { (core.push)(.Changelog) }, fn(row) {
             row.chevron()
           }, loc="src/sfpages/about.pion@stillfail")
-          // (the way back to the recap on every screen: the rail's own is a wide window's alone)
+          // (manual replay entry for the 2026 Christmas Recap on every screen, hidden for newcomers)
           g.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(slot) {
             sf::row_box_node(slot, fn() { sf::t("web-main.recap.replay") }, press=fn() { sfnoel::recap_open_manual() }, fn(row) {
               row.chevron()
