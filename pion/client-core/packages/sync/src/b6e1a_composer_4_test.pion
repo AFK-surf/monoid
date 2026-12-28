@@ -576,7 +576,7 @@ test "b6e1a composer 55/56: remote_drive_bmp_does_not_download_whole_file_for_cr
     "{\"id\":101,\"call\":\"composer.add\",\"params\":{\"key\":\"" + st + ":k\",\"station\":\"" + st + "\",\"files\":[{\"id\":\"bmp1\",\"name\":\"huge.bmp\",\"size\":" + size.to_string() + ",\"drive\":{\"station\":\"" + other + "\",\"root\":\"/r\",\"path\":\"huge.bmp\"}}]}}",
   )
   b6e1a_cm_settle(rt)
-  b6e1a_cm_must(reads == [(0, 65536), (0, 4 * 1024 * 1024)], "bounded 64KiB probe + first 4MiB chunk only")
+  b6e1a_cm_must(reads == [(0, 65536), (0, UPLOAD_PART_INITIAL)], "bounded 64KiB probe + first 512KiB chunk only")
 }
 
 test "b6e1a composer 56/56: real_avif_image_measured_from_ispe_carries_dimensions_into_take_and_sent_attachment" {

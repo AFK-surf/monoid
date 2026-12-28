@@ -454,11 +454,11 @@ test "B1a board.drafts: a draft's file its host holds put up a part at a time as
   st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
   let _ = rt.run_ready()
   let first = st.seen[st.seen.length() - 1]
-  bp_must(first.starts_with("POST /uploads/parts?") && first.contains("&size=" + size.to_string() + "&offset=0") && st.bodies[st.seen.length() - 1].length() == views::UPLOAD_PART, "its first part: " + st.seen.join(" | "))
-  st.answer(first, 200, "{\"have\":" + views::UPLOAD_PART.to_string() + "}")
+  bp_must(first.starts_with("POST /uploads/parts?") && first.contains("&size=" + size.to_string() + "&offset=0") && st.bodies[st.seen.length() - 1].length() == UPLOAD_PART_INITIAL, "its first part: " + st.seen.join(" | "))
+  st.answer(first, 200, "{\"have\":" + UPLOAD_PART_INITIAL.to_string() + "}")
   let _ = rt.run_ready()
   let second = st.seen[st.seen.length() - 1]
-  bp_must(second.contains("&offset=" + views::UPLOAD_PART.to_string()) && st.bodies[st.seen.length() - 1].length() == 5, "then the rest from what the station has: " + second)
+  bp_must(second.contains("&offset=" + UPLOAD_PART_INITIAL.to_string()) && st.bodies[st.seen.length() - 1].length() == size - UPLOAD_PART_INITIAL, "then the rest from what the station has: " + second)
   st.answer(second, 200, "{\"file\":{\"path\":\"/srv/uploads/f1.mov\"}}")
   let _ = rt.run_ready()
   bp_must(st.body_of("POST /board/files").contains("/srv/uploads/f1.mov"), "named to the station: " + st.seen.join(" | "))
@@ -518,8 +518,8 @@ test "R4 cached upload: a restarted board reads and posts one part at a time and
   let address = ws + "/st1"
   let kept = KeptSim::new(rt)
   core.drive_kept = kept.drive_kept(rt)
-  let part_size = views::UPLOAD_PART
-  let size = part_size + 5
+  let part_size = UPLOAD_PART_INITIAL
+  let size = views::UPLOAD_PART + 5
   let held = FakePicked::new(7, size)
   core.set_picked_host(held.host())
   let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", address, "f1", 7, size.to_int64())
@@ -574,8 +574,8 @@ test "independent board restored with size unavailable at board.drafts" {
   let address = ws + "/st1"
   let kept = KeptSim::new(rt)
   core.drive_kept = kept.drive_kept(rt)
-  let part_size = views::UPLOAD_PART
-  let size = part_size + 5
+  let part_size = UPLOAD_PART_INITIAL
+  let size = views::UPLOAD_PART + 5
   let held = FakePicked::new(7, size)
   core.set_picked_host(held.host())
   let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", address, "f1", 7, size.to_int64())
