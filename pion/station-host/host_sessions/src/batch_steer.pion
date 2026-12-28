@@ -7,8 +7,9 @@ struct WrittenInput {
   // Its own notices are those after this one: those before were given with a write before it, or had been.
   notices_after : Int64
   text : String
-  // What its agent knows it by, "" not known: a Claude Code the name it went under (written_ids.pion), a Codex or MAR the
-  // number it took it under (written_marks.pion). What the station said in it is known by that too (owed_written.pion).
+  // What its agent knows it by, "" not known: a Claude Code (written_ids.pion) or a Vibe (`new_name`) the name it went
+  // under, a Codex or MAR the number it took it under (written_marks.pion). What the station said in it is known by that
+  // too (owed_written.pion).
   id : String
 }
 
@@ -52,6 +53,9 @@ fn steer_queue(runtime : String = "") -> SteerQueue {
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
   SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
 }
+
+// What Vibe is to know the next write by, for it says of that alone that it read it. "": another runtime's.
+fn SteerQueue::new_name(self : SteerQueue) -> String { if self.enabled && !self.apart { acp_new_id("vibe") } else { "" } }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
 

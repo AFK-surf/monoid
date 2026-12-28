@@ -41,7 +41,8 @@ fn vibe_init_pending_steers(p : AcpProcess, prompt : String) -> Map[String, Vibe
 }
 
 fn vibe_send_steer(p : AcpProcess, session : String, steer_text : String, pending : Map[String, VibePendingSteer], seq : Int = 0, mark~ : String = "") -> Result[Unit, String] {
-  let sid = acp_new_id("vibe")
+  // (the station's own reminder comes with none)
+  let sid = match mark_name(mark) { "" => acp_new_id("vibe"); given => given }
   if mark != "" { (p.warm.vibe_names.write)(mark_known(mark, sid)) }
   acp_call(
     p.io,

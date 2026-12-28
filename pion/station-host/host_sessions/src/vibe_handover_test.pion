@@ -1,0 +1,315 @@
+// What a Vibe was written into its turn and has yet to say that it read, as its station hands the turn on
+// (vibe_handover.pion) or is killed (written_marks.pion). Each goes by the name it was written under, whatever numbers a
+// process gives the station's own notices: what Vibe read, in whatever order and whichever process heard it, is told no
+// more, and the rest once as the turn is over.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+let VH_ID : String = "vibe-session"
+
+// Chat `p`, which leads `c`, on a Vibe in its turn `p2`: its station (`a`, `run`) and the thread that follows the turn (`p`,
+// `input`, `sent`). `marks`: what the process that holds Vibe keeps of each write; `names`: what each went under.
+struct VhTurn {
+  w : World
+  mut a : OoStation
+  mut run : Running
+  mut p : AcpProcess
+  mut input : RunnerInput
+  mut sent : Map[String, VibePendingSteer]
+  marks : Array[String]
+  names : Map[String, String]
+  mut at : Int64
+}
+
+fn vh_run() -> Running { Running::{ ..r2_make_run("cc", "p2", ["cc"]), steerable: true, opening: false, queue: steer_queue("vibe") } }
+
+// The thread that follows `run` from here on, as `agent` says how its Vibe stood.
+fn vh_follows(a : OoStation, run : Running, marks : Array[String], agent : base_codec::Json) -> (AcpProcess, RunnerInput, Map[String, VibePendingSteer]) {
+  let input = RunnerInput::{ ..warm_input(VH_ID), key: "p", turn: "p2", inbox: run.input, sessions: a.owner.box }
+  let p = AcpProcess::new(cl_noop_io(), acp_live_spec(station_drivers::RuntimeKind::Vibe, a.data, None), input, AgyState::unwatched())
+  p.take(agent, VH_ID, "", true)
+  p.warm.vibe_names = RunnerNames::{
+    write: fn(mark : String) -> Unit { marks.push(mark) },
+    read: fn(_ : String, id : String) -> Unit { for i, m in marks { if field(sched_j(m), "id") == id { marks[i] = mark_read(m) } } },
+  }
+  (p, input, vibe_init_pending_steers(p, ""))
+}
+
+// `others`: how many notices `p` was told and read before, which only this process counts.
+fn vh_turn(w : World, name : String, others : Int) -> VhTurn {
+  let a = nkl_station(w, "vibe-" + name)
+  a.chat("c")
+  a.opened("", "c", "", "p")
+  jno_must_run(a.db, "UPDATE sessions SET runtime='vibe',runtime_session_id=?1 WHERE key='p'", [base_codec::json_str(VH_ID)])
+  jno_must_run(a.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.0','p',1)", [])
+  jno_must_run(a.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'p','ember',1)", [])
+  sched_must(a.owner.notices.keep_in(a.db).is_ok(), "what was told")
+  for _ in 0..<others { sched_must(a.owner.notices.push(a.db, "p", "read before", 1000L) is Ok(true), "told before"); a.reads("p") }
+  r2_seed_turn(a.db, "p", "p2", "cc", "input", 1300L)
+  let run = vh_run()
+  a.owner.active.set("p", run)
+  let marks : Array[String] = []
+  let (p, input, sent) = vh_follows(a, run, marks, base_codec::json_null())
+  VhTurn::{ w, a, run, p, input, sent, marks, names: Map::new(), at: 1400L }
+}
+
+fn VhTurn::now(self : VhTurn) -> Int64 { self.at += 10L; self.at }
+
+// What a person said, that a job is over, and how a turn of the chat it leads ended: all one write can hold.
+fn vh_words(x : String) -> Array[String] { ["note " + x, "job " + x, "words of " + x] }
+
+fn VhTurn::writes(self : VhTurn, x : String) -> Unit {
+  let (db, o) = (self.a.db, self.a.owner)
+  dreg_insert_incoming(db, "p", false, 10 + self.names.length(), "note " + x, self.now())
+  sched_must(o.notices.push(db, "p", "job " + x, self.now()) is Ok(true), "told")
+  self.a.ends("c", x, at=self.now())
+  sched_must(pt_deliver(self.w, db, o, "p", [], [], self.now()).is_ok(), "given")
+  let raw = wm_taken(self.run)
+  for words in vh_words(x) { sched_must(count_occurrences(raw, words) == 1, x + " goes: " + raw) }
+  self.goes(x, raw)
+}
+
+fn VhTurn::goes(self : VhTurn, x : String, raw : String) -> Unit {
+  sched_must(vibe_send_steer(self.p, VH_ID, wo_text(raw), self.sent, seq=unpack_steer(raw).0, mark=steer_mark(raw)).is_ok(), "sent")
+  self.names.set(x, match self.p.warm.vibe_in_flight { Some((id, _)) => id; None => panic("not in flight") })
+}
+
+// Vibe says of `x` that it is "taken", "refused" or "read".
+fn VhTurn::says(self : VhTurn, x : String, what : String) -> Unit {
+  let id = self.names[x]
+  if what == "read" {
+    vibe_handle_steered_notif(self.p, self.input, sched_j("{\"params\":{\"sessionId\":\"" + VH_ID + "\",\"deliveryId\":\"" + id + "\"}}"), VH_ID, 4, -1L, self.sent)
+    return
+  }
+  let answer = sched_j("{\"id\":\"" + id + "\",\"result\":{\"accepted\":" + (what == "taken").to_string() + "}}")
+  sched_must(vibe_handle_steer_reply(self.p, self.p.kept, acp_run_for("vibe", self.a.data, "", "", ""), self.input, id, answer, -1L, self.sent).is_ok(), "answered")
+}
+
+// The station takes in what its thread told it of that.
+fn VhTurn::hears(self : VhTurn) -> Unit {
+  let (db, o, at) = (self.a.db, self.a.owner, self.now())
+  for r in rdl_drain_requests(o.box) {
+    match r {
+      SteerReceipt(key, turn, seq, receipt) => sched_must(batch_receipt(db, o, key, turn, seq, receipt, at).is_ok(), "heard")
+      Written(key, turn) => sched_must(handle_turn_written(db, o, key, turn, at).is_ok(), "written")
+      Read(key, turn) => sched_must(handle_turn_read(db, o, key, turn, at_ms=at).is_ok(), "read")
+      SteerRejected(key, turn) => handle_turn_steer_rejected(db, o, key, turn)
+      _ => ()
+    }
+  }
+}
+
+// The station goes, its Vibe left at work: what it hands over.
+fn VhTurn::hands(self : VhTurn) -> ClaimedHandover {
+  let (a, at) = (self.a, self.now())
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Vibe, "p")
+  let runners = station_drivers::runners_dir(a.data, "/")
+  sched_must(station_sys::mkdir_p(runners), "runners")
+  orp_seed_runner(runners, id, host_shim::pid())
+  let slot = WarmRunner::{ ..osr_make_warm("p", "p2"), id }
+  a.owner.warm.set("p", slot)
+  let _ = slot.told.send(self.p.snapshot(id))
+  let _ = slot.joined.send(false)
+  let (left, told) = settle_for_handover_at(None, a.engine, a.db, a.owner, a.owner.box, fn() -> Int64 { at }, wait_ms=0L)
+  sched_must(hand_over(self.w, a.data, a.db, a.owner, left, told, handing_over=true), "handed over")
+  let from = claim_handover_file(a.data + "/run", now=at).0
+  sched_must(from.turns.get("p") == Some("p2") && from.agents.contains("p"), "its turn")
+  let unread : Array[String] = []
+  if prop(sched_j(from.agents["p"]), "vibePendingReads") is Arr(xs) {
+    for x in xs {
+      let id = field(x, "id")
+      sched_must(!unread.contains(id), "handed on once: " + id)
+      unread.push(id)
+    }
+  }
+  from
+}
+
+// The station's next process has the turn: as `from` hands it on (adopt_turn.pion), or, with nothing handed over, as the
+// process that holds Vibe says of what was written.
+fn VhTurn::next(self : VhTurn, from : ClaimedHandover) -> Unit {
+  self.a.engine.close()
+  let b = oo_open(self.w, self.a.name, self.a.data, self.a.db)
+  let (db, o, at) = (b.db, b.owner, self.now())
+  sched_must(o.notices.keep_in(db).is_ok(), "what was told")
+  reconcile_claimed_handover(db, from)
+  let agent = match from.agents.get("p") { Some(said) => sched_j(said); None => base_codec::json_null() }
+  let (pending, direct_ack, unread, unread_marks) = restore_vibe_handover_refs(agent, "p2")
+  let run = Running::{ ..vh_run(), pending, direct_ack, unread }
+  if unread_marks.length() > 0 { run.mark_unread_deliveries(unread_marks) }
+  if pending is Some(p) && p.deliveries.length() > 0 { run.mark_unread_deliveries(p.deliveries) }
+  restore_vibe_queue(run, agent)
+  run.queue.asking = !(agent is Obj(_))
+  let mark = unread_taken_up(db, o.notices, "p", run, wm_log)
+  o.active.set("p", run)
+  let (p, input, sent) = vh_follows(b, run, self.marks, agent)
+  if mark != "" { let _ = vibe_marks_taken(p, input, mark) }
+  if run.queue.asking {
+    let _ = written_marks_told(db, o, "p", "p2", wm_marks(self.marks), at, wm_log)
+    let _ = vibe_marks_taken(p, input, wm_taken(run))
+  }
+  self.a = b
+  self.run = run
+  self.p = p
+  self.input = input
+  self.sent = sent
+  take_up_notices(db, o, from.notices, at)
+  owed_look(b.remote, db, o)
+}
+
+// Each of `steps`, with ", " between: what is written ("one", or the station's own "reminder"), what Vibe says of it ("one
+// taken", "one refused", "one read"; "late": its station goes before it heard so), "waits": it is written nothing yet,
+// "handed": the next process has the turn, "killed": so, with nothing handed over.
+fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
+  for step in steps.split(", ") {
+    let said = step.split(" ")
+    match step {
+      "handed" => self.next(self.hands())
+      "killed" => self.next(ClaimedHandover::none(self.a.data + "/run"))
+      "waits" => sched_must(!self.run.can_send_batch(), steps + ": it waits")
+      "reminder" => {
+        sched_must(self.run.steer_direct(user_line("say how it goes"), self.now()), "reminded")
+        self.goes(step, wm_taken(self.run))
+      }
+      _ if said.length() == 1 => self.writes(step)
+      _ => { self.says(said[0], said[1]); if said.length() == 2 { self.hears() } }
+    }
+  }
+}
+
+// The turn is over: what of all this goes with the next, each once and whole, and nothing else is kept.
+fn VhTurn::over(self : VhTurn) -> String {
+  let (db, o) = (self.a.db, self.a.owner)
+  jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id='p2'", [])
+  let _ = actor_handle_ended_with(None, None, self.a.engine, db, o, "p", "p2", None, self.a.data, self.now(), 10000L)
+  owed_look(self.a.remote, db, o)
+  let started : Array[String] = []
+  sched_must(pt_deliver(self.w, db, o, "p", [], started, self.now()).is_ok(), "the next")
+  let again : Array[String] = []
+  for x in self.names.keys() {
+    let ns : Array[Int] = []
+    for words in vh_words(x) { ns.push(count_occurrences(started.join("\n"), words)) }
+    if ns != [0, 0, 0] { again.push(if ns == [1, 1, 1] { x } else { x + " in part" }) }
+  }
+  let kept = int_column(ma_row(db, "SELECT (SELECT COUNT(*) FROM station_notices)+(SELECT COUNT(*) FROM opener_owed WHERE stage='owed')+(SELECT COUNT(*) FROM deliveries WHERE delivered_at IS NULL) AS n"), "n")
+  if kept != again.length().to_int64() * 3L { again.push(kept.to_string() + " kept") }
+  self.a.close()
+  again.join(", ")
+}
+
+test "vibe handover: what it read is told no more and the rest once, whichever process heard it and whatever was told before" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for c in [
+    ("one, handed", "one"),
+    ("one, handed, one taken", "one"),
+    ("one, handed, one refused", "one"),
+    ("one, handed, one taken, one read", ""),
+    ("one, handed, one read, one taken", ""),
+    ("one, one read, handed, one taken", ""),
+    ("one, one read, handed", "one"),
+    ("one, one taken late, handed, one read", ""),
+    ("one, one taken, handed", "one"),
+    ("one, one taken, handed, one refused", "one"),
+    ("one, one taken, handed, one read", ""),
+    ("one, one taken, one read late, handed", ""),
+    ("one, one taken, two, two taken, handed, two read, one read", ""),
+    ("one, one taken, two, two taken, handed, two read", "one"),
+    ("one, one taken, two, two taken, handed, one read", "two"),
+    ("one, one taken, two, handed, two taken, two read", "one"),
+    ("one, one taken, two, handed, one read", "two"),
+    ("one, one taken, two, handed, two refused, one read", "two"),
+    ("one, one taken, handed, two, two taken, two read", "one"),
+    ("one, one taken, handed, two, two taken, one read", "two"),
+    ("one, handed, handed, one taken, one read", ""),
+    ("one, one taken, handed, handed, one read", ""),
+    ("one, one taken, two, handed, handed, two taken, two read", "one"),
+    ("one, one taken, handed, two, two taken, handed, one read", "two"),
+    ("one, one taken, two, two taken, one read, handed", "two"),
+    ("one, killed", "one"),
+    ("one, killed, one refused", "one"),
+    ("one, killed, one taken, one read", ""),
+    ("one, one taken, killed", "one"),
+    ("one, one taken, killed, one read", ""),
+    ("one, one taken, one read late, killed", ""),
+    ("one, one taken, two, two taken, killed, two read", "one"),
+    ("one, one taken, handed, killed, one read", ""),
+    ("one, one taken, handed, two, two taken, killed, two read", "one"),
+  ] {
+    let (steps, again) = c
+    for others in [0, 1, 4] {
+      let t = vh_turn(w, steps.replace(", ", "-").replace(" ", "-") + "-" + others.to_string(), others)
+      t.does(steps)
+      let went = t.over()
+      sched_must(went == again, steps + ", " + others.to_string() + " read before: told again [" + went + "], not [" + again + "]")
+    }
+  }
+}
+
+test "vibe handover: a notice of the turn before that comes back meanwhile is not taken for read with what is in flight" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for others in [0, 1, 4] {
+    let t = vh_turn(w, "back-" + others.to_string(), others)
+    r2_seed_turn(t.a.db, "p", "p1", "cc", "input", WID_AT)
+    let _ = nkl_seed_given(t.a.db, "p", "p1", "u1", "the build ended", 1200L, written=true)
+    t.does("one, handed")
+    let (db, o) = (t.a.db, t.a.owner)
+    jno_must_run(db, "UPDATE turns SET ended_at=1440,declared='all_done' WHERE id='p1'", [])
+    o.notices.look = true
+    owed_look(t.a.remote, db, o)
+    sched_must(t.a.heard("p").join("|").contains("the build ended"), "it is back: " + t.a.heard("p").join("|"))
+    t.does("one taken, one read")
+    sched_must(pt_deliver(w, db, o, "p", [], [], t.now()).is_ok(), "given")
+    let raw = wm_taken(t.run)
+    sched_must(count_occurrences(raw, "the build ended") == 1 && !raw.contains(" one"), others.to_string() + " read before: " + raw)
+    t.goes("back", raw)
+    t.does("back taken, back read")
+    let went = t.over()
+    sched_must(went == "", "told again: " + went)
+  }
+}
+
+test "vibe handover: the station's own reminder is no write of its chat" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for c in [
+    ("reminder, handed, reminder taken, reminder read, one, one taken, one read", ""),
+    ("reminder, handed, reminder read, reminder taken, one, one taken", "one"),
+    ("reminder, handed, reminder taken, reminder read, one, one taken, handed, one read", ""),
+    ("reminder, reminder taken, handed, waits, reminder read, one, one taken, one read", ""),
+    ("reminder, reminder taken, handed, waits, reminder read, one, one taken", "one"),
+  ] {
+    let (steps, again) = c
+    let t = vh_turn(w, steps.replace(", ", "-").replace(" ", "-"), 1)
+    t.does(steps)
+    let went = t.over()
+    sched_must(went == again, steps + ": told again [" + went + "]")
+  }
+}
+
+test "vibe handover: a station from before names no notice it wrote, so these are told once more, and the message is not" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for steps in ["one", "one, one taken"] {
+    let t = vh_turn(w, "before-" + steps.length().to_string(), 1)
+    t.does(steps)
+    let from = t.hands()
+    // (it says how far its own process had counted, and of one in flight alone nothing else)
+    let agent = match sched_j(from.agents["p"]) { Obj(fields) => fields; _ => panic("no agent") }
+    for i, f in agent { if f.0 == "vibeInFlight" && f.1 is Obj(had) { base_codec::json_obj_set(had, "noticesUpto", base_codec::json_int(99)) } }
+    let kept : Array[(String, base_codec::Json)] = []
+    for f in agent { if f.0 != "vibeWrittenInputs" || steps != "one" { kept.push(f) } }
+    from.agents.set("p", base_codec::json_stringify(base_codec::json_obj(kept)))
+    jno_must_run(t.a.db, "UPDATE station_notices SET name=''", [])
+    jno_must_run(t.a.db, "UPDATE opener_owed SET name=''", [])
+    t.next(from)
+    t.does(if steps == "one" { "one taken, one read" } else { "one read" })
+    let went = t.over()
+    sched_must(went == "one in part, 2 kept", steps + ": " + went)
+  }
+}

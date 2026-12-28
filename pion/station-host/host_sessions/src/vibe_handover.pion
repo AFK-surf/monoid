@@ -93,16 +93,14 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
               }
             }
             // Keep the legacy unread marks below. New hosts also need the uncommitted
-            // input for each delivery so that a read after takeover commits it once.
-            if vpr_count > 0 && vpr_count == run.queue.written.length() {
-              let refs : Array[base_codec::Json] = []
-              for b in run.queue.written {
-                let fields : Array[(String, base_codec::Json)] = []
-                vibe_pending_fields(fields, b.pending)
-                refs.push(base_codec::json_obj(fields))
-              }
-              new_afs.push(("vibeWrittenInputs", base_codec::json_arr(refs)))
+            // input for each delivery so that a read after takeover commits it once (none: one in flight is the first).
+            let refs : Array[base_codec::Json] = []
+            for b in run.queue.written {
+              let fields : Array[(String, base_codec::Json)] = []
+              vibe_pending_fields(fields, b.pending)
+              refs.push(base_codec::json_obj(fields))
             }
+            new_afs.push(("vibeWrittenInputs", base_codec::json_arr(refs)))
             let new_sfs : Array[(String, base_codec::Json)] = []
             for sf in sfs {
               if sf.0 == "agent" {
@@ -157,8 +155,7 @@ fn restore_vibe_handover_refs(said_json : base_codec::Json, turn : String) -> (O
     return (None, 0, has_vpr, unread_marks)
   }
   let direct_ack = match prop(vif, "directAck") { Num(d, _) => d.to_int(); _ => 0 }
-  let has_pending = prop(vif, "deliveries") is Arr(_) || prop(vif, "noticesUpto") is Num(_, _) || prop(vif, "choices") is Arr(_) || prop(vif, "widgets") is Arr(_) || prop(vif, "moved") is Bool(_)
-  if !has_pending {
+  if !vibe_flight_holds(vif) {
     return (None, direct_ack, has_vpr, unread_marks)
   }
   let pi = vibe_pending_from_fields(vif, turn)
@@ -181,6 +178,26 @@ fn is_bridged_vibe_runner(runners : String, id : String) -> Bool {
   }
 }
 
+// Whether what was in flight as the station went is of its chat: the station's own reminder says none of these.
+fn vibe_flight_holds(vif : base_codec::Json) -> Bool {
+  prop(vif, "deliveries") is Arr(_) || prop(vif, "choices") is Arr(_) || prop(vif, "widgets") is Arr(_) || prop(vif, "moved") is Bool(_)
+}
+
+// What Vibe was written and has yet to read, under the name each went by. None: the station before did not say it of each.
+fn vibe_handed_inputs(agent : base_codec::Json) -> Option[Array[(String, base_codec::Json)]] {
+  let ids = match prop(agent, "vibePendingReads") { Arr(xs) => xs; _ => [] }
+  match prop(agent, "vibeWrittenInputs") {
+    Arr(refs) if refs.length() == ids.length() => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i, ref in refs { out.push((field(ids[i], "id"), ref)) }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+// (Of the station's own notices with it nothing: a process numbers them for itself, and the store has the name they went
+// under, which the next one hears read: owed_written.pion.)
 fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : PendingInput) -> Unit {
   let ds : Array[base_codec::Json] = []
   for m in pi.deliveries {
@@ -195,7 +212,6 @@ fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : Pending
     ws.push(base_codec::json_arr([base_codec::json_str(w.0), base_codec::json_str(w.1)]))
   }
   vfields.push(("deliveries", base_codec::json_arr(ds)))
-  vfields.push(("noticesUpto", sql_db::int64_to_json(pi.notices_upto)))
   vfields.push(("choices", base_codec::json_arr(cs)))
   vfields.push(("widgets", base_codec::json_arr(ws)))
   vfields.push(("moved", base_codec::json_bool(pi.moved)))
@@ -233,26 +249,23 @@ fn vibe_pending_from_fields(vif : base_codec::Json, turn : String) -> PendingInp
     }
     _ => ()
   }
-  let notices_upto = match prop(vif, "noticesUpto") { Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => 0L }
   let moved = prop(vif, "moved") is Bool(true)
   let newest_raw = field(vif, "newest")
   let newest = if newest_raw != "" { newest_raw } else { turn }
-  let pi = PendingInput::{ deliveries: deliveries, notices_upto: notices_upto, choices: choices, widgets: widgets, moved: moved, newest: newest, deferred_marks: [] }
-  pi
+  PendingInput::{ deliveries: deliveries, notices_upto: 0L, choices: choices, widgets: widgets, moved: moved, newest: newest, deferred_marks: [] }
 }
 
 // Rebase both sides of the mailbox on the same FIFO. Without matching refs,
 // retain the old aggregate unread guard until the old runner drains it.
 fn restore_vibe_queue(run : Running, agent : base_codec::Json) -> Unit {
-  match (prop(agent, "vibePendingReads"), prop(agent, "vibeWrittenInputs")) {
-    (Arr(ids), Arr(refs)) if refs.length() > 0 && ids.length() == refs.length() => {
-      for ref in refs {
-        run.queue.seq += 1
-        run.queue.written.push(WrittenInput::{ seq: run.queue.seq, notices_after: run.queue.notices_given(), pending: vibe_pending_from_fields(ref, run.turn), text: "", id: "" })
-      }
-      if run.pending.is_some() { run.queue.seq += 1 }
-      run.refresh_unread()
-    }
-    _ => ()
+  let inputs = match vibe_handed_inputs(agent) { Some(xs) => xs; None => return }
+  for x in inputs {
+    run.queue.seq += 1
+    run.queue.written.push(WrittenInput::{ seq: run.queue.seq, notices_after: 0L, pending: vibe_pending_from_fields(x.1, run.turn), text: "", id: x.0 })
   }
+  if run.pending.is_some() {
+    run.queue.seq += 1
+    run.queue.id = field(prop(agent, "vibeInFlight"), "id")
+  }
+  run.refresh_unread()
 }

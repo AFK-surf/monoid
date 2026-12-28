@@ -459,25 +459,16 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     if vif_id.starts_with("vibe:") {
       self.warm.vibe_in_flight = Some((vif_id, prop(vif, "steered") is Bool(true)))
     }
-    match prop(snap, "vibePendingReads") {
-      Arr(xs) => {
-        for x in xs {
-          let vid = field(x, "id")
-          if vid.starts_with("vibe:") {
-            let vread = prop(x, "read") is Bool(true)
-            self.warm.vibe_pending_reads.push((vid, vread))
-            match prop(snap, "vibeWrittenInputs") {
-              Arr(refs) if refs.length() == xs.length() => {
-                self.warm.vibe_sequences.set(vid, self.warm.vibe_pending_reads.length())
-                if vif_id.starts_with("vibe:") { self.warm.vibe_sequences.set(vif_id, xs.length() + 1) }
-              }
-              _ => ()
-            }
-          }
-        }
-      }
-      _ => ()
+    // (each under the number the turn has it in flight under: vibe_handover.pion `restore_vibe_queue`)
+    let numbered = vibe_handed_inputs(snap) is Some(_)
+    let reads = match prop(snap, "vibePendingReads") { Arr(xs) => xs; _ => [] }
+    for i, x in reads {
+      let vid = field(x, "id")
+      if !vid.starts_with("vibe:") { continue }
+      self.warm.vibe_pending_reads.push((vid, prop(x, "read") is Bool(true)))
+      if numbered { self.warm.vibe_sequences.set(vid, i + 1) }
     }
+    if numbered && self.warm.vibe_in_flight.is_some() && vibe_flight_holds(vif) { self.warm.vibe_sequences.set(vif_id, reads.length() + 1) }
   }
   let (until, opened) = agy_adopted_lease(borrowed, snap)
   self.sign_in_until = until
