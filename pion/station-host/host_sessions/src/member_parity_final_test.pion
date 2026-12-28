@@ -95,6 +95,84 @@ test "PUT and DELETE /connects/:id enforce workspace isolation and manager routi
   }
 }
 
+test "connect_put feishu.shared: admin-only gate, bool validation, omit preserves, false omits key" {
+  let make_cfg = fn() -> Array[(String, base_codec::Json)] {
+    [
+      ("profiles", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("p1")), ("runtime", base_codec::json_str("claude"))]),
+      ])),
+      ("connects", base_codec::json_arr([])),
+    ]
+  }
+  let words = pft_words()
+  let member = Asker::{ viewer: pft_viewer("member", "ws-home", home=true), words: words, home: "ws-home", decision_models: [], profile_checks: Map::new() }
+  let admin = Asker::{ viewer: pft_viewer("admin", "ws-home", home=true), words: words, home: "ws-home", decision_models: [], profile_checks: Map::new() }
+
+  let fs_input = fn(shared_val : Option[base_codec::Json]) -> base_codec::Json {
+    let f : Array[(String, base_codec::Json)] = [
+      ("appId", base_codec::json_str("cli_demo")),
+      ("appSecret", base_codec::json_str("sec_demo")),
+    ]
+    match shared_val { Some(v) => f.push(("shared", v)); None => () }
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("feishu")),
+      ("feishu", base_codec::json_obj(f)),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("p1"))])),
+    ])
+  }
+
+  let cfg = make_cfg()
+
+  // 1. Non-boolean feishu.shared returns 400 on create.
+  match put_new_connect(cfg, admin, "fs-bad", fs_input(Some(base_codec::json_str("true")))) {
+    Err(r) => debug_assert(r.status == 400, "non-bool shared 400 on create, got " + r.status.to_string())
+    Ok(_) => panic("non-bool shared must fail with 400")
+  }
+
+  // 2. Non-admin creating with feishu.shared = true returns 403.
+  match put_new_connect(cfg, member, "fs-m-shared", fs_input(Some(base_codec::json_bool(true)))) {
+    Err(r) => debug_assert(r.status == 403, "member create shared=true 403, got " + r.status.to_string())
+    Ok(_) => panic("member create shared=true must fail with 403")
+  }
+
+  // 3. Non-admin creating with feishu.shared = false succeeds and omits the "shared" key.
+  debug_assert(put_new_connect(cfg, member, "fs-m", fs_input(Some(base_codec::json_bool(false)))).is_ok(), "member create shared=false ok")
+  let c0 = connects_of(base_codec::json_obj(cfg))[0]
+  debug_assert(base_codec::json_get(prop(c0, "feishu"), "shared").is_none(), "shared=false omits key on create")
+
+  // 4. Non-admin editing false -> true returns 403.
+  match put_connect_entry(cfg, member, "fs-m", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(true))]))])) {
+    Err(r) => debug_assert(r.status == 403, "member edit false->true 403, got " + r.status.to_string())
+    Ok(_) => panic("member edit false->true must fail with 403")
+  }
+
+  // 5. Admin editing false -> true succeeds and writes "shared": true.
+  debug_assert(put_connect_entry(cfg, admin, "fs-m", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(true))]))])).is_ok(), "admin edit false->true ok")
+  let c1 = connects_of(base_codec::json_obj(cfg))[0]
+  debug_assert(prop(prop(c1, "feishu"), "shared") is Bool(true), "admin sets shared=true")
+
+  // 6. Member editing unrelated field (omitting feishu.shared) succeeds and preserves shared: true.
+  debug_assert(put_connect_entry(cfg, member, "fs-m", base_codec::json_obj([("enabled", base_codec::json_bool(false))])).is_ok(), "member edit omitting shared ok")
+  let c2 = connects_of(base_codec::json_obj(cfg))[0]
+  debug_assert(prop(prop(c2, "feishu"), "shared") is Bool(true), "omit preserves shared=true")
+
+  // 7. Non-admin editing true -> false returns 403.
+  match put_connect_entry(cfg, member, "fs-m", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(false))]))])) {
+    Err(r) => debug_assert(r.status == 403, "member edit true->false 403, got " + r.status.to_string())
+    Ok(_) => panic("member edit true->false must fail with 403")
+  }
+
+  // 8. Admin editing true -> false succeeds and removes the "shared" key.
+  debug_assert(put_connect_entry(cfg, admin, "fs-m", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(false))]))])).is_ok(), "admin edit true->false ok")
+  let c3 = connects_of(base_codec::json_obj(cfg))[0]
+  debug_assert(base_codec::json_get(prop(c3, "feishu"), "shared").is_none(), "false removes shared key")
+
+  // 9. Admin creating with feishu.shared = true succeeds.
+  debug_assert(put_new_connect(cfg, admin, "fs-a-shared", fs_input(Some(base_codec::json_bool(true)))).is_ok(), "admin create shared=true ok")
+  let c4 = connects_of(base_codec::json_obj(cfg))[1]
+  debug_assert(prop(prop(c4, "feishu"), "shared") is Bool(true), "admin create writes shared=true")
+}
+
 test "member parity helpers: SSE detection, resources process scrubbing, poster filter, peek/open/report" {
   // SSE header detection
   debug_assert(wants_sse("{\"Accept\":\"text/event-stream\"}"), "wants_sse case-insensitive")

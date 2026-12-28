@@ -275,6 +275,9 @@ fn build_connect_described(
   described_fields.push(("has", parts.has))
   // (a Telegram surface has no `begin`)
   if parts.begin_post { described_fields.push(("beginPost", base_codec::json_bool(true))) }
+  if entry.kind == "feishu" && entry.feishu_shared {
+    described_fields.push(("shared", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(described_fields)
 }
 

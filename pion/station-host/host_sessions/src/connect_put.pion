@@ -136,9 +136,9 @@ fn slack_entry(given : base_codec::Json, had : base_codec::Json) -> Option[base_
   Some(base_codec::json_obj(s))
 }
 
-// Feishu's (`feishuEntry`): its app's id and secret as given, its domain, thread modes and who it is.
-fn feishu_entry(given : base_codec::Json, had : base_codec::Json) -> Option[base_codec::Json] {
-  if !is_obj(given) && had is Null { return None }
+// Feishu's (`feishuEntry`): its app's id and secret as given, its domain, thread modes, shared flag, and who it is.
+fn feishu_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Option[base_codec::Json],Refusal] {
+  if !is_obj(given) && had is Null { return Ok(None) }
   let f = json_fields(had)
   for key in ["appId","appSecret","botName","botImage","botOpenId","registration"] {
     match given_text(given,key) { (_,Some(v)) => base_codec::json_obj_set(f,key,base_codec::json_str(v)); _ => () }
@@ -146,12 +146,28 @@ fn feishu_entry(given : base_codec::Json, had : base_codec::Json) -> Option[base
   match prop(given,"domain") { Str(d) if d == "feishu" || d == "lark" => base_codec::json_obj_set(f,"domain",base_codec::json_str(d)); _ => () }
   match prop(given,"threads") { Bool(b) => base_codec::json_obj_set(f,"threads",base_codec::json_bool(b)); _ => () }
   match prop(given,"directThreads") { Bool(b) => base_codec::json_obj_set(f,"directThreads",base_codec::json_bool(b)); _ => () }
+  let next_shared = match base_codec::json_get(given,"shared") {
+    None => prop(had,"shared") is Bool(true)
+    Some(Bool(b)) => b
+    Some(_) => return Err(refusal(400,"feishu.shared must be a boolean"))
+  }
+  if next_shared {
+    base_codec::json_obj_set(f,"shared",base_codec::json_bool(true))
+  } else {
+    let kept : Array[(String,base_codec::Json)] = []
+    for kv in f { if kv.0 != "shared" { kept.push(kv) } }
+    f.clear(); for kv in kept { f.push(kv) }
+  }
   let tenant = prop(given,"tenant")
   match prop(tenant,"key") {
     Str(k) => base_codec::json_obj_set(f,"tenant",base_codec::json_obj([("key",base_codec::json_str(k)),("name",base_codec::json_str(field(tenant,"name")))]))
     _ => ()
   }
-  Some(base_codec::json_obj(f))
+  Ok(Some(base_codec::json_obj(f)))
+}
+
+fn feishu_shared_of(feishu : base_codec::Json) -> Bool {
+  prop(feishu,"shared") is Bool(true)
 }
 
 // Comma's (`commaEntry`): Comma's address and the connector token as given; another of either drops what was told of
@@ -338,7 +354,7 @@ fn weixin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Opti
 fn kind_entry(words : host_upkeep::Words, kind : String, given : base_codec::Json, had : base_codec::Json) -> Result[Option[base_codec::Json],Refusal] {
   match kind {
     "slack" => Ok(slack_entry(given,had))
-    "feishu" => Ok(feishu_entry(given,had))
+    "feishu" => feishu_entry(given,had)
     "weixin" => weixin_entry(given,had)
     "telegram" => telegram_entry(given,had)
     "comma" => Ok(comma_entry(given,had))
@@ -706,7 +722,16 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   next.push(("kind",base_codec::json_str(kind)))
   next.push(("mode",base_codec::json_str(match field(input,"mode") { "multi-session" | "single-session" => field(input,"mode"); _ => "multi-session" })))
   next.push(("requireMention",base_codec::json_bool(match prop(input,"requireMention") { Bool(b) => b; _ => true })))
-  match kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null())? { Some(own) => next.push((kind,own)); None => () }
+  let own_opt = kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null())?
+  match own_opt {
+    Some(own) => {
+      if kind == "feishu" && feishu_shared_of(own) && !asker.viewer.manages() {
+        return Err(refusal(403,"Only workspace owners and admins can mark a Feishu connect as shared"))
+      }
+      next.push((kind,own))
+    }
+    None => ()
+  }
   next.push(("createdBy",owner))
   // (the station(s) a new conversation of it runs on: an explicit list, `station` alone for one)
   match base_codec::json_get(input,"autoStation") { Some(Null) | Some(Bool(_)) | None => (); Some(_) => return Err(refusal(400,"autoStation must be a boolean or null")) }
@@ -818,7 +843,13 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
     ("mode",base_codec::json_str(mode)),
     ("requireMention",base_codec::json_bool(req_mention)),
   ]
-  match kind_entry(asker.words,kind,prop(input,kind),prop(existing,kind))? { Some(own) => next.push((kind,own)); None => () }
+  let own_opt = kind_entry(asker.words,kind,prop(input,kind),prop(existing,kind))?
+  let old_shared = old_kind == "feishu" && feishu_shared_of(prop(existing,"feishu"))
+  let next_shared = kind == "feishu" && (match own_opt { Some(own) => feishu_shared_of(own); None => false })
+  if old_shared != next_shared && !asker.viewer.manages() {
+    return Err(refusal(403,"Only workspace owners and admins can change feishu.shared"))
+  }
+  match own_opt { Some(own) => next.push((kind,own)); None => () }
   next.push(("createdBy",owner))
   match base_codec::json_get(input,"autoStation") { Some(Null) | Some(Bool(_)) | None => (); Some(_) => return Err(refusal(400,"autoStation must be a boolean or null")) }
   match base_codec::json_get(input,"stations") {

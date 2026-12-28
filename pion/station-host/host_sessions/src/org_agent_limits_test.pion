@@ -419,3 +419,152 @@ test "org agent_limits own_chats: peer_chat_list paginates past 500 threads accu
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "org agent_limits own_feishu shared: local/remote shared connects, 0/1/2 unbound behavior, fail-closed old peer, build_connect_described" (w : World) {
+  station_sys::set_world(w)
+  let dir = oal_dir("own-feishu-shared")
+  oal_write(
+    dir + "/mesh/cloud.json",
+    "{\"origin\":\"https://app.still.fail\",\"station\":\"st_here\",\"workspace\":\"ws_org\",\"workspace_name\":\"Org\",\"name\":\"here\",\"relay_url\":\"https://r\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]," +
+    "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":true,\"rev\":4}," +
+    "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"here\",\"peers\":[],\"revocations\":[]}]}",
+  )
+
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  oal_seed_chat(db, "s_alice", "t1", "ws_org", "alice@example.com", "sub-alice", "alice@example.com", "CHAT", "1", "Alice")
+  oal_seed_chat(db, "s_anon", "t2", "ws_org", "", "", "", "CHAT", "2", "Anon")
+  oal_seed_chat(db, "s_norm", "t3", "ws_normal", "lin@example.com", "sub-lin", "lin@example.com", "CHAT", "3", "Normal")
+
+  // Helper to write config.json for each scenario.
+  let write_cfg = fn(connects_json : String) -> Unit {
+    oal_write(dir + "/config.json", "{\"connects\":[" + connects_json + "]}")
+  }
+
+  // Case A: 0 shared connects (only department connects + remote without `shared` field -> fail-closed).
+  write_cfg(
+    "{\"id\":\"fs_dept\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"bob@example.com\"},\"feishu\":{\"appId\":\"a1\",\"appSecret\":\"s1\"}}," +
+    "{\"id\":\"fs_alice\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"alice@example.com\"},\"feishu\":{\"appId\":\"a2\",\"appSecret\":\"s2\"}}," +
+    "{\"id\":\"fs_norm\",\"kind\":\"feishu\",\"workspace\":\"ws_normal\",\"enabled\":true,\"createdBy\":{\"id\":\"bob@example.com\"},\"feishu\":{\"appId\":\"a9\",\"appSecret\":\"s9\"}}",
+  )
+  let old_peer_desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org"))])
+  debug_assert(remote_connect_learn(dir, "fs_old_peer@st_b", "st_b", old_peer_desc).is_ok(), "learn old peer without shared")
+  debug_assert(!feishu_connect_is_shared(dir, "fs_old_peer@st_b", "ws_org", "ws_org"), "old peer without shared fails closed")
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "0 shared unbound refused: " + e)
+    Ok(t) => panic("expected refusal with 0 shared, got " + t.id)
+  }
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([("connect", base_codec::json_str("fs_old_peer@st_b"))]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "old peer explicit refused: " + e)
+    Ok(t) => panic("expected refusal for old peer without shared, got " + t.id)
+  }
+
+  // Case B: 1 local shared connect (`fs_shared_gpt`) alongside department connects (`fs_dept`, `fs_alice`).
+  write_cfg(
+    "{\"id\":\"fs_dept\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"bob@example.com\"},\"feishu\":{\"appId\":\"a1\",\"appSecret\":\"s1\"}}," +
+    "{\"id\":\"fs_alice\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"alice@example.com\"},\"feishu\":{\"appId\":\"a2\",\"appSecret\":\"s2\"}}," +
+    "{\"id\":\"fs_shared_gpt\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"admin@example.com\"},\"feishu\":{\"appId\":\"a3\",\"appSecret\":\"s3\",\"shared\":true}}," +
+    "{\"id\":\"fs_disabled_shared\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":false,\"createdBy\":{\"id\":\"admin@example.com\"},\"feishu\":{\"appId\":\"a4\",\"appSecret\":\"s4\",\"shared\":true}}," +
+    "{\"id\":\"fs_norm\",\"kind\":\"feishu\",\"workspace\":\"ws_normal\",\"enabled\":true,\"createdBy\":{\"id\":\"bob@example.com\"},\"feishu\":{\"appId\":\"a9\",\"appSecret\":\"s9\"}}",
+  )
+  debug_assert(feishu_connect_is_shared(dir, "fs_shared_gpt", "ws_org", "ws_org"), "enabled local shared is true")
+  debug_assert(!feishu_connect_is_shared(dir, "fs_disabled_shared", "ws_org", "ws_org"), "disabled local shared is false")
+  debug_assert(!feishu_connect_is_shared(dir, "fs_dept", "ws_org", "ws_org"), "dept connect is not shared")
+
+  // Verify build_connect_described emits `shared: true` only for shared Feishu connects.
+  let cfgs_b = host_connects::read_connects_config_path(dir)
+  for c in cfgs_b {
+    if c.id == "fs_shared_gpt" {
+      let desc_s = build_connect_described(c, "ws_org", "ou_s", "")
+      debug_assert(prop(desc_s, "shared") is Bool(true), "build_connect_described emits shared:true")
+    } else if c.id == "fs_dept" {
+      let desc_d = build_connect_described(c, "ws_org", "ou_d", "")
+      debug_assert(base_codec::json_get(desc_d, "shared").is_none(), "build_connect_described omits shared when false")
+    }
+  }
+
+  // Explicit call to dept connect still refused; explicit call to shared connect allowed.
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([("connect", base_codec::json_str("fs_dept"))]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "dept explicit still refused: " + e)
+    Ok(t) => panic("dept connect must stay refused, got " + t.id)
+  }
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([("connect", base_codec::json_str("fs_shared_gpt"))]), false, "chat", "claude", "ws_org", "ws_org") {
+    Ok(t) => debug_assert(t.id == "fs_shared_gpt" && t.station == "", "explicit shared local allowed: " + t.id)
+    Err(e) => panic("expected explicit shared local allowed: " + e)
+  }
+
+  // Unbound s_anon with 1 shared connect -> auto-selects fs_shared_gpt (never fs_dept).
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Ok(t) => debug_assert(t.id == "fs_shared_gpt" && t.station == "", "1 shared unbound selects fs_shared_gpt, got " + t.id)
+    Err(e) => panic("expected 1 shared unbound select: " + e)
+  }
+  match resolve_feishu_post_connect_id(db, dir, "s_anon", "chat", "p1", "claude", "m1", "ws_org", "ws_org") {
+    Ok(cid) => debug_assert(cid == "fs_shared_gpt", "chat_post 1 shared selects fs_shared_gpt, got " + cid)
+    Err(e) => panic("expected chat_post 1 shared select: " + e)
+  }
+  // Starter with own connect (s_alice) still prefers her own connect over shared in resolve_api_connect.
+  match resolve_api_connect(db, None, dir, "s_alice", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Ok(t) => debug_assert(t.id == "fs_alice", "starter own connect takes precedence over shared, got " + t.id)
+    Err(e) => panic("expected starter own connect: " + e)
+  }
+
+  // Case C: 2 shared connects (local `fs_shared_gpt` + remote `fs_shared_claude@st_b`) ->
+  // unbound call MUST NOT guess silently; returns explicit ambiguity listing only shared IDs.
+  let remote_shared_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws_org")),
+    ("shared", base_codec::json_bool(true)),
+    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("m2"))])),
+  ])
+  debug_assert(remote_connect_learn(dir, "fs_shared_claude@st_b", "st_b", remote_shared_desc).is_ok(), "learn remote shared")
+  debug_assert(feishu_connect_is_shared(dir, "fs_shared_claude@st_b", "ws_org", "ws_org"), "remote shared is true")
+
+  // Explicit call to remote shared connect passes own_feishu gate (hits plane==None -> "station mesh unavailable", NOT OWN_FEISHU_REFUSAL).
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([("connect", base_codec::json_str("fs_shared_claude@st_b"))]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == "station mesh unavailable", "remote shared passed own_feishu gate: " + e)
+    Ok(_) => panic("expected mesh unavailable with plane=None")
+  }
+
+  // Unbound s_anon with 2 shared connects -> ambiguity error naming both shared connects, never dept connects.
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => {
+      debug_assert(e != OWN_FEISHU_REFUSAL, "2 shared returns ambiguity error, not generic refusal: " + e)
+      debug_assert(e.contains("fs_shared_gpt") && e.contains("fs_shared_claude@st_b"), "ambiguity lists both shared ids: " + e)
+      debug_assert(!e.contains("fs_dept") && !e.contains("fs_alice") && !e.contains("fs_old_peer"), "ambiguity excludes non-shared connects: " + e)
+    }
+    Ok(t) => panic("2 shared connects must not guess silently, got " + t.id)
+  }
+  // chat_post with 2 shared connects (neither matching session runtime/model uniquely) also reports ambiguity without dept connects.
+  match resolve_feishu_post_connect_id(db, dir, "s_anon", "chat", "p_other", "codex", "m_other", "ws_org", "ws_org") {
+    Err(e) => {
+      debug_assert(e.contains("fs_shared_gpt") && e.contains("fs_shared_claude@st_b"), "chat_post ambiguity lists both shared ids: " + e)
+      debug_assert(!e.contains("fs_dept") && !e.contains("fs_old_peer"), "chat_post excludes non-shared connects: " + e)
+    }
+    Ok(cid) => panic("expected chat_post ambiguity for 2 shared, got " + cid)
+  }
+
+  // Case D: 1 remote shared connect only (no local shared) -> unbound selects remote shared.
+  write_cfg(
+    "{\"id\":\"fs_dept\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"bob@example.com\"},\"feishu\":{\"appId\":\"a1\",\"appSecret\":\"s1\"}}",
+  )
+  match resolve_api_connect(db, None, dir, "s_anon", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == "station mesh unavailable", "1 remote shared selected and checked plane: " + e)
+    Ok(_) => panic("expected mesh unavailable with plane=None")
+  }
+  match resolve_feishu_post_connect_id(db, dir, "s_anon", "chat", "p1", "claude", "m1", "ws_org", "ws_org") {
+    Ok(cid) => debug_assert(cid == "fs_shared_claude@st_b", "chat_post 1 remote shared selected: " + cid)
+    Err(e) => panic("expected chat_post 1 remote shared: " + e)
+  }
+
+  // Case E: normal workspace ws_normal (own_feishu == false) stays completely unchanged.
+  write_cfg(
+    "{\"id\":\"fs_norm\",\"kind\":\"feishu\",\"workspace\":\"ws_normal\",\"enabled\":true,\"createdBy\":{\"id\":\"bob@example.com\"},\"feishu\":{\"appId\":\"a9\",\"appSecret\":\"s9\"}}",
+  )
+  match resolve_api_connect(db, None, dir, "s_norm", base_codec::json_obj([]), false, "chat", "claude", "ws_normal", "ws_org") {
+    Ok(t) => debug_assert(t.id == "fs_norm", "normal ws unchanged: " + t.id)
+    Err(e) => panic("expected normal ws ok: " + e)
+  }
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

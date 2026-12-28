@@ -56,7 +56,7 @@ test "a new connect as putConnect writes it: run checked, owner, joined workspac
 }
 
 test "each kind's part of a connect: Feishu's, Comma's and a group's checked" {
-  let f = match feishu_entry(jp("{\"appId\":\" cli_a \",\"appSecret\":\"s\",\"domain\":\"lark\",\"threads\":true,\"tenant\":{\"key\":\"t\"}}"),base_codec::json_null()) { Some(v) => base_codec::json_stringify(v); None => "" }
+  let f = match feishu_entry(jp("{\"appId\":\" cli_a \",\"appSecret\":\"s\",\"domain\":\"lark\",\"threads\":true,\"tenant\":{\"key\":\"t\"}}"),base_codec::json_null()) { Ok(Some(v)) => base_codec::json_stringify(v); _ => "" }
   debug_assert(f == "{\"appId\":\"cli_a\",\"appSecret\":\"s\",\"domain\":\"lark\",\"threads\":true,\"tenant\":{\"key\":\"t\",\"name\":\"\"}}", f)
   let c = match comma_entry(jp("{\"token\":\"new\"}"),jp("{\"server\":\"https://c\",\"token\":\"old\",\"product\":\"p\",\"tenantName\":\"t\"}")) { Some(v) => base_codec::json_stringify(v); None => "" }
   debug_assert(c == "{\"server\":\"https://c\",\"token\":\"new\"}", c)

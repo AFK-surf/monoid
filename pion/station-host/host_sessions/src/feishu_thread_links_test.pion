@@ -39,7 +39,7 @@ fn ftl_cfg(id : String) -> host_connects::LiveConnectConfig {
     hub_transfer_pending: false, mode: "routed", require_mention: true, bind_json: base_codec::json_obj([]),
     bind_runtime: "claude", bind_profile: "cc", slack_app_token: "", slack_bot_token: "",
     feishu_app_id: "cli_demo", feishu_app_secret: "sec_demo", feishu_domain: "feishu", feishu_threads: true,
-    feishu_direct_threads: false, feishu_bot_open_id: "ou_bot", comma_server: "", comma_token: "",
+    feishu_direct_threads: false, feishu_shared: false, feishu_bot_open_id: "ou_bot", comma_server: "", comma_token: "",
     comma_product: "", comma_tenant_name: "", comma_group_name: "", group_server: "",
     group_relays: [], group_ips: [], group_key: "", group_code: "", group_bound: "",
     group_bot_name: "", group_member_id: "", group_name: "", weixin_bot_token: "",
