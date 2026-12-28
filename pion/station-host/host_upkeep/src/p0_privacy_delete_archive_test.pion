@@ -452,10 +452,18 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
   let mut delete_batches = 0
   let mut idx_seen = 0
   let mut cancelled = false
+  let mut root_lost = false
+  let mut lost_lock_entries = 0
+  let mut lost_was_locked = false
   let mut lost_fence = false
   let archive = ca_archive(CloudArchiveConfig::{
     ..cfg,
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if root_lost {
+        let locked = catalog_write_locks_held() > 0
+        if locked && !lost_was_locked { lost_lock_entries += 1 }
+        lost_was_locked = locked
+      }
       if mode != "" && mode != "fence" && method == "POST" && ca_query_param(url, "delete").is_some() {
         delete_batches += 1
         let keys = station_replica::extract_all_xml_tags(body.to_string(), "Key")
@@ -481,11 +489,13 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
       let mut response_res : Result[station_replica::S3HttpResponse, String] = Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
       let prefix = "http://127.0.0.1:9000/kept/"
       let path = if method == "PUT" { ca_unquote(url.slice(prefix.length(), url.length())) } else { "" }
-      if method == "PUT" && mode == "final check fallback" && path.contains("/idx/") && catalog_write_locks_held() == 0 {
+      if method == "PUT" && mode == "lost prewritten root" && path.contains("/idx/") && catalog_write_locks_held() == 0 {
         idx_seen = idx_seen + 1
         if idx_seen == 2 {
           uploaded.set(path, true)
+          root_lost = true
           let _ = (cfg.send)(method, url, headers, body)?
+          debug_assert(rig.bucket.objects.contains(path), "lost prewritten root landed on S3 before error")
           return Err("lost prewritten root PUT response")
         }
       }
@@ -507,10 +517,6 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
             cloud_deleting_begin("s1")
           }
         }
-        if mode == "final check fallback" && path.contains("/idx/") && catalog_write_locks_held() > 0 && !cancelled {
-          cancelled = true
-          cloud_deleting_begin("s1")
-        }
         if mode == "fence" && url.ends_with("/fence.enc") && headers.get("if-match").is_some() {
           lost_fence = true
           return Err("lost fence PUT response")
@@ -529,18 +535,20 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
   debug_assert(neighbor_manifest.attachments.length() == 1, "the neighbor holds the shared upload")
   let shared = ca_archived_object(prior, neighbor_manifest.attachments[0].key)
   let old_paths = rig.bucket.objects.keys()
-  for kind in ["chat", "bundle", "final check", "final check fallback", "cleanup"] {
+  for kind in ["chat", "bundle", "lost prewritten root", "final check", "cleanup"] {
     mode = kind
     idx_seen = 0
     cancelled = false
+    root_lost = false
+    lost_lock_entries = 0
+    lost_was_locked = false
     uploaded.clear()
     delete_batches = 0
     let result = archive.seal(db, "s1", target.id)
-    if kind == "final check" || kind == "final check fallback" { cloud_deleting_end("s1") }
+    if kind == "final check" { cloud_deleting_end("s1") }
     let original = match kind {
       "chat" => "S3 upload failed: offline"
       "final check" => "Conversation changed during seal"
-      "final check fallback" => "Conversation changed during seal"
       _ => s3_error_text(station_replica::S3ErrorKind::Offline)
     }
     match result {
@@ -548,15 +556,16 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
       _ => debug_assert(false, kind + ": the seal must fail")
     }
     debug_assert(delete_batches == 1, "the failed seal tries cleanup once")
+    if kind == "lost prewritten root" {
+      let mut pages = 0
+      for path in uploaded.keys() { if path.contains("/idx/") { pages = pages + 1 } }
+      debug_assert(root_lost && lost_lock_entries == 0 && pages == 2,
+        "lost prewritten root must fail unlocked after leaf + root: entries=" + lost_lock_entries.to_string() + " pages=" + pages.to_string())
+    }
     if kind == "final check" {
       let mut pages = 0
       for path in uploaded.keys() { if path.contains("/idx/") { pages = pages + 1 } }
       debug_assert(cancelled && pages == 2, "the final check runs after both unlocked index writes")
-    }
-    if kind == "final check fallback" {
-      let mut pages = 0
-      for path in uploaded.keys() { if path.contains("/idx/") { pages = pages + 1 } }
-      debug_assert(cancelled && pages == 3, "the fallback final check runs after leaf + lost prewritten root + locked root")
     }
     let failed = orphans.get("cleanup").unwrap_or("")
     for path in uploaded.keys() {

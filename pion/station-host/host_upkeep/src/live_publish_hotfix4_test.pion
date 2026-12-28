@@ -3,7 +3,7 @@
 // - Tail log prefetch enforces per-file/total caps and fails open for missing batches.
 // - `live_prewrite`, `seal_batch`, `delete_batch`, and `compact` retry unlocked when contended
 //   with `prewrite_aborted = true` (even with < 3 mutated buckets / empty prewritten map),
-//   and do not retry when non-contended.
+//   and reject entering the write lock on non-contended prewrite PUT failures.
 import "crypto"
 import "sql_db"
 import "station_replica"
@@ -410,28 +410,35 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   rig_s.db.close()
   ca_cleanup(rig_s.root)
 
-  // Seal non-contended: commit in 1 lock entry after abort.
+  // Seal non-contended: reject write lock, clean prewritten /idx/, then clean retry succeeds.
   let rig_sn = CaRig::new()
   let t_sn = rig_sn.cloud().targets(true)[0]
   let (anchors_sn, _, _) = w7a_seed_multi_leaf(rig_sn, t_sn)
+  let sn_base = rhp_snapshot_keys(rig_sn.bucket.objects)
   let base_sn = rig_sn.bucket.send("kept")
   let mut sn_inj = false
   let mut sn_was_locked = false
   let mut sn_lock_entries = 0
+  let mut sn_locked_puts = 0
+  let sn_pw : Array[String] = []
   let cloud_sn = sbu_custom_cloud(rig_sn, fn(method, url, h, body) {
     let key = sbu_key_from_url("kept", url)
     let locked = catalog_write_locks_held() > 0
     if sn_inj && locked && !sn_was_locked { sn_lock_entries += 1 }
+    if sn_inj && locked && method == "PUT" { sn_locked_puts += 1 }
     if sn_inj { sn_was_locked = locked }
     if !locked && method == "PUT" && w8b_is_idx_enc(key) && !sn_inj {
-      sn_inj = true
-      return hf4_not_found()
+      sn_inj = true; sn_pw.push(key); return hf4_not_found()
     }
     base_sn(method, url, h, body)
   })
-  let (rs_sn, _) = live_ok(cloud_sn.seal_batch_taking(rig_sn.db, t_sn, "ws", anchors_sn))
-  debug_assert(sn_inj && rs_sn.length() == 12 && sn_lock_entries == 1,
-    "non-contended seal must not retry, lock_entries=" + sn_lock_entries.to_string())
+  let sn_res = cloud_sn.seal_batch_taking(rig_sn.db, t_sn, "ws", anchors_sn)
+  debug_assert(sn_res.is_err() && sn_inj && sn_lock_entries == 0 && sn_locked_puts == 0,
+    "non-contended seal must skip lock, entries=" + sn_lock_entries.to_string() + " puts=" + sn_locked_puts.to_string())
+  for p in sn_pw { debug_assert(!rig_sn.bucket.objects.contains(p), "seal nc idx leaked: " + p) }
+  for k in rig_sn.bucket.objects.keys() { debug_assert(sn_base.contains(k) || !w8b_is_idx_enc(k), "seal nc extra idx: " + k) }
+  let (rs_sn, _) = live_ok(rig_sn.cloud().seal_batch_taking(rig_sn.db, t_sn, "ws", anchors_sn))
+  debug_assert(rs_sn.length() == 12, "seal nc retry must seal 12")
   rig_sn.db.close()
   ca_cleanup(rig_sn.root)
 
@@ -498,28 +505,36 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   rig_d.db.close()
   ca_cleanup(rig_d.root)
 
-  // Delete non-contended.
+  // Delete non-contended: reject write lock, clean prewritten /idx/, then clean retry succeeds.
   let rig_dn = CaRig::new()
   let (t_dn, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_dn, false, false)
   let (r_dn, queued_dn) = w8d_seed_multi_bucket_delete(rig_dn, t_dn, ["B0"], "hf4-del-nc")
+  let dn_base = rhp_snapshot_keys(rig_dn.bucket.objects)
   let base_dn = rig_dn.bucket.send("kept")
   let mut dn_inj = false
   let mut dn_was_locked = false
   let mut dn_lock_entries = 0
+  let mut dn_locked_puts = 0
+  let dn_pw : Array[String] = []
   let cloud_dn = esu_cloud_with_hooks(rig_dn, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
     if dn_inj && locked && !dn_was_locked { dn_lock_entries += 1 }
+    if dn_inj && locked && method == "PUT" { dn_locked_puts += 1 }
     if dn_inj { dn_was_locked = locked }
     if !locked && method == "PUT" && w8b_is_idx_enc(key) && !dn_inj {
-      dn_inj = true
-      return hf4_not_found()
+      dn_inj = true; dn_pw.push(key); return hf4_not_found()
     }
     base_dn(method, url, h, body)
   }, fn() {})
-  live_ok(cloud_dn.delete_batch(rig_dn.db, queued_dn, Map::new(), try_only=false))
-  debug_assert(dn_inj && dn_lock_entries == 1 && live_ok(live_ok(rig_dn.cloud().catalog(rig_dn.db, t_dn, "ws", CA_ORIGIN)).get(r_dn.manifest_key)).is_none(),
-    "non-contended delete_batch must not retry, lock_entries=" + dn_lock_entries.to_string())
+  let dn_res = cloud_dn.delete_batch(rig_dn.db, queued_dn, Map::new(), try_only=false)
+  debug_assert(dn_res.is_err() && dn_inj && dn_lock_entries == 0 && dn_locked_puts == 0,
+    "non-contended delete must skip lock, entries=" + dn_lock_entries.to_string() + " puts=" + dn_locked_puts.to_string())
+  for p in dn_pw { debug_assert(!rig_dn.bucket.objects.contains(p), "delete nc idx leaked: " + p) }
+  for k in rig_dn.bucket.objects.keys() { debug_assert(dn_base.contains(k) || !w8b_is_idx_enc(k), "delete nc extra idx: " + k) }
+  live_ok(rig_dn.cloud().delete_batch(rig_dn.db, queued_dn, Map::new(), try_only=false))
+  debug_assert(live_ok(live_ok(rig_dn.cloud().catalog(rig_dn.db, t_dn, "ws", CA_ORIGIN)).get(r_dn.manifest_key)).is_none(),
+    "delete nc retry must remove manifest")
   rig_dn.db.close()
   ca_cleanup(rig_dn.root)
 
@@ -596,30 +611,37 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   rig_c.db.close()
   ca_cleanup(rig_c.root)
 
-  // Compact non-contended.
+  // Compact non-contended: reject write lock, clean prewritten /idx/, then clean retry succeeds.
   let rig_cn = CaRig::new()
   let (t_cn, _, _, _, old_pack_cn, _, _) = dcu_seed_split_fixture(rig_cn, true, false)
   let _ = w8d_seed_aged_orphans(rig_cn, t_cn, ["B0"], "hf4-cmp-nc")
   cb_run(rig_cn.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let cn_base = rhp_snapshot_keys(rig_cn.bucket.objects)
   let base_cn = rig_cn.bucket.send("kept")
   let mut cn_inj = false
   let mut cn_was_locked = false
   let mut cn_lock_entries = 0
+  let mut cn_locked_puts = 0
+  let cn_pw : Array[String] = []
   let cloud_cn = esu_cloud_with_hooks(rig_cn, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
     if cn_inj && locked && !cn_was_locked { cn_lock_entries += 1 }
+    if cn_inj && locked && method == "PUT" { cn_locked_puts += 1 }
     if cn_inj { cn_was_locked = locked }
     if !locked && method == "PUT" && w8b_is_idx_enc(key) && !cn_inj {
-      cn_inj = true
-      return hf4_not_found()
+      cn_inj = true; cn_pw.push(key); return hf4_not_found()
     }
     base_cn(method, url, h, body)
   }, fn() {})
-  live_ok(cloud_cn.compact(rig_cn.db, rig_cn.now_ref[0], false, workspace="ws"))
-  debug_assert(cn_inj && cn_lock_entries == 1 && !rig_cn.bucket.objects.contains(old_pack_cn),
-    "non-contended compact must not retry, lock_entries=" + cn_lock_entries.to_string())
-  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let cn_res = cloud_cn.compact(rig_cn.db, rig_cn.now_ref[0], false, workspace="ws")
+  debug_assert(cn_res.is_err() && cn_inj && cn_lock_entries == 0 && cn_locked_puts == 0,
+    "non-contended compact must skip lock, entries=" + cn_lock_entries.to_string() + " puts=" + cn_locked_puts.to_string())
+  for p in cn_pw { debug_assert(!rig_cn.bucket.objects.contains(p), "compact nc idx leaked: " + p) }
+  for k in rig_cn.bucket.objects.keys() { debug_assert(cn_base.contains(k) || !w8b_is_idx_enc(k), "compact nc extra idx: " + k) }
+  live_ok(rig_cn.cloud().compact(rig_cn.db, rig_cn.now_ref[0], false, workspace="ws"))
+  debug_assert(!rig_cn.bucket.objects.contains(old_pack_cn) && catalog_write_locks_held() == 0,
+    "compact nc retry must retire old_pack")
   rig_cn.db.close()
   ca_cleanup(rig_cn.root)
 }

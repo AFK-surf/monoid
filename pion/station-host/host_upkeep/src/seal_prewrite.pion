@@ -194,7 +194,10 @@ fn SealStagedPass::prewrite_dirty_leaves(
         }
       }
       Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
-      Err(_) => {
+      Err(e) => {
+        if catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+          return Err(e)
+        }
         self.prewrite_aborted = true
         return Ok(())
       }
@@ -209,6 +212,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
       root_snap.loaded.set(p, sim_pages[p])
     }
     for k in sim_retired.keys() { root_snap.retired.set(k, true) }
+    let mut root_put_err : Option[String] = None
     let root_res = root_snap.prewrite_root(
       self.prewritten_leaves,
       fn(path : String) { carry.track_path(path); self.prewrite_paths.push(path) },
@@ -216,8 +220,14 @@ fn SealStagedPass::prewrite_dirty_leaves(
       stopped_err="Archive cancelled",
       before_put=arch.cfg.yield_asks,
       on_abort=fn() { self.prewrite_aborted = true },
+      on_abort_err=fn(e : String) { if root_put_err.is_none() { root_put_err = Some(e) } },
     )
     root_snap.release_caches()
+    if let Some(pe) = root_put_err {
+      if catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+        return Err(pe)
+      }
+    }
     self.prewritten_root = root_res?
   }
   Ok(())
