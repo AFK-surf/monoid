@@ -37,6 +37,20 @@ fn live_step_page_same(cat : Catalog, step_pages : Map[String, String], key : St
   }
 }
 
+// Fast path for `c:`/`f:`/`b:s:` sharing the 9-char `"B" + sha256("c:"+h)[0..8]` route prefix
+// (`catalog_route` in `catalog.pion`); falls back to `f:`/`b:s:` on deeper splits or non-hashes.
+fn live_step_present_same(cat : Catalog, step_pages : Map[String, String], hash : String) -> Bool {
+  let cb = cat.bucket("c:" + hash)
+  let c_same = match step_pages.get(cb) {
+    Some(pid) if pid != "" => cat.pages.get(cb) == Some(pid)
+    _ => false
+  }
+  if !c_same { return false }
+  if cb.length() <= 9 && station_replica::is_hash(hash) { return true }
+  live_step_page_same(cat, step_pages, "f:" + hash) &&
+  live_step_page_same(cat, step_pages, "b:s:" + hash)
+}
+
 fn live_clear_step_on_err(vp : Option[LiveVerifiedPacks], e : String) -> String {
   if e != LIVE_STEP_YIELDED {
     if let Some(v) = vp { v.step.clear() }
@@ -207,6 +221,9 @@ fn live_inventory_verified(
   snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
   init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
+  can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
+  seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
+  init_mod_seq : Int = -1,
 ) -> Result[LiveInvState, String] {
   let saved_limit = snap.cat.loaded_limit
   snap.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
@@ -225,6 +242,9 @@ fn live_inventory_verified(
   let res = live_inventory_verified_inner(
     snap, wanted, verified_packs, init_sweep_seq, step_ms, has_newer_head, now_mono_ms,
     step_stats=step_stats, allow_inv_yield=allow_inv_yield,
+    can_seed_step=can_seed_step, seed_existing=seed_existing,
+    seed_reused_absent=seed_reused_absent, seed_init_pages=seed_init_pages,
+    init_mod_seq=init_mod_seq,
   )
   snap.cat.loaded_limit = saved_limit
   snap.cat.ensure_warm_loaded_capacity()
@@ -235,6 +255,9 @@ fn live_inventory_verified_inner(
   snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
   init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
+  can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
+  seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
+  init_mod_seq : Int = -1,
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
@@ -344,6 +367,10 @@ fn live_inventory_verified_inner(
     if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
+      live_seed_step_reuse_from_inv_yield(
+        verified_packs, snap, st, init_sweep_seq, start_mod_seq,
+        can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
+      )
       return Err(LIVE_STEP_YIELDED)
     }
     let hashes = groups[locator]
@@ -366,10 +393,113 @@ fn live_inventory_verified_inner(
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
+    live_seed_step_reuse_from_inv_yield(
+      verified_packs, snap, st, init_sweep_seq, start_mod_seq,
+      can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
+    )
     return Err(LIVE_STEP_YIELDED)
   }
   if snap.mod_seq != start_mod_seq { st.refreshed = true }
   Ok(st)
+}
+
+fn live_store_step_reuse(
+  vp : LiveVerifiedPacks, pin : String, pages : Map[String, String],
+  present_keep : Map[String, Bool], absent_keep : Map[String, Bool],
+  now_mono_ms : () -> Int64,
+) -> Unit {
+  if present_keep.length() + absent_keep.length() > LIVE_STEP_CACHE_MAX_ENTRIES ||
+  (present_keep.length() == 0 && absent_keep.length() == 0) {
+    vp.step.clear()
+    return
+  }
+  let ts = if vp.step.pin != "" { vp.step.verified_at_mono_ms } else { now_mono_ms() }
+  vp.step.pin = pin
+  vp.step.verified_at_mono_ms = ts
+  vp.step.pages = pages.copy()
+  vp.step.present = present_keep
+  vp.step.absent = absent_keep
+}
+
+// Seeds `vp.step` before yielding mid-inventory or at the inventory tail.
+// Only records hashes backed by `st.verified_cas`, `st.verified_small`, or `seed_existing`
+// (never unverified `st.inv.present` entries) so the next step never skips pack verification.
+fn live_seed_step_reuse_from_inv_yield(
+  verified_packs : Option[LiveVerifiedPacks],
+  snap : LiveSnapshot,
+  st : LiveInvState,
+  init_sweep_seq : Int,
+  start_mod_seq : Int,
+  can_seed_step : Bool,
+  seed_existing : Map[String, Bool],
+  seed_reused_absent : Array[String],
+  seed_init_pages : Map[String, String],
+  init_mod_seq : Int,
+  now_mono_ms : () -> Int64,
+) -> Unit {
+  let vp = match verified_packs { Some(v) => v; None => return }
+  if !can_seed_step || snap.cat.replayed {
+    vp.step.clear()
+    return
+  }
+  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return }
+  let pin = match snap.cat.state { Some(s) => s.pin.hash; None => "" }
+  if pin == "" || snap.cat.pages.length() == 0 { return }
+  if vp.sweep_seq != init_sweep_seq {
+    if vp.packs.length() > 0 || vp.step.pin != "" { return }
+    vp.sweep_seq = init_sweep_seq
+  }
+  let inv_refreshed = (init_mod_seq >= 0 && snap.mod_seq != init_mod_seq) || snap.mod_seq != start_mod_seq || st.refreshed
+  let present_keep : Map[String, Bool] = Map::new()
+  let absent_keep : Map[String, Bool] = Map::new()
+  if !inv_refreshed {
+    for h in st.verified_cas.keys() {
+      if !st.inv.broken.contains(h) { present_keep.set(h, true) }
+    }
+    for h in st.verified_small.keys() {
+      if !st.inv.broken.contains(h) { present_keep.set(h, true) }
+    }
+    for h in seed_existing.keys() {
+      if !st.inv.broken.contains(h) { present_keep.set(h, true) }
+    }
+    for h in st.absent {
+      if !present_keep.contains(h) && !st.inv.broken.contains(h) { absent_keep.set(h, true) }
+    }
+    for h in seed_reused_absent {
+      if !present_keep.contains(h) && !st.inv.broken.contains(h) { absent_keep.set(h, true) }
+    }
+  } else {
+    for h in st.verified_cas.keys() {
+      if !st.inv.broken.contains(h) && live_same_page(snap.cat, "c:" + h, st.verified_c_pages, h) {
+        present_keep.set(h, true)
+      }
+    }
+    for h in st.verified_small.keys() {
+      if !st.inv.broken.contains(h) &&
+      live_same_page(snap.cat, "c:" + h, st.verified_c_pages, h) &&
+      live_same_page(snap.cat, "b:s:" + h, st.verified_b_pages, h) {
+        present_keep.set(h, true)
+      }
+    }
+    for h in seed_existing.keys() {
+      if !st.inv.broken.contains(h) && live_step_present_same(snap.cat, seed_init_pages, h) {
+        present_keep.set(h, true)
+      }
+    }
+    for h in st.absent {
+      if !present_keep.contains(h) && !st.inv.broken.contains(h) &&
+      live_same_page(snap.cat, "c:" + h, st.verified_c_pages, h) {
+        absent_keep.set(h, true)
+      }
+    }
+    for h in seed_reused_absent {
+      if !present_keep.contains(h) && !st.inv.broken.contains(h) &&
+      live_step_page_same(snap.cat, seed_init_pages, "c:" + h) {
+        absent_keep.set(h, true)
+      }
+    }
+  }
+  live_store_step_reuse(vp, pin, snap.cat.pages, present_keep, absent_keep, now_mono_ms)
 }
 
 fn live_seed_step_reuse_from_plan(
@@ -407,9 +537,7 @@ fn live_seed_step_reuse_from_plan(
         live_same_page(plan.cat, "c:" + h, plan.verified_c_pages, h) &&
         live_same_page(plan.cat, "b:s:" + h, plan.verified_b_pages, h)
       } else if plan.existing.contains(h) {
-        live_init_page_same(plan.cat, plan.init_pages, "c:" + h) &&
-        live_init_page_same(plan.cat, plan.init_pages, "f:" + h) &&
-        live_init_page_same(plan.cat, plan.init_pages, "b:s:" + h)
+        live_step_present_same(plan.cat, plan.init_pages, h)
       } else {
         false
       }
@@ -422,20 +550,7 @@ fn live_seed_step_reuse_from_plan(
       }
     }
   }
-  if present_keep.length() + absent_keep.length() > LIVE_STEP_CACHE_MAX_ENTRIES {
-    vp.step.clear()
-    return
-  }
-  if present_keep.length() == 0 && absent_keep.length() == 0 {
-    vp.step.clear()
-    return
-  }
-  let ts = if vp.step.pin != "" { vp.step.verified_at_mono_ms } else { now_mono_ms() }
-  vp.step.pin = pin
-  vp.step.verified_at_mono_ms = ts
-  vp.step.pages = plan.cat.pages.copy()
-  vp.step.present = present_keep
-  vp.step.absent = absent_keep
+  live_store_step_reuse(vp, pin, plan.cat.pages, present_keep, absent_keep, now_mono_ms)
 }
 
 fn live_update_step_reuse(

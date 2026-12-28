@@ -1,6 +1,6 @@
 // Wave 10D regression tests:
 // 1. Cross-LIVE_STEP_YIELDED exact-pin step reuse (step.present / step.absent) and zero-memory clear on completion.
-// 2. Concurrent pin change immediately clears step reuse and adopts newly repaired objects.
+// 2. Concurrent single-bucket pin change hits hit:partial, rereads the changed bucket, and adopts newly repaired objects.
 // 3. Pure CAS (vp.packs empty) sweep_seq invalidation in LiveVerifiedPacks::prepare.
 // 4. Non-sliding TTL expiry (verified_at_mono_ms stays anchored to chain start).
 // 5. step.absent reuse + concurrent repair during Step 2 upload preserves P0-2 safety net.
@@ -182,7 +182,7 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
   brd_rm_rf(rig.root)
 }
 
-test "s3_wave10d: concurrent pin change clears step reuse and adopts newly repaired object" (w : World) {
+test "s3_wave10d: single-bucket pin change hits hit:partial and adopts newly repaired object" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("w10d-pin")
   let base_send = rig.bucket.send(rig.target.bucket)

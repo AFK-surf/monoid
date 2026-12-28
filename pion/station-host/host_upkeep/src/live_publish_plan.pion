@@ -207,12 +207,6 @@ fn live_build_plan(
   }
   if legacy.length() > 0 { live_add_legacy_wanted(heads, legacy, head, carry, wanted) }
   for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash, true) } }
-  let existing : Map[String, Bool] = if originals && base.is_some() { snap.view.refs(heads).stored } else { Map::new() }
-  if proven.length() > 0 {
-    for hash in snap.view.refs(heads).stored.keys() {
-      if proven.contains(hash) { existing.set(hash, true) }
-    }
-  }
   let reused_absent : Array[String] = []
   let mut step_matched = false
   let mut step_partial = false
@@ -222,22 +216,40 @@ fn live_build_plan(
       cur_pin, vp.sweep_seq == init.sweep_seq, snap.mod_seq == init.mod_seq,
       legacy.length() == 0 && !init.cat.replayed, now_mono_ms(), cur_pages=snap.cat.pages,
     )
-    if let Some(ss) = step_stats { ss.step_reuse = step_st }
+    if let Some(ss) = step_stats {
+      ss.step_reuse = step_st
+      ss.step_reused = 0
+      ss.step_reread = 0
+    }
     if step_st == "hit" || step_st == "hit:partial" {
       step_matched = true
       step_partial = step_st == "hit:partial"
+    } else {
+      if step_st == "miss:ttl" { proven.clear() }
+      vp.step.clear()
+    }
+  }
+  let stored_refs = snap.view.refs(heads).stored
+  let existing : Map[String, Bool] = if originals && base.is_some() { stored_refs.copy() } else { Map::new() }
+  if proven.length() > 0 {
+    for hash in stored_refs.keys() {
+      if proven.contains(hash) { existing.set(hash, true) }
+    }
+  }
+  let mut step_reused_present = 0
+  if step_matched {
+    if let Some(vp) = verified_packs {
       if vp.step.present.length() > 0 {
-        for hash in snap.view.refs(heads).stored.keys() {
+        for hash in stored_refs.keys() {
           if !vp.step.present.contains(hash) { continue }
-          if !step_partial || (live_step_page_same(snap.cat, vp.step.pages, "c:" + hash) &&
-            live_step_page_same(snap.cat, vp.step.pages, "f:" + hash) &&
-            live_step_page_same(snap.cat, vp.step.pages, "b:s:" + hash)) {
-            existing.set(hash, true)
+          if !step_partial || live_step_present_same(snap.cat, vp.step.pages, hash) {
+            if !existing.contains(hash) {
+              existing.set(hash, true)
+              if wanted.contains(hash) { step_reused_present += 1 }
+            }
           }
         }
       }
-    } else {
-      vp.step.clear()
     }
   }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
@@ -253,6 +265,10 @@ fn live_build_plan(
         for hash in reused_absent { let _ = wanted.remove(hash) }
       }
     }
+    if let Some(ss) = step_stats {
+      ss.step_reused = step_reused_present + reused_absent.length()
+      ss.step_reread = wanted.length()
+    }
   }
   if snap.mod_seq != init.mod_seq {
     let stale_buckets : Array[String] = []
@@ -261,7 +277,15 @@ fn live_build_plan(
     }
     for b in stale_buckets { let _ = init_pages.remove(b) }
   }
-  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms, step_stats=step_stats, allow_inv_yield=allow_inv_yield) }) {
+  let inv_state = match s3_step("inventory", fn() {
+    live_inventory_verified(
+      snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms,
+      step_stats=step_stats, allow_inv_yield=allow_inv_yield,
+      can_seed_step=(legacy.length() == 0 && !init.cat.replayed),
+      seed_existing=existing, seed_reused_absent=reused_absent,
+      seed_init_pages=init_pages, init_mod_seq=init.mod_seq,
+    )
+  }) {
     Ok(s) => s
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
     Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
