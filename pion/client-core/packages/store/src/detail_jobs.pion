@@ -53,6 +53,10 @@ fn jobs_edit_id(j : base_codec::Json) -> Option[String] {
   }
 }
 
+fn sj_quote(s : String) -> String {
+  base_codec::json_stringify(base_codec::json_str(s))
+}
+
 /// The edit over parsed jobs: what `session_detail_job_in_burst` / `_out_in_burst` always did.
 fn jobs_edit_apply(edit : JobsEdit, jobs : Array[base_codec::Json]) -> Array[base_codec::Json] {
   match edit {
@@ -73,7 +77,7 @@ fn jobs_edit_apply(edit : JobsEdit, jobs : Array[base_codec::Json]) -> Array[bas
       all
     }
     JobsEdit::Out(want) => {
-      let w = Some(base_codec::json_stringify(base_codec::json_str(want)))
+      let w = Some(sj_quote(want))
       let next : Array[base_codec::Json] = []
       for j in jobs {
         if jobs_edit_id(j) != w { next.push(j) }
@@ -163,33 +167,43 @@ pub fn session_job_cols(job : base_codec::Json) -> (Int, String, Int64) {
   (if svc { 1 } else { 0 }, tone, ended.to_int64())
 }
 
+let META_SLOT_CONFLICT : String = "ON CONFLICT(station,key,ord) DO UPDATE SET jid=excluded.jid,is_service=excluded.is_service,tone=excluded.tone,ended_at=excluded.ended_at " +
+"WHERE session_job_meta.jid IS NOT excluded.jid OR session_job_meta.is_service IS NOT excluded.is_service OR session_job_meta.tone IS NOT excluded.tone OR session_job_meta.ended_at IS NOT excluded.ended_at"
+
+fn sj_id_param(jid : Option[String]) -> sql::SqlParam {
+  match jid { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
+}
+
 fn meta_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_codec::Json, cols : (Int, String, Int64)) -> sql::SqlResult[Int] {
-  let id = match jobs_edit_id(job) { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
   b.run_typed(
-    "INSERT INTO session_job_meta (station,key,ord,jid,is_service,tone,ended_at) VALUES (?,?,?,?,?,?,?) " +
-    "ON CONFLICT(station,key,ord) DO UPDATE SET jid=excluded.jid,is_service=excluded.is_service,tone=excluded.tone,ended_at=excluded.ended_at " +
-    "WHERE session_job_meta.jid IS NOT excluded.jid OR session_job_meta.is_service IS NOT excluded.is_service OR session_job_meta.tone IS NOT excluded.tone OR session_job_meta.ended_at IS NOT excluded.ended_at",
-    [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(ord), id,
-      sql::SqlParam::Int(cols.0), sql::SqlParam::Text(cols.1), sql::SqlParam::Int64(cols.2)],
+    "INSERT INTO session_job_meta (station,key,ord,jid,is_service,tone,ended_at) VALUES (?,?,?,?,?,?,?) " + META_SLOT_CONFLICT,
+    [
+      sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(ord), sj_id_param(jobs_edit_id(job)),
+      sql::SqlParam::Int(cols.0), sql::SqlParam::Text(cols.1), sql::SqlParam::Int64(cols.2),
+    ],
   )
 }
 
 pub let SESSION_JOB_PUT : String = sql_guarded_upsert("session_job", ["station", "key", "ord"], ["jid", "json"])
+let OPEN_ROWS_MANY : String = "SELECT j.id, j.json FROM json_each(?2) AS k CROSS JOIN job AS j WHERE j.station = ?1 AND j.id = k.value AND j.open = 1 AND j.session = ?3"
+let SESSION_JOB_BATCH_PUT : String = "INSERT INTO session_job (station, key, ord, jid, json) SELECT ?1, ?2, CAST(json_extract(v.value, '$[0]') AS INTEGER), json_extract(v.value, '$[1]'), json_extract(v.value, '$[2]') FROM json_each(?3) AS v WHERE true ON CONFLICT (station, key, ord) DO UPDATE SET jid = excluded.jid, json = excluded.json WHERE session_job.jid IS NOT excluded.jid OR session_job.json IS NOT excluded.json"
+let SESSION_JOB_META_BATCH_PUT : String = "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) SELECT ?1, ?2, CAST(json_extract(v.value, '$[0]') AS INTEGER), json_extract(v.value, '$[1]'), CAST(json_extract(v.value, '$[2]') AS INTEGER), json_extract(v.value, '$[3]'), CAST(json_extract(v.value, '$[4]') AS INTEGER) FROM json_each(?3) AS v WHERE true " + META_SLOT_CONFLICT
 
-fn job_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_codec::Json, text : String, cols : (Int, String, Int64)) -> sql::SqlResult[(Bool, Int64)] {
-  let id = match jobs_edit_id(job) { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
+fn sj_jid_json(jid : Option[String]) -> String {
+  match jid { Some(v) => sj_quote(v); None => "null" }
+}
+
+fn job_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_codec::Json, text : String, cols : (Int, String, Int64), write_meta : Bool = true) -> sql::SqlResult[(Bool, Int64)] {
   let changed = match b.run_typed(
     SESSION_JOB_PUT,
-    [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(ord), id, sql::SqlParam::Text(text)],
+    [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(ord), sj_id_param(jobs_edit_id(job)), sql::SqlParam::Text(text)],
   ) {
     sql::SqlResult::Ok(n) => n > 0
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  if has_session_job_meta(b.db) {
-    match meta_slot(b, st, key, ord, job, cols) {
-      sql::SqlResult::Ok(_) => return sql::SqlResult::Ok((changed, 2L))
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
+  if write_meta && has_session_job_meta(b.db) {
+    if meta_slot(b, st, key, ord, job, cols) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    return sql::SqlResult::Ok((changed, 2L))
   }
   sql::SqlResult::Ok((changed, 1L))
 }
@@ -212,6 +226,40 @@ fn write_jobs(b : sql::Burst, st : String, key : String, text : String, keep : B
   }
 }
 
+fn sj_slot_left(db : sql::Sql, st : String, key : String, id : String, leaves : Bool, raw : String, again : Bool, batched : Bool, open_rows : Map[String, String]) -> sql::SqlResult[String] {
+  if again || !leaves { return sql::SqlResult::Ok(raw) }
+  let left = if batched {
+    open_rows.get(id) == Some(raw)
+  } else {
+    match any_row(db, "SELECT 1 FROM job WHERE station=? AND id=? AND open=1 AND session=? AND json=?", [
+      sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Text(key), sql::SqlParam::Text(raw),
+    ]) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(if left { raw + SJ_LEFT } else { raw })
+}
+
+fn sj_batch_put(b : sql::Burst, st : String, key : String, stmt : String, rows : Array[String]) -> sql::SqlResult[Int64] {
+  let mut off = 0
+  let mut n = 0L
+  while off < rows.length() {
+    let end = if off + 128 < rows.length() { off + 128 } else { rows.length() }
+    let sb = StringBuilder::with_capacity((end - off) * 96)
+    sb.write_string("[")
+    for i in off..<end {
+      if i > off { sb.write_string(",") }
+      sb.write_string(rows[i])
+    }
+    sb.write_string("]")
+    if b.run_typed(stmt, jobs_params(st, key, sb.to_string())) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    n += 1L
+    off = end
+  }
+  sql::SqlResult::Ok(n)
+}
+
 fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_codec::Json], keep : Bool) -> sql::SqlResult[(Bool, Int64)] {
   let params = tr_params_typed(st, key)
   let with_meta = has_session_job_meta(b.db)
@@ -227,51 +275,104 @@ fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_code
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   } else {
-    match b.run_typed("DELETE FROM session_job WHERE station=? AND key=?", params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => writes += 1L
-    }
-    match b.run_typed(JOBS_INSERT, jobs_params(st, key, "s")) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => writes += 1L
-    }
+    if b.run_typed("DELETE FROM session_job WHERE station=? AND key=?", params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    writes += 1L
+    if b.run_typed(JOBS_INSERT, jobs_params(st, key, "s")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    writes += 1L
     []
   }
   let mut ord = 0L
   // (of one job listed twice the first alone leaves its text to the row: only that slot is given it back)
   let seen : Map[String, Bool] = Map::new()
+  let open_seen : Map[String, Bool] = Map::new()
+  let open_ids : Array[String] = []
+  let slot_todo : Array[(Int64, Int, String, Bool)] = []
+  let meta_rows : Array[(Int64, Int)] = []
   for i in 0..<jobs.length() {
-    let raw = base_codec::json_stringify(jobs[i])
-    let again = match jobs_edit_id(jobs[i]) {
+    let job = jobs[i]
+    let raw = base_codec::json_stringify(job)
+    let again = match jobs_edit_id(job) {
       Some(jid) => { let had = seen.contains(jid); seen.set(jid, true); had }
       None => false
     }
     if i < prior.length() { ord = prior[i].0 }
     if i >= prior.length() || prior[i].1 != raw || (again && prior[i].3) {
-      let text = match if again { sql::SqlResult::Ok(false) } else { job_open_row_says(b.db, st, key, jobs[i], raw) } {
-        sql::SqlResult::Ok(true) => raw + SJ_LEFT
-        sql::SqlResult::Ok(false) => raw
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      }
-      match job_slot(b, st, key, ord, jobs[i], text, session_job_cols(jobs[i])) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok((_, n)) => writes += n
+      slot_todo.push((ord, i, raw, again))
+      if !again && sj_leaves(job) {
+        let id = sj_str(job, "id")
+        if !open_seen.contains(id) { open_seen.set(id, true); open_ids.push(id) }
       }
     } else if with_meta && prior[i].2 == -1 {
       // Self-heal missing/unmigrated side-table rows without rewriting `session_job`.
-      match meta_slot(b, st, key, ord, jobs[i], session_job_cols(jobs[i])) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => writes += 1L
-      }
+      meta_rows.push((ord, i))
     }
     ord += 1L
   }
+  let open_rows : Map[String, String] = Map::new()
+  let batched = open_ids.length() > 1
+  if batched {
+    let mut off = 0
+    while off < open_ids.length() {
+      let end = if off + 256 < open_ids.length() { off + 256 } else { open_ids.length() }
+      let chunk : Array[String] = []
+      for i in off..<end { chunk.push(open_ids[i]) }
+      let found = match rows_typed(b.db, OPEN_ROWS_MANY, [sql::SqlParam::Text(st), json_array_param(chunk), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+        sql::SqlResult::Ok(rs) => rs
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      for row in found { open_rows.set(row.0, row.1) }
+      off = end
+    }
+  }
+  if slot_todo.length() == 1 {
+    let (s_ord, idx, raw, again) = slot_todo[0]
+    let job = jobs[idx]
+    let text = match sj_slot_left(b.db, st, key, sj_str(job, "id"), sj_leaves(job), raw, again, batched, open_rows) {
+      sql::SqlResult::Ok(t) => t
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if job_slot(b, st, key, s_ord, job, text, (0, "", 0L), write_meta=false) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    writes += 1L
+  } else if slot_todo.length() > 1 {
+    let rows : Array[String] = []
+    for item in slot_todo {
+      let (s_ord, idx, raw, again) = item
+      let job = jobs[idx]
+      let text = match sj_slot_left(b.db, st, key, sj_str(job, "id"), sj_leaves(job), raw, again, batched, open_rows) {
+        sql::SqlResult::Ok(t) => t
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      rows.push("[\"" + s_ord.to_string() + "\"," + sj_jid_json(jobs_edit_id(job)) + "," + sj_quote(text) + "]")
+    }
+    match sj_batch_put(b, st, key, SESSION_JOB_BATCH_PUT, rows) {
+      sql::SqlResult::Ok(n) => writes += n
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  if with_meta {
+    for item in slot_todo { meta_rows.push((item.0, item.1)) }
+    if meta_rows.length() == 1 {
+      let (m_ord, idx) = meta_rows[0]
+      if meta_slot(b, st, key, m_ord, jobs[idx], session_job_cols(jobs[idx])) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      writes += 1L
+    } else if meta_rows.length() > 1 {
+      let rows : Array[String] = []
+      for item in meta_rows {
+        let (m_ord, idx) = item
+        let job = jobs[idx]
+        let cols = session_job_cols(job)
+        rows.push("[\"" + m_ord.to_string() + "\"," + sj_jid_json(jobs_edit_id(job)) + ",\"" + cols.0.to_string() + "\"," + sj_quote(cols.1) + ",\"" + cols.2.to_string() + "\"]")
+      }
+      match sj_batch_put(b, st, key, SESSION_JOB_META_BATCH_PUT, rows) {
+        sql::SqlResult::Ok(n) => writes += n
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+  }
   if jobs.length() < prior.length() {
     params.push(sql::SqlParam::Int64(prior[jobs.length()].0))
-    match b.run_typed("DELETE FROM session_job WHERE station=? AND key=? AND ord>=?", params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => writes += 1L
-    }
+    if b.run_typed("DELETE FROM session_job WHERE station=? AND key=? AND ord>=?", params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    writes += 1L
   }
   sql::SqlResult::Ok((true, writes))
 }
@@ -282,7 +383,7 @@ let JOB_BY_ID_META : String = " FROM session_job sj INDEXED BY session_job_jid L
 
 fn edit_slot(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[(Bool, Int64)] {
   match edit {
-    JobsEdit::Out(want) => job_write(b.run_typed("DELETE" + JOB_BY_ID, jobs_params(st, key, base_codec::json_stringify(base_codec::json_str(want)))))
+    JobsEdit::Out(want) => job_write(b.run_typed("DELETE" + JOB_BY_ID, jobs_params(st, key, sj_quote(want))))
     JobsEdit::In(job, id, open_row) => {
       let text = base_codec::json_stringify(job)
       let left = open_row && sj_leaves(job)

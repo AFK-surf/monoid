@@ -492,13 +492,17 @@ pub struct SchedulesFired {
 
 pub let SCHEDULE_WAKES_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
 
+pub let SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r INDEXED BY job_runs_schedule_unbound CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND CASE WHEN j.kind = 'schedule' THEN (COALESCE(j.command, '') = '' OR r.exit_code = 0) ELSE 0 END ORDER BY r.rowid LIMIT ?2"
+
 pub let SCHEDULE_WAKES_UNBOUND_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r INDEXED BY job_runs_unbound CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND CASE WHEN j.kind = 'schedule' THEN (COALESCE(j.command, '') = '' OR r.exit_code = 0) ELSE 0 END ORDER BY r.rowid LIMIT ?2"
 
 pub let SCHEDULE_WAKES_BY_SESSION_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON r.job_id = j.id WHERE j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0 ORDER BY r.rowid"
 
 /// Picks the fastest wake-recovery query supported by verified indexes on the database.
 pub fn schedule_wakes_sql(db : sql_db::Db) -> String {
-  if index_is_job_runs_unbound(db) && index_is_jobs_pk(db) {
+  if index_is_job_runs_schedule_unbound(db) && index_is_jobs_pk(db) {
+    SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL
+  } else if index_is_job_runs_unbound(db) && index_is_jobs_pk(db) {
     SCHEDULE_WAKES_UNBOUND_SQL
   } else if index_is_jobs_schedule_by_session(db) && index_is_job_runs_by_job(db) {
     SCHEDULE_WAKES_BY_SESSION_SQL
@@ -534,7 +538,7 @@ pub fn schedule_wakes_untold(
     let params = [sql_db::int64_to_json(after), base_codec::json_int(SCHEDULE_WAKES_PAGE)]
     let rows = match db.all(sql, params) {
       Ok(rows) => rows
-      Err(_) if sql == SCHEDULE_WAKES_UNBOUND_SQL => {
+      Err(_) if sql == SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL || sql == SCHEDULE_WAKES_UNBOUND_SQL => {
         sql = SCHEDULE_WAKES_SQL
         match db.all(sql, params) {
           Ok(rows) => rows

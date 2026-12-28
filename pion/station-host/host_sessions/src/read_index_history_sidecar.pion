@@ -111,7 +111,7 @@ fn HistorySidecarWorkerState::flush_and_close(
   log_fn~ : Option[(String) -> Unit] = None,
   reason~ : String = "idle",
 ) -> Unit {
-  if reason == "recoverable_drop" && self.active_is_new && !self.scan_done {
+  if reason == "recoverable_drop" && ((self.active_is_new && !self.scan_done) || match self.writer { Some(wr) => wr.has_in_session_staged(); None => false }) {
     return
   }
   let data = history_sidecar_data_dir(db_path)
@@ -739,7 +739,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
       state.clear_perm_error(data, fpath)
-      state.remove_racy_retry(fpath)
+      state.finish_indexed_racy_retry(wr, fpath, rt, true, now_ms_fn, next_att)
       state.cnt_indexed = state.cnt_indexed + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
       state.dirty = true
@@ -747,7 +747,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => {
       state.clear_perm_error(data, fpath)
-      if !eff_force { state.remove_racy_retry(fpath) }
+      state.finish_indexed_racy_retry(wr, fpath, rt, !eff_force, now_ms_fn, next_att)
       state.cnt_delta = state.cnt_delta + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
       state.dirty = true
@@ -755,7 +755,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     }
     Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, blks, _)) => {
       state.clear_perm_error(data, fpath)
-      state.remove_racy_retry(fpath)
+      state.finish_indexed_racy_retry(wr, fpath, rt, true, now_ms_fn, next_att)
       state.cnt_rebuilt = state.cnt_rebuilt + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
       state.dirty = true

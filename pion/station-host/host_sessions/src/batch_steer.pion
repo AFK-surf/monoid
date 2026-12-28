@@ -84,7 +84,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
     if let Err(e) = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact) { failure = Some(e); rest.push(b); continue }
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }) {
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, said_upto=q.read_seq) {
       Ok(v) => v
       Err(e) => {
         failure = Some(e)
@@ -109,7 +109,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     background_told(owner, key, r.turn)
     r.refresh_unread()
   }
-  if let Some(e) = failure { return Err(e) }
+  if let Some(e) = failure { read_not_taken(db, key, r); return Err(e) }
   Ok(())
 }
 
@@ -172,7 +172,7 @@ fn steer_mark(raw : String) -> String {
 
 fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "", id~ : String = "") -> Bool {
   let q = self.queue
-  if !q.numbered { return self.steer(prompt, now) }
+  if !q.numbered { q.read_seq = None; return self.steer(prompt, now) }
   let line = inbound_timed_line(prompt, now)
   let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
   if q.codex {
@@ -249,11 +249,12 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
 
 // What the agent read delivered, and what the turn declared before it did let go of.
 fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
-  match commit_read_steers(db, owner, key, r, at) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
+  let asked = r.queue.untold && turn_asks(db, key, r.turn) is Ok(true)
+  commit_read_steers(db, owner, key, r, at)?
   if r.queue.untold {
     r.queue.untold = false
     r.refresh_unread()
-    undeclare_read(db, owner, key, r)
+    undeclare_read(db, owner, key, r, asked~)
   }
   Ok(())
 }
@@ -267,17 +268,22 @@ fn read_not_taken(db : sql_db::Db, key : String, r : Running) -> Unit {
   })
 }
 
-fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running) -> Unit {
+// What the turn declared before its agent read something is let go of. (Where that is told before the write it read is, what
+// the turn says from now on stands once that is noted: `commit_pending_input`.) `asked`: it asked for a new conversation,
+// which was taken back as what was read was noted.
+fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, asked~ : Bool = false) -> Unit {
   let upto = r.queue.read_seq
-  if !r.queue.untold { r.queue.read_seq = None }
-  let sql = "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
+  // (what is being written and was read already is yet to be noted, as far as was said by then)
+  let left = r.pending.is_some() && r.queue.was_read(r.queue.seq)
+  if !r.queue.untold && !left { r.queue.read_seq = None }
+  let sql = "UPDATE turns SET declared=NULL, wait_seconds=NULL, need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
   let args = [base_codec::json_str(r.turn), base_codec::json_str(key)]
   let updated = match upto {
     None => { cancel_mid_turn_wait(owner, key); db.run_outflow_session(sql, args, key) }
     Some(n) => { args.push(sql_db::int64_to_json(n)); db.run_outflow_session(sql + " AND COALESCE(state_seq,0)<=?3", args, key) }
   }
-  if updated is Ok(n) && n > 0 {
-    if upto.is_some() { cancel_mid_turn_wait(owner, key) }
-    told_rows(owner, [comma_session_row(key)])
-  }
+  if left { read_not_taken(db, key, r) }
+  let undeclared = updated is Ok(n) && n > 0
+  if undeclared && upto.is_some() { cancel_mid_turn_wait(owner, key) }
+  if undeclared || asked { told_rows(owner, [comma_session_row(key)]) }
 }

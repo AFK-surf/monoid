@@ -184,6 +184,39 @@ test "pinned wake: a pinned endpoint still binding is told once bound, a later w
   pw_close(net, client, server)
 }
 
+test "pinned wake: what a pinned endpoint still binding is told only grows, a reconnect of all relays never narrowed" {
+  let net = SimNet::new()
+  let (client, server, tap) = pw_pair(net)
+  let peer = server.device_id()
+  tap.hold[0] = true
+  let _ = pw_link(net, client, peer, "binding", off=Some([direct_name, sim_r1]))
+  let asked = fn() -> Int {
+    match client.pinned.get(sim_r2) {
+      Some(p) =>
+      match client.woke.pinned_notify.get(p.uid) {
+        Some(pending) => pending.relays.rank()
+        None => -1
+      }
+      None => -1
+    }
+  }
+  client.tell_network_change("check", RelayAsk::Check)
+  pw_must(asked() == 0, "checked")
+  client.tell_network_change("unanswered", RelayAsk::Unanswered)
+  pw_must(asked() == 1, "raised by an unanswered link")
+  client.tell_network_change("retry", RelayAsk::All)
+  client.tell_network_change("unanswered", RelayAsk::Unanswered)
+  client.tell_network_change("check", RelayAsk::Check)
+  pw_must(asked() == 2, "all relays, whatever came after")
+  let at = tap.changes.length()
+  pw_let_binds(net, tap)
+  net.rt.advance(50)
+  let r2 = pw_pinned_ep(client, sim_r2)
+  pw_must(pw_told(tap, at, r2) == 1 && pw_count(tap, at, r2, true) == 1, "told once: " + str_join(tap.changes, ", "))
+  net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  pw_close(net, client, server)
+}
+
 test "pinned wake: a short wake's check timing out tells the pinned endpoint with the main one" {
   let net = SimNet::new()
   b6_blackhole_ready(net)

@@ -336,9 +336,13 @@ fn live_build_plan(
       _ => need.push(hash)
     }
   }
-  let need_ordered : Array[String] = []
-  for hash in need { if live_at_risk_native_chunk(current, tf, hash) { need_ordered.push(hash) } }
-  for hash in need { if !live_at_risk_native_chunk(current, tf, hash) { need_ordered.push(hash) } }
+  let need_at_risk : Array[String] = []
+  let need_other : Array[String] = []
+  for hash in need {
+    if live_at_risk_native_chunk(current, tf, hash) { need_at_risk.push(hash) } else { need_other.push(hash) }
+  }
+  let need_ordered = live_sort_by_catalog_route(need_at_risk)
+  for hash in live_sort_by_catalog_route(need_other) { need_ordered.push(hash) }
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
   let attachments = need_ordered.length()
@@ -577,7 +581,7 @@ fn live_reopen_contended(
   cat.seed_unchanged_leaves(plan.cat)
   cat.seed_packs(plan.cat)
   if let Some(pw) = prewrite {
-    if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
+    if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true) }
   }
   let view = LiveView::new(level.client, ws, head.origin, cat)?
   // Reuse immutable native `LiveHead` objects from Phase 1B (never legacy v1 heads).

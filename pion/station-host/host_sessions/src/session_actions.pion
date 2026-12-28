@@ -299,7 +299,7 @@ fn stop_session_at(
   goes_on_no_more(owner,key)
   match owner.active.get(key) {
     Some(run) => {
-      let _ = stop_waits(db, owner, key, anyway~, ended=waited)?
+      let _ = stop_waits(db, owner, key, anyway~, ended=waited, turn=turn_to_stop(owner, key))?
       let _ = drop()?
       rest()
       clear_failed_input(owner, key)

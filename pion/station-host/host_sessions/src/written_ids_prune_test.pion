@@ -1,0 +1,454 @@
+// Turn-end cleanup (`written_ids_end`) and PK skip-scan stale-row pruning (`written_ids_prune_stale`) for `written_ids`.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn wip_count(db : sql_db::Db, sql : String, params~ : Array[base_codec::Json] = []) -> Int64 {
+  match db.first(sql, params) {
+    Ok(Some(r)) => int_column(r, "c")
+    Ok(None) => 0L
+    Err(e) => panic("wip_count failed: " + e.message)
+  }
+}
+
+fn wip_insert_row(db : sql_db::Db, key : String, turn : String, uuid : String, n : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO main.written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES(?1,?2,?3,'sid',2050,0,1,?4)",
+      [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_str(uuid), base_codec::json_int(n)],
+    ).is_ok(),
+    "insert written_ids " + key + ":" + turn,
+  )
+}
+
+fn wip_pairs(db : sql_db::Db) -> Array[String] {
+  wid_pairs_sorted(db, "SELECT DISTINCT session, turn FROM main.written_ids")
+}
+
+fn wip_seed_turn(db : sql_db::Db, key : String, turn : String, started_at : Int64, ended_at_sql : String, detail_sql : String) -> Unit {
+  debug_assert(
+    db.exec(
+      "INSERT INTO main.turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('" +
+      turn + "','" + key + "',1,'message','cc1'," + started_at.to_string() + "," + ended_at_sql + "," + detail_sql + ")",
+    ).is_ok(),
+    "insert turn " + key + ":" + turn,
+  )
+}
+
+fn wip_seed_held(owner : TurnOwner, key : String) -> Unit {
+  owner.failover.held_runners.set(key, HeldRunner::{
+    id: "r-" + key,
+    who: None,
+    at: 2000L,
+    due: 2000L,
+    wait: HELD_FIRST_MS,
+    asked: false,
+    away: false,
+    look: None,
+    gone: false,
+    notices_upto: 0L,
+  })
+}
+
+fn wip_pad2(i : Int) -> String {
+  if i < 10 { "0" + i.to_string() } else { i.to_string() }
+}
+
+fn wip_busy_timeout(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA busy_timeout", []) {
+    Ok(Some(r)) => int_column(r, "timeout")
+    _ => -1L
+  }
+}
+
+fn wip_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let parts : Array[String] = []
+  for r in da_ok(db.all("EXPLAIN QUERY PLAN " + sql, params), "explain plan") {
+    parts.push(jp_str(r, "detail"))
+  }
+  parts.join(" | ")
+}
+
+fn wip_query_us(body : () -> Unit) -> Int64 {
+  let t0 = clock_monotonic_us()
+  body()
+  clock_monotonic_us() - t0
+}
+
+test "written ids end: clears ended turn only, checks terminal turn state, preserves written_steers, and handles missing tables" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wip-end")
+  let db = hr_open_db(dir)
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "missing written_ids is a no-op")
+
+  debug_assert(db.exec(WRITTEN_IDS_DDL).is_ok(), "create written_ids")
+  fo_seed_session(db, "s1", "claude", "cc1", 0, "NULL", "opus")
+  fo_seed_session(db, "s2", "claude", "cc1", 0, "NULL", "opus")
+  wip_seed_turn(db, "s1", "t1", 1000L, "2000", "'ok'")
+  wip_seed_turn(db, "s1", "t2", 2100L, "NULL", "NULL")
+  wip_seed_turn(db, "s1", "t-cut", 2200L, "2300", "'other: cut off by restart'")
+  wip_seed_turn(db, "s2", "t-s2", 1000L, "2000", "'ok'")
+  wip_insert_row(db, "s1", "t1", "u1", 1)
+  wip_insert_row(db, "s1", "t1", "u2", 2)
+  wip_insert_row(db, "s1", "t2", "u3", 3)
+  wip_insert_row(db, "s1", "t-cut", "u-cut", 6)
+  wip_insert_row(db, "s1", "t-missing", "u-miss", 7)
+  wip_insert_row(db, "s2", "t-s2", "u4", 4)
+
+  // Non-terminal, cut-off, or missing turns must never be deleted by written_ids_end.
+  debug_assert(written_ids_end(db, "s1", "t2").is_ok(), "open turn no-op")
+  debug_assert(written_ids_end(db, "s1", "t-cut").is_ok(), "cut-off turn no-op")
+  debug_assert(written_ids_end(db, "s1", "t-missing").is_ok(), "missing turn no-op")
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "end without written_steers table")
+  debug_assert(wip_pairs(db).join(",") == "s1:t-cut,s1:t-missing,s1:t2,s2:t-s2", "only ended target removed: " + wip_pairs(db).join(","))
+
+  debug_assert(db.exec(WRITTEN_STEERS_DDL).is_ok(), "create written_steers")
+  wip_insert_row(db, "s1", "t1", "u5", 5)
+  debug_assert(db.exec("INSERT INTO main.written_steers(session,turn,kind,thread,n) VALUES('s1','t1',0,1,5)").is_ok(), "seed steer")
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "end with matching steer")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='s1' AND turn='t1'") == 1L, "matching written_steers preserves rows")
+
+  debug_assert(db.exec("DELETE FROM main.written_steers WHERE session='s1' AND turn='t1'").is_ok(), "clear steer")
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "end after steer cleared")
+  debug_assert(wip_pairs(db).join(",") == "s1:t-cut,s1:t-missing,s1:t2,s2:t-s2", "cleared once steer is gone")
+  ws_close(dir, db)
+}
+
+test "written ids end: complete_turn_after_settle waits for finish_with, keeps agent_gone, and skips write lock when empty" (w : World) {
+  station_sys::set_world(w)
+
+  // Normal completion clears written_ids only after finish_with persists ended_at.
+  let (dir_ok, db_ok, owner_ok, _) = wid_gone(w, "wip-actor-ok")
+  let engine_ok = r2_test_engine(dir_ok, owner_ok.events)
+  let _ = actor_handle_ended_with(Some(w), None, engine_ok, db_ok, owner_ok, WS_KEY, "t", None, dir_ok, 2500L, 2500L)
+  debug_assert(!owner_ok.failover.held_runners.contains(WS_KEY), "ok not held")
+  debug_assert(wip_count(db_ok, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "normal completion clears written_ids")
+  engine_ok.close()
+  ws_close(dir_ok, db_ok)
+
+  // Ordinary non-gone error clears written_ids after finish_with succeeds.
+  let (dir_err, db_err, owner_err, _) = wid_gone(w, "wip-actor-err")
+  let engine_err = r2_test_engine(dir_err, owner_err.events)
+  let _ = actor_handle_ended_with(Some(w), None, engine_err, db_err, owner_err, WS_KEY, "t", Some("runner failed"), dir_err, 2500L, 2500L)
+  debug_assert(!owner_err.failover.held_runners.contains(WS_KEY), "ordinary error not held")
+  debug_assert(wip_count(db_err, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "ordinary error clears written_ids")
+  engine_err.close()
+  ws_close(dir_err, db_err)
+
+  // P1-1: finish_with failure (blocked UPDATE OF ended_at) preserves written_ids and recovery still finds the turn.
+  // Use a main trigger so the separate connection inside `engine_fail` also hits it.
+  let (dir_fail, db_fail, owner_fail, _) = wid_gone(w, "wip-finish-fail")
+  let engine_fail = r2_test_engine(dir_fail, owner_fail.events)
+  debug_assert(db_fail.exec("CREATE TRIGGER main.block_turn_end BEFORE UPDATE OF ended_at ON turns BEGIN SELECT RAISE(ABORT, 'blocked'); END;").is_ok(), "block trigger")
+  let _ = actor_handle_ended_with(Some(w), None, engine_fail, db_fail, owner_fail, WS_KEY, "t", None, dir_fail, 2500L, 2500L)
+  debug_assert(db_fail.first("SELECT ended_at FROM main.turns WHERE id='t' AND ended_at IS NULL", []) is Ok(Some(_)), "turn stayed open after blocked finish_with")
+  debug_assert(wip_count(db_fail, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "failed finish_with preserves written_ids")
+  let recovery_owner = wt_test_owner(dir_fail)
+  written_ids_left(w, db_fail, recovery_owner, Map::new(), fn(why : String) -> Unit { panic(why) })
+  debug_assert(recovery_owner.failover.held_runners.contains(WS_KEY), "written_ids_left still recovers turn after failed finish_with")
+  debug_assert(db_fail.exec("DROP TRIGGER main.block_turn_end").is_ok(), "drop block trigger")
+  let run_retry = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  let _ = complete_turn_after_settle(Some(w), None, engine_fail, db_fail, owner_fail, WS_KEY, run_retry, None, TurnFailKind::Other, false, "", None, dir_fail, 2600L, 2600L)
+  debug_assert(wip_count(db_fail, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "subsequent finish_with success clears written_ids")
+  engine_fail.close()
+  ws_close(dir_fail, db_fail)
+
+  // agent_gone with held runner keeps written_ids until written_ids_settle runs.
+  let (dir_gone, db_gone, owner_gone, _) = wid_gone(w, "wip-actor-gone")
+  let engine_gone = r2_test_engine(dir_gone, owner_gone.events)
+  wid_file(dir_gone, wid_answer(1000L))
+  let _ = actor_handle_ended_with(Some(w), None, engine_gone, db_gone, owner_gone, WS_KEY, "t", Some("agent exited (code 1)"), dir_gone, 2500L, 2500L, fail_kind=TurnFailKind::Exited)
+  debug_assert(owner_gone.failover.held_runners.contains(WS_KEY), "agent_gone holds runner")
+  debug_assert(wip_count(db_gone, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "held runner must preserve written_ids")
+  let found : Map[String, Bool] = Map::new()
+  debug_assert(written_ids_settle(db_gone, WS_KEY, "", "t", found, 2600L).is_ok(), "settle held runner")
+  debug_assert(wip_count(db_gone, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "written_ids_settle deletes rows")
+  engine_gone.close()
+  ws_close(dir_gone, db_gone)
+
+  // agent_gone without held runner (no runtime_session_id -> no look) also preserves written_ids for stop_lookback.
+  let (dir_nl, db_nl, owner_nl, _) = wid_gone(w, "wip-gone-nolook")
+  let engine_nl = r2_test_engine(dir_nl, owner_nl.events)
+  debug_assert(db_nl.exec("UPDATE sessions SET runtime_session_id=NULL WHERE key='" + WS_KEY + "'").is_ok(), "clear sid")
+  let _ = actor_handle_ended_with(Some(w), None, engine_nl, db_nl, owner_nl, WS_KEY, "t", Some("agent exited (code 1)"), dir_nl, 2500L, 2500L, fail_kind=TurnFailKind::Exited)
+  debug_assert(!owner_nl.failover.held_runners.contains(WS_KEY), "no look means not held")
+  debug_assert(wip_count(db_nl, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "agent_gone without held runner preserves written_ids")
+  engine_nl.close()
+  ws_close(dir_nl, db_nl)
+
+  // Zero-row read-only fast path does not acquire a write lock even while another WAL connection holds one.
+  let (dir_wal, db1, _, _) = wid_gone(w, "wip-end-nowrite")
+  debug_assert(db1.exec("DELETE FROM main.written_steers; UPDATE main.turns SET ended_at=2400, detail='ok' WHERE id='t'").is_ok(), "clear steer and end t")
+  let db2 = match sql_db::Db::attach(dir_wal + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let bt_before = wip_busy_timeout(db1)
+  let mut empty_res : Result[Unit, sql_db::SqlError] = Err(sql_db::sql_error(1, "unset"))
+  let mut present_res : Result[Unit, sql_db::SqlError] = Ok(())
+  let mut busy_ms = 999999L
+  let _ = db2.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    empty_res = written_ids_end(db1, "no-such-session", "t-none")
+    let t0 = clock_monotonic_us()
+    present_res = written_ids_end(db1, WS_KEY, "t")
+    busy_ms = (clock_monotonic_us() - t0) / 1000L
+    Ok(())
+  })
+  debug_assert(empty_res.is_ok(), "zero-row written_ids_end succeeds under write lock")
+  debug_assert(match present_res { Err(e) => sql_db::is_busy(e); Ok(_) => false }, "present-row written_ids_end yields SQLITE_BUSY immediately")
+  debug_assert(busy_ms < 500L, "try_now_db must not block for busy_timeout, took ms=" + busy_ms.to_string())
+  debug_assert(wip_busy_timeout(db1) == bt_before, "busy_timeout restored")
+  debug_assert(wip_count(db1, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "busy yield leaves row intact")
+  debug_assert(written_ids_end(db1, WS_KEY, "t").is_ok(), "succeeds after lock release")
+  debug_assert(wip_count(db1, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "deleted after lock release")
+  db2.close()
+  ws_close(dir_wal, db1)
+}
+
+test "written ids prune stale: removes only stale rows across all seven categories" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone(w, "wip-prune-cats")
+  wid_clear_tables(db)
+
+  // (1) Ended normal turn on an archived session -> PRUNED
+  wid_seed_case(db, "cat-1-ended-arch", "claude", "NULL", true, "t1", 1000L, "2000", "'ok'", 2)
+  // (2) Orphan row with no turns row -> PRUNED
+  fo_seed_session(db, "cat-2-orphan", "claude", "cc1", 0, "NULL", "opus")
+  wip_insert_row(db, "cat-2-orphan", "t-missing", "u-orphan-1", 1)
+  wip_insert_row(db, "cat-2-orphan", "t-missing", "u-orphan-2", 2)
+  // (3) Superseded `other: cut off by restart` turn -> PRUNED
+  wid_seed_case(db, "cat-3-superseded", "claude", "NULL", false, "t-old-cut", 1000L, "2000", "'other: cut off by restart'", 2)
+  wip_seed_turn(db, "cat-3-superseded", "t-new", 2500L, "2600", "'ok'")
+  // (4a) Open turn (`ended_at IS NULL`) -> KEPT
+  wid_seed_case(db, "cat-4a-open", "claude", "NULL", false, "t-open", 1000L, "NULL", "NULL", 2)
+  // (4b) Session currently in `owner.active` (even with ended turn) -> KEPT
+  wid_seed_case(db, "cat-4b-active", "claude", "NULL", false, "t-act", 1000L, "2000", "'ok'", 2)
+  owner.active.set("cat-4b-active", r2_make_run("cc1", "t-act", ["cc1"]))
+  // (5) Latest turn with `other: cut off by restart` -> KEPT
+  wid_seed_case(db, "cat-5-cutoff-latest", "claude", "NULL", false, "t-cut", 1000L, "2000", "'other: cut off by restart'", 2)
+  // (6) Session in `owner.failover.held_runners` -> KEPT
+  wid_seed_case(db, "cat-6-held", "claude", "NULL", false, "t-held", 1000L, "2000", "'ok'", 2)
+  wip_seed_held(owner, "cat-6-held")
+  // (7) Turn with row in `main.written_steers` -> KEPT
+  wid_seed_case(db, "cat-7-steer", "claude", "NULL", false, "t-steer", 1000L, "2000", "'ok'", 2)
+  debug_assert(db.exec("INSERT INTO main.written_steers(session,turn,kind,thread,n) VALUES('cat-7-steer','t-steer',0,1,0)").is_ok(), "seed steer")
+
+  let next = match written_ids_prune_stale(db, owner, None) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(next.is_none(), "single batch under limit finishes")
+  let got = wip_pairs(db).join(",")
+  let want = "cat-4a-open:t-open,cat-4b-active:t-act,cat-5-cutoff-latest:t-cut,cat-6-held:t-held,cat-7-steer:t-steer"
+  debug_assert(got == want, "kept mismatch: got=" + got + " want=" + want)
+
+  // Missing `written_steers` table still prunes stale rows cleanly.
+  debug_assert(db.exec("DROP TABLE main.written_steers").is_ok(), "drop written_steers")
+  wid_seed_case(db, "cat-extra", "claude", "NULL", false, "t-extra", 1000L, "2000", "'ok'", 1)
+  debug_assert(written_ids_prune_stale(db, owner, None) is Ok(None), "prune without written_steers")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='cat-extra'") == 0L, "cat-extra removed")
+
+  // Missing `written_ids` table returns Ok(None).
+  debug_assert(db.exec("DROP TABLE main.written_ids").is_ok(), "drop written_ids")
+  debug_assert(written_ids_prune_stale(db, owner, None) is Ok(None), "missing written_ids returns None")
+  ws_close(dir, db)
+}
+
+test "written ids prune stale: PK cursor advances past 64 protected sessions to prune tail rows" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone(w, "wip-prune-cursor")
+  wid_clear_tables(db)
+
+  // 66 ended sessions: s-00..s-63 are all protected (active / held_runners / written_steers), s-64..s-65 are stale.
+  for i in 0..<66 {
+    let k = "s-" + wip_pad2(i)
+    wid_seed_case(db, k, "claude", "NULL", true, "t-" + k, 1000L, "2000", "'ok'", 2)
+    if i < 22 {
+      owner.active.set(k, r2_make_run("cc1", "t-" + k, ["cc1"]))
+    } else if i < 44 {
+      wip_seed_held(owner, k)
+    } else if i < 64 {
+      debug_assert(db.exec("INSERT INTO main.written_steers(session,turn,kind,thread,n) VALUES('" + k + "','t-" + k + "',0,1,0)").is_ok(), "seed steer " + k)
+    }
+  }
+
+  let cur1 = match written_ids_prune_stale(db, owner, None) {
+    Ok(Some(c)) => c
+    Ok(None) => panic("first full skipped batch must advance cursor")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(cur1 == "s-63", "expected cursor s-63, got=" + cur1)
+  debug_assert(wip_pairs(db).length() == 66, "protected batch kept intact")
+
+  let cur2 = match written_ids_prune_stale(db, owner, Some(cur1)) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(cur2.is_none(), "second batch hits end of table")
+  let rem = wip_pairs(db)
+  debug_assert(rem.length() == 64, "expected 64 protected pairs left, got=" + rem.length().to_string())
+  for tail in ["s-64:t-s-64", "s-65:t-s-65"] {
+    debug_assert(!rem.contains(tail), "tail stale row must be pruned: " + tail)
+  }
+
+  // Exact boundary (limit=64 on 64 remaining sessions) advances once, then returns None on next pass.
+  let exact1 = match written_ids_prune_stale(db, owner, None) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(exact1 == Some("s-63"), "exact boundary returns s-63")
+  debug_assert(written_ids_prune_stale(db, owner, exact1) is Ok(None), "pass after boundary returns None")
+  ws_close(dir, db)
+}
+
+test "written ids prune stale: PK skip-scan plan, WAL busy yield, and prune + recovery vm_steps benchmark" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db1, owner, _) = wid_gone(w, "wip-prune-bench")
+  wid_clear_tables(db1)
+  for i in 0..<180 {
+    let k = "arch-" + i.to_string()
+    wid_seed_case(db1, k, "claude", "NULL", true, "t-" + k, 1000L, "2000", "'ok'", 3)
+    wid_add_prior_turns(db1, k, 3)
+  }
+  for i in 0..<5 {
+    let k = "open-" + i.to_string()
+    wid_seed_case(db1, k, "claude", "NULL", false, "t-" + k, 1000L, "NULL", "NULL", 2)
+    wid_add_prior_turns(db1, k, 3)
+  }
+
+  let plan_first = wip_plan(db1, WRITTEN_IDS_PRUNE_FIRST_SQL, [base_codec::json_int(64)])
+  let plan_next = wip_plan(db1, WRITTEN_IDS_PRUNE_NEXT_SQL, [base_codec::json_str("arch-10"), base_codec::json_int(64)])
+  let plan_turns = wip_plan(db1, WRITTEN_IDS_PRUNE_TURNS_SQL, [base_codec::json_str("arch-10")])
+  io_println(w, "PLAN FIRST=" + plan_first)
+  io_println(w, "PLAN NEXT=" + plan_next)
+  io_println(w, "PLAN TURNS=" + plan_turns)
+  for p in [plan_first, plan_next] {
+    debug_assert(p.contains("USING PRIMARY KEY") && !p.contains("TEMP B-TREE") && !p.contains("SCAN main.written_ids"), "bad skip-scan plan: " + p)
+  }
+  debug_assert(plan_turns.contains("USING PRIMARY KEY") && !plan_turns.contains("TEMP B-TREE"), "bad turns plan: " + plan_turns)
+
+  // WAL busy yield: prune returns SQLITE_BUSY immediately under another connection's write transaction.
+  let db2 = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let bt_before = wip_busy_timeout(db1)
+  let mut busy_res : Result[Option[String], sql_db::SqlError] = Ok(None)
+  let mut busy_ms = 999999L
+  let _ = db2.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let t0 = clock_monotonic_us()
+    busy_res = written_ids_prune_stale(db1, owner, None)
+    busy_ms = (clock_monotonic_us() - t0) / 1000L
+    Ok(())
+  })
+  db2.close()
+  debug_assert(match busy_res { Err(e) => sql_db::is_busy(e); Ok(_) => false }, "prune must yield SQLITE_BUSY under WAL writer")
+  debug_assert(busy_ms < 500L, "prune must not block for busy_timeout, took ms=" + busy_ms.to_string())
+  debug_assert(wip_busy_timeout(db1) == bt_before, "prune restores busy_timeout")
+  debug_assert(wip_pairs(db1).length() == 185, "busy yield leaves all rows intact")
+
+  // Synthetic benchmark: report both total prune vm_steps and WRITTEN_IDS_LEFT_SQL before/after vm_steps.
+  let mut before_res : Array[String] = []
+  let mut before_us = 0L
+  let before_steps = plq_steps(db1, fn() -> Unit {
+    before_us = wip_query_us(fn() -> Unit { before_res = wid_pairs_sorted(db1, WRITTEN_IDS_LEFT_SQL) })
+  })
+  debug_assert(before_res.length() == 5, "before active count")
+
+  let mut batches = 0
+  let mut cursor : Option[String] = None
+  let mut prune_us = 0L
+  let prune_steps = plq_steps(db1, fn() -> Unit {
+    prune_us = wip_query_us(fn() -> Unit {
+      let mut cont = true
+      while cont {
+        batches += 1
+        match written_ids_prune_stale(db1, owner, cursor) {
+          Ok(Some(next)) => cursor = Some(next)
+          Ok(None) => cont = false
+          Err(e) => panic(e.message)
+        }
+        debug_assert(batches <= 10, "bounded batch count")
+      }
+    })
+  })
+  debug_assert(batches == 3, "185 sessions take 3 batches of 64, got=" + batches.to_string())
+  debug_assert(wip_pairs(db1).length() == 5, "only 5 open pairs remain")
+
+  let mut after_res : Array[String] = []
+  let mut after_us = 0L
+  let after_steps = plq_steps(db1, fn() -> Unit {
+    after_us = wip_query_us(fn() -> Unit { after_res = wid_pairs_sorted(db1, WRITTEN_IDS_LEFT_SQL) })
+  })
+  debug_assert(after_res == before_res, "result unchanged after pruning")
+  debug_assert(after_steps > 0 && after_steps * 5 < before_steps, "vm_steps before=" + before_steps.to_string() + " after=" + after_steps.to_string())
+  io_println(
+    w,
+    "BENCH WRITTEN_IDS prune_steps=" + prune_steps.to_string() + " prune_us=" + prune_us.to_string() +
+    " batches=" + batches.to_string() + " before_steps=" + before_steps.to_string() +
+    " after_steps=" + after_steps.to_string() + " before_us=" + before_us.to_string() +
+    " after_us=" + after_us.to_string(),
+  )
+  ws_close(dir, db1)
+}
+
+test "written ids prune stale: preserves agent_gone turn without held runner across prune batches until stop_lookback clears it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone(w, "wip-agents-gone")
+  let engine = r2_test_engine(dir, owner.events)
+  // Keep valid sid on z-gone, but temporarily drop the profile from config.json so written_look returns None
+  // (no held runner, no written_steers row).
+  let saved_cfg = station_sys::read_file_strict(dir + "/config.json")
+  let cfg_bytes = match saved_cfg { Ok(b) => b; Err(_) => panic("read config") }
+  wid_clear_tables(db)
+  for i in 0..<64 {
+    let k = "s-" + wip_pad2(i)
+    wid_seed_case(db, k, "claude", "NULL", true, "t-" + k, 1000L, "2000", "'ok'", 1)
+  }
+  let target = "z-gone"
+  wid_seed_case(db, target, "claude", "NULL", false, "t-gone", 2000L, "NULL", "NULL", 1)
+  owner.active.set(target, Running::{ ..r2_make_run("cc1", "t-gone", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") })
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"profiles\":[]}".to_bytes(), 384), "hide profile")
+
+  // Batch 1 prunes s-00..s-63 while z-gone is still active.
+  let cur1 = match written_ids_prune_stale(db, owner, None) {
+    Ok(Some(c)) => c
+    Ok(None) => panic("expected cursor after first batch of 64")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(cur1 == "s-63" && wip_pairs(db).join(",") == "z-gone:t-gone", "batch 1 leaves z-gone")
+
+  // Turn ends with agent_gone (143) between prune batches while written_look returns None -> recorded in agents_gone.
+  let _ = actor_handle_ended_with(
+    Some(w),
+    None,
+    engine,
+    db,
+    owner,
+    target,
+    "t-gone",
+    Some("agent exited (code 143)"),
+    dir,
+    2500L,
+    2500L,
+    fail_kind=TurnFailKind::Exited,
+  )
+  debug_assert(!owner.failover.held_runners.contains(target), "no held runner when written_look returns None")
+  debug_assert(db.first("SELECT 1 FROM main.turns WHERE id='t-gone' AND ended_at IS NOT NULL", []) is Ok(Some(_)), "turn ended")
+  debug_assert(db.first("SELECT 1 FROM main.agents_gone WHERE session='z-gone' AND turn='t-gone'", []) is Ok(Some(_)), "recorded in agents_gone")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='z-gone' AND turn='t-gone'") == 1L, "written_ids kept after end")
+
+  // Direct written_ids_end and remaining prune batches must both keep z-gone while agents_gone holds it.
+  debug_assert(written_ids_end(db, target, "t-gone").is_ok(), "written_ids_end skips agents_gone")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='z-gone' AND turn='t-gone'") == 1L, "written_ids_end kept row")
+  debug_assert(written_ids_prune_stale(db, owner, Some(cur1)) is Ok(None), "batch 2 reaches end of table")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='z-gone' AND turn='t-gone'") == 1L, "batch 2 preserved agents_gone row")
+  debug_assert(written_ids_prune_stale(db, owner, None) is Ok(None), "fresh prune pass also preserves agents_gone row")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='z-gone' AND turn='t-gone'") == 1L, "fresh pass kept row")
+
+  // Restore profile and simulate shutdown lookback reopening the turn; written_ids_left must still recover it.
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg_bytes, 384), "restore profile")
+  let reopened = stop_turns_back(db, StationStop::{ mono: 2500L, updated: false }, [], Map::new(), host_upkeep::config_lang(w, dir), 2600L, fn(why : String) -> Unit { panic(why) })
+  debug_assert(reopened == 1, "stop_turns_back reopens z-gone, got=" + reopened.to_string())
+  let next_owner = wt_test_owner(dir)
+  written_ids_left(w, db, next_owner, Map::new(), fn(why : String) -> Unit { panic(why) })
+  debug_assert(next_owner.failover.held_runners.contains(target), "written_ids_left still recovers reopened turn")
+
+  // Once the turn ends cleanly and stop_looked_back clears agents_gone, pruning removes it normally.
+  debug_assert(db.exec("UPDATE main.turns SET ended_at=2700, outcome='completed', detail='ok' WHERE id='t-gone'").is_ok(), "end reopened turn")
+  debug_assert(stop_looked_back(db, [], under_way=false).is_ok(), "clear agents_gone")
+  debug_assert(written_ids_prune_stale(db, wt_test_owner(dir), None) is Ok(None), "prune after agents_gone cleared")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='z-gone' AND turn='t-gone'") == 0L, "pruned once agents_gone cleared")
+  engine.close()
+  ws_close(dir, db)
+}

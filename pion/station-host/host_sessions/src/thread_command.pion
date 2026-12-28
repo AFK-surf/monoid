@@ -135,9 +135,9 @@ struct StoppedInStore {
 }
 
 // What a `-stop`, message `(thread, n)`, ends of `key` in the store, written as it is taken: nobody asks it again, so a wait
-// that went on, or a message before it that began a turn, would do what was stopped, and nobody be told.
+// or a turn that went on, or a message before it that began one, would do what was stopped, and nobody be told.
 fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, n : Int64, at : Int64) -> Result[StoppedInStore, sql_db::SqlError] {
-  let waited = stop_wait_in_db(t, key)?
+  let waited = stop_wait_in_db(t, key, turn=turn_to_stop(owner, key))?
   tools_retry_over(t, owner, key)?
   let kept = !waited && rests_here(owner, key) && keeps_failed(t, owner, key)?
   let dropped = if kept { false } else { drop_pending_in_tx(t, key, at, upto=Some(thread_command_came(t, thread, n)?))?.0 }

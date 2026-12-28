@@ -1199,7 +1199,7 @@ fn handle_turn_ended_failover_with(
       let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms, subscription_first=true)
       match outcome {
         CreditGraceRetry(secs) => {
-          let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.credits")), base_codec::json_bool(false)])
+          waits_to_retry(db, key, run.turn, net_words(w_opt, owner.data, "station.wait.credits"))
           owner.release_slot(key)
           let _ = schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs.to_int64(), "overloaded:credit_grace")
           // (what it never read, or a turn of the station's own never took, waits with it: `overloaded_wait`)

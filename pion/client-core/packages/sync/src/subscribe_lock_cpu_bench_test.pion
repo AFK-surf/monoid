@@ -1,0 +1,875 @@
+// Phase 0 profile & A/B micro-benchmark for `subscribe:lock` pure CPU hot paths.
+// Uses real SQLite via `sqlite_shell` (`LD_LIBRARY_PATH` pointing at `ci-sqlite.sh` 3.54.1).
+// Heavy loops and per-stage stdout run only when `LOCK_CPU_BENCH=1`; otherwise executes a
+// small sanity check so regular CI stays fast.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "form"
+import "i18n"
+import "lock"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn slp_env_on(name : String) -> Bool {
+  let key = name + "\u{0}"
+  let p = unsafe { cw_getenv(str_data_ptr(key)) }
+  !ptr_is_null(p) && unsafe { cstr_to_str(p) } == "1"
+}
+
+fn slp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("subscribe_lock_cpu: " + msg)
+  }
+}
+
+fn slp_seed(group : Int, idx : Int) -> Bytes {
+  let s = Bytes::new(32)
+  for i in 0..<32 {
+    let v = (group * 131 + idx * 17 + i * 37 + (idx >> 4) * 53) & 0xFF
+    s[i] = v as Byte
+  }
+  s[0] = (group & 0xFF) as Byte
+  s[1] = (idx & 0xFF) as Byte
+  s[2] = ((idx >> 8) & 0xFF) as Byte
+  s
+}
+
+let SLP_LABELS : Array[String] = [
+  "monoid Desktop · Mac Studio",
+  "still.fail 桌面版 · MacBook Pro",
+  "monoid Android · Pixel 9",
+  "still.fail iOS · iPhone 16",
+  "monoid Web · Chrome 140",
+  "still.fail mbui 桌面版 · ThinkPad",
+  "monoid 데스크톱 · Mini PC",
+  "Custom Workstation",
+]
+
+fn slp_label(i : Int) -> String {
+  SLP_LABELS[i % SLP_LABELS.length()]
+}
+
+fn slp_ws_json(ws : String, members : Int, stations : Int) -> String {
+  let ms : Array[String] = []
+  for m in 0..<members {
+    let sub = "u-m" + m.to_string()
+    let role = if m == 0 { "owner" } else if m == 1 { "admin" } else { "member" }
+    ms.push("{\"sub\":\"" + sub + "\",\"email\":\"m" + m.to_string() + "@example.com\",\"name\":\"Member " + m.to_string() + "\",\"role\":\"" + role + "\"}")
+  }
+  let sts : Array[String] = []
+  for s in 0..<stations {
+    let sid = lw_pub_hex(slp_seed(50, s))
+    sts.push("{\"id\":\"" + sid + "\",\"name\":\"Station " + s.to_string() + "\",\"online\":true,\"version\":\"19500\",\"joined\":true}")
+  }
+  "{\"id\":\"" + ws + "\",\"name\":\"Perf Workspace\",\"role\":\"owner\",\"members\":[" + ms.join(",") + "],\"stations\":[" + sts.join(",") + "]}"
+}
+
+fn slp_me_json(ws : String) -> String {
+  "{\"user\":{\"sub\":\"u-m0\",\"email\":\"m0@example.com\"},\"workspaces\":[{\"id\":\"" + ws + "\",\"name\":\"Perf Workspace\",\"role\":\"owner\"}]}"
+}
+
+fn slp_seen_json(members : Int, per_member : Int) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let mut idx = 0
+  for m in 0..<members {
+    let sub = "u-m" + m.to_string()
+    for d in 0..<per_member {
+      let dev_id = lw_pub_hex(slp_seed(20 + m, d))
+      out.push(base_codec::json_obj([
+        ("sub", base_codec::json_str(sub)),
+        ("base", base_codec::json_str(dev_id)),
+        ("device", base_codec::json_str(dev_id)),
+        ("label", base_codec::json_str(slp_label(idx))),
+        ("last_seen", base_codec::json_num(1000000.0 - idx.to_double() * 60.0)),
+      ]))
+      idx += 1
+    }
+  }
+  base_codec::json_arr(out)
+}
+
+fn slp_median(xs : Array[Int64]) -> Int64 {
+  if xs.length() == 0 {
+    return 0L
+  }
+  let c = xs.copy()
+  c.sort()
+  c[c.length() / 2]
+}
+
+fn slp_min(xs : Array[Int64]) -> Int64 {
+  if xs.length() == 0 { return 0L }
+  let mut m = xs[0]
+  for x in xs { if x < m { m = x } }
+  m
+}
+
+fn slp_max(xs : Array[Int64]) -> Int64 {
+  if xs.length() == 0 { return 0L }
+  let mut m = xs[0]
+  for x in xs { if x > m { m = x } }
+  m
+}
+
+fn slp_build_linear(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, members : Int, per_member : Int, stations : Int, target_chain : Int) -> ClientCore {
+  let ws = LW_WS
+  seed_empty_account(sh, name)
+  let h = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("open db: " + e.message)
+  }
+  let db = h.db
+  slp_must(store::row_cache_trusted(db), "linear db trusted")
+  let st_ids : Array[String] = []
+  for s in 0..<stations {
+    st_ids.push(lw_pub_hex(slp_seed(50, s)))
+  }
+  let m0_sign = slp_seed(10, 0)
+  let m0_base = slp_seed(20, 0)
+  let m0_id = lw_pub_hex(m0_base)
+  let g_members : Array[form::Json] = []
+  for m in 0..<members {
+    let role = if m == 0 { "owner" } else if m == 1 { "admin" } else { "member" }
+    g_members.push(form::Json::Obj([
+      ("sub", lw_s("u-m" + m.to_string())),
+      ("email", lw_s("m" + m.to_string() + "@example.com")),
+      ("role", lw_s(role)),
+    ]))
+  }
+  // Put initial devices in genesis so total devices == members * per_member and chain length == target_chain.
+  let total_devs = members * per_member
+  let extra_chain = target_chain - 1
+  let genesis_devs = if total_devs > extra_chain { total_devs - extra_chain } else { 1 }
+  let g_devs : Array[form::Json] = []
+  let mut placed = 0
+  for m in 0..<members {
+    let sub = "u-m" + m.to_string()
+    for d in 0..<per_member {
+      if placed >= genesis_devs {
+        break
+      }
+      let dev_id = lw_pub_hex(slp_seed(20 + m, d))
+      let kind = if d == 7 { "web" } else { "app" }
+      let fs : Array[(String, form::Json)] = [
+        ("id", lw_s(dev_id)),
+        ("sub", lw_s(sub)),
+        ("kind", lw_s(kind)),
+        ("label", lw_s(slp_label(placed))),
+      ]
+      if kind == "app" {
+        fs.push(("sign_key", lw_s(ed25519_key_id(slp_seed(10 + m, d)))))
+      } else {
+        fs.push(("exp", form::Json::Num(2000000.0)))
+      }
+      g_devs.push(form::Json::Obj(fs))
+      placed += 1
+    }
+  }
+  let g_sts : Array[form::Json] = []
+  for s in 0..<stations {
+    g_sts.push(form::Json::Obj([("key", lw_s(st_ids[s])), ("name", lw_s("Station " + s.to_string()))]))
+  }
+  let genesis = lw_entry(m0_sign, ws, 0, None, 100.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-m0")),
+    ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
+    ("rp_id", lw_s("app.still.fail")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr(g_members)),
+    ("devices", form::Json::Arr(g_devs)),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr(g_sts)),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let chain : Array[form::Json] = [genesis]
+  let mut dev_idx = 0
+  for m in 0..<members {
+    let sub = "u-m" + m.to_string()
+    for d in 0..<per_member {
+      if dev_idx >= placed {
+        let prev = lw_hash(chain[chain.length() - 1])
+        let dev_id = lw_pub_hex(slp_seed(20 + m, d))
+        let kind = if d == 7 { "web" } else { "app" }
+        let fs : Array[(String, form::Json)] = [
+          ("id", lw_s(dev_id)),
+          ("sub", lw_s(sub)),
+          ("kind", lw_s(kind)),
+          ("label", lw_s(slp_label(dev_idx))),
+        ]
+        if kind == "app" {
+          fs.push(("sign_key", lw_s(ed25519_key_id(slp_seed(10 + m, d)))))
+        } else {
+          fs.push(("exp", form::Json::Num(2000000.0)))
+        }
+        chain.push(lw_entry(m0_sign, ws, chain.length(), Some(prev), 1000.0 + chain.length().to_double(), "device", form::Json::Obj(fs)))
+      }
+      dev_idx += 1
+    }
+  }
+  slp_must(chain.length() == target_chain, "linear chain len=" + chain.length().to_string())
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(slp_ws_json(ws, members, stations)), base_codec::json_int64(1000L)])
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(slp_me_json(ws)), base_codec::json_int64(1000L)])
+  let st = MhStation::new(rt)
+  let core = ClientCore::new(ws, ws + "/" + st_ids[0], rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-m0")
+  core.set_viewer("m0@example.com", sub="u-m0", role="owner")
+  core.membership.set_role(ws, "owner")
+  let _ = core.set_device_identity(m0_id, Some(ed25519_key_id(m0_sign)))
+  let root = lw_hash(genesis)
+  match core.apply_lock_chain(chain, root) {
+    Ok(_) => ()
+    Err(e) => panic("linear apply: " + e)
+  }
+  core.lock_seen = Some(slp_seen_json(members, per_member))
+  core.rt.advance(1000000000)
+  core
+}
+
+fn slp_salt(tag : Int, idx : Int) -> String {
+  let b = Bytes::new(16)
+  for i in 0..<16 {
+    b[i] = ((tag * 19 + idx * 7 + i * 13) & 0xFF) as Byte
+  }
+  base_codec::hex_encode(b)
+}
+
+fn slp_build_moved(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, members : Int, per_member : Int, stations : Int, entries_per_log : Int) -> ClientCore {
+  let ws = LW_WS
+  let c = native_lock_crypto()
+  seed_empty_account(sh, name)
+  let h = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("open db: " + e.message)
+  }
+  let db = h.db
+  slp_must(store::row_cache_trusted(db), "moved db trusted")
+  let st_ids : Array[String] = []
+  for s in 0..<stations {
+    st_ids.push(lw_pub_hex(slp_seed(50, s)))
+  }
+  let logs : Array[(String, Array[form::Json], Array[form::Json])] = []
+  let bodies : Array[form::Json] = []
+  // Build each person's genesis + 7 app devices first so we have all person roots.
+  let p_roots : Array[String] = []
+  for m in 0..<members {
+    let sub = "u-m" + m.to_string()
+    let s0 = slp_seed(10 + m, 0)
+    let k0 = ed25519_key_id(s0)
+    let pg = lw_entry(s0, "person:" + sub, 0, None, 10.0, "genesis", form::Json::Obj([
+      ("sub", lw_s(sub)),
+      ("device", form::Json::Obj([
+        ("key", lw_s(k0)),
+        ("id", lw_s(lw_pub_hex(slp_seed(20 + m, 0)))),
+        ("label", lw_s(slp_label(m * per_member))),
+        ("sign_key", lw_s(k0)),
+      ])),
+    ]))
+    let root = lw_hash(pg)
+    p_roots.push(root)
+    let es : Array[form::Json] = [pg]
+    for d in 1..<per_member {
+      let prev = lw_hash(es[es.length() - 1])
+      let sk = ed25519_key_id(slp_seed(10 + m, d))
+      let id = lw_pub_hex(slp_seed(20 + m, d))
+      es.push(lw_entry(s0, "person:" + sub, es.length(), Some(prev), 100.0 + d.to_double(), "device", form::Json::Obj([
+        ("key", lw_s(sk)),
+        ("id", lw_s(id)),
+        ("label", lw_s(slp_label(m * per_member + d))),
+        ("sign_key", lw_s(sk)),
+      ])))
+    }
+    // Create one competing aside entry branching off genesis (valid signature, lower seq).
+    let aside_sk = ed25519_key_id(slp_seed(80 + m, 1))
+    let aside_e = lw_entry(s0, "person:" + sub, 1, Some(root), 50.0, "device", form::Json::Obj([
+      ("key", lw_s(aside_sk)),
+      ("id", lw_s(lw_pub_hex(slp_seed(90 + m, 1)))),
+      ("label", lw_s("Aside Device " + m.to_string())),
+      ("sign_key", lw_s(aside_sk)),
+    ]))
+    logs.push((root, es, [aside_e]))
+  }
+  let root0 = p_roots[0]
+  let m0_sign = slp_seed(10, 0)
+  // Root person (m=0) opens the workspace and adds members 1..members-1, then churns web add/remove to reach 30 entries.
+  let open_body = mv_open_body(ws)
+  bodies.push(open_body)
+  let mut prev_bh = mv_body_hash(open_body)
+  let e_open = lw_entry(m0_sign, "person:u-m0", logs[0].1.length(), Some(lw_hash(logs[0].1[logs[0].1.length() - 1])), 200.0, "ws", form::Json::Obj([
+    ("t", lw_s(lock::ws_tag(ws, root0, c))),
+    ("h", lw_s(prev_bh)),
+  ]))
+  logs[0].1.push(e_open)
+  for m in 1..<members {
+    let role = if m == 1 { "admin" } else { "member" }
+    let mb = form::Json::Obj([
+      ("ws", lw_s(ws)),
+      ("kind", lw_s("member")),
+      ("sub", lw_s("u-m" + m.to_string())),
+      ("email", lw_s("m" + m.to_string() + "@example.com")),
+      ("lock", lw_s(p_roots[m])),
+      ("role", lw_s(role)),
+      ("prev", lw_s(prev_bh)),
+      ("salt", lw_s(slp_salt(1, m))),
+    ])
+    bodies.push(mb)
+    let mb_h = mv_body_hash(mb)
+    prev_bh = mb_h
+    let em = lw_entry(m0_sign, "person:u-m0", logs[0].1.length(), Some(lw_hash(logs[0].1[logs[0].1.length() - 1])), 210.0 + m.to_double(), "ws", form::Json::Obj([
+      ("t", lw_s(lock::ws_tag(ws, root0, c))),
+      ("h", lw_s(mb_h)),
+    ]))
+    logs[0].1.push(em)
+  }
+  // Pad every log up to entries_per_log using web add/remove pairs.
+  for m in 0..<members {
+    let sub = "u-m" + m.to_string()
+    let s0 = slp_seed(10 + m, 0)
+    let es = logs[m].1
+    let mut k = 0
+    while es.length() + 1 < entries_per_log {
+      let wid = lw_pub_hex(slp_seed(60 + m, k))
+      let p1 = lw_hash(es[es.length() - 1])
+      es.push(lw_entry(s0, "person:" + sub, es.length(), Some(p1), 300.0 + k.to_double() * 2.0, "web", form::Json::Obj([
+        ("id", lw_s(wid)),
+        ("label", lw_s("monoid Web · Browser " + k.to_string())),
+        ("exp", form::Json::Num(2000000.0)),
+      ])))
+      let p2 = lw_hash(es[es.length() - 1])
+      es.push(lw_entry(s0, "person:" + sub, es.length(), Some(p2), 301.0 + k.to_double() * 2.0, "web.remove", form::Json::Obj([
+        ("id", lw_s(wid)),
+      ])))
+      k += 1
+    }
+    if es.length() < entries_per_log {
+      let wid = lw_pub_hex(slp_seed(60 + m, k))
+      let p1 = lw_hash(es[es.length() - 1])
+      es.push(lw_entry(s0, "person:" + sub, es.length(), Some(p1), 500.0, "web", form::Json::Obj([
+        ("id", lw_s(wid)),
+        ("label", lw_s("monoid Web · Extra")),
+        ("exp", form::Json::Num(600.0)), // already expired so live device count stays exact
+      ])))
+    }
+  }
+  // Workspace chain: genesis (alice + 20 stations) + moved {root0}.
+  let g_sts : Array[form::Json] = []
+  for s in 0..<stations {
+    g_sts.push(form::Json::Obj([("key", lw_s(st_ids[s])), ("name", lw_s("Station " + s.to_string()))]))
+  }
+  let g = lw_entry(m0_sign, ws, 0, None, 10.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-m0")),
+    ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
+    ("rp_id", lw_s("app.still.fail")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr([
+      form::Json::Obj([("sub", lw_s("u-m0")), ("email", lw_s("m0@example.com")), ("role", lw_s("owner"))]),
+    ])),
+    ("devices", form::Json::Arr([
+      form::Json::Obj([("id", lw_s(lw_pub_hex(slp_seed(20, 0)))), ("sub", lw_s("u-m0")), ("kind", lw_s("app")), ("label", lw_s(slp_label(0))), ("sign_key", lw_s(ed25519_key_id(m0_sign)))]),
+    ])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr(g_sts)),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let mv = lw_entry(m0_sign, ws, 1, Some(lw_hash(g)), 20.0, "moved", form::Json::Obj([("root", lw_s(root0))]))
+  let chain = [g, mv]
+  let log_objs : Array[base_codec::Json] = []
+  for m in 0..<members {
+    let (rg, es, aside) = logs[m]
+    log_objs.push(base_codec::json_obj([
+      ("genesis", base_codec::json_str(rg)),
+      ("entries", lw_codec(es)),
+      ("aside", lw_codec(aside)),
+    ]))
+  }
+  let body_objs : Array[base_codec::Json] = []
+  for b in bodies {
+    body_objs.push(form_to_codec(b))
+  }
+  match store::put_workspace_pref(db, ws, "lockLogs", base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr(log_objs))]))) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put lockLogs: " + e.to_string())
+  }
+  match store::put_workspace_pref(db, ws, "lockBodies", base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr(body_objs))]))) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put lockBodies: " + e.to_string())
+  }
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(slp_ws_json(ws, members, stations)), base_codec::json_int64(1000L)])
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(slp_me_json(ws)), base_codec::json_int64(1000L)])
+  let st = MhStation::new(rt)
+  let core = ClientCore::new(ws, ws + "/" + st_ids[0], rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-m0")
+  core.set_viewer("m0@example.com", sub="u-m0", role="owner")
+  core.membership.set_role(ws, "owner")
+  let _ = core.set_device_identity(lw_pub_hex(slp_seed(20, 0)), Some(ed25519_key_id(m0_sign)))
+  let host = PlHost::new(m0_sign)
+  host.id = Some(ed25519_key_id(m0_sign))
+  core.set_personal_host(host.host())
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  slp_must(core.load_person_lock_json(lw_codec(logs[0].1), "u-m0"), "pin m0 log")
+  match core.apply_lock_chain(chain, lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("moved apply: " + e)
+  }
+  core.lock_seen = Some(slp_seen_json(members, per_member))
+  core.rt.advance(1000000000)
+  core.refresh_moved_effective(ws)
+  match core.lock_effective {
+    Some(e) => slp_must(e.moved && e.on == "on" && e.state.members.length() == members && e.state.devices.length() == members * per_member,
+      "moved eff mismatch: on=" + e.on + " members=" + e.state.members.length().to_string() + " devs=" + e.state.devices.length().to_string())
+    None => panic("moved eff none")
+  }
+  core
+}
+
+fn slp_eval_json(core : ClientCore, ws : String) -> base_codec::Json {
+  let topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }
+  match core.evaluate_lock_topic(1L, topic) {
+    Some(protocol::CoreEvent::Value(_, j, _)) => j
+    _ => panic("evaluate_lock_topic returned non-value")
+  }
+}
+
+fn slp_profile_scene(label : String, core : ClientCore, ws : String, rounds : Int) -> Unit {
+  let topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }
+  // Cold call first (before any warm loop).
+  let c0 = clock_monotonic_us()
+  let cold_j = slp_eval_json(core, ws)
+  let cold_us = clock_monotonic_us() - c0
+  let cold_s = base_codec::json_stringify(cold_j)
+  let cold_hash = crypto::sha256_hex(cold_s.to_bytes())
+  cw_say("lock-cpu scene=" + label + " phase=cold us=" + cold_us.to_string() + " bytes=" + cold_s.length().to_string() + " sha256=" + cold_hash)
+  if slp_env_on("LOCK_CPU_DUMP") {
+    cw_say("LOCK_DUMP_" + label + "=" + cold_s)
+  }
+
+  let ev_us : Array[Int64] = []
+  let sm_us : Array[Int64] = []
+  let to_json_us : Array[Int64] = []
+  let pair_us : Array[Int64] = []
+  let brands_us : Array[Int64] = []
+  let upgrade_us : Array[Int64] = []
+  let adopt_us : Array[Int64] = []
+  let shape_us : Array[Int64] = []
+  let list_st_us : Array[Int64] = []
+  let ws_st_us : Array[Int64] = []
+  let briefs_us : Array[Int64] = []
+  let people_us : Array[Int64] = []
+  let ml_held_us : Array[Int64] = []
+  let ml_of_true_us : Array[Int64] = []
+  let ml_of_false_us : Array[Int64] = []
+  let added_us : Array[Int64] = []
+  let own_us : Array[Int64] = []
+  let proj_us : Array[Int64] = []
+
+  let eff = core.lock_effective
+  let role = core.viewer_role
+  let mut last_s = ""
+  for _ in 0..<rounds {
+    let t0 = clock_monotonic_us()
+    match core.evaluate_lock_topic(1L, topic) {
+      Some(protocol::CoreEvent::Value(_, j, _)) => {
+        if last_s.length() == 0 { last_s = base_codec::json_stringify(j) }
+      }
+      _ => panic("non-value")
+    }
+    ev_us.push(clock_monotonic_us() - t0)
+
+    let t1 = clock_monotonic_us()
+    let sm = core.safe_mode_view_for(ws)
+    sm_us.push(clock_monotonic_us() - t1)
+
+    let t2 = clock_monotonic_us()
+    let raw = sm.to_json()
+    to_json_us.push(clock_monotonic_us() - t2)
+
+    let t3 = clock_monotonic_us()
+    let paired = core.pair_in_lock_view(ws, raw)
+    pair_us.push(clock_monotonic_us() - t3)
+
+    let t4 = clock_monotonic_us()
+    let branded = core.brands_in_lock_view(ws, paired)
+    brands_us.push(clock_monotonic_us() - t4)
+
+    let t5 = clock_monotonic_us()
+    let upgraded = core.upgrade_in_lock_view(ws, branded)
+    upgrade_us.push(clock_monotonic_us() - t5)
+
+    let t6 = clock_monotonic_us()
+    let adopted = core.adopt_in_lock_view(ws, upgraded)
+    adopt_us.push(clock_monotonic_us() - t6)
+
+    let t7 = clock_monotonic_us()
+    let _ = lock_view_shaped(adopted)
+    shape_us.push(clock_monotonic_us() - t7)
+
+    let t8 = clock_monotonic_us()
+    let _ = list_workspace_stations(core.db, ws)
+    list_st_us.push(clock_monotonic_us() - t8)
+
+    let t9 = clock_monotonic_us()
+    match core.workspace_doc(ws) {
+      sql::SqlResult::Ok(Some(doc)) => { let _ = stations_from_workspace_doc(ws, doc) }
+      _ => ()
+    }
+    ws_st_us.push(clock_monotonic_us() - t9)
+
+    let t10 = clock_monotonic_us()
+    let _ = core.station_briefs_for_scope(ws)
+    briefs_us.push(clock_monotonic_us() - t10)
+
+    let t11 = clock_monotonic_us()
+    let ppl = core.lock_people(ws)
+    people_us.push(clock_monotonic_us() - t11)
+
+    let t12 = clock_monotonic_us()
+    let _ = core.moved_logs_held(ws)
+    ml_held_us.push(clock_monotonic_us() - t12)
+
+    let t13 = clock_monotonic_us()
+    let _ = core.moved_logs_of(ws, true)
+    ml_of_true_us.push(clock_monotonic_us() - t13)
+
+    let t14 = clock_monotonic_us()
+    let _ = core.moved_logs_of(ws, false)
+    ml_of_false_us.push(clock_monotonic_us() - t14)
+
+    let t15 = clock_monotonic_us()
+    let add = core.lock_device_added(ws, eff)
+    added_us.push(clock_monotonic_us() - t15)
+    let t_chk = clock_monotonic_us()
+    core.moved_effective_check(ws)
+    let _ = t_chk
+    let t_re = clock_monotonic_us()
+    let _ = core.lock_rebound(ws, eff)
+    let _ = core.personal_bound_in(eff)
+    let _ = core.personal_signer_unsaid_in(eff)
+    let _ = core.lock_out_text(ws)
+    let _ = core.lock_station_waiting(ws)
+    let _ = core.personal_pending_queue(core.lock_pending_queue_for_view(ws), ws=Some(ws))
+    let _ = core.personal_load_shown()
+    let _ = t_re
+    let _ = core.brands_in_lock_view(ws, raw)
+    if added_us.length() == 1 {
+      let mv_on_flag = match eff {
+        Some(e) => "eff_moved=" + e.moved.to_string() + " st_moved=" + e.state.moved.is_some().to_string() + " root=" + e.moved_root.is_some().to_string() + " span=" + core.moved_span.get(ws).is_some().to_string()
+        None => "eff=none"
+      }
+      let p0 = clock_monotonic_us()
+      core.moved_effective_check(ws)
+      let d_chk = clock_monotonic_us() - p0
+      let p1 = clock_monotonic_us()
+      let _ = core.lock_out_text(ws)
+      let d_out = clock_monotonic_us() - p1
+      let p2 = clock_monotonic_us()
+      let _ = core.personal_pending_queue(core.lock_pending_queue_for_view(ws), ws=Some(ws))
+      let d_pend = clock_monotonic_us() - p2
+      let p3 = clock_monotonic_us()
+      let _ = core.personal_load_shown()
+      let d_pl = clock_monotonic_us() - p3
+      let p4 = clock_monotonic_us()
+      let _ = core.lock_rebound(ws, eff)
+      let _ = core.personal_bound_in(eff)
+      let _ = core.personal_signer_unsaid_in(eff)
+      let _ = core.lock_station_waiting(ws)
+      let d_misc = clock_monotonic_us() - p4
+      let p5 = clock_monotonic_us()
+      let _ = switched_to_monoid(core.lock_kept_entries_for(ws), eff)
+      let d_sw = clock_monotonic_us() - p5
+      let p6 = clock_monotonic_us()
+      let logs_f = match core.moved_logs_of(ws, false) { Ok(xs) => xs; Err(_) => [] }
+      let d_mlf = clock_monotonic_us() - p6
+      let p7 = clock_monotonic_us()
+      let _ = match eff { Some(e) => match e.moved_root { Some(r) => statement_root_of(r, logs_f); None => None }; None => None }
+      let d_sr = clock_monotonic_us() - p7
+      let p8 = clock_monotonic_us()
+      let _ = core.lock_device_added(ws, eff)
+      let d_add2 = clock_monotonic_us() - p8
+      let p9 = clock_monotonic_us()
+      let _ = core.lock_effective_sign_key_for_ws(ws)
+      let d_sk = clock_monotonic_us() - p9
+      let p10 = clock_monotonic_us()
+      let _ = core.personal_standing()
+      let d_ps = clock_monotonic_us() - p10
+      let p11 = clock_monotonic_us()
+      let _ = core.current_prefs_doc()
+      let d_pref = clock_monotonic_us() - p11
+      cw_say("lock-cpu-detail scene=" + label + " " + mv_on_flag +
+        " chk=" + d_chk.to_string() + " out=" + d_out.to_string() + " pend=" + d_pend.to_string() +
+        " pload=" + d_pl.to_string() + " misc=" + d_misc.to_string() + " sw=" + d_sw.to_string() +
+        " mlf=" + d_mlf.to_string() + " sr=" + d_sr.to_string() + " add2=" + d_add2.to_string() +
+        " sk=" + d_sk.to_string() + " ps=" + d_ps.to_string() + " pref=" + d_pref.to_string())
+    }
+
+    let inp = views::SafeModeInput::{
+      available: core.lock_available,
+      viewer_sub: core.viewer_sub,
+      viewer_role: role,
+      device_id: core.device_id,
+      device_kind: core.device_kind,
+      device_sign_key: core.lock_effective_sign_key_for_ws(ws),
+      personal_standing: if core.lock_rebound(ws, eff) { "rebound" } else { core.personal_standing() },
+      personal_unbound: !core.personal_bound_in(eff),
+      signer_unsaid: core.personal_signer_unsaid_in(eff),
+      no_device_answered: false,
+      rebound_admins: [],
+      station_names: Map::new(),
+      online_stations: Map::new(),
+      pending: views::LockPendingQueue::new(),
+    }
+    let t16 = clock_monotonic_us()
+    let own = core.own_lock_view(inp, None)
+    own_us.push(clock_monotonic_us() - t16)
+
+    let meta = match core.lock_was(ws).seen {
+      Some(base_codec::Json::Arr(ds)) => Some(ds)
+      _ => None
+    }
+    let t17 = clock_monotonic_us()
+    let _ = views::project_safe_mode(
+      eff, inp, lock_corrupt=false, lang=core.lang, cloud_origin=core.cloud_origin,
+      now_secs=core.pair_now_secs(), metadata=meta, own=own, device_added=add, people=ppl,
+    )
+    proj_us.push(clock_monotonic_us() - t17)
+  }
+  slp_must(last_s == cold_s, label + " warm == cold bytes")
+  cw_say("lock-cpu scene=" + label + " rounds=" + rounds.to_string() + " eval_med=" + slp_median(ev_us).to_string() + " eval_min=" + slp_min(ev_us).to_string() + " eval_max=" + slp_max(ev_us).to_string() +
+    " sm=" + slp_median(sm_us).to_string() +
+    " to_json=" + slp_median(to_json_us).to_string() +
+    " pair=" + slp_median(pair_us).to_string() +
+    " brands=" + slp_median(brands_us).to_string() +
+    " upgrade=" + slp_median(upgrade_us).to_string() +
+    " adopt=" + slp_median(adopt_us).to_string() +
+    " shape=" + slp_median(shape_us).to_string())
+  cw_say("lock-cpu scene=" + label + " parts" +
+    " list_st=" + slp_median(list_st_us).to_string() +
+    " ws_st=" + slp_median(ws_st_us).to_string() +
+    " briefs=" + slp_median(briefs_us).to_string() +
+    " people=" + slp_median(people_us).to_string() +
+    " ml_held=" + slp_median(ml_held_us).to_string() +
+    " ml_true=" + slp_median(ml_of_true_us).to_string() +
+    " ml_false=" + slp_median(ml_of_false_us).to_string() +
+    " added=" + slp_median(added_us).to_string() +
+    " own=" + slp_median(own_us).to_string() +
+    " project=" + slp_median(proj_us).to_string())
+}
+
+test "subscribe_lock_cpu_profile: linear 120 devices and moved 120 devices + 450 log entries" {
+  let bench = slp_env_on("LOCK_CPU_BENCH")
+  let rounds = if bench { 25 } else { 1 }
+  let rt_a = effect::Runtime::new()
+  let sh_a = sqlite_shell::SqliteShell::new(rt_a)
+  let core_a = slp_build_linear(rt_a, sh_a, "slp-linear", 15, 8, 20, 100)
+  let ja = slp_eval_json(core_a, LW_WS)
+  let ja_s = base_codec::json_stringify(ja)
+  slp_must(base_codec::json_get(ja, "locked") is Some(base_codec::Json::Bool(true)), "linear locked")
+  slp_must(ja_s.length() == 68793 && crypto::sha256_hex(ja_s.to_bytes()) == "8405b6c71fb4abecfbf47a9878d0b9cbc9b959d37ba430ef986a0a70ec6440e3",
+    "linear LockView byte-for-byte mismatch: len=" + ja_s.length().to_string() + " sha=" + crypto::sha256_hex(ja_s.to_bytes()))
+  if bench {
+    // Re-run profile on a fresh core sharing the same DB for clean cold/warm measurement.
+    let rt_a2 = effect::Runtime::new()
+    let core_a2 = slp_build_linear(rt_a2, sh_a, "slp-linear-2", 15, 8, 20, 100)
+    slp_profile_scene("A-linear", core_a2, LW_WS, rounds)
+  }
+  sh_a.dispose()
+
+  let rt_b = effect::Runtime::new()
+  let sh_b = sqlite_shell::SqliteShell::new(rt_b)
+  let core_b = slp_build_moved(rt_b, sh_b, "slp-moved", 15, 8, 20, 30)
+  let jb = slp_eval_json(core_b, LW_WS)
+  let jb_s = base_codec::json_stringify(jb)
+  slp_must(base_codec::json_get(jb, "locked") is Some(base_codec::Json::Bool(true)), "moved locked")
+  slp_must(base_codec::json_get(jb, "owner") is Some(base_codec::Json::Bool(true)), "moved owner")
+  slp_must(base_codec::json_get(jb, "signs") is Some(base_codec::Json::Bool(true)), "moved signs")
+  slp_must(base_codec::json_get(jb, "legacyOrigin") is Some(base_codec::Json::Str(_)), "moved legacyOrigin triggers brands path")
+  slp_must(jb_s.length() == 79118 && crypto::sha256_hex(jb_s.to_bytes()) == "13eadbf441b68ab56a9b18f17583eb6d4a31515319d8acff14e01e6f907998c7",
+    "moved LockView byte-for-byte mismatch: len=" + jb_s.length().to_string() + " sha=" + crypto::sha256_hex(jb_s.to_bytes()))
+  if bench {
+    let rt_b2 = effect::Runtime::new()
+    let core_b2 = slp_build_moved(rt_b2, sh_b, "slp-moved-2", 15, 8, 20, 30)
+    slp_profile_scene("B-moved", core_b2, LW_WS, rounds)
+  }
+  sh_b.dispose()
+}
+
+test "subscribe_lock_cpu_edges: corrupt lockLogs, soon_tx rollback, personal pin, read-only DB, and station refresh" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = slp_build_moved(rt, sh, "slp-edges", 3, 2, 2, 6)
+  let ws = LW_WS
+  let orig_logs = match core.moved_logs_held(ws) {
+    Ok(ls) => ls
+    Err(e) => panic("initial moved_logs_held: " + e)
+  }
+  slp_must(orig_logs.length() == 3, "initial 3 logs cached")
+  slp_must(core.lock_writes.moved_logs_cache.length() == 1, "cache populated on trusted DB")
+  let orig_raw = match store::get_workspace_pref(core.db, ws, "lockLogs") {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => panic("missing orig lockLogs")
+  }
+
+  // Mutation isolation: mutating the returned outer Array must not pollute the cached entry.
+  let mutated = match core.moved_logs_held(ws) { Ok(ls) => ls; Err(e) => panic(e) }
+  mutated.push(MovedLog::{ genesis: "bogus", entries: [], aside: [] })
+  let again = match core.moved_logs_held(ws) { Ok(ls) => ls; Err(e) => panic(e) }
+  slp_must(again.length() == 3, "cached outer array isolated from caller mutation")
+
+  // Corrupt lockLogs via raw SQL invalidates cached Ok and Err is never cached as Ok.
+  for bad in ["{", "{}", "{\"logs\":[{\"genesis\":\"g\",\"entries\":[],\"aside\":\"bad\"}]}"] {
+    let _ = match core.db.run("UPDATE workspace_pref SET json=?1 WHERE workspace=?2 AND key='lockLogs'", params=[base_codec::json_str(bad), base_codec::json_str(ws)]) {
+      sql::SqlResult::Ok(n) => n
+      sql::SqlResult::Err(e) => panic("corrupt update: " + e.to_string())
+    }
+    slp_must(core.moved_logs_held(ws).is_err(), "corrupt lockLogs returns Err: " + bad)
+    slp_must(core.moved_logs_held(ws).is_err(), "corrupt lockLogs still returns Err")
+    slp_must(core.lock_writes.moved_logs_cache.length() == 0, "corrupt lockLogs never cached")
+  }
+
+  // Restore valid lockLogs -> cache recovers cleanly.
+  let _ = match store::put_workspace_pref(core.db, ws, "lockLogs", orig_raw) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("restore lockLogs: " + e.to_string())
+  }
+  slp_must(match core.moved_logs_held(ws) { Ok(ls) => ls.length() == 3; Err(_) => false }, "valid lockLogs restored")
+
+  // soon_tx rollback invalidates cached pending logs.
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let empty_logs = "{\"logs\":[]}"
+  let _ = match core.db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match store::put_workspace_pref_in_burst(b, ws, "lockLogs", empty_logs) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("soon_tx put: " + e.to_string())
+  }
+  slp_must(match core.moved_logs_held(ws) { Ok(ls) => ls.length() == 0; Err(_) => false }, "pending soon_tx visible")
+  let losses_before = core.db.soon_rollback_count()
+  sh.fail_commits = 1
+  slp_must(core.db.flush_soon() is sql::SqlResult::Err(_), "simulated commit failure")
+  slp_must(core.db.soon_rollback_count() == losses_before + 1L, "rollback counter incremented")
+  slp_must(match core.moved_logs_held(ws) { Ok(ls) => ls.length() == 3; Err(_) => false }, "rolled-back pending logs never served from cache")
+
+  // Personal pinned log update is reflected immediately in moved_logs_of and self-heal checks.
+  let before_of = match core.moved_logs_of(ws, false) { Ok(ls) => ls; Err(e) => panic(e) }
+  let m0_before = before_of[0].1.length()
+  let m0_sign = slp_seed(10, 0)
+  let cur_pin = core.personal_pinned()
+  let extra_dev_key = ed25519_key_id(slp_seed(10, 99))
+  let extra_dev_id = lw_pub_hex(slp_seed(20, 99))
+  let extra_e = lw_entry(m0_sign, "person:u-m0", cur_pin.length(), Some(lw_hash(cur_pin[cur_pin.length() - 1])), 600.0, "device", form::Json::Obj([
+    ("key", lw_s(extra_dev_key)),
+    ("id", lw_s(extra_dev_id)),
+    ("label", lw_s("monoid Desktop · Extra")),
+    ("sign_key", lw_s(extra_dev_key)),
+  ]))
+  let next_pin = cur_pin.copy()
+  next_pin.push(extra_e)
+  slp_must(core.load_person_lock_json(lw_codec(next_pin), "u-m0"), "updated personal pin loaded")
+  let after_of_false = match core.moved_logs_of(ws, false) { Ok(ls) => ls; Err(e) => panic(e) }
+  let after_of_true = match core.moved_logs_of(ws, true) { Ok(ls) => ls; Err(e) => panic(e) }
+  slp_must(after_of_false[0].1.length() == m0_before + 1, "moved_logs_of(false) reflects updated personal pin immediately")
+  slp_must(after_of_true[0].1.length() == m0_before + 1, "moved_logs_of(true) reflects updated personal pin immediately")
+
+  // Read-only (0400 / query_only) DB performs zero writes and never caches hits or errors.
+  core.clear_account_scoped_runtime_state()
+  slp_must(core.lock_writes.moved_logs_cache.length() == 0, "reset_account clears moved_logs_cache")
+  let ro_shell = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        match base_codec::json_get(info, "id") {
+          Some(base_codec::Json::Num(n, _)) => match sh.db_of(n.to_int()) {
+            Some(conn) => {
+              if conn.exec("PRAGMA query_only=ON") is Err(e) {
+                panic("query_only on: " + e.message)
+              }
+            }
+            None => panic("missing ro connection")
+          }
+          _ => panic("missing ro connection id")
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let ro_db = match store::open_account_db(ro_shell, "slp-edges") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open ro db: " + e.message)
+  }
+  slp_must(ro_db.is_read_only(), "ro_db is read-only")
+  let ro_st = MhStation::new(rt)
+  let ro_core = ClientCore::new(ws, ws + "/" + lw_pub_hex(slp_seed(50, 0)), rt, ro_db, ro_st.transport(), fn() -> Unit {})
+  let ran_before_ro = sh.ran.length()
+  slp_must(match ro_core.moved_logs_held(ws) { Ok(ls) => ls.length() == 3; Err(_) => false }, "read-only read succeeds")
+  slp_must(ro_core.lock_writes.moved_logs_cache.length() == 0, "read-only never populates cache")
+  for idx in ran_before_ro..<sh.ran.length() {
+    let q = ascii_upper(sh.ran[idx])
+    slp_must(!q.starts_with("INSERT") && !q.starts_with("UPDATE") && !q.starts_with("DELETE"), "no write SQL executed on read-only DB read: " + sh.ran[idx])
+  }
+  let _ = store::put_workspace_pref(ro_db, ws, "lockLogs", "{")
+  slp_must(ro_core.lock_writes.moved_logs_cache.length() == 0, "read-only write leaves cache empty")
+  for idx in ran_before_ro..<sh.ran.length() {
+    let q = ascii_upper(sh.ran[idx])
+    slp_must(!q.starts_with("INSERT") && !q.starts_with("UPDATE") && !q.starts_with("DELETE"), "no write SQL executed on read-only DB: " + sh.ran[idx])
+  }
+  slp_must(match ro_core.moved_logs_held(ws) { Ok(ls) => ls.length() == 3; Err(_) => false }, "read-only DB content unchanged")
+  ro_db.close()
+
+  // Read-only handle over corrupt lockLogs returns Err and caches nothing.
+  let _ = match core.db.run("UPDATE workspace_pref SET json='{' WHERE workspace=?1 AND key='lockLogs'", params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("plant corrupt for ro: " + e.to_string())
+  }
+  let ro_db2 = match store::open_account_db(ro_shell, "slp-edges") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open ro db2: " + e.message)
+  }
+  let ro_core2 = ClientCore::new(ws, ws + "/" + lw_pub_hex(slp_seed(50, 0)), rt, ro_db2, ro_st.transport(), fn() -> Unit {})
+  slp_must(ro_core2.moved_logs_held(ws).is_err(), "read-only corrupt lockLogs returns Err")
+  slp_must(ro_core2.lock_writes.moved_logs_cache.length() == 0, "read-only corrupt lockLogs never cached")
+  ro_db2.close()
+  let _ = match store::put_workspace_pref(core.db, ws, "lockLogs", orig_raw) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("restore lockLogs after ro: " + e.to_string())
+  }
+
+  // Workspace update refreshes stations immediately for both trusted and untrusted DB handles.
+  let st0_id = lw_pub_hex(slp_seed(50, 0))
+  let st_new_id = lw_pub_hex(slp_seed(50, 99))
+  let v1 = slp_eval_json(core, ws)
+  slp_must(base_codec::json_stringify(base_codec::json_get(v1, "stations").unwrap_or(base_codec::json_null())).contains("Station 0"), "initial station present")
+  let ws_updated = "{\"id\":\"" + ws + "\",\"name\":\"Perf Workspace\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-m0\",\"email\":\"m0@example.com\",\"name\":\"Member 0\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + st0_id + "\",\"name\":\"Station Zero Renamed\",\"online\":true,\"version\":\"19500\",\"joined\":true},{\"id\":\"" + st_new_id + "\",\"name\":\"Station New\",\"online\":true,\"version\":\"19500\",\"joined\":true}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(ws_updated), base_codec::json_int64(2000L)])
+  let v2 = slp_eval_json(core, ws)
+  let v2_sts = base_codec::json_stringify(base_codec::json_get(v2, "stations").unwrap_or(base_codec::json_null()))
+  slp_must(v2_sts.contains("Station Zero Renamed") && v2_sts.contains("Station New"), "trusted DB refreshes stations after workspace update: " + v2_sts)
+
+  // Untrusted DB handle also refreshes stations immediately.
+  core.db.verified_tables.remove("station_fit")
+  let ws_updated2 = "{\"id\":\"" + ws + "\",\"name\":\"Perf Workspace\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-m0\",\"email\":\"m0@example.com\",\"name\":\"Member 0\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + st_new_id + "\",\"name\":\"Station Only\",\"online\":false,\"version\":\"19500\",\"joined\":true}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws), base_codec::json_str(ws_updated2), base_codec::json_int64(3000L)])
+  let v3 = slp_eval_json(core, ws)
+  let v3_sts = base_codec::json_stringify(base_codec::json_get(v3, "stations").unwrap_or(base_codec::json_null()))
+  slp_must(v3_sts.contains("Station Only") && !v3_sts.contains("Station Zero Renamed"), "untrusted DB refreshes stations after workspace update: " + v3_sts)
+  core.db.verified_tables.set("station_fit", true)
+
+  // Unreadable workspace lists 0 stations.
+  let unreadable_topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str("ws-forbidden"))] }
+  let vu = match core.evaluate_lock_topic(99L, unreadable_topic) {
+    Some(protocol::CoreEvent::Value(_, j, _)) => j
+    _ => panic("unreadable lock topic non-value")
+  }
+  slp_must(base_codec::json_stringify(base_codec::json_get(vu, "stations").unwrap_or(base_codec::json_null())) == "[]", "unreadable workspace lists no stations")
+
+  sh.dispose()
+}

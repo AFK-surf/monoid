@@ -2,9 +2,9 @@
 Complete Lean 4 proofs for `pion/rules/packages/history` (`History/Funs.lean`),
 matching and strengthening `rules/src/history/history.mbtp` (158 lines).
 -/
-import History.Funs
+import Models.History
 import RulesProofs.Common
-open Aeneas Aeneas.Std Result Pion WP
+open Aeneas Aeneas.Std Result Pion «WP»
 
 namespace RulesProofs.HistoryP
 

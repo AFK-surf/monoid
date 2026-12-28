@@ -1,0 +1,394 @@
+// Tests and synthetic cold-cache benchmark for `net_tries_told` in `net_retry.pion`:
+// - normal sessions execute only `LIMIT 1` with zero `entries` subquery
+// - short streaks (1..7) execute `LIMIT 1` + `LIMIT 8` with guarded `entries` lookup and never `LIMIT 152`
+// - boundary and long streaks (8, 9, 152, 155) escalate to `LIMIT 152` and preserve exact counts/truncation
+// - edge cases (empty, open turn, non-waiting, case mismatch, BLOB type mismatch, NULL entry link, `overloaded`)
+// - cold-cache `SQLITE_DBSTATUS_CACHE_MISS` comparison across 200 historical turns with 4 KB `entries` rows
+
+import "base_codec"
+import "sessions_actors"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+
+let NTF_NET_NOTICE : String = "{\"key\":\"station.notice.networkRetrying\"}"
+let NTF_SILENT_NOTICE : String = "{\"key\":\"station.notice.silentRetrying\"}"
+let NTF_GUARD_SQL : String = "CASE WHEN typeof(outcome)='text' AND outcome='failed' AND typeof(declared)='text' AND declared='waiting' AND typeof(detail)='text' AND substr(detail,1,8)='network:' THEN (SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) ELSE '' END AS notice"
+
+fn ntf_tail_sql() -> String {
+  " FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT "
+}
+
+fn ntf_open(w : World, tag : String) -> (String, String, sql_db::Db) {
+  let dir = lw_temp_dir(w, "ntf-" + tag)
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = db.exec("PRAGMA journal_mode = DELETE;")
+  debug_assert(station_store::init_schema(db).is_ok(), "init schema")
+  (dir, path, db)
+}
+
+fn ntf_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r {
+    Ok(_) => ()
+    Err(e) => panic(what + ": " + e.message)
+  }
+}
+
+fn ntf_wide_text() -> String {
+  let b = StringBuilder()
+  for _ in 0..<400 { b.write_string("abcdefghij") }
+  b.to_string()
+}
+
+fn ntf_insert_entry(db : sql_db::Db, thread : Int64, n : Int64, notice : Option[String], text : String, at : Int64) -> Unit {
+  let notice_j = match notice { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  ntf_ok(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,notice) VALUES(?1,?2,'message','station','station',?3,?4,?5)",
+      [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), base_codec::json_str(text), sql_db::int64_to_json(at), notice_j],
+    ),
+    "insert entry",
+  )
+}
+
+fn ntf_insert_turn(
+  db : sql_db::Db,
+  id : String,
+  key : String,
+  kind : String,
+  started_at : Int64,
+  ended_at : Option[Int64],
+  outcome : Option[String],
+  declared : Option[String],
+  detail : Option[String],
+  about_thread : Option[Int64],
+  about_n : Option[Int64],
+) -> Unit {
+  let ended_j = match ended_at { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+  let outcome_j = match outcome { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+  let declared_j = match declared { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+  let detail_j = match detail { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+  let thr_j = match about_thread { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+  let n_j = match about_n { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+  ntf_ok(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,about_thread,about_n) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+      [base_codec::json_str(id), base_codec::json_str(key), base_codec::json_str(kind), sql_db::int64_to_json(started_at), ended_j, outcome_j, declared_j, detail_j, thr_j, n_j],
+    ),
+    "insert turn " + id,
+  )
+}
+
+// Seeds `count` normal completed turns with linked `entries` rows carrying `silentRetrying` notices,
+// so any unintended `entries` lookup is detectable both by SQL observation and by cold cache misses.
+fn ntf_seed_history(db : sql_db::Db, key : String, thread : Int64, count : Int, base_ts : Int64, entry_text : String) -> Unit {
+  for i in 0..<count {
+    let n = (i + 1).to_int64()
+    let ts = base_ts + i.to_int64() * 10L
+    ntf_insert_entry(db, thread, n, Some(NTF_SILENT_NOTICE), entry_text, ts)
+    ntf_insert_turn(
+      db,
+      key + "-h-" + i.to_string(),
+      key,
+      "message",
+      ts,
+      Some(ts + 5L),
+      Some("completed"),
+      Some("all_done"),
+      None,
+      Some(thread),
+      Some(n),
+    )
+  }
+}
+
+fn ntf_seed_streak(db : sql_db::Db, key : String, thread : Int64, entry_base : Int64, base_ts : Int64, silent_flags : Array[Bool]) -> Unit {
+  for i in 0..<silent_flags.length() {
+    let n = entry_base + i.to_int64()
+    let ts = base_ts + i.to_int64() * 10L
+    let notice = if silent_flags[i] { NTF_SILENT_NOTICE } else { NTF_NET_NOTICE }
+    ntf_insert_entry(db, thread, n, Some(notice), "retry-" + i.to_string(), ts)
+    ntf_insert_turn(
+      db,
+      key + "-r-" + i.to_string(),
+      key,
+      "resume",
+      ts,
+      Some(ts + 5L),
+      Some("failed"),
+      Some("waiting"),
+      Some("network: unreachable"),
+      Some(thread),
+      Some(n),
+    )
+  }
+}
+
+fn ntf_seed_top_noise(db : sql_db::Db, key : String, base_ts : Int64) -> Unit {
+  ntf_insert_turn(db, key + "-title", key, "title", base_ts, Some(base_ts + 1L), Some("completed"), None, None, None, None)
+  ntf_insert_turn(db, key + "-cap1", key, "resume", base_ts + 10L, Some(base_ts + 11L), Some("failed"), Some("waiting"), Some("other: session_cap"), None, None)
+  ntf_insert_turn(db, key + "-cap2", key, "resume", base_ts + 20L, Some(base_ts + 21L), Some("failed"), Some("waiting"), Some("other: rate_cap"), None, None)
+  ntf_insert_turn(db, key + "-cap3", key, "resume", base_ts + 30L, Some(base_ts + 31L), Some("failed"), Some("waiting"), Some("other: rate_cap_unavailable"), None, None)
+}
+
+fn ntf_observe(db : sql_db::Db, key : String) -> ((Int, Int, Bool), Array[String]) {
+  let sqls : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    sqls.push(sql)
+  }))
+  let res = net_tries_told(db, key)
+  db.set_query_observer(None)
+  (res, sqls)
+}
+
+fn ntf_assert_limit1(sql : String) -> Unit {
+  debug_assert(sql.ends_with(" LIMIT 1"), "expected LIMIT 1, got: " + sql)
+  debug_assert(!sql.contains("entries"), "LIMIT 1 must not touch entries: " + sql)
+  debug_assert(!sql.contains("notice"), "LIMIT 1 must not select notice: " + sql)
+}
+
+fn ntf_assert_guarded_limit(sql : String, limit : Int) -> Unit {
+  let suffix = " LIMIT " + limit.to_string()
+  debug_assert(sql.ends_with(suffix), "expected " + suffix + ", got: " + sql)
+  debug_assert(sql.contains(NTF_GUARD_SQL), "expected guarded notice subquery, got: " + sql)
+}
+
+fn ntf_cold_misses(path : String, sql : String, key : String) -> (Int64, Int) {
+  let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags()) { Ok(d) => d; Err(e) => panic("open raw: " + e.message) }
+  let _ = raw.exec("PRAGMA cache_size = 2000;")
+  let st = match raw.prepare(sql) { Ok(s) => s; Err(e) => panic("prepare: " + e.message) }
+  let _ = st.bind_text(1, key)
+  let before = raw.cache_misses()
+  let mut rows = 0
+  while st.step() == 100 { rows += 1 }
+  let misses = raw.cache_misses() - before
+  let _ = st.finalize()
+  let _ = raw.close()
+  (misses, rows)
+}
+
+test "net_tries_told fast path: normal session runs only LIMIT 1 without touching entries" (w : World) {
+  let (dir, _, db) = ntf_open(w, "normal")
+  ntf_seed_history(db, "s-normal", 1L, 200, 1000L, "hist")
+  ntf_seed_top_noise(db, "s-normal", 10_000L)
+
+  let (res, sqls) = ntf_observe(db, "s-normal")
+  let (net_tries, silent, latest) = res
+  debug_assert(net_tries == 0 && silent == 0 && !latest, "normal returns (0,0,false)")
+  debug_assert(sqls.length() == 1, "expected 1 query, got " + sqls.length().to_string())
+  ntf_assert_limit1(sqls[0])
+
+  db.close()
+  lw_rm(dir)
+}
+
+test "net_tries_told fast path: short streaks use LIMIT 1 then LIMIT 8 and never LIMIT 152" (w : World) {
+  let (dir, _, db) = ntf_open(w, "short")
+  let cases : Array[(String, Array[Bool], Int, Int, Bool)] = [
+    // flags are ordered oldest -> newest so the last element is the latest turn.
+    ("s-1-net", [false], 1, 0, false),
+    ("s-1-silent", [true], 0, 1, true),
+    ("s-3-net-top", [false, true, false], 2, 1, false),
+    ("s-3-silent-top", [true, false, true], 1, 2, true),
+    ("s-7-net-top", [false, true, false, true, false, true, false], 4, 3, false),
+    ("s-7-silent-top", [true, false, true, false, true, false, true], 3, 4, true),
+  ]
+  for i in 0..<cases.length() {
+    let (key, flags, want_net, want_silent, want_latest) = cases[i]
+    let thread = (i + 1).to_int64()
+    ntf_seed_history(db, key, thread, 200, 1000L, "hist")
+    ntf_seed_streak(db, key, thread, 1000L, 5000L, flags)
+    ntf_seed_top_noise(db, key, 10_000L)
+
+    let (res, sqls) = ntf_observe(db, key)
+    let (net_tries, silent, latest) = res
+    debug_assert(
+      net_tries == want_net && silent == want_silent && latest == want_latest,
+      key + " got (" + net_tries.to_string() + "," + silent.to_string() + "," + latest.to_string() + ")",
+    )
+    debug_assert(sqls.length() == 2, key + " expected 2 queries, got " + sqls.length().to_string())
+    ntf_assert_limit1(sqls[0])
+    ntf_assert_guarded_limit(sqls[1], 8)
+  }
+
+  db.close()
+  lw_rm(dir)
+}
+
+test "net_tries_told fast path: 8, 9, 152, and 155 consecutive retries escalate to LIMIT 152" (w : World) {
+  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  debug_assert(most == 152, "expected most == 152, got " + most.to_string())
+  let (dir, _, db) = ntf_open(w, "long")
+
+  // Exactly 8 retries (oldest->newest): 6 net, 2 silent, latest is silent.
+  let flags8 : Array[Bool] = [false, false, false, false, false, true, false, true]
+  ntf_seed_history(db, "s-8", 1L, 10, 1000L, "hist")
+  ntf_seed_streak(db, "s-8", 1L, 100L, 2000L, flags8)
+  let (r8, q8) = ntf_observe(db, "s-8")
+  debug_assert(r8.0 == 6 && r8.1 == 2 && r8.2, "s-8 got " + r8.0.to_string() + "," + r8.1.to_string() + "," + r8.2.to_string())
+  debug_assert(q8.length() == 3, "s-8 expected 3 queries")
+  ntf_assert_limit1(q8[0])
+  ntf_assert_guarded_limit(q8[1], 8)
+  ntf_assert_guarded_limit(q8[2], most)
+
+  // Exactly 9 retries: 7 net, 2 silent, latest is net.
+  let flags9 : Array[Bool] = [false, false, false, false, false, true, false, true, false]
+  ntf_seed_history(db, "s-9", 2L, 10, 1000L, "hist")
+  ntf_seed_streak(db, "s-9", 2L, 100L, 2000L, flags9)
+  let (r9, q9) = ntf_observe(db, "s-9")
+  debug_assert(r9.0 == 7 && r9.1 == 2 && !r9.2, "s-9 got " + r9.0.to_string() + "," + r9.1.to_string() + "," + r9.2.to_string())
+  debug_assert(q9.length() == 3, "s-9 expected 3 queries")
+  ntf_assert_limit1(q9[0])
+  ntf_assert_guarded_limit(q9[1], 8)
+  ntf_assert_guarded_limit(q9[2], most)
+
+  // Exactly 152 retries: 150 net, 2 silent (latest silent).
+  let flags152 : Array[Bool] = []
+  for i in 0..<most {
+    flags152.push(i == most - 1 || i == most - 2)
+  }
+  ntf_seed_history(db, "s-152", 3L, 10, 1000L, "hist")
+  ntf_seed_streak(db, "s-152", 3L, 100L, 2000L, flags152)
+  let (r152, q152) = ntf_observe(db, "s-152")
+  debug_assert(r152.0 == 150 && r152.1 == 2 && r152.2, "s-152 got " + r152.0.to_string() + "," + r152.1.to_string() + "," + r152.2.to_string())
+  debug_assert(q152.length() == 3, "s-152 expected 3 queries")
+  ntf_assert_limit1(q152[0])
+  ntf_assert_guarded_limit(q152[1], 8)
+  ntf_assert_guarded_limit(q152[2], most)
+
+  // 155 retries: truncated to 152 (latest 2 silent + 150 net).
+  let flags155 : Array[Bool] = []
+  for i in 0..<155 {
+    flags155.push(i == 154 || i == 153)
+  }
+  ntf_seed_streak(db, "s-155", 4L, 100L, 2000L, flags155)
+  let (r155, q155) = ntf_observe(db, "s-155")
+  debug_assert(r155.0 == 150 && r155.1 == 2 && r155.2, "s-155 got " + r155.0.to_string() + "," + r155.1.to_string() + "," + r155.2.to_string())
+  debug_assert(q155.length() == 3, "s-155 expected 3 queries")
+  ntf_assert_limit1(q155[0])
+  ntf_assert_guarded_limit(q155[1], 8)
+  ntf_assert_guarded_limit(q155[2], most)
+
+  db.close()
+  lw_rm(dir)
+}
+
+test "net_tries_told fast path: empty, open, non-waiting, case, BLOB type, NULL link, and overloaded edges" (w : World) {
+  let (dir, _, db) = ntf_open(w, "edges")
+
+  // Empty table for session.
+  let (r_empty, q_empty) = ntf_observe(db, "s-empty")
+  debug_assert(r_empty.0 == 0 && r_empty.1 == 0 && !r_empty.2 && q_empty.length() == 1, "empty")
+  ntf_assert_limit1(q_empty[0])
+
+  // Only ended_at IS NULL.
+  ntf_insert_turn(db, "open-1", "s-open", "message", 1000L, None, Some("failed"), Some("waiting"), Some("network: lost"), None, None)
+  let (r_open, q_open) = ntf_observe(db, "s-open")
+  debug_assert(r_open.0 == 0 && r_open.1 == 0 && !r_open.2 && q_open.length() == 1, "open")
+  ntf_assert_limit1(q_open[0])
+
+  // outcome='failed' but declared!='waiting'.
+  ntf_insert_turn(db, "nw-1", "s-not-wait", "message", 1000L, Some(1005L), Some("failed"), Some("all_done"), Some("network: lost"), None, None)
+  let (r_nw, q_nw) = ntf_observe(db, "s-not-wait")
+  debug_assert(r_nw.0 == 0 && r_nw.1 == 0 && !r_nw.2 && q_nw.length() == 1, "not waiting")
+  ntf_assert_limit1(q_nw[0])
+
+  // Retrying wait that is not a network wait (`overloaded`).
+  ntf_insert_turn(db, "ov-1", "s-overloaded", "message", 1000L, Some(1005L), Some("failed"), Some("waiting"), Some("overloaded: busy"), None, None)
+  let (r_ov, q_ov) = ntf_observe(db, "s-overloaded")
+  debug_assert(r_ov.0 == 0 && r_ov.1 == 0 && !r_ov.2 && q_ov.length() == 1, "overloaded")
+  ntf_assert_limit1(q_ov[0])
+
+  // Uppercase detail must not match case-sensitive `starts_with("network:")`.
+  ntf_insert_entry(db, 10L, 1L, Some(NTF_SILENT_NOTICE), "upper", 1000L)
+  ntf_insert_turn(db, "up-1", "s-upper", "message", 1000L, Some(1005L), Some("failed"), Some("waiting"), Some("NETWORK:upper"), Some(10L), Some(1L))
+  let (r_up, q_up) = ntf_observe(db, "s-upper")
+  debug_assert(r_up.0 == 0 && r_up.1 == 0 && !r_up.2 && q_up.length() == 1, "upper")
+  ntf_assert_limit1(q_up[0])
+
+  // BLOB column values whose raw bytes spell "network:" / "failed" must fail typeof='text'.
+  ntf_ok(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,about_thread,about_n) VALUES('bl-1','s-blob','message',1000,1005,'failed','waiting',X'6e6574776f726b3a31',10,1)",
+      [],
+    ),
+    "insert blob detail",
+  )
+  let (r_bl, q_bl) = ntf_observe(db, "s-blob")
+  debug_assert(r_bl.0 == 0 && r_bl.1 == 0 && !r_bl.2 && q_bl.length() == 1, "blob detail")
+  ntf_assert_limit1(q_bl[0])
+
+  ntf_ok(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,about_thread,about_n) VALUES('blo-1','s-blob-out','message',1000,1005,X'6661696c6564','waiting','network: lost',10,1)",
+      [],
+    ),
+    "insert blob outcome",
+  )
+  let (r_blo, q_blo) = ntf_observe(db, "s-blob-out")
+  debug_assert(r_blo.0 == 0 && r_blo.1 == 0 && !r_blo.2 && q_blo.length() == 1, "blob outcome")
+  ntf_assert_limit1(q_blo[0])
+
+  // `about_thread IS NULL` on a valid network wait returns (1, 0, false).
+  ntf_insert_turn(db, "null-1", "s-null-link", "message", 1000L, Some(1005L), Some("failed"), Some("waiting"), Some("network: lost"), None, None)
+  let (r_null, q_null) = ntf_observe(db, "s-null-link")
+  debug_assert(r_null.0 == 1 && r_null.1 == 0 && !r_null.2 && q_null.length() == 2, "null link")
+  ntf_assert_limit1(q_null[0])
+  ntf_assert_guarded_limit(q_null[1], 8)
+
+  // Inside LIMIT 8, uppercase and BLOB rows stop the streak and never match the notice guard.
+  ntf_insert_entry(db, 11L, 1L, Some(NTF_SILENT_NOTICE), "bad-upper", 1000L)
+  ntf_insert_turn(db, "mx-0", "s-mixed-guard", "message", 1000L, Some(1005L), Some("failed"), Some("waiting"), Some("NETWORK:upper"), Some(11L), Some(1L))
+  ntf_ok(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,about_thread,about_n) VALUES('mx-1','s-mixed-guard','message',1010,1015,'failed','waiting',X'6e6574776f726b3a',11,1)",
+      [],
+    ),
+    "insert mx blob",
+  )
+  ntf_insert_turn(db, "mx-2", "s-mixed-guard", "message", 1020L, Some(1025L), Some("failed"), Some("waiting"), Some("network: top"), None, None)
+  let (r_mx, q_mx) = ntf_observe(db, "s-mixed-guard")
+  debug_assert(r_mx.0 == 1 && r_mx.1 == 0 && !r_mx.2 && q_mx.length() == 2, "mixed guard")
+  ntf_assert_limit1(q_mx[0])
+  ntf_assert_guarded_limit(q_mx[1], 8)
+
+  db.close()
+  lw_rm(dir)
+}
+
+test "net_tries_told fast path: synthetic cold-cache benchmark (200 turns + wide entries)" (w : World) {
+  let (dir, path, db) = ntf_open(w, "bench")
+  let wide = ntf_wide_text()
+  ntf_seed_history(db, "bench-normal", 1L, 200, 1000L, wide)
+  ntf_seed_history(db, "bench-short", 2L, 200, 1000L, wide)
+  ntf_seed_streak(db, "bench-short", 2L, 1000L, 5000L, [false, true, false])
+  db.close()
+
+  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  let tail = ntf_tail_sql()
+  let old_152_sql = "SELECT outcome,declared,detail,(SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) AS notice" + tail + most.to_string()
+  let step1_sql = "SELECT outcome,declared,detail" + tail + "1"
+  let old_8_sql = "SELECT outcome,declared,detail,(SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) AS notice" + tail + "8"
+  let guarded_8_sql = "SELECT outcome,declared,detail," + NTF_GUARD_SQL + tail + "8"
+
+  let (old_normal_m, old_normal_n) = ntf_cold_misses(path, old_152_sql, "bench-normal")
+  let (new_normal_m, new_normal_n) = ntf_cold_misses(path, step1_sql, "bench-normal")
+  let (old_short_8_m, old_short_8_n) = ntf_cold_misses(path, old_8_sql, "bench-short")
+  let (new_short_8_m, new_short_8_n) = ntf_cold_misses(path, guarded_8_sql, "bench-short")
+  let (old_short_152_m, old_short_152_n) = ntf_cold_misses(path, old_152_sql, "bench-short")
+
+  io_println(
+    w,
+    "BENCH net_tries_told normal old152=(rows=" + old_normal_n.to_string() + ",misses=" + old_normal_m.to_string() + ") new1=(rows=" + new_normal_n.to_string() + ",misses=" + new_normal_m.to_string() + ") short3 old152=(rows=" + old_short_152_n.to_string() + ",misses=" + old_short_152_m.to_string() + ") old8=(rows=" + old_short_8_n.to_string() + ",misses=" + old_short_8_m.to_string() + ") guarded8=(rows=" + new_short_8_n.to_string() + ",misses=" + new_short_8_m.to_string() + ")",
+  )
+
+  debug_assert(old_normal_n == 152 && new_normal_n == 1, "expected 152 vs 1 rows")
+  debug_assert(old_normal_m >= 150L, "old LIMIT 152 should cold-read entries pages: " + old_normal_m.to_string())
+  debug_assert(new_normal_m * 10L < old_normal_m, "new LIMIT 1 must avoid historical page reads: " + new_normal_m.to_string() + " vs " + old_normal_m.to_string())
+  debug_assert(old_short_8_n == 8 && new_short_8_n == 8 && old_short_152_n == 152, "short streak row counts")
+  debug_assert(new_short_8_m + 4L <= old_short_8_m, "guarded LIMIT 8 must skip entries reads for the 5 non-network rows: " + new_short_8_m.to_string() + " vs " + old_short_8_m.to_string())
+
+  lw_rm(dir)
+}

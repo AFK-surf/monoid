@@ -25,23 +25,21 @@ fn prepare_adopt_stop_intents(
   now~ : Int64 = 0L,
   language~ : Option[host_upkeep::Words] = None,
 ) -> (Map[String, String], Bool, Bool, Bool) {
-  let merged_stop_requested : Map[String, String] = Map::new()
-  for sk in handed_stop.keys() {
-    merged_stop_requested.set(sk, handed_stop[sk])
-  }
+  let (merged_stop_requested, under_way, stops_read) = stops_asked(db, handed_stop, log_err)
+  let (auto_resume_cut_off, crash_resume) = (auto_resume_cut_off && stops_read, crash_resume && stops_read)
   match db.has_schema("table", "hub_inbox_actions") {
     Ok(false) => (merged_stop_requested, auto_resume_cut_off, crash_resume, true)
     Ok(true) => match station_store::hub_inbox_load_pending_actions(db) {
       Ok(acts) => {
         // Pass 1: always collect every pending `stop_turn` intent so a later DB failure
         // in cleanup/starting recovery can never drop a surviving runner stop request.
+        let mut all_ok = true
         for act in acts {
           if act.action == "stop_turn" && act.target_id != "" {
-            merged_stop_requested.set(act.session_key, act.target_id)
+            stop_of_hub(merged_stop_requested, under_way, act.session_key, act.target_id)
           }
         }
         // Pass 2: settle cleanup/starting orphan rows without early return.
-        let mut all_ok = true
         for act in acts {
           if act.action == "retry" && act.status == "cleanup" && act.result_turn_id != "" {
             if let Err(e) = settle_unstarted_resume_cleanup_tx(
@@ -943,6 +941,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let live = ActorLive::new()
       let live_pools = [waits, grants, decisions, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool, suggests]
       let mut seen_console_only = is_console_only_mode(owner.borrow.share)
+      let mut written_ids_prune_cursor : Option[String] = None
+      let mut written_ids_prune_left = true
+      let mut written_ids_prune_errs = 0
       starting.say(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -1285,6 +1286,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
+        if serving && written_ids_prune_left && !owner.leaving() {
+          match written_ids_prune_stale(db, owner, written_ids_prune_cursor) {
+            Ok(Some(next)) => {
+              written_ids_prune_cursor = Some(next)
+              written_ids_prune_errs = 0
+            }
+            Ok(None) => {
+              written_ids_prune_left = false
+              written_ids_prune_errs = 0
+            }
+            Err(_) => {
+              written_ids_prune_errs += 1
+              if written_ids_prune_errs >= 3 { written_ids_prune_left = false }
+            }
+          }
+        }
         watch.at_phase(PHASE_TIMERS_CALLS)
         // (a deadline: a call that keeps a new message from the agent goes to the background, message_first.pion)
         let held_ms = move_held_calls(w, owner, owner.mono_ms())
@@ -1363,7 +1380,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let said_ts_wait = sayer.pending_said_ts.next_delay_ms(owner.mono_ms())
         if said_ts_wait >= 0L && (wait_ms < 0L || said_ts_wait < wait_ms) { wait_ms = said_ts_wait }
-        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
+        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() || (serving && written_ids_prune_left && written_ids_prune_errs == 0 && !owner.leaving()) {
           wait_ms = 0L
         }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }

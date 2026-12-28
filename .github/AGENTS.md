@@ -63,7 +63,7 @@
   as it was. `station-natives-*` restore R2-staged pipeline natives (`plan.outputs.pipeline_run`) and build only what
   `native-artifacts`, the store (`natives/`), and that handoff lack.
 - In `workflows/rules.yml`, `built` runs independently (gets Pion itself). `tools` publishes
-  upstream Lean on `main` to the immutable public GitHub Release `rules-lean-cache` (passing misses by run artifact;
+  Lean and PionLean on `main` to the immutable public GitHub Release `rules-lean-cache` (passing misses by run artifact;
   `proved` verifies the archive's SHA-256 and falls back to the artifact on miss) and proves fresh code; Tamarin stays
   independent. Keep `station-node-0.1.17960-cache` (`scripts/last-node-release.sh`).
 - Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Android, macOS and Windows read the beta's CAS

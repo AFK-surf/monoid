@@ -168,6 +168,7 @@ test "r3 p2-1: pragma_index_xinfo rejects COLLATE NOCASE and extra unbound key c
   host_shim::set_world(w)
   let db = restart_db()
   occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db, "DROP INDEX job_runs_unbound")
   occ_run(db, "DROP INDEX job_runs_by_job")
   occ_run(db, "CREATE INDEX job_runs_unbound ON job_runs (outcome, started_at DESC) WHERE outcome = 'running' AND turn_id IS NULL")

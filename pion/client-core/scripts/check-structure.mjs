@@ -452,7 +452,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
   "packages/sync/src/station_events_heard.pion": 4,
-  "packages/sync/src/station_events_snapshot.pion": 16,
+  "packages/sync/src/station_events_snapshot.pion": 12,
   "packages/sync/src/station_events_sse.pion": 2,
   "packages/sync/src/station_events_stream.pion": 2,
   "packages/sync/src/station_marks_whole.pion": 1,

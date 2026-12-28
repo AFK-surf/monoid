@@ -29,6 +29,7 @@ struct KeptWorkspace {
   mut station_ids : Option[Map[String, Bool]]
   mut offline_stations : Option[Map[String, Bool]]
   mut endpoint_stations : Option[Array[String]]
+  mut stations : Option[Option[Array[CloudStation]]]
 }
 
 /// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
@@ -69,9 +70,24 @@ fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : S
     _ => ()
   }
   self.workspace_parses += 1L
-  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None, display_names: None, project_roster: None, station_ids: None, offline_stations: None, endpoint_stations: None }
+  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None, display_names: None, project_roster: None, station_ids: None, offline_stations: None, endpoint_stations: None, stations: None }
   self.workspace_docs.set(ws, k)
   sql::SqlResult::Ok(k)
+}
+
+/// Parsed stations from this workspace record, built once per workspace document revision.
+fn KeptWorkspace::stations_list(self : KeptWorkspace, ws : String) -> Option[Array[CloudStation]] {
+  match self.stations {
+    Some(xs) => xs
+    None => {
+      let parsed = match self.doc {
+        Some(doc) => stations_from_workspace_doc(ws, doc)
+        None => None
+      }
+      self.stations = Some(parsed)
+      parsed
+    }
+  }
 }
 
 /// Keep only the first nonempty name for each id. Use the id as listed,
@@ -81,8 +97,7 @@ fn KeptWorkspace::display_name(self : KeptWorkspace, ws : String, sid : String) 
     Some(names) => return names.get(sid).unwrap_or(sid)
     None => ()
   }
-  let doc = match self.doc { Some(j) => j; None => return sid }
-  let listed = match stations_from_workspace_doc(ws, doc) { Some(xs) => xs; None => return sid }
+  let listed = match self.stations_list(ws) { Some(xs) => xs; None => return sid }
   let names : Map[String, String] = Map::new()
   for station in listed {
     if station.name.length() > 0 && !names.contains(station.id) {

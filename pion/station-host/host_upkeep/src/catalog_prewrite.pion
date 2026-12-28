@@ -70,6 +70,7 @@ fn Catalog::detach_leaf_for_write(
   page : Map[String, String],
 ) -> Map[String, String] {
   if self.snapshot && !self.dirty.contains(p) && !self.snap_base.contains(p) {
+    if self.shared_leaves.contains(p) { self.snap_base_shared.set(p, true) }
     self.snap_base.set(p, page)
     let cloned = catalog_copy_row_map(page)
     self.loaded.set(p, cloned)
@@ -88,7 +89,34 @@ fn Catalog::detach_leaf_for_write(
 /// Shares unmodified, still-current leaf pages from `prev` (including immutable `snap_base`
 /// maps captured before a snapshot dirtied a lazily loaded page) copy-on-write via
 /// `shared_leaves`, so a reopened writer avoids redundant `/idx/` GETs and full-catalog copies.
-fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
+fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog, consume_snapshot : Bool = false) -> Unit {
+  if consume_snapshot && prev.snapshot {
+    for p in prev.loaded.keys() {
+      if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
+      match (prev.pages.get(p), self.pages.get(p)) {
+        (Some(old_id), Some(cur_id)) if old_id == cur_id => {
+          self.loaded.set(p, prev.loaded[p])
+          if prev.shared_leaves.contains(p) { self.shared_leaves.set(p, true) }
+        }
+        _ => ()
+      }
+    }
+    for p in prev.snap_base.keys() {
+      if self.loaded.contains(p) { continue }
+      match (prev.pages.get(p), self.pages.get(p)) {
+        (Some(old_id), Some(cur_id)) if old_id == cur_id => {
+          self.loaded.set(p, prev.snap_base[p])
+          if prev.snap_base_shared.contains(p) { self.shared_leaves.set(p, true) }
+        }
+        _ => ()
+      }
+    }
+    prev.loaded.clear()
+    prev.shared_leaves.clear()
+    prev.snap_base.clear()
+    prev.snap_base_shared.clear()
+    return
+  }
   for p in prev.loaded.keys() {
     if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
     match (prev.pages.get(p), self.pages.get(p)) {
@@ -107,6 +135,7 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
         (Some(old_id), Some(cur_id)) if old_id == cur_id => {
           self.loaded.set(p, prev.snap_base[p])
           self.shared_leaves.set(p, true)
+          prev.snap_base_shared.set(p, true)
         }
         _ => ()
       }
@@ -306,7 +335,12 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     shared_leaves.set(p, true)
   }
   let snap_base : Map[String, Map[String, String]] = Map::new()
-  for p in self.snap_base.keys() { snap_base.set(p, self.snap_base[p]) }
+  let snap_base_shared : Map[String, Bool] = Map::new()
+  for p in self.snap_base.keys() {
+    snap_base.set(p, self.snap_base[p])
+    self.snap_base_shared.set(p, true)
+    snap_base_shared.set(p, true)
+  }
   let dirty : Map[String, Bool] = Map::new()
   for p in self.dirty.keys() { dirty.set(p, self.dirty[p]) }
   let previous : Array[String] = []
@@ -358,6 +392,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     closed: false,
     snapshot: true,
     snap_base: snap_base,
+    snap_base_shared: snap_base_shared,
     attachment_budget: self.attachment_budget,
     pending: Map::new(),
     opened: Map::new(),
@@ -408,6 +443,7 @@ fn catalog_prewrite_split_page(
   before_put : () -> Unit,
   children : Array[(String, String)],
   paths : Array[String],
+  clear_on_split : Bool = true,
 ) -> Result[Unit, String] {
   if rows.length() == 0 { return Ok(()) }
   if !oversized && catalog_leaf_fits(rows) {
@@ -436,7 +472,7 @@ fn catalog_prewrite_split_page(
     m.set(k, rows.get(k).unwrap_or(""))
     sub.set(child, m)
   }
-  rows.clear()
+  if clear_on_split { rows.clear() }
   let unchanged = sub.length() == 1
   for p in sub.keys() {
     let child = sub.get(p).unwrap_or(Map::new())
@@ -444,6 +480,7 @@ fn catalog_prewrite_split_page(
     catalog_prewrite_split_page(
       sink, client, key, ws, origin, base, p, child, unchanged,
       track_path, stop, stopped_err, before_put, children, paths,
+      clear_on_split=true,
     )?
   }
   Ok(())
@@ -471,22 +508,22 @@ fn Catalog::prewrite_dirty_leaves(
       None => continue
     }
     if src.length() == 0 { continue }
-    let snap_rows = catalog_copy_row_map(src)
-    let rows = catalog_copy_row_map(src)
     let base_page_id = self.pages.get(p)
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
     let paths : Array[String] = []
     let res = catalog_prewrite_split_page(
-      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
+      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, src, false,
       track_path, stop, stopped_err, before_put, children, paths,
+      clear_on_split=false,
     )
     match res {
       Ok(_) => {
         if children.length() > 0 {
+          self.shared_leaves.set(p, true)
           out.set(p, PrewrittenLeaf::{
             base_page_id: base_page_id,
-            rows: snap_rows,
+            rows: src,
             children: children,
             paths: paths,
             uploaded_at_ms: uploaded_at_ms,

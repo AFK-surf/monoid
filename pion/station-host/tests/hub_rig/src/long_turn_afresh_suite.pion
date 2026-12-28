@@ -1,0 +1,345 @@
+// One turn compacted as often as `afreshAfterCompactions` says, through the actor (host_sessions compacted_often.pion): told to ask for
+// a new conversation, and never stopped for it. What it asks stands for whatever begins next. A second after its end the chat goes on by
+// itself in a new conversation, which counts from none and reads the old one back: once, and never in the old one, though nothing can
+// begin for a while, the clock is set back, or its process or its station is gone meanwhile. A person's stop ends that, whether the turn
+// was over by then or not and the station gone since, a wait goes on where it was said, told or not, and an outside person's chat stays
+// in its conversation.
+
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_sessions"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+let LTA_GOES_ON : String = "The station began this turn by itself, because you asked for a new conversation."
+let LTA_ASKED : String = "You asked for it yourself, with work under way: go on with that here, unless people say otherwise below."
+
+fn lta_rig(w : World, s : Scope, updated~ : Bool = false) -> HubTestRig {
+  let rig = HubTestRig::start(w, s, handover_flag=if updated { Some(AtomicInt::new(1)) } else { None })
+  let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
+  rig.write_config("{\"afreshAfterCompactions\":2," + cfg.slice(1, cfg.length()))
+  rig
+}
+
+// `t`'s context is compacted, as its runtime's own words say it; whatever that brings on has been done.
+fn lta_compacts(rig : HubTestRig, t : FakeTurn) -> Unit {
+  if t.runtime == "codex" {
+    rig_assert(t.feed_codex_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"th-1\",\"turnId\":\"tu-1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c1\"}}}", "th-1", "tu-1").is_none(), "a notification is not answered")
+  } else {
+    t.feed_claude_frame("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}")
+  }
+  rig.list_barrier()
+}
+
+// `t` is compacted for the `times`th time, and told then to ask for a new conversation. It goes on meanwhile.
+fn lta_told(rig : HubTestRig, t : FakeTurn, times : Int) -> Unit {
+  lta_compacts(rig, t)
+  let told = match t.inbox.receive() { Some(v) => v; None => panic("told nothing at compaction " + times.to_string()) }
+  rig_assert(told.contains("This conversation has been compacted " + times.to_string() + " times,") && told.contains("in a new one after 2, as soon as you ask for it."), "told to ask: " + told)
+  rig_assert(!t.is_stopped() && rig.is_running(t.key), "never stopped for it")
+  t.mark_written()
+  t.mark_read()
+}
+
+// The turn `t`, begun in the conversation `id`, is compacted twice, and told then.
+fn lta_grows(rig : HubTestRig, t : FakeTurn, id : String) -> Unit {
+  t.set_runtime_id(id)
+  t.mark_written()
+  lta_compacts(rig, t)
+  rig_assert(rig.session_field(t.key, "compactions") == "1" && t.inbox.receive().is_none(), "a short chat is told nothing under the limit")
+  lta_told(rig, t, 2)
+}
+
+fn lta_says(rig : HubTestRig, t : FakeTurn, said : Array[(String, base_codec::Json)]) -> String { rig.mcp(t.credential, "chat_state", base_codec::json_obj(said)).body }
+
+fn lta_asks(rig : HubTestRig, t : FakeTurn) -> String { lta_says(rig, t, [("kind", base_codec::json_str("afresh"))]) }
+
+// `t` asks for a new conversation, which is taken. It goes on to its end in the old one, however long, and is told nothing.
+fn lta_taken(rig : HubTestRig, t : FakeTurn) -> Unit {
+  let id = rig.session_field(t.key, "runtime_session_id")
+  let said = lta_asks(rig, t)
+  rig_assert(said.contains("Recorded state afresh.") && !said.contains("\"isError\":true"), "taken: " + said)
+  rig.advance_ms(5_000L)
+  rig_assert(!t.is_stopped() && rig.is_running(t.key) && t.inbox.receive().is_none(), "at work to its end, told nothing")
+  rig_assert(rig.session_field(t.key, "runtime_session_id") == id && rig.try_wait_turn(timeout_ms=50L).is_none(), "in its conversation, nothing beside it")
+}
+
+// `t` is over, and nothing is begun yet.
+fn lta_over(rig : HubTestRig, t : FakeTurn) -> Unit {
+  t.complete()
+  rig.wait_idle(t.key)
+  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing begun yet")
+}
+
+// `t` says that it waits a minute, and ends; the turn that goes on after that minute, and not before, in the same conversation.
+fn lta_waits(rig : HubTestRig, t : FakeTurn) -> FakeTurn {
+  let left = rig.session_field(t.key, "runtime_session_id")
+  let said = lta_says(rig, t, [("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("build 42")), ("seconds", base_codec::json_int(60)), ("watch", base_codec::json_bool(false))])
+  rig_assert(!said.contains("\"isError\":true"), "its wait taken: " + said)
+  t.complete()
+  rig.wait_idle(t.key)
+  rig.advance_ms(59_000L)
+  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "not before its wait is over")
+  rig.advance_ms(1_000L)
+  let next = rig.wait_turn()
+  rig_assert(next.key == t.key && left != "" && next.resume == left, "the conversation it was said in: " + next.resume)
+  rig_assert(next.prompt.contains("You said you were waiting on work you started (60 seconds)") && !next.prompt.contains("This is a new conversation"), "and its own words: " + next.prompt)
+  next.mark_written()
+  next
+}
+
+// The turn that begins in `key` in a new conversation: told to read back the one before, and that its agent asked for this one (`asked`).
+// `words`: what it is to do then.
+fn lta_anew(rig : HubTestRig, key : String, words : String, asked~ : Bool = true) -> FakeTurn {
+  let t = rig.wait_turn()
+  rig_assert(t.key == key && t.resume == "" && rig.session_field(key, "compactions") == "", "a new conversation, counted from none: " + t.resume + " " + rig.session_field(key, "compactions"))
+  rig_assert(t.prompt.contains("This is a new conversation") && t.prompt.contains("session_history with chat " + key) && t.prompt.contains(LTA_ASKED) == asked, "to read the old one back: " + t.prompt)
+  rig_assert(t.prompt.contains(words) && t.prompt.contains(LTA_GOES_ON) == (words == LTA_GOES_ON), "to " + words + ", that alone: " + t.prompt)
+  t
+}
+
+fn lta_count(rig : HubTestRig, sql : String, args : Array[base_codec::Json]) -> Int64 {
+  let db = rig.db()
+  let n = wave3_i64(db, sql, args)
+  db.close()
+  n
+}
+
+fn lta_put(rig : HubTestRig, sql : String) -> Unit {
+  let db = rig.db()
+  rig_assert(db.exec(sql).is_ok(), sql)
+  db.close()
+}
+
+fn lta_opens(rig : HubTestRig, runtime : String, title : String) -> (String, String, FakeTurn) {
+  let (key, tid) = rig.open_chat(runtime~, title=title + "-" + runtime)
+  rig_assert(rig.send_message(tid, "a day of work").status == 200, "send")
+  let t = rig.wait_turn()
+  rig_assert(t.key == key && t.runtime == runtime, "its runtime: " + t.runtime)
+  (key, tid, t)
+}
+
+// `t` is done, and nothing else begins.
+fn lta_done(rig : HubTestRig, t : FakeTurn) -> Unit {
+  t.mark_written()
+  let _ = rig.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+  t.complete()
+  rig.wait_idle(t.key)
+  rig.advance_ms(60_000L)
+  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing left to go on with")
+}
+
+fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
+  let (key, tid, t1) = lta_opens(rig, runtime, "goes-on")
+  let notices = fn(word : String) -> Int64 { lta_count(rig, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice." + word + "\"%'", [base_codec::json_str(tid)]) }
+  t1.set_runtime_id("old-" + runtime)
+  t1.mark_written()
+  let early = lta_asks(rig, t1)
+  rig_assert(early.contains("\"isError\":true") && early.contains("Only when a station notice asked you for it."), "refused before it was told: " + early)
+  lta_grows(rig, t1, "old-" + runtime)
+
+  // Asked for: on by itself, its job with it.
+  lta_put(rig, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('job-" + runtime + "','" + key + "','build','sleep 99','/tmp','job-" + runtime + "','running',1700000000000,0,'/dev/null',1)")
+  lta_taken(rig, t1)
+  lta_over(rig, t1)
+  rig.advance_ms(1_000L)
+  let t2 = lta_anew(rig, key, LTA_GOES_ON)
+  rig_assert(notices("afreshCompactions") == 1L && notices("stopped") == 0L, "its chat told why, and of no stop")
+  rig_assert(lta_count(rig, "SELECT COUNT(*) AS n FROM jobs WHERE session_key=?1 AND state='running'", [base_codec::json_str(key)]) == 1L, "its job goes on")
+
+  // Told or not, a wait goes on where it was said.
+  t2.set_runtime_id("new-" + runtime)
+  t2.mark_written()
+  lta_compacts(rig, t2)
+  let t3 = lta_waits(rig, t2)
+  lta_told(rig, t3, 2)
+  let t4 = lta_waits(rig, t3)
+
+  // What it reads after it asked comes first, as with every state. What it has not read as it ends begins the new conversation.
+  lta_told(rig, t4, 3)
+  lta_taken(rig, t4)
+  rig_assert(rig.send_message(tid, "one more thing").status == 200, "send")
+  rig.list_barrier()
+  rig_assert(t4.inbox.receive() is Some(said) && said.contains("one more thing"), "said to it")
+  t4.mark_written()
+  t4.mark_read()
+  rig.list_barrier()
+  rig_assert(lta_count(rig, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND ended_at IS NULL AND declared IS NULL", [base_codec::json_str(key)]) == 1L, "to say again what it ends in")
+  lta_taken(rig, t4)
+  rig_assert(rig.send_message(tid, "and another").status == 200, "send")
+  t4.complete()
+  let t5 = lta_anew(rig, key, "and another")
+
+  // So does what comes between its end and the next turn.
+  lta_grows(rig, t5, "third-" + runtime)
+  lta_taken(rig, t5)
+  lta_over(rig, t5)
+  rig_assert(rig.send_message(tid, "a late word").status == 200, "send")
+  let t6 = lta_anew(rig, key, "a late word")
+  rig_assert(notices("afreshCompactions") == 3L && notices("stopped") == 0L, "its chat told each time")
+
+  // A person's stop ends it: what is said next is no word to go on.
+  lta_grows(rig, t6, "fourth-" + runtime)
+  lta_taken(rig, t6)
+  lta_over(rig, t6)
+  let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
+  rig_assert(stopped.0 == 200, "stopped: " + stopped.1)
+  rig.advance_ms(60_000L)
+  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing goes on by itself")
+  rig_assert(rig.send_message(tid, "a question").status == 200, "send")
+  let mut last = lta_anew(rig, key, "a question", asked=false)
+
+  // While the store lets nothing begin, nothing does, whatever people say; once it does, that goes on in a new one.
+  for refused in ["UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL", "INSERT ON turns"] { for said in ["", "and one more"] {
+    let id = "last-" + runtime + refused.length().to_string() + said
+    lta_grows(rig, last, id)
+    lta_taken(rig, last)
+    lta_put(rig, "CREATE TRIGGER lta_kept BEFORE " + refused + " BEGIN SELECT RAISE(ABORT, 'injected'); END")
+    lta_over(rig, last)
+    if said != "" { rig_assert(rig.send_message(tid, said).status == 200, "send") }
+    rig.advance_ms(60_000L)
+    rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing begun")
+    lta_put(rig, "DROP TRIGGER lta_kept")
+    rig.advance_ms(60_000L)
+    last = lta_anew(rig, key, if said == "" { LTA_GOES_ON } else { said })
+  } }
+
+  // The clock is set back a minute while it is at work: the turn that asked stays the chat's last by its time, and is gone on from once.
+  lta_grows(rig, last, "back-" + runtime)
+  lta_taken(rig, last)
+  lta_over(rig, last)
+  lta_put(rig, "UPDATE turns SET started_at=started_at+60000,ended_at=ended_at+60000 WHERE id='" + last.turn + "'")
+  rig.advance_ms(1_000L)
+  let once = lta_anew(rig, key, LTA_GOES_ON)
+  once.set_runtime_id("after-" + runtime)
+  lta_done(rig, once)
+  rig_assert(rig.session_field(key, "runtime_session_id") == "after-" + runtime, "in the conversation asked for: " + rig.session_field(key, "runtime_session_id"))
+}
+
+// The station of `rig` is gone all at once, and every process with it (`at_once`), or stops as it is told to; the one after it.
+fn lta_again(w : World, s : Scope, rig : HubTestRig, at_once~ : Bool, updated~ : Bool) -> HubTestRig {
+  if at_once {
+    let db = rig.db()
+    rig_assert(db.run("VACUUM INTO ?1", [base_codec::json_str(rig.data + "/cut.db")]).is_ok(), "the store as it stands")
+    db.close()
+  }
+  rig.stop_keep_dir()
+  if at_once {
+    for left in ["stillfail.db-wal", "stillfail.db-shm", "run/handover.json"] { let _ = (station_jobs::sys_fs().remove_file)(rig.data + "/" + left) }
+    rig_assert(station_sys::publish_replace_under_nofollow(rig.data, "cut.db", "stillfail.db").is_ok(), "as it stood then")
+  }
+  HubTestRig::start_in_dir(w, s, rig.data, initial_wall_ms=1700000100000L, initial_mono_ms=500000L, launcher_handed_over=updated)
+}
+
+// A turn that asked goes on in a new conversation from the next station, once: `how` its own was left.
+fn lta_left(w : World, runtime : String, how : String) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let updated = how == "updated"
+    let rig = lta_rig(w, s, updated~)
+    let (key, tid, t) = lta_opens(rig, runtime, "left")
+    lta_grows(rig, t, "old-" + runtime)
+    lta_taken(rig, t)
+    match how {
+      "gone, with a word unread" => rig_assert(rig.send_message(tid, "one more thing").status == 200, "send")
+      // (its process goes as the station stops)
+      "updated" => {
+        host_runtime::cancel(rig.shutdown)
+        host_sessions::wake()
+        t.fail_typed(host_sessions::TurnFailKind::Exited, runtime + " exited (code 143) during the turn")
+        rig.list_barrier()
+      }
+      "over" => lta_over(rig, t)
+      "refused" => {
+        lta_put(rig, "CREATE TRIGGER lta_kept BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        lta_over(rig, t)
+        rig.advance_ms(1_000L)
+        rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing begun")
+        lta_put(rig, "DROP TRIGGER lta_kept")
+      }
+      _ => ()
+    }
+    let next = lta_again(w, s, rig, at_once=how.starts_with("gone"), updated~)
+    next.advance_ms(60_000L)
+    // (one that was cut off is taken up as every other. One whose process went as its station stopped had said its state: over as it said.)
+    let on = lta_anew(next, key, if how.starts_with("gone") { station_drivers::RESUME_AFTER_RESTART } else { LTA_GOES_ON })
+    rig_assert(on.prompt.contains("one more thing") == (how == "gone, with a word unread"), "what was said meanwhile: " + on.prompt)
+    rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) == 2L, "once")
+    lta_done(next, on)
+    next.close()
+  })
+}
+
+// A person stops the turn, and its station is gone all at once before its agent has stopped (`asks`: which had asked by then). The next
+// one ends it as stopped, says so once, and goes on with nothing, however it is set. What they say next is no word to go on.
+fn lta_stopped(w : World, runtime : String, asks : Bool, resumes : Bool) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = lta_rig(w, s)
+    if !resumes {
+      let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
+      rig.write_config("{\"resumeAfterCrash\":false," + cfg.slice(1, cfg.length()))
+    }
+    let (key, tid, t) = lta_opens(rig, runtime, "stopped")
+    lta_grows(rig, t, "old-" + runtime)
+    if asks { lta_taken(rig, t) }
+    let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
+    rig_assert(stopped.0 == 200 && t.is_stopped() && rig.is_running(key), "told to stop, and not over yet: " + stopped.1)
+    let next = lta_again(w, s, rig, at_once=true, updated=false)
+    next.advance_ms(60_000L)
+    rig_assert(next.try_wait_turn(timeout_ms=50L).is_none(), "nothing goes on by itself")
+    let told = fn(word : String) -> Int64 { lta_count(next, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice." + word + "%'", [base_codec::json_str(tid)]) }
+    rig_assert(told("stopped") == 1L && told("cutOff") == 0L, "told that it was stopped: " + told("stopped").to_string() + ", " + told("cutOff").to_string())
+    rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND outcome='aborted' AND detail='other: stopped' AND need IS NULL", [base_codec::json_str(key)]) == 1L, "it ended so")
+    rig_assert(next.send_message(tid, "a question").status == 200, "send")
+    lta_done(next, lta_anew(next, key, "a question", asked=false))
+    next.close()
+  })
+}
+
+// An outside person's chat stays in its conversation: its agent is told nothing, may not ask, and has no tool to read another back with.
+fn lta_outside(rig : HubTestRig) -> Unit {
+  let says = fn(ts : String, text : String) -> Unit {
+    rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
+      kind: "plugin", connect_id: "plugin:acme.echo", workspace: "ws", surface: "plugin:acme.echo", channel: "room-1", thread_ts: "room-1", message_ts: ts,
+      author: "plugin:acme.echo:lin@example.com", text, attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude",
+      explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    })
+    rig.list_barrier()
+  }
+  says("p-101", "remember this")
+  let t = rig.wait_turn()
+  t.set_runtime_id("outside")
+  t.mark_written()
+  for _n in 0..<3 { lta_compacts(rig, t) }
+  rig_assert(rig.session_field(t.key, "compactions") == "3" && t.inbox.receive().is_none(), "told nothing")
+  let refused = lta_asks(rig, t)
+  rig_assert(refused.contains("\"isError\":true") && refused.contains("Only when a station notice asked you for it."), "refused: " + refused)
+  let _ = lta_says(rig, t, [("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))])
+  lta_over(rig, t)
+  says("p-102", "what was it?")
+  let next = rig.wait_turn()
+  rig_assert(next.key == t.key && next.resume == "outside", "in the same conversation: " + next.resume)
+  lta_done(rig, next)
+
+  // (nor once the cache of its account is over, where the station begins anew then)
+  let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
+  rig.write_config("{\"afreshWhenCold\":true,\"afreshAbove\":0," + cfg.slice(1, cfg.length()))
+  let thread = lta_count(rig, "SELECT thread AS n FROM thread_sessions WHERE session=?1", [base_codec::json_str(t.key)])
+  w8_seed_usage_at(rig, t.key, thread.to_string(), (rig.clock.now_wall() - 3L * 3600000L).to_double(), Some(200000.0), "outside")
+  says("p-103", "and now?")
+  let late = rig.wait_turn()
+  rig_assert(late.key == t.key && late.resume == "outside", "in the same conversation yet: " + late.resume)
+  lta_done(rig, late)
+}
+
+fn suite_long_turn_afresh(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = lta_rig(w, s)
+    for runtime in ["claude", "codex"] { lta_goes_on(rig, runtime) }
+    lta_outside(rig)
+    rig.close()
+  })
+  for runtime in ["claude", "codex"] { for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, runtime, how) } }
+  for runtime in ["claude", "codex"] { for asks in [true, false] { for resumes in [true, false] { lta_stopped(w, runtime, asks, resumes) } } }
+}

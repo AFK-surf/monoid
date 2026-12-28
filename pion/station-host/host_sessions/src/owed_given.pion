@@ -14,6 +14,9 @@ struct GivenInput {
   given : PendingInput
   // Written to its process, not said to be read: messages, letters and choices alone, as `written_steers_keep` keeps them.
   unread : PendingInput
+  // How often its turn had said a state as its agent read what is given (as `SteerQueue::read_seq`), 0 for never, or
+  // nothing read: a new conversation it had asked for by then is taken back as that is noted, one asked for since is not.
+  read_seq : Int64
 }
 
 fn no_input() -> PendingInput { PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] } }
@@ -58,29 +61,33 @@ fn given_unnoted(owner : TurnOwner, key : String, run : Running, at : Int64, lef
   let owes = fn(kind : OwedAckKind) -> Bool { match acks.get(owed_ack_map_key(key, kind)) { Some(o) => o.turn == run.turn; None => false } }
   let mut given = no_input()
   let mut unread = no_input()
+  let mut read_seq = 0L
+  // (it was noted as the store refused what was read)
+  let read = fn(p : PendingInput) -> Unit { given = given.and_input(p); read_seq = run.queue.read_seq.unwrap_or(-1L) }
   match run.pending {
-    Some(p) if (left && run.queue.written.length() == 0) || owes(OwedAckKind::Written) || (owes(OwedAckKind::Read) && run.has_steer_written()) => given = given.and_input(p)
+    Some(p) if (left && run.queue.written.length() == 0) || owes(OwedAckKind::Written) || (owes(OwedAckKind::Read) && run.has_steer_written()) => read(p)
     _ => ()
   }
   for b in run.queue.written {
-    if run.queue.was_read(b.seq) { given = given.and_input(b.pending) }
+    if run.queue.was_read(b.seq) { read(b.pending) }
     else {
       if left { given = given.and_input(PendingInput::{ ..b.pending, deliveries: [], choices: [] }) }
       if run.queue.exact && owes(OwedAckKind::SteerKeep(b.seq)) { unread = unread.and_input(PendingInput::{ ..b.pending, widgets: [], moved: false }) }
     }
   }
-  GivenInput::{ key, turn: run.turn, at, given, unread }
+  GivenInput::{ key, turn: run.turn, at, given, unread, read_seq }
 }
 
 // With what is owed of the turn already: a station that stops on a store locked since it was handed the turn owes what the
 // one before did and what its agent read since, which is unread no more.
 fn OwedEnds::owe_given(self : OwedEnds, g : GivenInput) -> Unit {
   let all = match self.given.get(g.turn) {
-    Some(o) => GivenInput::{ ..g, at: if o.at > g.at { o.at } else { g.at }, given: o.given.and_input(g.given), unread: o.unread.and_input(g.unread) }
+    Some(o) => GivenInput::{ ..g, at: if o.at > g.at { o.at } else { g.at }, given: o.given.and_input(g.given), unread: o.unread.and_input(g.unread), read_seq: if g.read_seq != 0L { g.read_seq } else { o.read_seq } }
     None => g
   }
   let owed = GivenInput::{ ..all, unread: all.unread.but_for(all.given) }
-  if !(owed.given.is_nothing() && owed.unread.is_nothing()) { self.given.set(g.turn, owed) }
+  // (a station's notice read says itself that it may have been: what it takes back is owed all the same)
+  if !(owed.given.is_nothing() && owed.unread.is_nothing() && owed.read_seq == 0L) { self.given.set(g.turn, owed) }
 }
 
 fn input_json(p : PendingInput) -> base_codec::Json {
@@ -90,13 +97,13 @@ fn input_json(p : PendingInput) -> base_codec::Json {
 }
 
 fn GivenInput::to_json(self : GivenInput) -> base_codec::Json {
-  base_codec::json_obj([("at", sql_db::int64_to_json(self.at)), ("read", input_json(self.given)), ("unread", input_json(self.unread))])
+  base_codec::json_obj([("at", sql_db::int64_to_json(self.at)), ("read", input_json(self.given)), ("unread", input_json(self.unread)), ("readSeq", sql_db::int64_to_json(self.read_seq))])
 }
 
 fn OwedEnds::take_up_given(self : OwedEnds, key : String, turn : String, j : base_codec::Json) -> Unit {
   let at = match prop(j, "at") { Num(n, _) if n > 0.0 => n.to_int64(); _ => return }
   let of = fn(name : String) -> PendingInput { no_input().and_input(vibe_pending_from_fields(prop(j, name), turn)) }
-  self.owe_given(GivenInput::{ key, turn, at, given: of("read"), unread: of("unread") })
+  self.owe_given(GivenInput::{ key, turn, at, given: of("read"), unread: of("unread"), read_seq: match prop(j, "readSeq") { Num(n, _) => n.to_int64(); _ => 0L } })
 }
 
 // Every message owed so (`written_ref_key`): none is put into a batch, its agent has it.
@@ -137,7 +144,7 @@ fn settle_owed_given(db : sql_db::Db, owner : TurnOwner, owed : OwedEnds, now_mo
       // (of a turn over by now, its end written or owed, it is given again: kept then, nothing would let go of it)
       let over = match owed.by.get(g.key) { Some(o) => o.turn == turn; None => false }
       if !over && db.first("SELECT 1 FROM turns WHERE id=?1 AND ended_at IS NULL", [base_codec::json_str(turn)])?.is_some() { written_steers_keep(db, g.key, turn, g.unread)? }
-      commit_pending_input(db, owner.notices, g.key, g.given, g.at, turn~, written=true)
+      commit_pending_input(db, owner.notices, g.key, g.given, g.at, turn~, written=true, said_upto=Some(g.read_seq))
     })
     match noted {
       Ok(left) => match left { Some(n) => told_session_pending(owner, g.key, n, running=owner.active.contains(g.key)); None => () }

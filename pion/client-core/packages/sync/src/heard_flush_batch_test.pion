@@ -221,3 +221,108 @@ test "heard_flush_batch: 0 or 1 station avoids extra batch preload" {
 
   sh.dispose()
 }
+
+test "heard_flush_batch: preload scopes station_heard to requested heard keys" {
+  let (_, sh, core) = hfb_setup_core("hfb-scoped-preload")
+  let db = core.db
+
+  // Seed 200 retired + 2 active stations in both ws and w2 in one transaction.
+  hb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for ws in ["ws", "w2"] {
+      for i in 0..<200 {
+        if store::heard_put_in_burst(b, ws, ws + "/retired" + i.to_string(), ws + ".r" + i.to_string()) is sql::SqlResult::Err(e) {
+          return sql::SqlResult::Err(e)
+        }
+      }
+      for i in 0..<2 {
+        if store::heard_put_in_burst(b, ws, ws + "/active" + i.to_string(), ws + ".a" + i.to_string()) is sql::SqlResult::Err(e) {
+          return sql::SqlResult::Err(e)
+        }
+      }
+    }
+    sql::SqlResult::Ok(())
+  }), "seed retired and active")
+
+  // Verify station_heard at autocommit so db.verified_tables is populated (seed ran inside in_tx).
+  hfb_must(store::heard_read(db, "ws", "ws/active0") == Some("ws.a0"), "verify station_heard")
+
+  // Single workspace (HEARD_OF_WS): preload only active keys plus missing heard: and non-heard: keys.
+  db.invalidate_caches()
+  let ws_only : Map[String, Array[String]] = Map::new()
+  ws_only.set("ws", ["heard:ws/active0", "heard:ws/active1", "heard:ws/missing", "theme"])
+  let s1 = sh.ran.length()
+  hb_ok(store::preload_workspace_prefs_many(db, ws_only), "single ws preload")
+  hfb_must(hfb_count_contains(sh, s1, HFB_PRELOAD_HEARD) == 1, "single ws used HEARD_OF_WS")
+
+  let r1 = sh.ran.length()
+  hfb_must(store::heard_read(db, "ws", "ws/active0") == Some("ws.a0"), "ws active0 value")
+  hfb_must(store::heard_read(db, "ws", "ws/active1") == Some("ws.a1"), "ws active1 value")
+  hfb_must(hfb_count_contains(sh, r1, HFB_POINT_HEARD) == 0, "ws active stations hit HEARD_PRELOADED")
+  hfb_must(store::heard_read(db, "ws", "ws/missing") is None, "ws missing heard key returns None")
+  hfb_must(store::get_workspace_pref(db, "ws", "theme") is sql::SqlResult::Ok(None), "ws non-heard key returns None")
+
+  let m1 = sh.ran.length()
+  hfb_must(store::heard_read(db, "ws", "ws/retired0") == Some("ws.r0"), "ws retired0 value")
+  hfb_must(hfb_count_contains(sh, m1, HFB_POINT_HEARD) == 1, "ws retired0 missed HEARD_PRELOADED")
+
+  // Multi workspace (HEARD_OF_WORKSPACES): preload only active keys plus missing heard: and non-heard: keys.
+  db.invalidate_caches()
+  let both : Map[String, Array[String]] = Map::new()
+  both.set("ws", ["heard:ws/active0", "heard:ws/active1", "heard:ws/missing", "theme"])
+  both.set("w2", ["heard:w2/active0", "heard:w2/active1", "heard:w2/missing", "otherPref"])
+  let s2 = sh.ran.length()
+  hb_ok(store::preload_workspace_prefs_many(db, both), "multi ws preload")
+  hfb_must(hfb_count_contains(sh, s2, HFB_PRELOAD_HEARD) == 1, "multi ws used HEARD_OF_WORKSPACES")
+
+  let r2 = sh.ran.length()
+  hfb_must(store::heard_read(db, "ws", "ws/active0") == Some("ws.a0"), "multi ws active0 value")
+  hfb_must(store::heard_read(db, "ws", "ws/active1") == Some("ws.a1"), "multi ws active1 value")
+  hfb_must(store::heard_read(db, "w2", "w2/active0") == Some("w2.a0"), "multi w2 active0 value")
+  hfb_must(store::heard_read(db, "w2", "w2/active1") == Some("w2.a1"), "multi w2 active1 value")
+  hfb_must(hfb_count_contains(sh, r2, HFB_POINT_HEARD) == 0, "multi active stations hit HEARD_PRELOADED")
+  hfb_must(store::heard_read(db, "ws", "ws/missing") is None, "multi ws missing heard key returns None")
+  hfb_must(store::heard_read(db, "w2", "w2/missing") is None, "multi w2 missing heard key returns None")
+  hfb_must(store::get_workspace_pref(db, "ws", "theme") is sql::SqlResult::Ok(None), "multi ws non-heard key returns None")
+  hfb_must(store::get_workspace_pref(db, "w2", "otherPref") is sql::SqlResult::Ok(None), "multi w2 non-heard key returns None")
+
+  let m2 = sh.ran.length()
+  hfb_must(store::heard_read(db, "ws", "ws/retired0") == Some("ws.r0"), "multi ws retired0 value")
+  hfb_must(hfb_count_contains(sh, m2, HFB_POINT_HEARD) == 1, "multi ws retired0 missed HEARD_PRELOADED")
+  let m3 = sh.ran.length()
+  hfb_must(store::heard_read(db, "w2", "w2/retired0") == Some("w2.r0"), "multi w2 retired0 value")
+  hfb_must(hfb_count_contains(sh, m3, HFB_POINT_HEARD) == 1, "multi w2 retired0 missed HEARD_PRELOADED")
+
+  sh.dispose()
+}
+
+test "heard_flush_batch: mixed marked and fresh station write keeps HEARD_PRELOADED warm" {
+  let (rt, sh, core) = hfb_setup_core("hfb-mixed-marks")
+  let db = core.db
+  let existing = hfb_seed_stations(core, rt, 3, "mx")
+  hfb_prime_heard(db, existing, "m1")
+
+  // Cold-read existing stations so HEARD_PRELOADED is warm before the mixed flush.
+  for i in 0..<existing.length() {
+    hfb_must(store::heard_read(db, "ws", existing[i].heard_address()) == Some("m1." + (i + 1).to_string()), "warm " + i.to_string())
+  }
+
+  let fresh_addr = "ws/fresh_new"
+  hb_ok(db.in_soon_tx(fn(f) { f(); fn() {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<existing.length() {
+      if store::heard_stage_in_soon(b.db, "ws", existing[i].heard_address(), "m2." + (i + 10).to_string()) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    store::heard_stage_in_soon(b.db, "ws", fresh_addr, "m2.99")
+  }), "stage mixed batch")
+  hb_ok(db.flush_soon(), "flush mixed batch")
+
+  let r = sh.ran.length()
+  for i in 0..<existing.length() {
+    hfb_must(store::heard_read(db, "ws", existing[i].heard_address()) == Some("m2." + (i + 10).to_string()), "read updated " + i.to_string())
+  }
+  hfb_must(store::heard_read(db, "ws", fresh_addr) == Some("m2.99"), "read fresh")
+  hfb_must(hfb_count_contains(sh, r, HFB_POINT_HEARD) == 0, "mixed mark write kept HEARD_PRELOADED warm")
+
+  sh.dispose()
+}

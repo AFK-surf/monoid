@@ -465,7 +465,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id)?
+      let left = match commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto=run.queue.read_seq) { Ok(n) => n; Err(e) => { read_not_taken(db, key, run); return Err(e) } }
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -525,9 +525,10 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         r.clear_direct_read()
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
+      let asked = r.unread && turn_asks(db, key, turn) is Ok(true)
       if !r.opening && r.unread && r.has_steer_written() {
         if !again && !r.queue.untold { r.queue.read_seq = None }
-        match acknowledge(db, owner, key, r, at_ms) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
+        acknowledge(db, owner, key, r, at_ms)?
         r.clear_steer_written()
         borrow_forget(owner, key)
         clear_failed_input(owner, key)
@@ -535,10 +536,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         background_told(owner, key, turn)
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
-      if r.unread {
-        r.clear_unread()
-        undeclare_read(db, owner, key, r)
-      }
+      if r.unread { r.clear_unread(); undeclare_read(db, owner, key, r, asked~) }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
@@ -565,18 +563,17 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 }
 
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
-// that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
-// The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
-// `after`: the notices through that one were not handed in with it. `read` false: its process has yet to read them, so
-// what is owed of them stays owed (opener_owed.pion). `name`: what it was written under, "" not known.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
-  let now = sql_db::int64_to_json(at)
-  let k = base_codec::json_str(key)
+// that transaction, where messages or letters were taken (store.ts `markDelivered`), else none. The job runs whose notices
+// were handed in are bound to the turn `turn` took them (settled as it ends: job_runs). `after`: the notices through that
+// one were not handed in with it. `read` false: its process has yet to read them, so what is owed of them stays owed
+// (opener_owed.pion). `name`: what it was written under, "" not known. `said_upto`: as `SteerQueue::read_seq`.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", said_upto~ : Option[Int64] = None) -> Result[Option[Int64],sql_db::SqlError] {
+  let (now, k) = (sql_db::int64_to_json(at), base_codec::json_str(key))
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
   let notes = if read { held } else { [] }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
-  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
+  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || (read && turn_asks(db,key,turn)?)
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
@@ -591,6 +588,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
+    if read { ask_read_over(t, key, turn, said_upto)? }
     for o in owes { o.taken(t, turn, name, at)? }
     if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?

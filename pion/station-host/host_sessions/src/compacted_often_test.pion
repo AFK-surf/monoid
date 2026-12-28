@@ -1,0 +1,319 @@
+// One turn compacted as often as `afreshAfterCompactions` says (compacted_often.pion): its agent is told at each compaction from there on
+// to ask for a new conversation, and what it asks stands in its turn's own row before it is answered, until it says something else, or
+// reads something (afresh_read_test.pion). Never where the station does not go on afresh, or while something would be lost. What becomes
+// of it: afresh_asked_test.pion. The whole way through the actor: the hub rig's `long-turn-afresh`.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+let CO_KEY : String = "chat:c1"
+
+let CO_LIMIT_8 : String = "{\"afreshAfterCompactions\":8}"
+
+fn co_put(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, args) { Ok(_) => (); Err(e) => panic(e.message + " :: " + sql) }
+}
+
+// A station set to `config`, with one chat of `messages` messages, compacted 8 times, its turn `t1` under way and steered through
+// the mailbox given back.
+fn co_station(name : String, config : String, messages : Int) -> (SessionEngine, sql_db::Db, TurnOwner, host_runtime::Mailbox[String]) {
+  let dir = scratch("compacted-often-" + name)
+  let (engine, db) = clear_engine(dir)
+  // (clear_engine's rows are written in debug_assert, which a --release build leaves out)
+  co_put(db, "INSERT OR IGNORE INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id) VALUES(?1,'ember',?1,'codex','p','/w','t',0,0,1,'rs-1')", [base_codec::json_str(CO_KEY)])
+  co_put(db, "INSERT OR IGNORE INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,?1)", [base_codec::json_str(CO_KEY)])
+  co_put(db, "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,?1,'ember',0)", [base_codec::json_str(CO_KEY)])
+  for n in 1..<(messages + 1) {
+    co_put(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(5,?1,'message','person','lin@example.com','msg',?1)", [base_codec::json_int(n)])
+  }
+  co_put(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1',?1,'input',100)", [base_codec::json_str(CO_KEY)])
+  cac_at(db, CO_KEY, 8)
+  let owner = wt_test_owner(dir)
+  if config != "" { cac_config(dir, config) }
+  let run = waiting_run("t1", host_runtime::CancelToken::new())
+  owner.active.set(CO_KEY, run)
+  (engine, db, owner, run.input)
+}
+
+// What the turn is told as it is compacted for the `times`th time: "" for nothing, never more than one notice.
+fn co_told(db : sql_db::Db, owner : TurnOwner, input : host_runtime::Mailbox[String], times : Int) -> String {
+  co_put(db, "UPDATE sessions SET compactions=?2 WHERE key=?1", [base_codec::json_str(CO_KEY), base_codec::json_int(times)])
+  // (what it was told before it read)
+  owner.active[CO_KEY].direct_ack = 0
+  let handled = handle_compacted(db, owner, CO_KEY, "t1", now_ms=1000L)
+  let told = match input.try_recv() { Ok(Some(line)) => line; _ => "" }
+  cac_check(!(input.try_recv() is Ok(Some(_))), "one notice at most at compaction " + times.to_string())
+  cac_check(told == "" || handled && !owner.long_chat_pending.contains(CO_KEY), "told now, so nothing is kept for the next prompt, at compaction " + times.to_string())
+  told
+}
+
+fn co_says_ask(told : String, times : Int, limit : Int) -> Bool {
+  told.contains("via=\\\"station\\\"") && told.contains("This conversation has been compacted " + times.to_string() + " times,") && told.contains("in a new one after " + limit.to_string() + ", as soon as you ask for it.") && told.contains("call chat_state with kind \\\"afresh\\\"")
+}
+
+// The turn says the state `args`: what it is answered at once.
+fn co_says(w : World, db : sql_db::Db, owner : TurnOwner, args : Array[(String, base_codec::Json)]) -> String {
+  let answer : Channel[host_http::Reply] = Channel::new(1)
+  match chat_state_called(w, host_runtime::CancelToken::new(), WaitPool::new(1, 4), db, owner, CO_KEY, base_codec::json_int(1), base_codec::json_obj(args), host_http::Pending::waiting(answer)) {
+    Some(said) => base_codec::json_stringify(said)
+    None => panic("answered later")
+  }
+}
+
+fn co_asks(w : World, db : sql_db::Db, owner : TurnOwner) -> String { co_says(w, db, owner, [("kind", base_codec::json_str("afresh"))]) }
+
+fn co_waits(w : World, db : sql_db::Db, owner : TurnOwner, seconds : Int, what : String) -> String {
+  co_says(w, db, owner, [("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str(what)), ("seconds", base_codec::json_int(seconds)), ("watch", base_codec::json_bool(false))])
+}
+
+// What stands in the turn's row: its state, what it needs, waits for, how long, and whether it watches.
+fn co_stands(db : sql_db::Db) -> String {
+  match db.first("SELECT IFNULL(declared,'-')||'|'||IFNULL(need,'-')||'|'||IFNULL(wait_for,'-')||'|'||IFNULL(wait_seconds,'-')||'|'||IFNULL(wait_watch,'-') AS v FROM turns WHERE id='t1'", []) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => panic("no turn")
+  }
+}
+
+let CO_ASKED : String = "waiting|afresh rs-1|-|1|0"
+
+// Whether what begins next in the chat begins a new conversation, as far as its turns say.
+fn co_leaves(db : sql_db::Db, owner : TurnOwner) -> Bool {
+  match asks_to_leave(db, owner, CO_KEY, "rs-1") { Ok(leaves) => leaves; Err(e) => panic(e.message) }
+}
+
+// The one read, or write, of `db` that comes after one that starts with `before` fails: it is in what is given back once it did.
+fn co_fails_after(db : sql_db::Db, before : String) -> Array[String] {
+  let word = sql_db::stop_word()
+  unsafe { sql_db::stop_word_say(word) }
+  let failed : Array[String] = []
+  let mut armed = false
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
+    if rows < 0 { failed.push(sql); let _ = db.stop_off() }
+    if !armed && sql.starts_with(before) { armed = true; cac_check(unsafe { db.stop_on(word) }, "the next one fails") }
+  }))
+  failed
+}
+
+fn co_mid_wait(owner : TurnOwner) -> Bool { owner.retries.mid_waits.snapshot(0L).contains(CO_KEY) }
+
+// It is refused with `why`, and nothing is changed by it.
+fn co_refused(w : World, db : sql_db::Db, owner : TurnOwner, why : String, what : String) -> Unit {
+  let stood = co_stands(db)
+  let said = co_asks(w, db, owner)
+  cac_check(said.contains("\"isError\":true") && said.contains(why), what + ": " + said)
+  cac_check(co_stands(db) == stood && !co_leaves(db, owner), what + ", yet it stands: " + co_stands(db))
+}
+
+// The turn is over as `outcome` says (`detail`: why).
+fn co_over(db : sql_db::Db, owner : TurnOwner, outcome : String, detail : String) -> Unit {
+  co_put(db, "UPDATE turns SET ended_at=200, outcome=?1, detail=NULLIF(?2,'') WHERE id='t1'", [base_codec::json_str(outcome), base_codec::json_str(detail)])
+  let _ = owner.active.remove(CO_KEY)
+}
+
+// What is done before anything starts in the chat: whether a new conversation was begun for it, "" as it could not be told.
+fn co_starts(db : sql_db::Db, owner : TurnOwner) -> String {
+  match ensure_pending_afresh(None, db, owner, cac_row(db, CO_KEY), CO_KEY, 4000L) { Ok(true) => "anew"; Ok(false) => "as it is"; Err(_) => "" }
+}
+
+test "a turn compacted as often as set is told to ask for a new conversation, at each compaction from there on, in place of the long chat's note" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, input) = co_station("long", CO_LIMIT_8, 21)
+  let before = co_told(db, owner, input, 7)
+  cac_check(before.contains("This chat is long (21 messages)") && !before.contains("has been compacted"), "under it, the long chat's note as ever: " + before)
+  for times in [8, 9, 240] {
+    let told = co_told(db, owner, input, times)
+    cac_check(co_says_ask(told, times, 8), "told to ask at " + times.to_string() + ": " + told)
+    // (reading the chat back once more at every compaction is what brings on the next)
+    cac_check(!told.contains("This chat is long"), "not to read the chat back: " + told)
+  }
+  engine.close()
+
+  let (engine2, db2, owner2, input2) = co_station("short", CO_LIMIT_8, 3)
+  cac_check(co_told(db2, owner2, input2, 7) == "", "a short chat is told nothing under it")
+  let told = co_told(db2, owner2, input2, 8)
+  cac_check(co_says_ask(told, 8, 8), "told to ask in a short chat too: " + told)
+  engine2.close()
+}
+
+test "a turn is not told to ask where it would be refused, nor once it said its state" (w : World) {
+  station_sys::set_world(w)
+  // (no config.json, none set in it, off, one that cannot be read: `config_strict`)
+  let mut at = 0
+  for config in ["", "{}", "{\"afreshAfterCompactions\":0}", "{\"afreshAfterCompactions\":8,", "[]"] {
+    at = at + 1
+    let (engine, db, owner, input) = co_station("off-" + at.to_string(), config, 21)
+    let told = co_told(db, owner, input, 50)
+    cac_check(told.contains("This chat is long") && !told.contains("has been compacted"), "only of the long chat with " + config + ": " + told)
+    co_refused(w, db, owner, "Only when a station notice asked you for it.", "refused with " + config)
+    engine.close()
+  }
+
+  // (an outside person's chat: its agent has no tool to read the conversation before back with. Every other's has, and one that
+  // Comma drives through tools of its own too)
+  cac_check(mcp_tool_hidden_for_session(false, "session_history", external=true), "an outside person's agent reads no conversation back")
+  for tool in ["chat_state", "session_history"] { cac_check(!mcp_tool_hidden_for_session(true, tool), "one that Comma drives has " + tool) }
+  let (engine, db, owner, input) = co_station("outside", CO_LIMIT_8, 3)
+  co_put(db, "UPDATE sessions SET created_by='plugin:abc:eve' WHERE key=?1", [base_codec::json_str(CO_KEY)])
+  cac_check(co_told(db, owner, input, 8) == "", "an outside person's chat stays as it is")
+  co_refused(w, db, owner, "Only when a station notice asked you for it.", "refused in an outside person's chat")
+  engine.close()
+
+  let (engine2, db2, owner2, input2) = co_station("said", CO_LIMIT_8, 21)
+  co_put(db2, "UPDATE turns SET declared='waiting' WHERE id='t1'", [])
+  let said = co_told(db2, owner2, input2, 8)
+  cac_check(said.contains("This chat is long") && !said.contains("has been compacted"), "one that said its state ends by itself: " + said)
+  // (nor does it matter that it did, where that is not read)
+  let unread = co_fails_after(db2, "UPDATE sessions SET compactions=")
+  let maybe = co_told(db2, owner2, input2, 9)
+  db2.set_query_observer(None)
+  cac_check(unread.length() == 1 && unread[0].starts_with("SELECT declared FROM turns") && !maybe.contains("has been compacted"), "one of which that is not read is told nothing of it: " + unread.join(", ") + ": " + maybe)
+  engine2.close()
+
+  // (a conversation that has yet to say which one it is: an ask could not name it)
+  let (engine3, db3, owner3, input3) = co_station("unnamed", CO_LIMIT_8, 3)
+  co_put(db3, "UPDATE sessions SET runtime_session_id=NULL WHERE key=?1", [base_codec::json_str(CO_KEY)])
+  cac_check(co_told(db3, owner3, input3, 8) == "", "none is known to leave")
+  co_refused(w, db3, owner3, "Only when a station notice asked you for it.", "refused with none known to leave")
+  engine3.close()
+}
+
+test "a turn that takes no words now is told to ask at its next compaction, and of a long chat with its next prompt as ever" (w : World) {
+  station_sys::set_world(w)
+  for messages in [3, 21] { for how in ["not now", "refused", "stopped"] {
+    let (engine, db, owner, input) = co_station("deaf-" + messages.to_string() + "-" + how.replace(" ", "-"), CO_LIMIT_8, messages)
+    match how {
+      "refused" => input.stop()
+      "stopped" => owner.stopping.set(CO_KEY, "t1")
+      _ => owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], steerable: false })
+    }
+    cac_check(handle_compacted(db, owner, CO_KEY, "t1", now_ms=1000L) == (messages > 20), how + " in a chat of " + messages.to_string())
+    cac_check(!(input.try_recv() is Ok(Some(_))) && owner.long_chat_pending.contains(CO_KEY) == (messages > 20), how + ", kept in a chat of " + messages.to_string())
+    engine.close()
+  } }
+}
+
+test "what a turn asks for stands in its own row before it is answered, and nothing else is done to it" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, input) = co_station("asks", CO_LIMIT_8, 3)
+  let run = owner.active[CO_KEY]
+  co_put(db, "CREATE TRIGGER co_full BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+  co_refused(w, db, owner, "disk full", "a store that does not take it")
+  co_put(db, "DROP TRIGGER co_full", [])
+
+  // (another writes just then: written on a pool's thread, and answered only then)
+  let other = match sql_db::Db::attach(owner.data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  co_put(other, "BEGIN IMMEDIATE", [])
+  let pool = WaitPool::new(1, 4)
+  let answer : Channel[host_http::Reply] = Channel::new(1)
+  let asked = base_codec::json_obj([("kind", base_codec::json_str("afresh"))])
+  cac_check(chat_state_called(w, host_runtime::CancelToken::new(), pool, db, owner, CO_KEY, base_codec::json_int(1), asked, host_http::Pending::waiting(answer)).is_none(), "not answered yet")
+  co_put(other, "COMMIT", [])
+  other.close()
+  cac_check(co_stands(db) == "-|-|-|-|-" && !(answer.try_recv() is Ok(Some(_))), "nor written")
+  match pool.queue.try_recv() {
+    Ok(Some(Job::StateWriteRetry(job, _))) => job.run_with_clock(fn() -> Int64 { 2000L })
+    _ => panic("no job for it")
+  }
+  cac_check(co_stands(db) == CO_ASKED, "written late: " + co_stands(db))
+  match owner.box.try_recv() {
+    Ok(Some(Request::StateWriteDone(key, turn, kind, secs, watch, tells, posted, seq, progress, _, Some((_, said))))) => {
+      cac_check(said.body.contains("Recorded state afresh.") && !said.body.contains("isError"), "answered late: " + said.body)
+      apply_state_write_post_commit(owner, key, turn, kind, secs, watch, 2000L, tells, posted, decl_seq=seq, progress_seq=progress, db=Some(db))
+    }
+    _ => panic("not told to the station")
+  }
+  cac_check(!co_mid_wait(owner), "no wait of a turn under way")
+
+  let said = co_asks(w, db, owner)
+  cac_check(said.contains("Recorded state afresh.") && !said.contains("isError"), "answered: " + said)
+  cac_check(co_stands(db) == CO_ASKED && co_leaves(db, owner), "stands: " + co_stands(db))
+  cac_check(!host_runtime::cancelled(run.stop) && owner.stopping.length() == 0 && owner.clearing.length() == 0 && owner.active.contains(CO_KEY), "it goes on to its end")
+  cac_check(af_row(db, CO_KEY).0 == "rs-1", "in its conversation")
+  cac_check(poll_mid_turn_waits(db, owner, 9_000_000L) == 0 && !(input.try_recv() is Ok(Some(_))) && co_stands(db) == CO_ASKED, "told nothing while it does, however long")
+  // (a post says no such state)
+  let post = base_codec::json_stringify(post_state_at(db, owner, CO_KEY, base_codec::json_obj([("to", base_codec::json_str("CHAT/100.000001")), ("text", base_codec::json_str("bye")), ("kind", base_codec::json_str("afresh")), ("done", base_codec::json_str("x"))]), true, 2000L))
+  cac_check(post.contains("\"isError\":true") && post.contains("declare all_done, need_human or waiting"), "with a post: " + post)
+  engine.close()
+}
+
+test "the last state a turn says counts: an ask lets go of the wait before it, and is let go of by what comes after it" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, _) = co_station("last", CO_LIMIT_8, 3)
+  let run = owner.active[CO_KEY]
+  let as_done = fn() -> String { co_says(w, db, owner, [("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("shipped"))]) }
+  cac_check(!co_waits(w, db, owner, 900, "build 42").contains("isError") && co_mid_wait(owner), "it waits")
+  cac_check(!co_asks(w, db, owner).contains("isError") && !co_mid_wait(owner) && co_leaves(db, owner), "it asks")
+
+  // (the station after this one follows it to its end: told of the wait that this one had, or of none)
+  for handed in [true, false] {
+    let next = wt_test_owner(owner.data)
+    next.active.set(CO_KEY, waiting_run("t1", host_runtime::CancelToken::new()))
+    let waits : Map[String, (String, Int64, Int64, Int64)] = Map::new()
+    if handed { waits.set(CO_KEY, ("t1", 895_000L, 900L, 1L)) }
+    restore_mid_turn_waits(db, next, waits, 5000L)
+    cac_check(!co_mid_wait(next), "nothing to wait for there, handed " + handed.to_string())
+  }
+
+  // (a wait for what an agent calls as the station keeps an ask is a wait as every other)
+  for what in ["build 42", "afresh rs-1"] {
+    cac_check(!co_waits(w, db, owner, 60, what).contains("isError") && co_mid_wait(owner) && !co_leaves(db, owner), "it waits after all for " + what)
+    for handed in [true, false] {
+      let next = wt_test_owner(owner.data)
+      next.active.set(CO_KEY, waiting_run("t1", host_runtime::CancelToken::new()))
+      let waits : Map[String, (String, Int64, Int64, Int64)] = Map::new()
+      if handed { waits.set(CO_KEY, ("t1", 55_000L, 60L, 0L)) }
+      restore_mid_turn_waits(db, next, waits, 5000L)
+      cac_check(co_mid_wait(next), "and there too, handed " + handed.to_string() + ", for " + what)
+    }
+  }
+
+  cac_check(!co_asks(w, db, owner).contains("isError") && !as_done().contains("isError") && !co_leaves(db, owner), "it is done after all: " + co_stands(db))
+  co_over(db, owner, "completed", "")
+  cac_check(co_starts(db, owner) == "as it is", "nothing asked for any more")
+  engine.close()
+}
+
+test "an outside person's chat stays in its conversation, compacted often or its cache over, where others begin a new one" (w : World) {
+  station_sys::set_world(w)
+  for outside in [true, false] { for cold in [false, true] {
+    let at = "outside " + outside.to_string() + ", cold " + cold.to_string()
+    let (engine, db, owner, _) = co_station("often-" + outside.to_string() + "-" + cold.to_string(), if cold { "{\"afreshWhenCold\":true,\"agyColdAfterHour\":true}" } else { CO_LIMIT_8 }, 3)
+    co_put(db, "UPDATE sessions SET runtime='agy' WHERE key=?1", [base_codec::json_str(CO_KEY)])
+    if outside { co_put(db, "UPDATE sessions SET created_by='plugin:abc:eve' WHERE key=?1", [base_codec::json_str(CO_KEY)]) }
+    co_over(db, owner, "completed", "")
+    cac_at(db, CO_KEY, 50)
+    if cold {
+      cac_check(counter_schema(db, 1L).is_ok(), "its calls are counted")
+      let _ = ucp_record(db, CO_KEY, 1.0, "m", [(ucp_call("agy:old", 1000.0, "m", Some(100000.0)), ucp_for())], runtime="agy")
+    }
+    // (more than an hour after its last call)
+    cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, CO_KEY), CO_KEY, 4000000.0) is Ok(anew) && anew == !outside, at)
+    cac_check(af_row(db, CO_KEY).0 == (if outside { "rs-1" } else { "" }), at + ", its conversation: " + af_row(db, CO_KEY).0)
+    engine.close()
+  } }
+}
+
+test "a turn that asks before it was told to, or while something would be lost, is refused and goes on" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, _) = co_station("refused", CO_LIMIT_8, 3)
+  let early = "Only when a station notice asked you for it."
+  cac_at(db, CO_KEY, 7)
+  co_refused(w, db, owner, early, "under the limit")
+  cac_at(db, CO_KEY, 8)
+  co_put(db, "ALTER TABLE sessions RENAME COLUMN compactions TO away", [])
+  co_refused(w, db, owner, early, "how often it was compacted not read")
+  co_put(db, "ALTER TABLE sessions RENAME COLUMN away TO compactions", [])
+
+  owner.failover.going_tasks.set(CO_KEY, GoingTasks::{ stamp: "s1", tasks: "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]", left: false, tried: false })
+  co_refused(w, db, owner, "Not yet:", "with work in the background of its process")
+  let _ = owner.failover.going_tasks.remove(CO_KEY)
+
+  co_put(db, "UPDATE turns SET ended_at=200 WHERE id='t1'", [])
+  co_refused(w, db, owner, "the turn ended", "once it is over")
+  let _ = owner.active.remove(CO_KEY)
+  co_refused(w, db, owner, "no active turn", "with no turn")
+  engine.close()
+}

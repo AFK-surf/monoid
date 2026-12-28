@@ -35,7 +35,8 @@ type BoundEndpoint = Bound & {
   setDisabledRelays(peer: string, relays: string[]): Promise<void>;
   insertRelay(url: string, token?: string): Promise<void>;
   removeRelay(url: string): Promise<void>;
-  networkChange(reconnectRelays?: boolean): Promise<void>;
+  networkChange(reconnectRelays?: boolean, spareSinceWake?: boolean): Promise<void>;
+  noteWake(): void;
   meshConfigure(config: Args): Promise<unknown>;
   meshUseLeaf(command: Args): Promise<void>;
   meshDetachLeaf(command: Args): Promise<void>;
@@ -255,7 +256,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
         if (!e) throw new ShellError("no handle");
         const native = e.native;
         if (!native) {
-          if (op === "iroh.setRelayEntries" || op === "iroh.networkChange") return call.answer("{}");
+          if (op === "iroh.setRelayEntries" || op === "iroh.networkChange" || op === "iroh.noteWake") return call.answer("{}");
           throw new ShellError("endpoint closed");
         }
         pending = e.pending;
@@ -291,9 +292,11 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
             break;
           case "iroh.removeRelay": await native.removeRelay(string(args.url)); break;
           case "iroh.networkChange":
-            if (args.reconnectRelays === true) await native.networkChange(true);
-            else await native.networkChange();
+            if (args.reconnectRelays !== true) await native.networkChange();
+            else if (args.spareSinceWake === true) await native.networkChange(true, true);
+            else await native.networkChange(true);
             break;
+          case "iroh.noteWake": native.noteWake(); break;
           case "iroh.meshConfigure": return call.answer(JSON.stringify(await native.meshConfigure(fields)));
           case "iroh.meshUseLeaf": await native.meshUseLeaf(fields); break;
           case "iroh.meshDetachLeaf": await native.meshDetachLeaf(fields); break;

@@ -765,6 +765,8 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
             i18n::tr(lang, "core-logic.history.mark.block")
           } else if mark == "need_decision" {
             i18n::tr(lang, "core-logic.history.mark.decision")
+          } else if mark == "afresh" {
+            i18n::tr(lang, "core-logic.history.mark.afresh")
           } else {
             i18n::tr(lang, "core-logic.history.mark.other", args=[("mark", mark)])
           }

@@ -272,15 +272,7 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
     if secs <= 0L || snap_turn == "" { continue }
     match owner.active.get(key) {
       Some(run) if run.turn == snap_turn => {
-        let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-          Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-          Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-            Ok(Some(r)) => (r, 0L)
-            _ => continue
-          }
-          _ => continue
-        }
-        if text_column(row, "declared") != "waiting" { continue }
+        let (row, dseq) = match said_wait(db, key, run.turn) { Some(s) => s; None => continue }
         if snap_decl_seq > 0L {
           if dseq != snap_decl_seq { continue }
         } else {
@@ -303,15 +295,7 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
   for key in owner.active.keys() {
     if restored.contains(key) { continue }
     let run = owner.active[key]
-    let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-      Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-      Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-        Ok(Some(r)) => (r, 0L)
-        _ => continue
-      }
-      _ => continue
-    }
-    if text_column(row, "declared") != "waiting" { continue }
+    let (row, dseq) = match said_wait(db, key, run.turn) { Some(s) => s; None => continue }
     let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
     let eff_secs = wait_seconds_of(row)
     if eff_secs <= 0L { continue }
@@ -429,11 +413,13 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, by whom, so its turn
 // stays a failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside
-// till then in the same write (retry_now.pion).
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None) -> Result[Bool, sql_db::SqlError] {
-  // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
+// till then in the same write (retry_now.pion). `turn`: the turn under way that is stopped too (stop_asked.pion).
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None, turn~ : String = "") -> Result[Bool, sql_db::SqlError] {
+  // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion. Nor in the new conversation it asked for)
   let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     crash_wait_over(t, key)?
+    ask_over(t, key)?
+    if turn != "" { stop_asked(t, key, turn)? }
     let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
     if ended && held is Some(owner) {
       let (ended_at, target_id) = match standing_turn(t, key)? {
@@ -468,11 +454,11 @@ fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
 // What `key` waits for stopped (`stop_wait_in_db`), and let go of here once that is written: one the store does not take is
 // said to who asked, all as it was, or the next process would go on with it. `anyway`: where nobody can ask again, it is
 // let go of here all the same. `ended`: it is written already, with what asked for it, and whether there was any then.
-// Whether there was any.
-fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None) -> Result[Bool, (Int, String)] {
+// `turn` as for `stop_wait_in_db`. Whether there was any.
+fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None, turn~ : String = "") -> Result[Bool, (Int, String)] {
   let any = match ended {
     Some(any) => any
-    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
   }
   if any { wait_stopped(owner, key, held~) }
   Ok(waits_let_go(owner, key) || any)
@@ -1054,9 +1040,9 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
-  let lost = !refill && !retrying && waited_on_stopped(owner, key)
+  let own = if refill || retrying { None } else { woken_with(owner, key, srow, last) }
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
-  let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || lost { "resume" } else { "nudge" } }
+  let turn_kind = match again { Some(k) => k.kind; None => match own { Some((kind, _)) => kind; None => if refill || retrying { "resume" } else { "nudge" } } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
     Err(err) => {
       owner.release_slot(key)
@@ -1069,8 +1055,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
-  // (what it waited on stopped with its process: the wait is not over, whatever else it might be told)
-  let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {

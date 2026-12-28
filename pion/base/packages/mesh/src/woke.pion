@@ -50,12 +50,36 @@ struct CheckWoken {
   mut seq : Int
 }
 
+/// What an endpoint told of a network change does with its relay connections, the later the more.
+enum RelayAsk {
+  // looked at, and dialled again only where found dead
+  Check
+  // a link of before the wake did not answer: dialled again but those dialled since the endpoint last woke. One that died
+  // in the background is often noticed and dialled again within the time the old link has to answer; dropping it then
+  // sends the new link's handshake, waiting for it, back to the start
+  Unanswered
+  // all dialled again, whenever they were dialled: the network changed, a person retries, a long time away
+  All
+}
+
+fn RelayAsk::rank(self : RelayAsk) -> Int {
+  match self {
+    RelayAsk::Check => 0
+    RelayAsk::Unanswered => 1
+    RelayAsk::All => 2
+  }
+}
+
+fn RelayAsk::reconnects(self : RelayAsk) -> Bool {
+  self.rank() > 0
+}
+
 /// A network change a pinned endpoint still binding is told of once bound: wakes meanwhile are folded into it, one
-/// asking the relays reconnected raising it before it is sent, else told once more after it.
+/// asking more of the relays raising it before it is sent, else told once more after it.
 struct PinnedNotify {
-  mut reconnect : Bool
+  mut relays : RelayAsk
   mut started : Bool
-  mut follow_up : Bool
+  mut follow_up : Option[RelayAsk]
 }
 
 fn Woke::new() -> Woke {
@@ -135,13 +159,24 @@ fn Mesh::wake_dial(self : Mesh, wake : Bool) -> Bool {
   }
 }
 
+/// One endpoint told of a network change, and what is asked of its relays. A shell that knows no `spareSinceWake` dials
+/// all of them again.
+fn Mesh::tell_endpoint_network_change(self : Mesh, endpoint : base_codec::Json, relays : RelayAsk) -> Unit {
+  let fields = [("id", endpoint), ("reconnectRelays", base_codec::json_bool(relays.reconnects()))]
+  match relays {
+    RelayAsk::Unanswered => fields.push(("spareSinceWake", base_codec::json_bool(true)))
+    _ => ()
+  }
+  self.sh.tell("iroh.networkChange", base_codec::json_obj(fields))
+}
+
 /// The endpoint told the network may have changed, and each pinned endpoint with it (`#notifyNetworkChange`); with
 /// `target`, only those the target's links go by, and when `keep_main` is set the shared main endpoint is left alone
 /// so a single-station retry does not interrupt healthy stations. A pinned endpoint still binding is told once bound,
 /// the wakes meanwhile folded into one telling.
-fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false, target : String = "", keep_main : Bool = false) -> Unit {
+fn Mesh::tell_network_change(self : Mesh, why : String, relays : RelayAsk, target : String = "", keep_main : Bool = false) -> Unit {
   if !keep_main {
-    self.sh.tell("iroh.networkChange", base_codec::json_obj([("id", self.endpoint), ("reconnectRelays", base_codec::json_bool(reconnect))]))
+    self.tell_endpoint_network_change(self.endpoint, relays)
   }
   let wanted : Option[Map[String, Bool]] = if target.length() > 0 { Some(self.pins_of(target)) } else { None }
   let mut told = 0
@@ -156,24 +191,23 @@ fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false
     }
     match p.endpoint {
       Some(ep) => {
-        self.sh.tell("iroh.networkChange", base_codec::json_obj([("id", ep), ("reconnectRelays", base_codec::json_bool(reconnect))]))
+        self.tell_endpoint_network_change(ep, relays)
         told += 1
       }
       None => {
         match self.woke.pinned_notify.get(p.uid) {
           Some(existing) => {
-            if reconnect {
-              if !existing.started {
-                existing.reconnect = true
-              } else if !existing.reconnect {
-                existing.follow_up = true
+            if relays.rank() > existing.relays.rank() {
+              existing.relays = relays
+              if existing.started {
+                existing.follow_up = Some(relays)
               }
             }
             continue
           }
           None => ()
         }
-        let pending = PinnedNotify::{ reconnect: reconnect, started: false, follow_up: false }
+        let pending = PinnedNotify::{ relays: relays, started: false, follow_up: None }
         self.woke.pinned_notify.set(p.uid, pending)
         told += 1
         self.tell_pinned_once_bound(way, p, pending)
@@ -182,7 +216,7 @@ fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false
   }
   if !keep_main || told > 0 {
     self.window.changes += 1
-    if reconnect { self.window.reconnects += 1 }
+    if relays.reconnects() { self.window.reconnects += 1 }
   }
   if !keep_main {
     self.record_dht(0)
@@ -199,7 +233,11 @@ fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false
     }
     (if keep_main { "kept the main endpoint (" } else { "told the main endpoint (" }) +
     why +
-    (if reconnect { ", reconnect relays" } else { "" }) +
+    (match relays {
+      RelayAsk::Check => ""
+      RelayAsk::Unanswered => ", reconnect relays of before the wake"
+      RelayAsk::All => ", reconnect relays"
+    }) +
     "), " +
     main.to_string() +
     "/" +
@@ -208,6 +246,23 @@ fn Mesh::tell_network_change(self : Mesh, why : String, reconnect : Bool = false
     pinned_told.to_string() +
     " relay endpoint(s) told"
   })
+}
+
+/// Every endpoint told that the process woke, and nothing else (`iroh.noteWake`): a short wake asks its links first, and
+/// where one does not answer, the relay connections of before this moment are told by it from those dialled since
+/// (`RelayAsk::Unanswered`). Any other wake is noted by its `iroh.networkChange`. A pinned endpoint still binding has
+/// dialled nothing before it.
+fn Mesh::tell_woke(self : Mesh) -> Unit {
+  self.sh.tell("iroh.noteWake", base_codec::json_obj([("id", self.endpoint)]))
+  for way in self.pinned.keys() {
+    match self.pinned.get(way) {
+      Some(p) => match p.endpoint {
+        Some(ep) => self.sh.tell("iroh.noteWake", base_codec::json_obj([("id", ep)]))
+        None => ()
+      }
+      None => ()
+    }
+  }
 }
 
 /// The pinned ways the links of the places at `target` go by (`#live(target)`, `current(target)`).
@@ -252,10 +307,10 @@ fn Mesh::tell_pinned_once_bound(self : Mesh, way : String, p : Pinned, pending :
       match ex {
         effect::Exit::Succeeded(Some(ep)) => if same() {
           pending.started = true
-          let first = pending.reconnect
-          self.sh.tell("iroh.networkChange", base_codec::json_obj([("id", ep), ("reconnectRelays", base_codec::json_bool(first))]))
-          if pending.follow_up && same() {
-            self.sh.tell("iroh.networkChange", base_codec::json_obj([("id", ep), ("reconnectRelays", base_codec::json_bool(true))]))
+          self.tell_endpoint_network_change(ep, pending.relays)
+          match pending.follow_up {
+            Some(more) => if same() { self.tell_endpoint_network_change(ep, more) }
+            None => ()
           }
         }
         _ => ()
@@ -365,11 +420,11 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
           return
         }
         self.relax_station(place.peer)
-        // (the link had its time and did not answer: the relays and the socket are as stale as it, reconnected now,
-        // once for the latest wake that asked it, whatever wakes came meanwhile)
+        // (the link had its time and did not answer: the relays of before the wake and the socket are as stale as it,
+        // reconnected now, once for the latest wake that asked it, whatever wakes came meanwhile)
         if !self.woke.reconnected_since(pending.target, pending.seq) {
           self.woke.note_reconnected(pending.target, pending.seq)
-          self.tell_network_change("short wake check timed out", reconnect=true, target=pending.target)
+          self.tell_network_change("short wake check timed out", RelayAsk::Unanswered, target=pending.target)
         }
         // (not `missed`: it has had its time to answer, so whichever comes first is taken, with no grace for the old one)
         self.begin_race(place, opening, link, false, wake=true)

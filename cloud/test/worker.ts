@@ -551,9 +551,29 @@ export class Directory extends ProductionDirectory {
     this.#readLosing.call();
     return super.workspace(...args);
   }
+  #lateCredential = new LateOpening();
+  #undatedCredentials = false;
+  /** The next credential's answer, once decided here, held back from the Worker that signs it until `letCredential()`. */
+  holdCredential() {
+    this.#lateCredential = new LateOpening();
+    this.#lateCredential.hold();
+  }
+  credentialHeld() {
+    return this.#lateCredential.held();
+  }
+  letCredential() {
+    this.#lateCredential.go();
+  }
+  /** Credentials' answers without their date from now on, as a Directory from before `issued_at` gives them. */
+  dateNoCredential() {
+    this.#undatedCredentials = true;
+  }
   override credentialDevice(...args: Parameters<ProductionDirectory["credentialDevice"]>) {
     this.#readLosing.call();
-    return super.credentialDevice(...args);
+    const answer = super.credentialDevice(...args);
+    if (this.#undatedCredentials) delete (answer as { issued_at?: number }).issued_at;
+    // (over RPC an answer may as well be a promise of itself)
+    return this.#lateCredential.through(Promise.resolve(answer)) as unknown as typeof answer;
   }
   override me(...args: Parameters<ProductionDirectory["me"]>) {
     this.#readLosing.call();

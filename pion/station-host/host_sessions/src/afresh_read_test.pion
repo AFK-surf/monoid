@@ -1,0 +1,242 @@
+// What an agent reads after it asked for a new conversation (compacted_often.pion) takes the ask back whole, in the write that notes it as
+// read: as it is read, as the store takes it after all, or by the station after this one. One asked for since it was read stands, and what
+// was written to it and not read takes back none. How it is asked for: compacted_often_test.pion.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The store does not take that what the turn's row says in `part` of an ask is let go of, till what is given back is called.
+fn co_keeps(db : sql_db::Db, part : String) -> () -> Unit {
+  co_put(db, "CREATE TRIGGER co_kept_part BEFORE UPDATE OF " + part + " ON turns WHEN NEW." + part + " IS NULL AND OLD." + part + " IS NOT NULL BEGIN SELECT RAISE(ABORT,'refused'); END", [])
+  fn() -> Unit { co_put(db, "DROP TRIGGER co_kept_part", []) }
+}
+
+// The station of `co_station`, its turn `t1` one of `runtime`, which asked for a new conversation unless it `begins`. Each time that its
+// apps are told of the chat's row is kept.
+fn ar_asked(w : World, at : String, runtime : String, begins~ : Bool = false) -> (SessionEngine, sql_db::Db, TurnOwner, Array[String]) {
+  station_sys::set_world(w)
+  let (engine, db, made, _) = co_station("read-" + at.replace(" ", "-").replace(",", "").replace(":", ""), CO_LIMIT_8, 3)
+  co_put(db, "UPDATE sessions SET runtime=?1", [base_codec::json_str(runtime)])
+  let told : Array[String] = []
+  let row = base_codec::json_stringify(comma_session_row(CO_KEY))
+  let owner = TurnOwner::{ ..made, told: Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { if base_codec::json_stringify(r) == row { told.push(row) } } }) }
+  owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], queue: steer_queue(runtime) })
+  if !begins { ar_asks(w, db, owner, at) }
+  (engine, db, owner, told)
+}
+
+fn ar_asks(w : World, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  let said = co_asks(w, db, owner)
+  cac_check(!said.contains("isError") && co_leaves(db, owner), at + "asked: " + said)
+}
+
+// Message `n` of its chat, or a notice alone (`notice`), is written to its agent: the line that its runner's thread was given.
+fn ar_writes(w : World, db : sql_db::Db, owner : TurnOwner, n : Int, notice : Bool, at : String) -> String {
+  if notice { cac_check(owner.notices.push(db, CO_KEY, "job " + n.to_string() + " ended", 1500L) is Ok(true), at + "a notice") } else {
+    co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,?1,?2)", [base_codec::json_int(n), base_codec::json_str(CO_KEY)])
+  }
+  cac_check(pt_deliver(w, db, owner, CO_KEY, [], [], 1550L).is_ok(), at + "delivered")
+  let line = wm_taken(owner.active[CO_KEY])
+  cac_check(line != "", at + "written to its agent: " + n.to_string())
+  line
+}
+
+// Its runner tells that what was written last, or `before` it, is written, or read, as the station hears it: whether the store took it.
+// What it did not take is owed, and tried again by `ar_again`.
+fn ar_says(db : sql_db::Db, owner : TurnOwner, read : Bool, before~ : Int = 0) -> Bool {
+  let q = owner.active[CO_KEY].queue
+  if q.numbered {
+    let receipt = if !read { if q.exact { BatchReceipt::Wrote } else { BatchReceipt::Took("41") } } else if q.codex { BatchReceipt::Echo } else { BatchReceipt::Through }
+    let took = batch_receipt(db, owner, CO_KEY, "t1", q.seq - before, receipt, 1700L).is_ok()
+    if !took { note_owed_steer_receipt(owner, CO_KEY, "t1", q.seq - before, receipt, 1700L, 1700L) }
+    return took
+  }
+  let took = (if read { handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L) } else { handle_turn_written(db, owner, CO_KEY, "t1", 1700L) }).is_ok()
+  if !took { note_owed_turn_ack(owner, CO_KEY, "t1", if read { OwedAckKind::Read } else { OwedAckKind::Written }, 1700L, 1700L) }
+  took
+}
+
+fn ar_again(db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let _ = settle_owed_acks(None, db, owner, 1800L, all=true)
+  cac_check(owner.failover.owed_acks.by.length() == 0, "nothing owed any more")
+}
+
+// Whether message `n`, or the notice, is noted as read.
+fn ar_noted(db : sql_db::Db, owner : TurnOwner, n : Int, notice : Bool) -> Bool {
+  if notice { return !owner.notices.pending.contains(CO_KEY) }
+  db.first("SELECT 1 FROM deliveries WHERE session=?1 AND n=?2 AND delivered_at IS NOT NULL", [base_codec::json_str(CO_KEY), base_codec::json_int(n)]) is Ok(Some(_))
+}
+
+test "what a turn reads after it asked takes the ask back whole, in the write that notes it as read" (w : World) {
+  for runtime in ["codex", "agy"] { for notice in [false, true] { for part in ["need", "declared"] { for since in [false, true] {
+    let at = runtime + (if notice { ", a notice" } else { "" }) + ", " + part + " kept" + (if since { ", asked since: " } else { ": " })
+    let (engine, db, owner, told) = ar_asked(w, at, runtime)
+    let _ = ar_writes(w, db, owner, 1, notice, at)
+    cac_check(ar_says(db, owner, false) && co_leaves(db, owner), at + "written to it, not read")
+    let takes = co_keeps(db, part)
+    cac_check(!ar_says(db, owner, true) && !ar_noted(db, owner, 1, notice) && co_stands(db) == CO_ASKED, at + "refused: neither is written: " + co_stands(db))
+    takes()
+    if since { ar_asks(w, db, owner, at) }
+    let before = told.length()
+    ar_again(db, owner)
+    cac_check(ar_noted(db, owner, 1, notice), at + "noted as it is tried again")
+    if since { cac_check(co_stands(db) == CO_ASKED && co_leaves(db, owner), at + "that one stands: " + co_stands(db)) } else {
+      cac_check(co_stands(db) == "-|-|-|-|0" && !co_leaves(db, owner), at + "the ask with it: " + co_stands(db))
+      cac_check(told.length() == before + 1, at + "its apps told " + (told.length() - before).to_string() + " times")
+      ar_asks(w, db, owner, at)
+    }
+    // (the next is read by itself, whatever became of this one)
+    let _ = ar_writes(w, db, owner, 2, notice, at)
+    cac_check(ar_says(db, owner, false) && co_leaves(db, owner) && ar_says(db, owner, true) && ar_noted(db, owner, 2, notice) && co_stands(db) == "-|-|-|-|0", at + "the next read: " + co_stands(db))
+    engine.close()
+  } } } }
+}
+
+test "a read told before the write it read takes back what was asked till then, noted now or with the write" (w : World) {
+  for runtime in ["codex", "agy"] { for refused in [false, true] { for since in [false, true] {
+    let at = runtime + (if refused { ", refused" } else { "" }) + (if since { ", asked since: " } else { ": " })
+    let (engine, db, owner, _) = ar_asked(w, "first " + at, runtime)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    let takes = if refused { co_keeps(db, "need") } else { fn() -> Unit { } }
+    cac_check(ar_says(db, owner, true) && !ar_noted(db, owner, 1, false) && co_leaves(db, owner) == refused, at + "read: " + co_stands(db))
+    takes()
+    if since { ar_asks(w, db, owner, at) }
+    // (said once more, as a runtime may)
+    cac_check(ar_says(db, owner, true), at + "read, told again")
+    cac_check(ar_says(db, owner, false) && ar_noted(db, owner, 1, false) && co_leaves(db, owner) == since, at + "written: " + co_stands(db))
+    if !since { ar_asks(w, db, owner, at) }
+    let _ = ar_writes(w, db, owner, 2, false, at)
+    cac_check(ar_says(db, owner, false) && co_leaves(db, owner) && ar_says(db, owner, true) && !co_leaves(db, owner), at + "the next read: " + co_stands(db))
+    engine.close()
+  } } }
+}
+
+test "a read told before the write it read takes back no more as another one is noted late" (w : World) {
+  for runtime in ["codex", "claude", "mar"] {
+    let at = runtime + ": "
+    let (engine, db, owner, _) = ar_asked(w, "two reads " + runtime, runtime)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    cac_check(ar_says(db, owner, false), at + "the first written")
+    let _ = ar_writes(w, db, owner, 2, false, at)
+    let takes = co_keeps(db, "need")
+    // (a Codex names each that it read, the others all up to one)
+    if runtime == "codex" { cac_check(!ar_says(db, owner, true, before=1), at + "the first read, refused") }
+    cac_check(!ar_says(db, owner, true) && !ar_noted(db, owner, 1, false) && co_leaves(db, owner), at + "both read, neither noted")
+    takes()
+    ar_asks(w, db, owner, at)
+    ar_again(db, owner)
+    cac_check(ar_noted(db, owner, 1, false) && !ar_noted(db, owner, 2, false) && co_leaves(db, owner), at + "the first noted: " + co_stands(db))
+    cac_check(ar_says(db, owner, false) && ar_noted(db, owner, 2, false) && co_leaves(db, owner), at + "the second written: " + co_stands(db))
+    let _ = ar_writes(w, db, owner, 3, false, at)
+    cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && !co_leaves(db, owner), at + "the next read: " + co_stands(db))
+    engine.close()
+  }
+}
+
+// The next station, the turn `t1` taken up on its runner, which says `marks` of what it was written.
+fn ar_next(db : sql_db::Db, dir : String, runtime : String, marks : String) -> (SessionEngine, TurnOwner, Running) {
+  let over = hu_claimed(dir, key=CO_KEY, turn="t1")
+  reconcile_claimed_handover(db, over)
+  let next = wt_test_owner(dir)
+  let engine = owe_no_wait(r2_test_engine(dir, next.events))
+  next.failover.owed = engine.owed
+  engine.owed.take_up(over.owed_ends)
+  settle_owed_ends(None, engine, db, next, 4000L, all=true)
+  let run = Running::{ ..waiting_run("t1", host_runtime::CancelToken::new()), queue: SteerQueue::{ ..steer_queue(runtime), asking: true } }
+  let _ = unread_taken_up(db, next.notices, CO_KEY, run, wm_log, owed=Some(engine.owed))
+  next.active.set(CO_KEY, run)
+  settle_and_restore_handed(db, next, over, 5000L, 5000L, owed=Some(engine.owed))
+  let _ = written_marks_told(db, next, CO_KEY, "t1", marks, 5100L, wm_log)
+  let _ = wm_taken(run)
+  (engine, next, run)
+}
+
+test "what a turn read as its station went takes back what it had asked by then, whichever station notes it, and nothing else" (w : World) {
+  for runtime in ["codex", "claude"] { for notice in [false, true] { for noted in ["as told", "as it goes", "by the next", "not read", "not read, kept late"] { for since in [false, true] { for named in [true, false] {
+    let read = !noted.starts_with("not read")
+    // (one written as the store took nothing is known by its runner's word alone)
+    if !read && (since || !named) { continue }
+    let at = runtime + (if notice { ", a notice" } else { "" }) + ", " + noted + (if since { ", asked since" } else { "" }) + (if named { ", named: " } else { ": " })
+    let (engine, db, owner, _) = ar_asked(w, "over " + at, runtime)
+    cac_check(db.set_busy_timeout_ms(0).is_ok(), "no wait for a lock")
+    // (beside it goes a note that is noted as written, whether it was read or not)
+    let beside = noted == "not read" || (!read && !notice)
+    if beside { cac_check(station_store::set_moved_note(db, CO_KEY, "<chat-moved>moved here</chat-moved>").is_ok(), at + "a note") }
+    let line = ar_writes(w, db, owner, 1, notice, at)
+    cac_check(line.contains("moved here") == beside, at + "with the note: " + line)
+    let goes = fn() -> Unit { cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1"), at + "handed over") }
+    let mark = if runtime == "codex" { mark_known(steer_mark(line), "41", text=codex_text_name(wo_text(line))) } else { steer_mark(line) }
+    if noted == "as told" || noted == "not read" { let _ = ar_says(db, owner, false) }
+    match noted {
+      "as told" => { cac_check(ar_says(db, owner, true), at + "read"); if since { ar_asks(w, db, owner, at) }; goes() }
+      "as it goes" => { owe_locked(db, fn() -> Unit { let _ = ar_says(db, owner, false); cac_check(!ar_says(db, owner, true), at + "refused") }); if since { ar_asks(w, db, owner, at) }; goes() }
+      "by the next" if since => { owe_locked(db, fn() -> Unit { let _ = ar_says(db, owner, false); cac_check(!ar_says(db, owner, true), at + "refused") }); ar_asks(w, db, owner, at); owe_locked(db, goes) }
+      "by the next" => owe_locked(db, fn() -> Unit { let _ = ar_says(db, owner, false); cac_check(!ar_says(db, owner, true), at + "refused"); goes() })
+      "not read" => goes()
+      _ => owe_locked(db, fn() -> Unit { let _ = ar_says(db, owner, false); goes() })
+    }
+    let (after, next, run) = ar_next(db, owner.data, runtime, if !named { "" } else { wm_marks([if read { mark_read(mark) } else { mark }]) })
+    let stands = asks_to_leave(db, next, CO_KEY, "rs-1") is Ok(true)
+    cac_check(stands == (since || !read), at + "mark " + mark + ", it stands: " + co_stands(db))
+    cac_check(notice || ar_noted(db, next, 1, false) == read, at + "delivered")
+    cac_check(pt_deliver(w, db, next, CO_KEY, [], [], 5200L).is_ok() && wm_taken(run) == "", at + "not written again")
+    cac_check(next.retries.mid_waits.is_empty() && poll_mid_turn_waits(db, next, 6250L) == 0 && wm_taken(run) == "", at + "told of no wait")
+    after.close()
+    engine.close()
+  } } } } }
+}
+
+test "what a station takes for read as it goes takes the ask back, however late the one before it was noted" (w : World) {
+  // (the next station hears a Codex say what it read: nothing is taken for read there)
+  for runtime in ["agy", "devin", "codex"] { for late in ["told first", "refused"] {
+    let at = runtime + ", " + late + ": "
+    let (engine, db, owner, _) = ar_asked(w, "gone " + at, runtime)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    if late == "told first" { cac_check(ar_says(db, owner, true) && ar_says(db, owner, false), at + "read") } else {
+      let takes = co_keeps(db, "need")
+      cac_check(ar_says(db, owner, false) && !ar_says(db, owner, true), at + "refused")
+      takes()
+      ar_again(db, owner)
+    }
+    cac_check(ar_noted(db, owner, 1, false) && !co_leaves(db, owner), at + "noted: " + co_stands(db))
+    ar_asks(w, db, owner, at)
+    let _ = ar_writes(w, db, owner, 2, false, at)
+    cac_check(ar_says(db, owner, false) && co_leaves(db, owner), at + "the next written, not read")
+    cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1"), at + "handed over")
+    cac_check(ar_noted(db, owner, 2, false) == (runtime != "codex") && co_leaves(db, owner) == (runtime == "codex"), at + "as it goes: " + co_stands(db))
+    engine.close()
+  } }
+}
+
+test "what a turn began with, noted late, takes back nothing that it asked since" (w : World) {
+  for runtime in ["codex", "claude", "agy"] {
+    let (engine, db, owner, _) = ar_asked(w, "begins " + runtime, runtime, begins=true)
+    co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,1,?1)", [base_codec::json_str(CO_KEY)])
+    let with = PendingInput::{ ..no_input(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(5), n: base_codec::json_int(1) }] }
+    owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], opening: true, pending: Some(with) })
+    cac_check(db.set_busy_timeout_ms(0).is_ok(), "no wait for a lock")
+    owe_locked(db, fn() -> Unit { cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1200L).is_err(), runtime + ": refused") })
+    note_owed_turn_ack(owner, CO_KEY, "t1", OwedAckKind::Written, 1200L, 1200L)
+    ar_asks(w, db, owner, runtime + ": ")
+    ar_again(db, owner)
+    cac_check(ar_noted(db, owner, 1, false) && co_leaves(db, owner), runtime + ": " + co_stands(db))
+    engine.close()
+  }
+}
+
+test "what a turn read in the station before is noted by this one with the ask it takes back, or neither is" (w : World) {
+  let (engine, db, owner, _) = ar_asked(w, "late", "agy")
+  let _ = ar_writes(w, db, owner, 1, false, "late: ")
+  let late = GivenInput::{ key: CO_KEY, turn: "t1", at: 1700L, given: owner.active[CO_KEY].pending.unwrap_or(no_input()), unread: no_input(), read_seq: 1L }
+  let takes = co_keeps(db, "need")
+  owner.failover.owed.owe_given(late)
+  let _ = settle_owed_given(db, owner, owner.failover.owed, 1800L)
+  cac_check(!ar_noted(db, owner, 1, false) && co_leaves(db, owner), "neither is written: " + co_stands(db))
+  takes()
+  owner.failover.owed.owe_given(late)
+  cac_check(settle_owed_given(db, owner, owner.failover.owed, 1900L) && ar_noted(db, owner, 1, false) && !co_leaves(db, owner), "both are: " + co_stands(db))
+  engine.close()
+}

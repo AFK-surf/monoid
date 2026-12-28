@@ -71,7 +71,7 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   let threads = told_addresses(told)
   let list = threads.join(", ")
   let note = if read_back {
-    "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "."
+    "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "." + (if asked_last(db, key) is Ok(Some(_)) { ASKED_YOURSELF } else { "" })
   } else {
     "People cleared your context: this is a new conversation in the same chat, and your earlier one in this session is no longer loaded. Read the chat back before you act on what comes below" + (if threads.length() == 0 { "" } else { ": chat_history for " + list }) + ". Your earlier work (session_history with chat " + key + ") is not to be read back by default: only when you need something from it."
   }
@@ -162,24 +162,28 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
 // note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
+// A turn told to ask for a new conversation (`tell_to_ask`) is told that alone: the new one reads the chat back, and doing so here
+// would only bring on the next compaction.
 fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms~ : Int64 = 0L) -> Bool {
+  let run = match owner.active.get(key) {
+    Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => Some(run)
+    _ => None
+  }
+  if run is Some(r) && tell_to_ask(db, owner, key, r, now_ms) { return true }
   let long_note = match told_long_chat(db, key) {
     Some(n) => n
     None => return false
   }
-  match owner.active.get(key) {
-    Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => {
-      // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
-      owner.notices.serial += 1L
-      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note, run: "", owes: None, kept: None })
-      if run.steer_direct(user_line(steer_text), now_ms, try_only=true) {
-        return true
-      }
-    }
-    _ => ()
-  }
+  if run is Some(r) && steer_notice(owner, r, long_note, now_ms) { return true }
   owner.long_chat_pending.set(key, "")
   true
+}
+
+// `text` said to the turn under way as every station notice is (actor_run_events.pion `longChat`, `nextTs`): whether it was.
+fn steer_notice(owner : TurnOwner, run : Running, text : String, now_ms : Int64) -> Bool {
+  owner.notices.serial += 1L
+  let said = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text, run: "", owes: None, kept: None })
+  run.steer_direct(user_line(said), now_ms, try_only=true)
 }
 
 // `afresh.ts` `startsAfresh`: decides via O(1) `runtime_session_source` point-lookup whether a resumed session must
@@ -468,17 +472,19 @@ fn afresh_pending_set(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit 
   }
 }
 
-// An afresh kept to be done (`afresh_pending_set`), done now, before a turn starts on `row` (its session's whole row,
-// let go of its conversation as it is rotated): whether it was; an error where it still cannot be, nothing to start.
+// An afresh kept to be done (`afresh_pending_set`), or asked for by the turn its chat stands by (compacted_often.pion), done
+// now, before a turn starts on `row` (its session's whole row, let go of its conversation as it is rotated): whether it was;
+// an error where it still cannot be, nothing to start.
 fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now_ms : Int64) -> Result[Bool,String] {
-  if !owner.afresh_pending.contains(key) { return Ok(false) }
   let left = text_column(row, "runtime_session_id")
   if left == "" { let _ = owner.afresh_pending.remove(key); return Ok(false) }
+  let asked = match asks_to_leave(db, owner, key, left) { Ok(b) => b; Err(e) => return Err("whether it asked for a new conversation not read: " + e.message) }
+  if !asked && !owner.afresh_pending.contains(key) { return Ok(false) }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w,owner.data)
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
-  let notice = afresh_notice(false)
+  let notice = if asked { "station.notice.afreshCompactions" } else { afresh_notice(false) }
   match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
     Ok(_) => {
       row.set("runtime_session_id", base_codec::json_null())
@@ -542,10 +548,11 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
 }
 
 // `w_opt`: none in a test block, its notices said in English. A config.json that cannot be read or parsed clears
-// nothing this turn: read as none, a station that turned going afresh off would go afresh by the defaults.
+// nothing this turn: read as none, a station that turned going afresh off would go afresh by the defaults. An outside
+// person's chat stays in its own: its agent has no tool to read it back with.
 fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
   let left = text_column(row,"runtime_session_id")
-  if left == "" { return Ok(false) }
+  if left == "" || is_external_plugin_session(db,key) { return Ok(false) }
   let settings = match config_strict(owner.data) { Some(cfg) => context_view(cfg); None => return Ok(false) }
   let words = fn() -> host_upkeep::Words {
     match w_opt {

@@ -107,44 +107,24 @@ fn nc_str(j : base_codec::Json, k : String) -> String {
 fn nc_item_from_json(j : base_codec::Json) -> Option[views::NoticeItemInput] {
   let id = nc_str(j, "id")
   let kind = nc_str(j, "kind")
-  if id.length() == 0 || kind.length() == 0 {
-    return None
-  }
-  let thread = match base_codec::json_get(j, "thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
-  let seq = match base_codec::json_get(j, "seq") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
-  }
+  if id.length() == 0 || kind.length() == 0 { return None }
   let at = match base_codec::json_get(j, "at") {
     Some(base_codec::Json::Num(n, _)) => n.to_int64()
     _ => 0L
   }
-  let station_name = {
-    let sn = nc_str(j, "stationName")
-    if sn.length() > 0 { Some(sn) } else { None }
-  }
+  let sn = nc_str(j, "stationName")
   let target = match base_codec::json_get(j, "target") {
     Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
     _ => None
   }
   Some(views::NoticeItemInput::{
-    id,
-    kind,
-    station: nc_str(j, "station"),
-    workspace: nc_str(j, "workspace"),
-    station_id: nc_str(j, "stationId"),
-    session: nc_str(j, "session"),
-    thread,
-    seq,
-    title: nc_str(j, "title"),
-    body: nc_str(j, "body"),
-    tag: nc_str(j, "tag"),
-    url: nc_str(j, "url"),
-    at,
-    station_name,
+    id, kind,
+    station: nc_str(j, "station"), workspace: nc_str(j, "workspace"),
+    station_id: nc_str(j, "stationId"), session: nc_str(j, "session"),
+    thread: cj_num_opt(j, "thread"), seq: cj_num_opt(j, "seq"),
+    title: nc_str(j, "title"), body: nc_str(j, "body"),
+    tag: nc_str(j, "tag"), url: nc_str(j, "url"), at,
+    station_name: if sn.length() > 0 { Some(sn) } else { None },
     target,
   })
 }
@@ -162,15 +142,18 @@ fn ClientCore::notices_hydrate_ws(self : ClientCore, ws : String) -> Bool {
 }
 
 fn ClientCore::notices_take_kept(self : ClientCore, ws : String) -> Result[Unit, shell::ShellError] {
-  match store::notice_items_kept(self.db, ws) {
+  let cache = self.notices.rows_held
+  let can_cache = cache.settle(self.db)
+  let held : Array[store::NoticesHeld] = []
+  match store::notice_items_kept(self.db, ws, held=if can_cache { Some(held) } else { None }) {
     sql::SqlResult::Err(e) => Err(e)
     sql::SqlResult::Ok(kept) => {
+      if can_cache && held.length() == 1 && cache.is_current(self.db) {
+        cache.put(ws, held[0])
+      }
       let out : Array[views::NoticeItemInput] = []
       for x in kept {
-        match nc_item_from_json(x) {
-          Some(it) => out.push(it)
-          None => ()
-        }
+        if let Some(it) = nc_item_from_json(x) { out.push(it) }
       }
       self.notices.heard.hydrate(ws, out)
       Ok(())
@@ -333,24 +316,12 @@ pub fn ClientCore::flush_notices_saves(self : ClientCore) -> Unit {
 }
 
 fn nc_chat_of(v : base_codec::Json) -> Option[present::AttendChat] {
-  let station = match base_codec::json_get(v, "station") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
+  let station = cj_string(v, "station")?
   let thread = match base_codec::json_get(v, "thread") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
     _ => None
   }
-  let session = match base_codec::json_get(v, "session") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  Some(present::AttendChat::{ station, thread, session })
-}
-
-/// A notice's workspace (`attend.ts` `of`).
-fn nc_ws_of(n : views::NoticeItemInput) -> String {
-  n.workspace
+  Some(present::AttendChat::{ station, thread, session: cj_string(v, "session") })
 }
 
 /// `attention.ts` `#stations`: whether a station is among those kept in sync, of a workspace the account reaches as
@@ -425,7 +396,7 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
   }
   let kept : Array[NotifyShown] = []
   for s in self.notices.show {
-    if nc_ws_of(s.notice) != ws {
+    if s.notice.workspace != ws {
       kept.push(s)
     }
   }
@@ -591,7 +562,7 @@ pub fn ClientCore::notify_set_shown(self : ClientCore) -> Unit {
   let kept : Array[NotifyShown] = []
   if self.notify_on {
     for s in self.notices.show {
-      if !self.notify_muted.contains(nc_ws_of(s.notice)) {
+      if !self.notify_muted.contains(s.notice.workspace) {
         kept.push(s)
       }
     }
@@ -631,27 +602,11 @@ pub fn ClientCore::notify_shown(self : ClientCore) -> Array[views::NoticeItemInp
   let now = self.choose_now()
   let out : Array[views::NoticeItemInput] = []
   for s in self.notices.show {
-    if now - s.at >= notice_show_for_ms || !self.can_read_workspace(nc_ws_of(s.notice)) {
+    if now - s.at >= notice_show_for_ms || !self.can_read_workspace(s.notice.workspace) {
       continue
     }
     let n = s.notice
-    out.push(views::NoticeItemInput::{
-      id: n.id,
-      kind: n.kind,
-      station: n.station,
-      workspace: n.workspace,
-      station_id: n.station_id,
-      session: n.session,
-      thread: n.thread,
-      seq: n.seq,
-      title: self.notice_titled(nc_ws_of(n), n.title),
-      body: n.body,
-      tag: n.tag,
-      url: n.url,
-      at: n.at,
-      station_name: n.station_name,
-      target: n.target,
-    })
+    out.push(views::NoticeItemInput::{ ..n, title: self.notice_titled(n.workspace, n.title) })
   }
   out
 }
