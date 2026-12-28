@@ -10,7 +10,7 @@ import "shell"
 import "sql"
 import "store"
 
-let SOM_HEAD : String = "SELECT type, tbl_name, name, sql FROM sqlite_master"
+let SOM_HEAD : String = "SELECT type, tbl_name, name, sql FROM main.sqlite_master"
 
 /// What the last open asked of its objects: each name's answer ("" for none), its statement's places and values.
 struct SomAsked {

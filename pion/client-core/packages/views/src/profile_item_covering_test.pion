@@ -102,7 +102,7 @@ fn pic_read_all(
 }
 
 fn pic_open_with_schema_answers(sh : sqlite_shell::SqliteShell, name : String, answers : Map[String, String]) -> sql::Sql {
-  let head = "SELECT type, tbl_name, name, sql FROM sqlite_master"
+  let head = "SELECT type, tbl_name, name, sql FROM main.sqlite_master"
   let wrapped = shell::Shell::stood_in(
     effect::Runtime::new(),
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
