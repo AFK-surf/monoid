@@ -66,6 +66,7 @@ struct LiveStagedPass {
   verified_sweep_paths : Map[String, Int64]
   uploaded_paths : Array[String]
   present : Map[String, Bool]
+  absent : Map[String, Bool]
   newly_written : Map[String, Bool]
   meta : Map[String, station_replica::FileMeta]
   mut attachment_budget : Int
@@ -82,7 +83,7 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     seed: crypto::bytes_to_hex(ca_nonce()?), seq: 0, base: view.cat.base, ws: view.ws, origin: view.origin, key: view.key,
     client: view.client, sink: view.cat.sink, cas_order: [], cas_by_stored: Map::new(), bundles: [], bundles_seen: Map::new(),
     bundle_items: [], bundle_item_set: Map::new(), logs_by_batch: Map::new(), resolved_logs: Map::new(), verified_logs: Map::new(),
-    verified_sweep_paths: Map::new(), uploaded_paths: [], present: Map::new(), newly_written: Map::new(), meta: Map::new(),
+    verified_sweep_paths: Map::new(), uploaded_paths: [], present: Map::new(), absent: Map::new(), newly_written: Map::new(), meta: Map::new(),
     attachment_budget: 8388608, staged_bytes: 0L, sent: 0, missing: 0, stepped: false, files_left: false, logs_left: false,
   })
 }
@@ -358,6 +359,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   let stager = LiveStagedPass::new(plan.view)?
   if let Some(ss) = step_stats { ss.skip_missing = 0; ss.skip_oversized = 0; ss.skip_read_err = 0 }
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
+  for h in plan.inv_absent { stager.absent.set(h, true) }
   let paths : Map[String, String] = Map::new()
   let ask = fn(batch : Array[String]) -> Result[Unit, String] {
     if batch.length() == 0 { return Ok(()) }
@@ -485,7 +487,7 @@ fn live_commit_pass(
   prewrite : Option[LivePrewrite] = None,
   allow_contended_retry : Bool = false,
   legacy_reuse_check : Option[LegacyReuseCheck] = None, step_stats : Option[S3StepStats] = None,
-  on_landed : (Array[String]) -> Unit = fn(_) {}, verified_packs : Option[LiveVerifiedPacks] = None,
+  on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {}, verified_packs : Option[LiveVerifiedPacks] = None,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
   rollback_paths : Option[Array[String]] = None,
 ) -> Result[LiveCommitOutcome, String] {
@@ -658,6 +660,7 @@ fn live_commit_pass(
         }
         for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
         on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
+        on_released(live_released_chunks(cat, inv))
         carry.cas.clear()
         carry.bundle_entries.clear()
         carry.bundles.clear()
@@ -783,6 +786,7 @@ fn live_commit_pass(
     if stager.files_left || plan.partial || stager.stepped || wire_partial {
       on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
     }
+    on_released(live_released_chunks(cat, inv))
     if stager.files_left {
       carry.clear()
       return Ok(Stepped)

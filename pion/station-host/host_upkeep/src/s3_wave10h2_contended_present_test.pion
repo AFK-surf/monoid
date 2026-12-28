@@ -1,0 +1,195 @@
+// What `live_verify_contended_deps` makes of entries the plan took from `vp.step.present` once another writer has
+// committed: bundled chunks as well as one of its own object, their rows moved, dropped, stored again or naming nothing,
+// and what they lead to about to be deleted.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+test "s3_wave10h2: step_present entries after another writer's commit, bundled and own-object" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10h2-contended")
+  rig.bucket.page_size = 1000
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let mut locked = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { locked += 1 }
+    base_send(method, url, headers, body)
+  })
+  let plain = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, _abs, cas_h) = w10g_seed_two_packs(rig, plain, open_cat, 60)
+  let objs = rig.bucket.objects_in(target.bucket)
+  let gone : Array[String] = []
+  for k in objs.keys() { if k.contains("/head/") { gone.push(k) } }
+  for k in gone { let _ = objs.remove(k) }
+  let c0 = open_cat()
+  for pair in live_ok(c0.entries("h:")) { live_ok(c0.set(pair.0, None)) }
+  for pair in live_ok(c0.entries("f:")) { live_ok(c0.set(pair.0, None)) }
+  live_ok(c0.commit([], 1700000002000L))
+  let pin_box = W10dPinBox::from_client(plain.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let s1 = p1_hs[0]
+  let s2 = p2_hs[0]
+  let tf : Map[String, Int64] = Map::new()
+  tf.set(s1, all_chunks[s1])
+  tf.set(s2, all_chunks[s2])
+  tf.set(cas_h, cas_files[cas_h])
+  let head = lps_head(10L, Map::new(), tf)
+  let vp = LiveVerifiedPacks::new()
+  let warm = fn() -> LiveInit {
+    let c = w10d_open_pinned(level.client, pin_box)
+    c.loaded_limit = LIVE_LOADED_LIMIT
+    c.ensure_warm_loaded_capacity()
+    w10f_init(level, c)
+  }
+  let make = fn(at : Int64) -> LivePlan {
+    match live_ok(live_build_plan(level, head, true, Map::new(), tf, false, fn(_) {}, open_l,
+      None, "", Map::new(), 0, warm(), LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { at }, allow_inv_yield=false)) {
+      Planned(p) => p
+      PlanRetry(_) => panic("no plan")
+    }
+  }
+  vp.prepare(warm().sweep_seq)
+  live_seed_step_reuse_from_plan(Some(vp), make(1000L), fn() { 1000L })
+  let plan = make(2000L)
+  debug_assert(plan.step_present.length() == 3 && plan.verified_cas.length() == 0 && plan.verified_small.length() == 0 && plan.existing.length() == 0,
+    "the plan took all three from the cache")
+  let trace = StringBuilder::new()
+  let wrong : Array[String] = []
+  // as `live_commit_pass` asks it: `prev_set` from both catalogs, plus what a case adds
+  let ask = fn(what : String, want : String, more : (Catalog) -> Array[String]) -> Unit {
+    let cat = w10d_open_pinned(level.client, pin_box)
+    let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+    let prev : Map[String, Bool] = Map::new()
+    for p in plan.cat.previous { prev.set(p, true) }
+    for p in cat.previous { prev.set(p, true) }
+    for p in more(cat) { prev.set(p, true) }
+    locked = 0
+    let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+      live_verify_contended_deps(cat, view, Map::new(), head, true, Map::new(), tf, plan, Map::new(), prev, Map::new())
+    }, op="w10h2_ctd")
+    let got = match r {
+      Ok(Some((inv, _))) => "passes with " + inv.present.length().to_string()
+      Ok(None) => "refused"
+      Err(e) => "error " + e
+    }
+    trace.write_string(what + ": " + got + ", requests under the lock " + locked.to_string() + "\n")
+    if got != want { wrong.push(what + ": " + got + ", not " + want) }
+  }
+  let none = fn(_c : Catalog) -> Array[String] { [] }
+  let other = fn(f : (Catalog) -> Result[Unit, String]) -> Unit {
+    live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let sc = w10d_open_pinned(plain.client, pin_box)
+      f(sc)?
+      sc.commit([], 1700000030000L)
+    }, op="w10h2_ctd_other"))
+  }
+  let beside = fn(h : String) -> Unit {
+    let c = open_cat()
+    let _ = w10f_commit_marker_in_bucket(target, base_send, c, c.bucket("c:" + h), "w10h2-ctd-" + h.slice(0, 8), 1700000020000L, pin_box=Some(pin_box))
+  }
+  ask("1 nothing changed", "passes with 3", none)
+  beside(s1)
+  ask("2 a row beside a bundled chunk", "passes with 3", none)
+  ask("3 the same, its bundle about to be deleted", "refused", fn(c) { [live_ok(live_bundle_path(c, live_ok(c.get("b:s:" + s1)).unwrap_or("")))] })
+  beside(cas_h)
+  ask("4 a row beside the chunk of its own object too", "passes with 3", none)
+  ask("5 the same, its object about to be deleted", "refused", fn(c) { [live_ok(c.get("c:" + cas_h)).unwrap_or("")] })
+  let old = live_ok(open_cat().get("c:" + cas_h)).unwrap_or("")
+  let sealed = objs[live_ok(live_key(open_cat(), "cas", old))]
+  other(fn(sc) {
+    let rel = sc.allocate("cas")
+    sc.upload(live_key(sc, "cas", rel)?, sealed)?
+    sc.retire(old)?
+    sc.set("c:" + cas_h, Some(rel))
+  })
+  ask("6 its object made anew by another writer, the old one retired", "passes with 3", none)
+  // the other chunk of pack 2 goes, then the pack is written anew: the locator of s2 changes
+  let loc = live_ok(open_cat().get("b:s:" + s2))
+  other(fn(sc) { sc.release_cas(p2_hs[1]) })
+  other(fn(sc) { sc.compact_bundles(1700000040000L, true) })
+  debug_assert(live_ok(open_cat().get("b:s:" + s2)) != loc && live_ok(open_cat().get("b:s:" + s2)).is_some(), "the bundle of s2 was rewritten")
+  ask("7 the bundle of the other chunk rewritten", "passes with 3", none)
+  let s1_loc = live_ok(open_cat().get("b:s:" + s1)).unwrap_or("")
+  other(fn(sc) { sc.set("b:s:" + s1, None) })
+  ask("8 a bundled chunk without its place", "refused", none)
+  other(fn(sc) { sc.set("b:s:" + s1, Some(s1_loc)) })
+  ask("9 the place back", "passes with 3", none)
+  other(fn(sc) { sc.release_cas(s1) })
+  ask("10 a bundled chunk let go of", "refused", none)
+  other(fn(sc) { sc.stage_small(s1, all_chunks[s1].to_int(), "w10h2", fn() { Ok(station_sys::read_file_strict(rig.paths[s1]).unwrap_or(Bytes::new(0))) }) })
+  ask("11 stored again by another writer", "passes with 3", none)
+  other(fn(sc) { sc.release_cas(cas_h) })
+  ask("12 the chunk of its own object let go of", "refused", none)
+  other(fn(sc) { sc.set("c:" + cas_h, Some("bad-ref")) })
+  ask("13 a row that names no object", "refused", none)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+  if wrong.length() > 0 { panic(wrong.join("\n") + "\n--\n" + trace.to_string()) }
+}
+
+// One whole `live_publish` of chunks the plan takes from `vp.step.present`. `beside`: once the plan is made (the first index
+// page is written ahead of the commit) another writer adds an unrelated row to the page of the chunk of its own object.
+// (how often the index was opened, the chunks a restore reads back, all of them)
+fn w10h2_ctd_publish(name : String, beside : Bool) -> (Int, Int, Int) {
+  let rig = LpuRig::new(name)
+  rig.bucket.page_size = 1000
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, _abs, cas_h) = w10g_seed_two_packs(rig, plain, open_cat, 60)
+  w10h2_drop_heads(rig, open_cat())
+  let pin_box = W10dPinBox::from_client(plain.client)
+  let tf : Map[String, Int64] = Map::new()
+  tf.set(p1_hs[0], all_chunks[p1_hs[0]])
+  tf.set(p2_hs[0], all_chunks[p2_hs[0]])
+  tf.set(cas_h, cas_files[cas_h])
+  let mut armed = false
+  let mut opened = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    if armed && catalog_write_locks_held() == 0 && method == "PUT" && lpu_key_from_url(target.bucket, url).contains("/idx/") {
+      armed = false
+      let cat = open_cat()
+      let _ = w10f_commit_marker_in_bucket(target, base_send, cat, cat.bucket("c:" + cas_h), name, 1700000020000L, pin_box=Some(pin_box))
+    }
+    base_send(method, url, headers, body)
+  })
+  let open_l = fn() { opened += 1; Ok(w10d_open_pinned(level.client, pin_box)) }
+  let head = lps_head(10L, Map::new(), tf)
+  let vp = LiveVerifiedPacks::new()
+  let cat = w10d_open_pinned(level.client, pin_box)
+  cat.loaded_limit = LIVE_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
+  let init = w10f_init(level, cat)
+  vp.prepare(init.sweep_seq)
+  live_seed_step_reuse_from_plan(Some(vp), w10h2_plan(level, head, tf, open_l, init, Some(vp), None, 1000L), fn() { 1000L })
+  for h in tf.keys() { debug_assert(vp.step.present.contains(h), "in vp.step") }
+  opened = 0
+  armed = beside
+  let ss = S3StepStats::new()
+  let r = live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false }, verified_packs=Some(vp), now_mono_ms=fn() { 2000L }, step_stats=Some(ss))
+  debug_assert(live_ok(r) == 0 && !armed && ss.uploaded_chunks == 0, "published whole, nothing sent again")
+  let opens = opened
+  let after = open_cat()
+  let (view, held) = live_ok(live_restore(plain.client, "w1", ORIGIN, GEN))
+  let mut back = 0
+  for h in tf.keys() {
+    debug_assert(live_ok(after.get("f:" + h)).is_some(), "an f: row for " + h)
+    match live_ok(view.read(held, "", h)) { Some(b) => if crypto::sha256_hex(b) == h { back += 1 }; None => () }
+  }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+  (opens, back, tf.length())
+}
+
+test "s3_wave10h2: a row another writer adds beside a step_present entry after the plan costs no new plan, and all is restored" (w : World) {
+  station_sys::set_world(w)
+  let (calm, calm_back, all) = w10h2_ctd_publish("w10h2-ctd-calm", false)
+  let (busy, busy_back, _) = w10h2_ctd_publish("w10h2-ctd-busy", true)
+  debug_assert(calm_back == all && busy_back == all, "restored " + calm_back.to_string() + " and " + busy_back.to_string() + " of " + all.to_string())
+  debug_assert(busy == calm + 1, "the index is opened once more, under the lock, and no plan is made again: " + busy.to_string() + " against " + calm.to_string())
+}

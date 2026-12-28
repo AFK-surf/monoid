@@ -484,6 +484,7 @@ fn live_prewrite_pass(
   match step_res {
     Ok(()) => {
       if !pw.aborted && (catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq || catalog_is_write_locked(level.client.target, head.workspace, head.origin)) {
+        let z_leaf_gets0 = snap.last_stats.leaf_gets
         let seen_z : Map[String, Bool] = Map::new()
         let z_keys : Array[String] = []
         for c in stager.cas_order { z_keys.push("z:" + c.path) }
@@ -503,6 +504,10 @@ fn live_prewrite_pass(
             Err(e) if live_is_stale_read_error(e) => ()
             Err(_) => break
           }
+        }
+        if let Some(ss) = step_stats {
+          let dg = snap.last_stats.leaf_gets - z_leaf_gets0
+          if dg > 0 { ss.pw_leaf_gets += dg }
         }
       }
       Ok(pw)

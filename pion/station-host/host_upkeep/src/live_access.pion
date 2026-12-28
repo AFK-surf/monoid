@@ -484,7 +484,7 @@ fn live_sync(
   log_err : Option[(String) -> Unit] = None,
   hot_chunks : Option[Map[String, Bool]] = None,
   step_stats : Option[S3StepStats] = None,
-  on_landed : (Array[String]) -> Unit = fn(_) {},
+  on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {},
   on_hard_evicts : (Int) -> Unit = fn(_) {},
   published_partial : Option[(Int64) -> Unit] = None,
   allow_inv_yield : Bool = true,
@@ -515,7 +515,7 @@ fn live_sync(
     })
   },published,refresh,prior,remember,log_warn=emit,settled=fn(f) {
     match store.held(f) { Some(r) => r; None => Err(S3_STOPPED) }
-  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=fn(h) { emit(s3_oversized_attachment_line(level.client.target.id, h)) },published_partial=published_partial,allow_inv_yield=allow_inv_yield)
+  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_released=on_released,on_oversized=fn(h) { emit(s3_oversized_attachment_line(level.client.target.id, h)) },published_partial=published_partial,allow_inv_yield=allow_inv_yield)
   db.close()
   result
 }
@@ -671,7 +671,7 @@ fn live_sync_with(
   on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
   hot_chunks : Option[Map[String, Bool]] = None,
   step_stats : Option[S3StepStats] = None,
-  on_landed : (Array[String]) -> Unit = fn(_) {},
+  on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {},
   on_oversized : (String) -> Unit = fn(_) {},
   published_partial : Option[(Int64) -> Unit] = None,
   allow_inv_yield : Bool = true,
@@ -762,7 +762,7 @@ fn live_sync_with(
           Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_oversized=on_oversized,published_partial=published_partial,allow_inv_yield=allow_inv_yield,open_plan=Some(open_plan))?
+      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head,verified_packs=verified_packs,now_mono_ms=now_mono_ms,on_chunk_miss=on_chunk_miss,hot_chunks=hot_chunks,step_stats=step_stats,on_landed=on_landed,on_released=on_released,on_oversized=on_oversized,published_partial=published_partial,allow_inv_yield=allow_inv_yield,open_plan=Some(open_plan))?
     if watermark > 0L && !head.partial && missing == 0 {
       match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }
