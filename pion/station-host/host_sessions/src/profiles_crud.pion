@@ -910,7 +910,7 @@ fn ProfileDoor::crud_route(
         }
         _ => ()
       }
-      // (Cursor's and GitHub Copilot's are the terminal's own command line, run in the home workspace alone)
+      // (Cursor's is the terminal's own command line, run in the home workspace alone)
       if host_upkeep::machine_acp_command(field(ask.json(), "runtime")).is_some() && !ask.viewer.home && ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE {
         return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.profile.machineHomeOnly")))
       }

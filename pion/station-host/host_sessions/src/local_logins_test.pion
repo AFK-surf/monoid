@@ -155,12 +155,12 @@ test "adopt_machine_profile_config records localLogins atomically and only on su
   debug_assert(r6 == Ok("machine-claude") && calls6[0] == 1 && base_codec::json_get(saved6[0], "localLogins").is_none(), "expected omitted default not to write localLogins")
 }
 
-test "Cursor's and GitHub Copilot's own command lines are taken up over ACP, once, for this machine's own space" (w : World) {
+test "Cursor's own command line is taken up over ACP, once, for this machine's own space" (w : World) {
   let _ = station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-local-acp-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(dir)
-  let logins = match ll_json("[{\"runtime\":\"cursor\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"},{\"runtime\":\"copilot\",\"loggedIn\":true,\"usable\":true}]") { Arr(xs) => xs; _ => [] }
-  if take_local_logins(w, dir, logins) != ["machine-cursor", "machine-copilot"] { panic("not taken up") }
+  let logins = match ll_json("[{\"runtime\":\"cursor\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  if take_local_logins(w, dir, logins) != ["machine-cursor"] { panic("not taken up") }
   let all = fn() -> Array[base_codec::Json] { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles")) }
   let p = all()[0]
   if field(p, "runtime") != "acp" || field(p, "name") != "Cursor" || field(prop(p, "acp"), "command") != "cursor-agent" || string_items(prop(prop(p, "acp"), "args")) != ["--trust", "acp"] { panic("made as " + base_codec::json_stringify(p)) }

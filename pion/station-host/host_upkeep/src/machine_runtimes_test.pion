@@ -10,9 +10,8 @@ test "a login is read of what each runtime keeps of it" {
   mr_expect(cursor_status_in("\n ✓ Logged in as lin@example.com\n") == (true, Some("lin@example.com")), "cursor signed in")
   mr_expect(cursor_status_in("Logged in") == (true, None), "cursor with no email")
   for text in ["Not logged in", "", "error"] { mr_expect(cursor_status_in(text) == (false, None), "cursor signed out: " + text) }
-  mr_expect(copilot_login_in("// made by copilot\n{\"loggedInUsers\":[{\"host\":\"https://github.com\",\"login\":\"lin\"}]}"), "copilot signed in")
-  mr_expect(copilot_login_in("{\"last_logged_in_user\":{\"login\":\"lin\"}}"), "copilot signed in, the older name")
-  for text in ["{}", "{\"loggedInUsers\":[]}", "", "// a"] { mr_expect(!copilot_login_in(text), "copilot signed out: " + text) }
+  mr_expect(machine_acp_command("cursor").is_some(), "cursor uses ACP")
+  mr_expect(machine_acp_command("copilot").is_none(), "copilot does not adopt over ACP")
   mr_expect(kiro_whoami_in("{\"account\":{\"email\":\"lin@example.com\"}}") == (true, "lin@example.com"), "kiro signed in")
   mr_expect(!kiro_whoami_in("Not logged in").0, "kiro signed out")
 }
