@@ -185,8 +185,13 @@ fn handoff_handle_chat_prepare(
   if !(prop(request, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) {
     return Err("refused: origin station does not support " + HANDOFF_CHAT_OPENED_FLAG)
   }
+  // (what a station from before kept of the chat in its file alone is in the store before this one is: found later, it would pass
+  // for what came later, `handoff_came_by`)
+  let file = handoff_in_path(data, session_key)
+  let kept = handoff_record(file)
+  match kept { Ok(Some(m)) => handoff_take_in_record(db, owner, m)?; _ => () }
   // (staged once: a word of it that comes again is answered as the first was while it is staged here, and stages nothing after that)
-  match handoff_handed_in(db, owner, data, session_key, handoff_id)? {
+  match ix(station_store::handed_in(db, handoff_id))? {
     Some(h) if h.state == station_store::HANDED_STAGED && h.session == session_key => {
       return Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
@@ -239,6 +244,8 @@ fn handoff_handle_chat_prepare(
     Ok(None) => ()
     Err(e) => return Err(e.message)
   }
+  // (nor is a file that cannot be read left to be found later. The chat is not here, so all it could say is of the past)
+  match kept { Err(e) if !station_sys::unlink(file) => return Err(e); _ => () }
   let rt_in = { let r = field(sess, "runtime"); if r != "" { r } else { "claude" } }
   let model_opt = optional(field(sess, "model"))
   let cfg = base_codec::json_obj(read_config_fields_local(data))

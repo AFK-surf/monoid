@@ -48,10 +48,18 @@ fn handoff_staged_record(db : sql_db::Db, data : String, key : String) -> Result
 }
 
 /// What the last hand-over without the files that brought session `key` here said of it: where it came from, and where its agent
-/// ran last. A chat's as the store says it. A platform thread's, and that of a chat that began here at a station from before and
-/// was not taken in yet (`handoff_take_in_record`), as its file does.
+/// ran last. A platform thread's as its file says it, a chat's as the store does, but for one that the store does not know: a
+/// station from before wrote that file, and later than all that the store has of the chat (`handoff_handle_chat_prepare`). One
+/// that cannot be read may be such a one, so where its agent ran last is not known then.
 fn handoff_came_by(db : sql_db::Db, data : String, key : String) -> Result[Option[base_codec::Json], String] {
-  match ix(station_store::handed_in_last(db, key))? { Some(h) => Ok(Some(h.record)); None => handoff_record(handoff_in_path(data, key)) }
+  let unknown = match handoff_record(handoff_in_path(data, key)) {
+    Ok(Some(m)) if ix(station_store::handed_in(db, field(m, "handoffId")))?.is_some() => Ok(None)
+    said => said
+  }
+  match ix(station_store::handed_in_last(db, key))? {
+    Some(h) => Ok(Some(match unknown { Ok(Some(m)) if field(m, "state") == "active" => m; Err(_) => without_key(h.record, HANDOFF_LAST_RAN); _ => h.record }))
+    None => unknown
+  }
 }
 
 /// Refuses what is not chat `key` staged here by hand-over `handoff_id`, in the transaction that goes on from there.
@@ -102,8 +110,8 @@ fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : 
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
   let cleared_moved = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said)?
-  // (for a station from before alone, should this one go back to it: that takes the file's word that the chat began here, so none
-  // says so before it did)
+  // (for a station from before, should this one go back to it: that takes the file's word that the chat began here, so none says so
+  // before it did. This one asks it only who refused the chat, `refused_told`)
   let _ = handoff_write_json(handoff_in_path(data, key), came)
   handoff_settle_prepared(owner, key)
   // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)

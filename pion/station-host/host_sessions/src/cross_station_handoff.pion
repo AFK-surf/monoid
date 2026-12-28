@@ -693,15 +693,16 @@ fn handoff_hold_prepared(owner : TurnOwner, session_key : String, meta : base_co
 fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {
   let dir = handoff_dir(data)
   let mut look = false
+  let said = station_store::handed_in_all_said(db)
   let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => { look = true; [] } }
   for name in names {
     if !name.starts_with("in-") || !name.ends_with(".json") { continue }
     match handoff_record(dir + "/" + name) {
       Ok(Some(m)) if field(m, "session") != "" => {
-        // (how a chat came here the store says. What a station from before kept of one is in its file alone, till the sweep had the
-        // store take that in: whether it is staged here is not taken from there)
+        // (how a chat came here the store says, if it can. What a station from before kept of one is in its file alone, till the sweep
+        // had the store take that in: whether it is staged here is not taken from there)
         let chat = field(m, "kind") == "chat"
-        if !chat || station_store::handed_in(db, field(m, "handoffId")) is Ok(None) { handoff_hold_prepared(owner, field(m, "session"), m, staged=!chat) }
+        if !chat || said.is_err() || station_store::handed_in(db, field(m, "handoffId")) is Ok(None) { handoff_hold_prepared(owner, field(m, "session"), m, staged=!chat) }
         if chat || field(m, "state") == "prepared" { look = true }
       }
       Ok(_) => ()
@@ -709,8 +710,8 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
       Err(_) => look = true
     }
   }
-  match station_store::handed_in_all_said(db) {
-    Ok(chats) => { for h in chats { let staged = h.state == station_store::HANDED_STAGED; handoff_hold_prepared(owner, h.session, h.record, staged~); if staged { look = true } } }
+  match said {
+    Ok(chats) => { for h in chats { let staged = h.state == station_store::HANDED_STAGED; handoff_hold_prepared(owner, h.session, refused_told(data, h), staged~); if staged { look = true } } }
     Err(_) => look = true
   }
   if look { owner.failover.handoff_sweep_next_mono = 1L }
