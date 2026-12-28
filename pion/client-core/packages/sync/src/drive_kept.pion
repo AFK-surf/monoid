@@ -157,13 +157,11 @@ pub struct DriveKept {
   /// A part listed before its storage write completes: readers take it during that handoff too.
   putting : Map[String, Bytes]
   /// Of each kind at most how many bytes are kept (`trim_k`'s sum, grown by every part this keeps since), valid while
-  /// `kept` and `part` are written by nothing else on this handle (`trim_db_id`, `trim_kept_gen`, `trim_part_gen`): a
+  /// `kept` and `part` are written by nothing else on this handle (`trim_guard`): a
   /// kind found within its bound again is not read again. Never less than what is kept, so a trim it skips lets nothing
   /// go that it should.
   trim_bytes : Map[String, Int64]
-  mut trim_db_id : Int
-  mut trim_kept_gen : Int64
-  mut trim_part_gen : Int64
+  trim_guard : store::DbGuard
 }
 
 /// What is kept in `db` (the device's `drive-kept` database; None where the host has none), its tables made where
@@ -204,9 +202,7 @@ pub fn DriveKept::new(db : Option[sql::Sql], host : KeptHost, now : () -> Int64)
     unfinished_cache: None,
     putting: Map::new(),
     trim_bytes: Map::new(),
-    trim_db_id: -1,
-    trim_kept_gen: 0L,
-    trim_part_gen: 0L,
+    trim_guard: store::DbGuard::new(["kept", "part"], require_trusted=false),
   }
 }
 
@@ -229,9 +225,7 @@ pub fn DriveKept::none(now : () -> Int64) -> DriveKept {
     unfinished_cache: None,
     putting: Map::new(),
     trim_bytes: Map::new(),
-    trim_db_id: -1,
-    trim_kept_gen: 0L,
-    trim_part_gen: 0L,
+    trim_guard: store::DbGuard::new(["kept", "part"], require_trusted=false),
   }
 }
 
@@ -251,7 +245,7 @@ fn kept_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit
 
 /// Whether what `trim_bytes` holds was summed of `db` as it is now: nothing wrote `kept` or `part` since but what kept it.
 fn DriveKept::trim_held(self : DriveKept, db : sql::Sql) -> Bool {
-  self.trim_db_id == db.id && self.trim_kept_gen == db.table_generation("kept") && self.trim_part_gen == db.table_generation("part")
+  self.trim_guard.is_current(db)
 }
 
 /// `trim_bytes` let go of where `db` was written since it was summed.
@@ -264,9 +258,7 @@ fn DriveKept::trim_sync(self : DriveKept, db : sql::Sql) -> Unit {
 }
 
 fn DriveKept::trim_at(self : DriveKept, db : sql::Sql) -> Unit {
-  self.trim_db_id = db.id
-  self.trim_kept_gen = db.table_generation("kept")
-  self.trim_part_gen = db.table_generation("part")
+  let _ = self.trim_guard.settle(db)
 }
 
 /// A write of `kept` or `part` that adds no byte to any kind (a reading's time, a part or file let go of): what
