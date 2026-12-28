@@ -606,8 +606,7 @@ fn handoff_handle_activate(
   }
   let row = match db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(r)) => r
-    // (it began here, and was deleted since)
-    Ok(None) => return if field(meta, "state") == "active" { Ok(done) } else { Err("unknown handoff session") }
+    Ok(None) => return Err("unknown handoff session")
     Err(e) => return Err(e.message)
   }
   let default_author = text_column(row, "created_by")
