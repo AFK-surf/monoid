@@ -1,6 +1,6 @@
 // A chat that another station hands over is staged here, and this station goes back to the version before for a while: that one begins the
-// chat, lets go of it or has it staged anew, and says so in its files alone. The store goes by the chat's row (station_store
-// handed_in.pion), so the newer one finds what became of it. (Its stations are handoff_last_ran_test.pion's.)
+// chat, or lets go of it, and says so in its files alone. The store goes by the chat's row (station_store handed_in.pion), so the newer
+// one finds what became of it. (Its stations are handoff_last_ran_test.pion's.)
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -69,9 +69,8 @@ fn hbk_begins(at : LrStation, rec : base_codec::Json, said : base_codec::Json) -
 test "handoff_back: what the version before did with a chat that is staged there is what the newer one finds, whatever it knew of it" (w : World) {
   station_sys::set_world(w)
   // ("again": that station had the chat before. The version before lets go of it as its last station calls the move off, and "anew": has
-  // it staged by the next one, which goes through. Or it begins the chat, and hands it on or deletes it then; "late": the newer one had
-  // let go of it before, and only the first word of it that the version before heard went through)
-  for again in [false, true] { for how in ["let go of", "let go of, anew", "begun", "begun, late", "begun, gone on", "begun, deleted"] {
+  // it staged by the next one, which goes through. Or it begins the chat, and hands it on or deletes it then)
+  for again in [false, true] { for how in ["let go of", "let go of, anew", "begun", "begun, gone on", "begun, deleted"] {
     let now = how + (if again { ", again" } else { "" })
     let a = lr_first("back")
     let b = lr_station("back", "station-b")
@@ -94,14 +93,12 @@ test "handoff_back: what the version before did with a chat that is staged there
         debug_assert(hn_has(b) == was && hn_stands(b, id) == "over", now + ": " + hn_has(b) + ", " + hn_stands(b, id))
         let late = hco_prepared(w, b, "station-a", id)
         debug_assert(late == "refused: the handoff is over" && hn_has(b) == was, now + ": a word of it that comes late stages nothing: " + late)
-        // (but at the version before it does, which this station went back to by then. What that staged is let go of as any other is)
+        // (but at the version before it does, which this station went back to by then. That it is over stands: nothing begins it here)
         let _ = hbk_stages_late(w, b, id)
         let b = hbk_starts(b)
-        debug_assert(hn_has(b) == "coming:ws-1, prepared " + id + ", held" && hn_stands(b, id) == "staged", now + ", staged late: " + hn_has(b) + ", " + hn_stands(b, id))
-        hn_hears(w, b, id, "not here")
-        debug_assert(hn_has(b) == was && hn_stands(b, id) == "over", now + ", staged late, let go of: " + hn_has(b) + ", " + hn_stands(b, id))
-        lr_move(w, a, b, 30000L)
-        debug_assert(hn_has(b).starts_with("ws-1, active ") && !hn_has(b).ends_with(id), now + ", staged late, the next move: " + hn_has(b))
+        debug_assert(hn_has(b).starts_with("coming:ws-1") && !hn_has(b).ends_with("held") && hn_stands(b, id) == "over", now + ", staged late: " + hn_has(b) + ", " + hn_stands(b, id))
+        let next = hco_prepared(w, b, "station-a", "h-next")
+        debug_assert(next == "session is already staging in another handoff", now + ", staged late, the next move: the chat stays where it is: " + next)
         for s in [a, b] { s.db.close() }
         continue
       }
@@ -116,12 +113,6 @@ test "handoff_back: what the version before did with a chat that is staged there
       for s in [a, b] { s.db.close() }
       continue
     }
-    let mut rec = rec
-    if how.ends_with("late") {
-      hn_hears(w, b, id, "not here")
-      debug_assert(hn_has(b) == was && hn_stands(b, id) == "over", now + ": let go of first: " + hn_has(b) + ", " + hn_stands(b, id))
-      rec = hbk_stages_late(w, b, id)
-    }
     ha_said(a, 4)
     let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
     hbk_begins(b, rec, said)
@@ -131,7 +122,7 @@ test "handoff_back: what the version before did with a chat that is staged there
     }
     if how.ends_with("deleted") { lr_run(b, "DELETE FROM sessions WHERE key=?1") }
     let b = hbk_starts(b)
-    let has = match how { "begun" => "ws-1, active " + id; "begun, late" => "ws-1, active " + id; "begun, gone on" => "handed:ws-1, active " + id; _ => "none, no record" }
+    let has = match how { "begun" => "ws-1, active " + id; "begun, gone on" => "handed:ws-1, active " + id; _ => "none, no record" }
     debug_assert(hn_has(b) == has && hn_stands(b, id) == (if how == "begun" { "began" } else { "whole" }), now + ": " + hn_has(b) + ", " + hn_stands(b, id))
     let says = lr_one(b, "SELECT COUNT(*) || '' AS v FROM handed_in WHERE session=?1 AND record IS NOT NULL")
     debug_assert(says == (if how.ends_with("deleted") { "0" } else { "1" }), now + ": where it came from is said once: " + says)
@@ -139,19 +130,38 @@ test "handoff_back: what the version before did with a chat that is staged there
     let state = ha_state(b)
     debug_assert(hrc_told(w, b, id, said).is_ok() && hn_has(b) == has && hn_stands(b, id) == "whole" && ha_state(b) == state && state == "4 waits", now + ": told once more: " + hn_has(b) + ", " + ha_state(b))
     if how.ends_with("gone on") {
-      // (nor is it over by a file that says no more than that it was staged there once. A first word of it that comes to that version
-      // once more has it staged anew, and it is asked about as any other is)
+      // (nor does it begin a second time by a file that says no more than that it was staged there once, or by a half of it that this
+      // version staged anew)
       debug_assert(handoff_write_json(handoff_in_path(b.dir, LR_KEY), rec), "its file could not go")
       let b = hbk_starts(b)
       debug_assert(hn_has(b) == has && hn_stands(b, id) == "whole", now + ", its file from before: " + hn_has(b) + ", " + hn_stands(b, id))
       let _ = hbk_stages_late(w, b, id)
       let b = hbk_starts(b)
-      debug_assert(hn_has(b) == "coming:ws-1, prepared " + id + ", held" && hn_stands(b, id) == "staged", now + ", staged once more: " + hn_has(b) + ", " + hn_stands(b, id))
-      hn_hears(w, b, id, "not here")
-      debug_assert(hn_has(b).starts_with("handed:ws-1, ") && hn_stands(b, id) == "over", now + ", staged once more, let go of: " + hn_has(b) + ", " + hn_stands(b, id))
+      debug_assert(!hn_has(b).ends_with("held") && hn_stands(b, id) == "whole", now + ", staged once more: " + hn_has(b) + ", " + hn_stands(b, id))
+      debug_assert(hrc_told(w, b, id, said).is_ok() && hn_has(b).starts_with("coming:ws-1"), now + ", staged once more, told once more: " + hn_has(b))
     }
     for s in [a, b] { s.db.close() }
   } }
+}
+
+test "handoff_back: the version before finds each move that has a chat here by its name, and stages it no second time" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("back-named")
+  let b = lr_station("back-named", "station-b")
+  let c = lr_station("back-named", "station-c")
+  // (that one answers a first word that comes again by this file, for as long as the chat has a row here)
+  let named = fn(id : String) -> String {
+    match handoff_read_json(handoff_id_path(b.dir, id)) { Some(m) if handoff_json_i64(m, "thread", 0L) > 0L => field(m, "session"); Some(_) => "of no thread"; None => "" }
+  }
+  let first = lr_stage(w, a, b, 1000L).handoff_id
+  debug_assert(named(first) == LR_KEY, "staged: '" + named(first) + "'")
+  debug_assert(hco_let_go(b, first) && named(first) == "", "let go of: '" + named(first) + "'")
+  let out = lr_stage(w, a, b, 2000L)
+  let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok() && named(out.handoff_id) == LR_KEY, "begun: '" + named(out.handoff_id) + "'")
+  lr_move(w, b, c, 3000L)
+  debug_assert(hn_has(b).starts_with("handed:ws-1") && named(out.handoff_id) == LR_KEY, "gone on: " + hn_has(b) + ", '" + named(out.handoff_id) + "'")
+  for s in [a, b, c] { s.db.close() }
 }
 
 test "handoff_back: a chat that came back with its files came by no move that was called off, though the version before left the file of that" (w : World) {

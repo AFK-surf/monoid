@@ -206,7 +206,7 @@ test "handoff_named: a word of a move that comes again once the chat began there
 
 test "handoff_named: a chat's prepare that comes again once its rows came is answered as the first was, and takes none of them back" (w : World) {
   station_sys::set_world(w)
-  // (message 4 was put aside, or there are more that wait than the last word of the move says once more)
+  // (message 4 was put aside, or there are more that wait than the last word of the move says once more. Without its files it is refused)
   for what in ["aside", "many"] { for lost in [true, false] {
     let now = what + (if lost { ", its files gone" } else { "" })
     let a = lr_first("named-twice")
@@ -219,7 +219,7 @@ test "handoff_named: a chat's prepare that comes again once its rows came is ans
     if lost { hn_files_gone(b) }
     let has = hn_has(b)
     let again = hco_prepared(w, b, "station-a", out.handoff_id)
-    debug_assert(again == "taken" && hn_has(b) == has && has == "coming:ws-1, prepared " + out.handoff_id + ", held" && ha_state(b) == left, now + ": again: " + again + ", " + hn_has(b))
+    debug_assert(again == (if lost { "the handoff could not be kept on the target station" } else { "taken" }) && hn_has(b) == has && has == "coming:ws-1, prepared " + out.handoff_id + ", held" && ha_state(b) == left, now + ": again: " + again + ", " + hn_has(b))
     debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok() && ha_state(b) == left && lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", now + ": begun: " + (if what == "many" { ha_state(b).length().to_string() } else { ha_state(b) }))
     a.db.close()
     b.db.close()
@@ -268,7 +268,7 @@ test "handoff_named: a chat that a move with its files brings is that one's, wha
     still("a look")
     for id in [half, "h-next"] {
       let said = hco_prepared(w, b, "station-a", id)
-      debug_assert(said.contains("already live") || said.contains("already staging") || said.contains("comes here with its files"), how + ", prepare of " + id + ": " + said)
+      debug_assert(said.contains("already live") || said.contains("already staging") || said.contains("comes here with its files") || id == half && said == "refused: the handoff is over", how + ", prepare of " + id + ": " + said)
       still("prepare of " + id)
     }
     debug_assert(hrc_told(w, b, half, base_codec::json_obj([(HANDOFF_DELTAS[0], base_codec::json_arr([]))])).is_err(), how + ": to begin")

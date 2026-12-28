@@ -191,9 +191,12 @@ fn handoff_handle_chat_prepare(
   // for what came later, `handoff_came_by`)
   let file = handoff_in_path(data, session_key)
   match handoff_record(file) { Ok(Some(m)) => handoff_take_in_record(db, owner, m)?; _ => () }
-  // (staged once: a word of it that comes again is answered as the first was while it is staged here, and stages nothing after that)
+  // (staged once: a word of it that comes again is answered as the first was while it is staged here, and stages nothing after that. One
+  // that was refused as its files could not be written is refused still)
+  let named = handoff_record(handoff_id_path(data, handoff_id))?
   match ix(station_store::handed_in(db, handoff_id))? {
     Some(h) if h.state == station_store::HANDED_STAGED && h.session == session_key => {
+      if named.is_none() { return Err("the handoff could not be kept on the target station") }
       return Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
         ("session", base_codec::json_str(session_key)),
@@ -203,7 +206,7 @@ fn handoff_handle_chat_prepare(
     }
     Some(_) => return Err("refused: the handoff is over")
     // (one that a station from before took, by the name it kept of it)
-    None => if handoff_record(handoff_id_path(data, handoff_id))?.is_some() { return Err("refused: the handoff is over") }
+    None => if named.is_some() { return Err("refused: the handoff is over") }
   }
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
@@ -471,12 +474,17 @@ fn handoff_handle_chat_prepare(
   enqueue_usage_maintenance()
   handoff_lease(owner, session_key)
   // (in place of what the file said of a move before, which nobody finds later either: the chat is not here, so that is of the past.
-  // Only now: it would tell the next start, and a station from before too, of one that the store could not keep)
+  // Only now: it would tell the next start, and a station from before too, of one that the store could not keep. By its name that one
+  // knows what was staged here, and stages it no second time. Where they cannot be written its last station is told so, and calls it off:
+  // nobody else says that a move is over)
   let list = if refused.length() > 0 { refused_json(refused, now_ms) } else { base_codec::json_null() }
-  if !handoff_write_json(file, handoff_refused_file(with_key(in_meta, "refused", list))) {
-    let _ = handoff_chat_cleanup_prepared(db, owner, data, session_key, in_meta)
-    return Err("the handoff could not be kept on the target station")
-  }
+  handoff_keep_staged(data, session_key, handoff_id, handoff_refused_file(with_key(in_meta, "refused", list)), base_codec::json_obj([
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("session", base_codec::json_str(session_key)),
+    ("thread", sql_db::int64_to_json(tid_out)),
+    ("link", base_codec::json_str(link)),
+    ("createdAt", sql_db::int64_to_json(now_ms)),
+  ]))?
   refused_keep(owner, session_key, refused, now_ms)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),

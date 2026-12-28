@@ -89,20 +89,16 @@ fn handoff_file_is_over(db : sql_db::Db, meta : base_codec::Json) -> Result[Bool
 }
 
 /// Takes into the store what the file of a chat's hand-over here says, `meta`: one of a station from before, which kept that
-/// there alone. (this station's own is a copy, of one that the store has)
+/// there alone. What the store knows of a hand-over by its name stands, whatever a file says: this station's own is a copy, and one from
+/// before knows nothing of what is over here, and stages it anew where the first word of it comes to that late.
 fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec::Json) -> Result[Unit, String] {
   let (key, handoff_id) = (field(meta, "session"), field(meta, "handoffId"))
-  if field(meta, "kind") != "chat" || handoff_id == "" { return Ok(()) }
-  // (that station may have staged one since that ended here, or begun one that was called off: it knows nothing of that, and the
-  // first word of it came late)
-  let known = match ix(station_store::handed_in(db, handoff_id))? { Some(h) => h.state; None => "" }
-  let active = field(meta, "state") == "active"
-  if known == station_store::HANDED_STAGED || active && known != "" && known != station_store::HANDED_OVER { return Ok(()) }
+  if field(meta, "kind") != "chat" || handoff_id == "" || ix(station_store::handed_in(db, handoff_id))?.is_some() { return Ok(()) }
   let said = without_key(meta, "refused")
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     let row = handoff_ws_of(t, key)?
     let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
-    if active || live && known == "" {
+    if field(meta, "state") == "active" || live {
       // (of one deleted since, only that it began)
       if row.is_none() { return ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_WHOLE)) }
       let whole = prop(meta, "activatedByOrigin") is Bool(true)
@@ -112,7 +108,7 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
     }
     if row != Some("coming:" + field(meta, "workspace")) || handoff_staged_chat(t, key)?.is_some() {
       // (it was let go of, and only its file could not go)
-      return if known == "" { ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_OVER)) } else { Ok(()) }
+      return ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_OVER))
     }
     if coming_here(owner, key) { return Err("the chat comes here with its files") }
     ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_STAGED, record=said))
@@ -152,8 +148,9 @@ fn handoff_chat_begin(
   Ok(cleared_moved)
 }
 
-/// Keeps what is staged here as a platform thread's session `session_key`: its record, and the one its hand-over names it by.
-/// Said in the transaction that stages it, or a crash between the two left rows here that no record says anything of.
+/// Keeps the files of what is staged here as session `session_key`: its own, and the one its hand-over names it by. A platform thread's say
+/// all of it, and are written in the transaction that stages it, or a crash between the two left rows here that no record says anything of.
+/// Those of a chat, which the store has, only once that is done (`handoff_handle_chat_prepare`).
 fn handoff_keep_staged(data : String, session_key : String, handoff_id : String, meta : base_codec::Json, named : base_codec::Json) -> Result[Unit, String] {
   if handoff_write_json(handoff_in_path(data, session_key), meta) && handoff_write_json(handoff_id_path(data, handoff_id), named) {
     Ok(())
@@ -281,7 +278,7 @@ fn handoff_chat_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : Stri
     enqueue_usage_maintenance()
   }
   if !handoff_let_go_of_staged(owner, session_key, ws_dir, cleanup) { return false }
-  let _ = station_sys::unlink(handoff_in_path(data, session_key))
+  handoff_unkeep_staged(data, session_key, handoff_id)
   true
 }
 

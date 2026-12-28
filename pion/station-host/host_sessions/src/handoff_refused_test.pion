@@ -384,8 +384,8 @@ test "refused accounts: a move that came to nothing here keeps the chat off no a
   a.refuse(key, "team", HR_TEAM, HR_NOW)
   let carry = a.carry(key, "rate_limit", HR_NOW)
   // ("not staged": the store finds that it cannot only as it commits, and its last station calls it off here too or not. "not written": its
-  // file cannot be. "called off": its file could not go then. The chat comes with its files after that, and this station starts again,
-  // "not read": its store unable to say at first that the move is over)
+  // file cannot be, and its last station asks once more before it calls it off. "called off": its file could not go then. The chat comes with
+  // its files after that, and this station starts again, "not read": its store unable to say at first that the move is over)
   for how in ["staged", "not staged", "not staged, called off", "not written", "called off", "called off, not read"] {
     let b = hr_station("station-b", [("mine", "lin@example.com", 10, "", ""), ("mei", "mei@example.com", 60, "", "")])
     let db = b.store.db
@@ -402,15 +402,20 @@ test "refused accounts: a move that came to nothing here keeps the chat off no a
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
     ])
     let cloud = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b"))])
+    let asked = fn() -> Result[base_codec::Json, String] {
+      handoff_handle_chat_prepare(None, db, b.owner, b.dir, cloud, "station-b", "station-b", "station-a", "ws-1", refused_said(ask, carry), HR_NOW)
+    }
     if how == "not written" { files(320) }
-    let took = handoff_handle_chat_prepare(None, db, b.owner, b.dir, cloud, "station-b", "station-b", "station-a", "ws-1", refused_said(ask, carry), HR_NOW)
+    let took = asked()
     let path = handoff_in_path(b.dir, key)
     let staged = how == "staged" || how.starts_with("called off")
     debug_assert(took.is_ok() == staged && (handoff_record(path) is Ok(None)) == !staged, how + ": its file tells of it once it is staged: " + (match took { Ok(_) => "taken"; Err(e) => e }))
+    let stands = fn() -> String { match station_store::handed_in(db, "h-1") { Ok(Some(h)) => h.state; _ => "unknown" } }
     if how == "not written" {
-      let stands = match station_store::handed_in(db, "h-1") { Ok(Some(h)) => h.state; _ => "unknown" }
-      debug_assert(stands == "over" && !b.owner.failover.handoff_prepared.contains(key) && !b.owner.failover.handoff_refused.contains(key), how + ": nor is any of it here: " + stands)
       files(448)
+      debug_assert(stands() == "staged" && asked().is_err() && b.owner.failover.handoff_prepared.contains(key), how + ": it is refused as long as it is there: " + stands())
+      debug_assert(handoff_handle_abort(db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", "h-1", key)).is_ok(), how + ": called off")
+      debug_assert(stands() == "over" && !b.owner.failover.handoff_prepared.contains(key) && !b.owner.failover.handoff_refused.contains(key), how + ": nor is any of it here: " + stands())
     }
     if how.contains("called off") {
       files(if staged { 320 } else { 448 })

@@ -568,11 +568,13 @@ test "handoff_recover: what a station from before kept of a chat is not found la
     lr_turn(c, 2500)
     if how.starts_with("not read") { debug_assert(station_sys::chmod(path, 0) && handoff_record(path).is_err(), "its file") }
     if how != "listed" {
-      // (what is there could not be written over, and would be found again)
+      // (what is there could not be written over, and would be found again. Its last station is told so, and calls the move off)
       files(if how == "not listed" { 64 } else { 320 })
       let was = hn_has(b)
       let stays = lr_ask(w, c, [b], 3000L)
       debug_assert(!stays.ok && stays.error.ends_with(": the handoff could not be kept on the target station") && lr_one(c, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", how + ": it stays: " + stays.error)
+      let off = handoff_handle_abort(b.db, b.owner, b.dir, "station-c", "ws-1", handoff_abort_request("ws-1", stays.handoff_id, LR_KEY))
+      debug_assert(off.is_ok() && stays.handoff_id != "" && hn_stands(b, stays.handoff_id) == "over", how + ": called off")
       debug_assert(hn_has(b).starts_with("handed:ws-1, ") && !hn_has(b).ends_with("held"), how + ": nothing of it is staged: " + was + ", then " + hn_has(b))
       files(448)
     }
