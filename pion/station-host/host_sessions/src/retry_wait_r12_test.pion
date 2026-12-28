@@ -277,12 +277,12 @@ test "retry_wait_r12 5: hydrate_restored_retry_wait transient DB read error yiel
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _n : Int) -> Unit {
       if !tripped && sql.contains("FROM turns") && sql.contains("session_key") {
         tripped = true
-        let _ = db.exec("ALTER TABLE turns RENAME TO turns_gone_r12")
+        let _ = db.exec("CREATE TEMP VIEW turns AS SELECT * FROM away")
       }
     }))
     let res = deliver_pending(w, s, engine, db, owner)
     db.set_query_observer(None)
-    if tripped { let _ = db.exec("ALTER TABLE turns_gone_r12 RENAME TO turns") }
+    if tripped { let _ = db.exec("DROP VIEW temp.turns") }
     debug_assert(tripped && res.is_ok(), "p2: fault tripped cleanly")
     debug_assert(!owner.failed_input.contains(key), "p2: failed_input stays empty")
     debug_assert(rq_drain_launches(told).length() == 0, "p2: zero InputWork launched on transient error")

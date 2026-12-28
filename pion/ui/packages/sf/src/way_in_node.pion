@@ -184,6 +184,7 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
   let rippled : signals::Ref[Option[PressLook]] = signals::ref_new(Option::None)
   let hold = ripple_hold(rippled, fn() { !busy() })
   headless::button(made_for=loc, body, label, fn(_) { press() }, disabled=busy, hold=hold, fn(v, b) {
+    hand_since_rest_node(v, busy)
     v.focus_ring_theme(loc="src/controls/way_in_node.pion@ui") |> ignore
     let theme = fn() { ui::tree_theme() }
     let lit = fn() { b.hovered() || b.pressed() }

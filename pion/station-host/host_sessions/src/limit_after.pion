@@ -116,13 +116,19 @@ fn limit_shown_on(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key
 fn ProfileDoor::quota_again(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, now_ms : Int64) -> Option[Bool] {
   let p = match profile_from_config(w_opt, self.data, id) { Some(v) => v; None => return None }
   if self.tokens.suppress_bg_io { return Some(true) }
-  if !is_borrowed(p) && is_local_claude_setup_token_at(self.data, p, now_ms) {
-    // (one probed a moment ago is not probed again: what it told stands; one being probed now is waited for)
-    let probed = self.tokens.probing.contains(id)
-    return match self.token_quota_at(w_opt, db, owner, id, true, None, now_ms) {
-      None => Some(false)
-      Some(r) => if r.status == 200 { Some(!probed) } else { None }
+  if !is_borrowed(p) {
+    match local_claude_setup_token_state_at(self.data, p, now_ms) {
+      StSetup => {
+        // (one probed a moment ago is not probed again: what it told stands; one being probed now is waited for)
+        let probed = self.tokens.probing.contains(id)
+        return match self.token_quota_at(w_opt, db, owner, id, true, None, now_ms, prof_opt=Some(p)) {
+          None => Some(false)
+          Some(r) => if r.status == 200 { Some(!probed) } else { None }
+        }
+      }
+      StCredError => return None
+      StNotSetup => ()
     }
   }
-  if (if is_borrowed(p) { self.submit_ask_host(id, false, None) } else { self.submit_quota(id, p, None) }) { Some(false) } else { None }
+  if (if is_borrowed(p) { self.submit_ask_host(id, false, None, db=Some(db), prof=Some(p)) } else { self.submit_quota(id, p, None, db=Some(db)) }) { Some(false) } else { None }
 }

@@ -1256,6 +1256,8 @@ fn ClientCore::bring_lock_k(
           one_said(id, v)
         }
         let delivery_done = [false]
+        let last_waiting : Array[Option[effect::EffectError]] = [None]
+        let wait_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
         let readback = fn(why : String) -> Unit {
           match readback_entry {
             Some(entry) if self.fence_broken(fence).is_none() =>
@@ -1269,65 +1271,38 @@ fn ClientCore::bring_lock_k(
             match ex {
               effect::Exit::Succeeded(_) if !delivery_done[0] => {
                 delivery_done[0] = true
-                readback("offline")
+                match wait_fiber[0] {
+                  Some(wf) => {
+                    wait_fiber[0] = None
+                    wf.interrupt()
+                  }
+                  None => ()
+                }
+                let why = match last_waiting[0] {
+                  Some(le) => lock_bring_refusal_message(le, self.lang, self.cloud_origin)
+                  None => "offline"
+                }
+                readback(why)
               }
               _ => ()
             }
             dk(effect::Exit::Succeeded(()))
           })
         })
-        let _ = self.rt.fork_quiet_named("lock-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          (tr.request_k)("POST", "/lock", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
-            deadline.interrupt()
-            if delivery_done[0] {
-              fk(effect::Exit::Succeeded(()))
-              return
-            }
-            delivery_done[0] = true
-            match (ex, readback_entry) {
-              (effect::Exit::Failed(e), Some(_)) =>
-              if is_transient_station_transport_error(e) {
-                readback(effect_error_text(e))
-                fk(effect::Exit::Succeeded(()))
-                return
-              }
-              _ => ()
-            }
-            let v = match ex {
-              effect::Exit::Succeeded(reply) => {
-                let data = match base_codec::json_parse(bytes_to_str(reply.body)) {
-                  base_codec::JsonParseResult::Ok(j) => j
-                  base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-                }
-                if reply.status >= 200 && reply.status < 300 {
-                  let fs = [("head", match base_codec::json_get(data, "head") { Some(h) => h; None => base_codec::json_null() })]
-                  match base_codec::json_get(data, "taken") {
-                    Some(t) => fs.push(("taken", t))
-                    None => ()
-                  }
-                  base_codec::json_obj(fs)
-                } else {
-                  let e = station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin)
-                  base_codec::json_obj([
-                    ("error", base_codec::json_str(e.message)),
-                    ("code", base_codec::json_str(e.code)),
-                    ("status", base_codec::json_int(reply.status)),
-                  ])
-                }
-              }
-              effect::Exit::Failed(e) => {
-                let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
-                  Some(ce) => ce.message
-                  None => effect_error_text(e)
-                }
-                base_codec::json_obj([("error", base_codec::json_str(msg))])
-              }
-              effect::Exit::Interrupted => base_codec::json_obj([("error", base_codec::json_str("interrupted"))])
-            }
-            once(v)
-            fk(effect::Exit::Succeeded(()))
-          })
-        })
+        let st = LockBringState::{
+          fence: fence,
+          id: id,
+          tr: tr,
+          payload: payload,
+          readback_entry: readback_entry,
+          deadline: deadline,
+          delivery_done: delivery_done,
+          last_waiting: last_waiting,
+          wait_fiber: wait_fiber,
+          readback: readback,
+          once: once,
+        }
+        self.bring_lock_attempt_k(st, LOCK_WAITING_BACKOFF_INIT_MS)
       }
     }
   }

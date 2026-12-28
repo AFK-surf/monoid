@@ -1,0 +1,93 @@
+import "base_codec"
+
+fn sh_map_reuse_index(
+  k : String,
+  xv : base_codec::Json,
+  i : Int,
+  delta : Int,
+  pfs : Array[(String, base_codec::Json)],
+  wfs : Array[(String, base_codec::Json)],
+) -> Int {
+  let pn = pfs.length()
+  if i < pn && pfs[i].0 == k && wfs[i].0 == k && physical_equal(pfs[i].1, xv) {
+    return i
+  }
+  let d = i + delta
+  if d >= 0 && d < pn && d != i && pfs[d].0 == k && wfs[d].0 == k && physical_equal(pfs[d].1, xv) {
+    return d
+  }
+  if i > 0 && i - 1 < pn && pfs[i - 1].0 == k && wfs[i - 1].0 == k && physical_equal(pfs[i - 1].1, xv) {
+    return i - 1
+  }
+  if i + 1 < pn && pfs[i + 1].0 == k && wfs[i + 1].0 == k && physical_equal(pfs[i + 1].1, xv) {
+    return i + 1
+  }
+  -1
+}
+
+/// `sh_walk_map` for a strictly sorted map, reusing previously walked entries whose key matches
+/// and raw value is physically equal to `pfs` (valid when `pfs.length() == wfs.length()`).
+fn sh_walk_map_reusing(
+  v : base_codec::Json,
+  fs : Array[(String, base_codec::Json)],
+  inner : SchTy,
+  pfs : Array[(String, base_codec::Json)],
+  wfs : Array[(String, base_codec::Json)],
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let n = fs.length()
+  if n == 0 {
+    return v
+  }
+  for i in 1..<n {
+    if fs[i].0 <= fs[i - 1].0 {
+      return sh_walk_map(v, inner, ctx)
+    }
+  }
+  let delta = pfs.length() - n
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  for i in 0..<n {
+    let (k, xv) = fs[i]
+    let hit = sh_map_reuse_index(k, xv, i, delta, pfs, wfs)
+    if hit >= 0 {
+      let reused = wfs[hit].1
+      match out {
+        Some(o) => o.push((k, reused))
+        None =>
+        if !physical_equal(reused, xv) {
+          out = Some(sh_fields_upto(fs, i, n))
+          match out {
+            Some(o) => o.push((k, reused))
+            None => ()
+          }
+        }
+      }
+      continue
+    }
+    let y = sh_walk(xv, inner, ctx)
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push((k, y))
+        None =>
+        if !physical_equal(y, xv) {
+          out = Some(sh_fields_upto(fs, i, n))
+          match out {
+            Some(o) => o.push((k, y))
+            None => ()
+          }
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_fields_upto(fs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_obj(o)
+    None => v
+  }
+}

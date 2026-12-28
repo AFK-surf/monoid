@@ -534,43 +534,51 @@ pub fn apply_prefs_patch(
   fill : Bool,
   now : Int64,
 ) -> Result[base_codec::Json, String] {
+  apply_prefs_patch_checked(current, patch, fill, now, false)
+}
+
+/// Variant of `apply_prefs_patch` skipping unchanged-field cleaning and full kept-map rescans
+/// when `validated` proves `current` was already normalized and passed `apply_prefs_patch`.
+pub fn apply_prefs_patch_checked(
+  current : base_codec::Json,
+  patch : base_codec::Json,
+  fill : Bool,
+  now : Int64,
+  validated : Bool,
+) -> Result[base_codec::Json, String] {
   match patch {
     base_codec::Json::Obj(_) => ()
     _ => return Err("params must be an object")
   }
   let (prefs, _) = obj_to_map(current)
-  // Clean legacy / deprecated fields matching TS prefs.ts
-  match prefs.get("listFilter") {
-    Some(lf) => prefs.set("listFilter", filter_list_filters(lf))
-    None => ()
-  }
-  prefs.remove("chatPage")
-  glass_frost_forward(prefs)
-  // (what an older build kept for experimental features since graduated is not kept on: `experimentalOf`)
-  match prefs.get("experimental") {
-    Some(raw) => {
-      let on = experimental_json(base_codec::json_obj([("experimental", raw)]))
-      match on {
-        base_codec::Json::Obj(fs) => if fs.length() > 0 { prefs.set("experimental", on) } else { prefs.remove("experimental") }
-        _ => prefs.remove("experimental")
-      }
-    }
-    None => ()
-  }
-  match classic_of(prefs.get("classic")) {
-    Some(c) => prefs.set("classic", c)
-    None => prefs.remove("classic")
-  }
-  prefs.remove("onlyDecisions")
-  prefs.remove("decisionsDeferred")
-  prefs.remove("railUsage")
-  prefs.remove("openLinks")
-  prefs.remove("rateOverlay")
-  prefs.remove("pokeModel")
-
   let (patch_m, _) = obj_to_map(patch)
   let patch_keys = patch_m.keys()
   sort_strings_asc(patch_keys)
+  let fast_maps : Map[String, Bool] = Map::new()
+  // Clean legacy / deprecated fields matching TS prefs.ts (already clean when `validated` and untouched).
+  if !validated || patch_m.contains("listFilter") {
+    match prefs.get("listFilter") {
+      Some(lf) => prefs.set("listFilter", filter_list_filters(lf))
+      None => ()
+    }
+  }
+  if !validated {
+    prefs.remove("chatPage")
+    glass_frost_forward(prefs)
+    for old_k in ["onlyDecisions", "decisionsDeferred", "railUsage", "openLinks", "rateOverlay", "pokeModel"] { prefs.remove(old_k) }
+  }
+  if !validated || match prefs.get("experimental") { Some(base_codec::Json::Obj(_)) | None => false; _ => true } {
+    match prefs.get("experimental") {
+      Some(raw) => match experimental_json(base_codec::json_obj([("experimental", raw)])) {
+        base_codec::Json::Obj(fs) if fs.length() > 0 => prefs.set("experimental", base_codec::Json::Obj(fs))
+        _ => prefs.remove("experimental")
+      }
+      None => ()
+    }
+  }
+  if !validated || match prefs.get("classic") { Some(base_codec::Json::Obj(_)) | None => false; _ => true } {
+    match classic_of(prefs.get("classic")) { Some(c) => prefs.set("classic", c); None => prefs.remove("classic") }
+  }
 
   for pi in 0..<patch_keys.length() {
     let field = patch_keys[pi]
@@ -680,6 +688,16 @@ pub fn apply_prefs_patch(
       }
       prefs.set("badgeKinds", badge_kinds_of(prefs, map_to_sorted_obj(merged_bk)))
     } else if is_obj && is_map_pref_field(field) {
+      if prefs_single_map_update(prefs.get(field), field, value, fill, now, validated) is Some(res) {
+        match res {
+          Ok(updated) => {
+            prefs.set(field, updated)
+            fast_maps.set(field, true)
+            continue
+          }
+          Err(e) => return Err(e)
+        }
+      }
       let prev_map_j = match prefs.get(field) {
         Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
         Some(_) => continue
@@ -917,55 +935,45 @@ pub fn apply_prefs_patch(
     }
   }
 
-  // Cap `chatTabs` to TABS_KEPT (200) by oldest `at`.
-  match prefs.get("chatTabs") {
-    Some(base_codec::Json::Obj(_)) => {
-      let (tabs_m, _) = obj_to_map(match prefs.get("chatTabs") { Some(t) => t; None => base_codec::json_obj([]) })
-      let tks = tabs_m.keys()
-      if tks.length() > TABS_KEPT {
-        let pairs : Array[(Int64, String)] = []
-        for i in 0..<tks.length() {
-          let tk = tks[i]
-          let at = match tabs_m.get(tk) {
-            Some(tv) =>
-            match base_codec::json_get(tv, "at") {
-              Some(base_codec::Json::Num(n, _)) => n.to_int64()
-              _ => 0.to_int64()
+  // Cap `chatTabs` to TABS_KEPT (200) by oldest `at` (skip when validated and untouched or fast-updated).
+  if (!validated || (patch_m.contains("chatTabs") && !fast_maps.contains("chatTabs"))) {
+    match prefs.get("chatTabs") {
+      Some(base_codec::Json::Obj(_)) => {
+        let (tabs_m, _) = obj_to_map(match prefs.get("chatTabs") { Some(t) => t; None => base_codec::json_obj([]) })
+        let tks = tabs_m.keys()
+        if tks.length() > TABS_KEPT {
+          let pairs : Array[(Int64, String)] = []
+          for i in 0..<tks.length() {
+            let tk = tks[i]
+            let at = match tabs_m.get(tk) {
+              Some(tv) => match base_codec::json_get(tv, "at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+              None => 0L
             }
-            None => 0.to_int64()
+            pairs.push((at, tk))
           }
-          pairs.push((at, tk))
-        }
-        for i in 1..<pairs.length() {
-          let cur = pairs[i]
-          let mut j = i - 1
-          while j >= 0 && pairs[j].0 > cur.0 {
-            pairs[j + 1] = pairs[j]
-            j -= 1
+          for i in 1..<pairs.length() {
+            let cur = pairs[i]
+            let mut j = i - 1
+            while j >= 0 && pairs[j].0 > cur.0 { pairs[j + 1] = pairs[j]; j -= 1 }
+            pairs[j + 1] = cur
           }
-          pairs[j + 1] = cur
+          for i in 0..<(pairs.length() - TABS_KEPT) { tabs_m.remove(pairs[i].1) }
+          prefs.set("chatTabs", map_to_sorted_obj(tabs_m))
         }
-        let drop_n = pairs.length() - TABS_KEPT
-        for i in 0..<drop_n {
-          tabs_m.remove(pairs[i].1)
-        }
-        prefs.set("chatTabs", map_to_sorted_obj(tabs_m))
       }
+      _ => ()
     }
-    _ => ()
   }
-
-  match prefs.get("listFilter") {
-    Some(base_codec::Json::Obj(filters)) => {
-      for filter in filters {
-        match filter.1 {
-          base_codec::Json::Str(value) if is_list_filter_value(value) => ()
-          _ => return Err("invalid:listFilter." + filter.0)
+  if !validated || patch_m.contains("listFilter") {
+    match prefs.get("listFilter") {
+      Some(base_codec::Json::Obj(filters)) => {
+        for filter in filters {
+          match filter.1 { base_codec::Json::Str(value) if is_list_filter_value(value) => (); _ => return Err("invalid:listFilter." + filter.0) }
         }
       }
+      Some(_) => return Err("invalid:listFilter")
+      None => ()
     }
-    Some(_) => return Err("invalid:listFilter")
-    None => ()
   }
 
   // Field validators matching TS prefs.ts
@@ -1250,9 +1258,14 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:screenKeepCtrl")
     None => ()
   }
-  match check_kept_maps(prefs) {
-    Err(f) => return Err("invalid:" + f)
-    Ok(_) => ()
+  if validated {
+    for fk in ["saveTo", "webPartitions", "qcc", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"] {
+      if patch_m.contains(fk) && !fast_maps.contains(fk) && !check_kept_map_field(fk, prefs.get(fk)) {
+        return Err("invalid:" + fk)
+      }
+    }
+  } else if check_kept_maps(prefs) is Err(f) {
+    return Err("invalid:" + f)
   }
   match prefs.get("fillOff") {
     Some(base_codec::Json::Bool(_)) => ()
@@ -1346,16 +1359,20 @@ pub fn device_archive_hint(db : sql::Sql) -> String {
 
 /// Apply `patch` (with `fill` and `now`) and persist to `account_doc("prefs")`.
 pub fn set_device_prefs(db : sql::Sql, patch : base_codec::Json, fill : Bool, now : Int64) -> Result[base_codec::Json, String] {
-  update_device_prefs(db, fn(cur) { apply_prefs_patch(cur, patch, fill, now) })
+  update_device_prefs(db, fn(cur) {
+    let next = apply_prefs_patch_checked(cur, patch, fill, now, is_device_prefs_validated(db, cur))?
+    Ok(next)
+  }, mark_valid=true)
 }
 
-fn update_device_prefs(db : sql::Sql, change : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
+fn update_device_prefs(db : sql::Sql, change : (base_codec::Json) -> Result[base_codec::Json, String], mark_valid : Bool = false) -> Result[base_codec::Json, String] {
   let cur = match get_device_prefs(db) {
     sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
     sql::SqlResult::Ok(j) => j
   }
   let next = change(cur)?
   if put_device_prefs_doc(db, next) is sql::SqlResult::Err(e) { return Err("sql_error:" + e.to_string()) }
+  if mark_valid { mark_device_prefs_validated(db, next) }
   Ok(next)
 }
 
@@ -1447,22 +1464,9 @@ fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put 
   let mut target = PREFS_DOC_NAME
   let mut delta = ""
   if enabled && doc is base_codec::Json::Obj(_) {
-    let raw = match get_account_doc(db, PREFS_DOC_NAME) { sql::SqlResult::Ok(v) => v.unwrap_or(""); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
-    let length = raw.to_bytes().length()
-    if length >= PREFS_OVERLAY_MIN_BASE {
-      let base = if row_cache_get_account_doc_json(db, PREFS_BASE_CACHE_NAME) is Some(j) { j } else {
-        let parsed = station_part_parsed(raw)
-        row_cache_put_account_doc_json(db, read_gen, PREFS_BASE_CACHE_NAME, parsed)
-        parsed
-      }
-      if prefs_edits(base, doc, Some(prefs_base_sig(raw)), [], "") is Some(ov) {
-        target = PREFS_OVERLAY_DOC_NAME
-        if ov is base_codec::Json::Obj(fields) && fields.length() > 0 {
-          delta = base_codec::json_stringify(ov)
-          let size = delta.to_bytes().length()
-          if size > PREFS_OVERLAY_MAX_BYTES || size * 4 > length { target = PREFS_DOC_NAME }
-        }
-      }
+    match prefs_try_overlay(db, doc, read_gen) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok((t, d)) => { target = t; delta = d }
     }
   }
   if target == PREFS_DOC_NAME {

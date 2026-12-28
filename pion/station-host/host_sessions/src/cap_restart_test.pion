@@ -1,18 +1,325 @@
 import "base_codec"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // What a chat waiting at its account's cap goes on with, or is left to a person with, over a restart (cap_restart.pion),
 // at the cap of calls in an hour and at the one of sessions alike. The helpers are hourly_cap_restart_test.pion's.
 
+let HCR_DEFAULT_POLICY_JSON : String = "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}"
+let CR_DEFAULT_POLICY : Mutex[Array[SchedPolicy]] = Mutex::new([])
+let CR_STORES : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let CR_BASE_CLOUD : String = "{\"station\":\"station-rpf\",\"workspace\":\"W1\"}"
+
+fn hcr_default_policy() -> SchedPolicy {
+  CR_DEFAULT_POLICY.with_lock(fn(slot : Array[SchedPolicy]) -> SchedPolicy {
+    if slot.length() > 0 { return slot[0] }
+    let parsed = match base_codec::json_parse(HCR_DEFAULT_POLICY_JSON) { Ok(j) => j; Err(e) => panic("policy json: " + e) }
+    let (text, hash) = match canonical_policy(parsed) { Ok(v) => v; Err(e) => panic("canonical policy: " + base_codec::json_stringify(e)) }
+    let pol = SchedPolicy::{ epoch: 1L, hash: hash, text: text }
+    slot.push(pol)
+    pol
+  })
+}
+
+fn cr_seed_rows(db : sql_db::Db, workdir : String, hourly : Bool, pol : SchedPolicy) -> Result[Unit, sql_db::SqlError] {
+  let pinned = if hourly { 0 } else { 1 }
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + (HCR_NOW + 3600000L).to_string() + "}]}"
+  db.run("INSERT OR REPLACE INTO scheduling_policy(ws, epoch, policy_hash, json) VALUES('W1', ?1, ?2, ?3)", [sql_db::int64_to_json(pol.epoch), base_codec::json_str(pol.hash), base_codec::json_str(pol.text)])?
+  for it in [("p1", "acct-a"), ("p2", "acct-a"), ("p3", "acct-b")] {
+    let check = "{\"state\":\"ok\",\"account\":\"" + it.1 + "\",\"checkedAt\":" + HCR_NOW.to_string() + ",\"models\":[\"claude-opus-4-1\"]}"
+    let _ = db.run(
+      "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, ?3, ?4, ?3)",
+      [base_codec::json_str(it.0), base_codec::json_str(check), sql_db::int64_to_json(HCR_NOW), base_codec::json_str(quota)],
+    )?
+  }
+  let _ = db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,runtime_session_id,workspace,token,created_at,last_active_at,ws) VALUES('chat','ember','chat','claude','p1',?1,'claude-opus-4-1','rt-chat',?2,'tok-chat',1,1,'W1')",
+    [base_codec::json_int(pinned), base_codec::json_str(workdir)],
+  )?
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','chat.1','chat',1)", [])?
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat','ember',1)", [])?
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','lin@example.com','hi',1)", [])?
+  Ok(())
+}
+
+fn hcr_seed_store(path : String, hourly : Bool) -> Unit {
+  let of = if hourly { "calls" } else { "sessions" }
+  let pol = hcr_default_policy()
+  CR_STORES.with_lock(fn(made : Map[String, String]) -> Unit {
+    if !made.contains(of) {
+      let first = scratch("hcr-seed-store-" + of) + "/stillfail.db"
+      let st = match station_store::Store::open(first) { Ok(st) => st; Err(e) => panic(e.message) }
+      sched_must(read_indexes(st.db).is_ok(), "read indexes")
+      sched_must(sched_policy_ensure(st.db).is_ok(), "ensure scheduling_policy")
+      sched_must(cr_seed_rows(st.db, "", hourly, pol).is_ok(), "seed cr rows")
+      st.close()
+      sched_must(station_sys::lstat_raw(first + "-wal").is_none(), "all in the one file")
+      made.set(of, first)
+    }
+    sched_must(station_sys::clone_file(made[of], path, true).is_ok(), "clone cr store")
+  })
+}
+
+fn cr_cfg_for(dir : String, hourly : Bool) -> String {
+  let base = hc_cfg(dir)
+  if hourly { base } else { base.replace("Sessions\":8", "Sessions\":1") }
+}
+
 // A station with one chat, its account held to 10 calls an hour, or (`hourly` false) to one session at a time.
 fn cr_station(name : String, hourly : Bool) -> (String, SessionEngine, sql_db::Db) {
-  let (dir, engine, db) = hcr_station(name + (if hourly { "-calls" } else { "-sessions" }))
-  if !hourly {
-    sched_must(station_sys::write_file_atomic(dir + "/config.json", hc_cfg(dir).replace("Sessions\":8", "Sessions\":1").to_bytes(), mode=384), "one at a time")
-    sched_must(db.exec("UPDATE sessions SET profile_pinned=1").is_ok(), "kept to its account")
-  }
+  let dir = scratch("resume-profile-failover-" + name + (if hourly { "-calls" } else { "-sessions" }))
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::mkdir_p(dir + "/homes/p1") && station_sys::mkdir_p(dir + "/sessions/chat"), "cr dirs")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", cr_cfg_for(dir, hourly).to_bytes(), mode=384, sync=false), "config.json")
+  sched_must(station_sys::write_file_atomic(dir + "/mesh/cloud.json", CR_BASE_CLOUD.to_bytes(), mode=384, sync=false), "cloud.json")
+  hcr_seed_store(dir + "/stillfail.db", hourly)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  let _ = db.set_no_ckpt_on_close(true)
+  sched_must(db.run("UPDATE sessions SET workspace=?1 WHERE key='chat'", [base_codec::json_str(dir + "/sessions/chat")]).is_ok(), "workspace")
+  sched_policy_kept("W1", hcr_default_policy())
   (dir, engine, db)
+}
+
+struct CrPool {
+  dir : String
+  engine : SessionEngine
+  db : sql_db::Db
+  cfg_calls : String
+  cfg_sessions : String
+  mut uses : Int
+}
+
+fn cr_file_text(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
+}
+
+fn cr_clear_map[V](m : Map[String, V]) -> Unit {
+  let ks : Array[String] = []
+  for k in m.keys() { ks.push(k) }
+  for k in ks { let _ = m.remove(k) }
+}
+
+fn cr_assert_table_cols(db : sql_db::Db, table : String, expected : Int) -> Unit {
+  let rows = match db.all("PRAGMA table_info(\"" + table + "\")", []) {
+    Ok(rs) => rs
+    Err(e) => panic("table_info " + table + ": " + e.message)
+  }
+  sched_must(rows.length() == expected, "pool schema drift on " + table + ": expected " + expected.to_string() + " cols, got " + rows.length().to_string())
+}
+
+fn cr_reset_engine(engine : SessionEngine) -> Unit {
+  debug_assert(engine.hooks.submit.is_none() && engine.owed.spans.is_none(), "pool engine must not have hooks.submit or owed.spans attached")
+  let owed = engine.owed
+  cr_clear_map(owed.by)
+  owed.landed = []
+  cr_clear_map(owed.telling)
+  cr_clear_map(owed.given)
+  owed.given_due = 0L
+  owed.given_tries = 0
+  owed.given_said = []
+  engine.tr.drain()
+}
+
+fn cr_drop_temp_objects(db : sql_db::Db) -> Unit {
+  let temp_objs = match db.all("SELECT type, name FROM sqlite_temp_master WHERE type IN ('trigger','view','table') AND name NOT LIKE 'sqlite_%'", []) {
+    Ok(rs) => rs
+    Err(e) => panic("temp master: " + e.message)
+  }
+  for kind in ["trigger", "view", "table"] {
+    for r in temp_objs {
+      if text_column(r, "type") == kind {
+        let nm = text_column(r, "name")
+        let kw = if kind == "trigger" { "TRIGGER" } else if kind == "view" { "VIEW" } else { "TABLE" }
+        sched_must(db.exec("DROP " + kw + " IF EXISTS temp.\"" + nm + "\"").is_ok(), "drop temp " + nm)
+      }
+    }
+  }
+}
+
+fn cr_pool_new(name : String) -> CrPool {
+  let (dir, engine, db) = cr_station("pool-" + name, true)
+  cr_assert_table_cols(db, "sessions", 35)
+  cr_assert_table_cols(db, "threads", 24)
+  cr_assert_table_cols(db, "thread_sessions", 5)
+  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "profile_status", 5)
+  cr_assert_table_cols(db, "scheduling_policy", 4)
+  CrPool::{
+    dir,
+    engine,
+    db,
+    cfg_calls: cr_cfg_for(dir, true),
+    cfg_sessions: cr_cfg_for(dir, false),
+    uses: 0,
+  }
+}
+
+fn cr_pool_close(pool : CrPool) -> Unit {
+  pool.engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool.dir)
+}
+
+fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::Db) {
+  let n = pool.uses
+  pool.uses = n + 1
+  if n == 0 {
+    if !hourly {
+      sched_must(station_sys::write_file_atomic(pool.dir + "/config.json", pool.cfg_sessions.to_bytes(), mode=384, sync=false), "config.json")
+      sched_must(pool.db.run("UPDATE sessions SET profile_pinned=1 WHERE key='chat'", []).is_ok(), "pinned")
+    }
+    return (pool.dir, pool.engine, pool.db)
+  }
+  let db = pool.db
+  let _ = db.exec("PRAGMA query_only=0")
+  db.set_query_observer(None)
+  // Reset engine-owned mutable state so each loop iteration starts identically to a fresh attach.
+  cr_reset_engine(pool.engine)
+  // Drop any temp triggers/views/tables installed by the previous iteration.
+  cr_drop_temp_objects(db)
+  // Restore any indexes dropped during unread-simulation tests.
+  let idx_rows = match db.all("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('sessions_live','deliveries_pending','letter_deliveries_pending')", []) {
+    Ok(rs) => rs
+    Err(e) => panic("idx check: " + e.message)
+  }
+  let mut has_sl = false
+  let mut has_dp = false
+  let mut has_ldp = false
+  for r in idx_rows {
+    let nm = text_column(r, "name")
+    if nm == "sessions_live" { has_sl = true }
+    if nm == "deliveries_pending" { has_dp = true }
+    if nm == "letter_deliveries_pending" { has_ldp = true }
+  }
+  if !has_sl { sched_must(db.exec("CREATE INDEX sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL").is_ok(), "restore sessions_live") }
+  if !has_dp { sched_must(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "restore deliveries_pending") }
+  if !has_ldp { sched_must(db.exec("CREATE INDEX letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL").is_ok(), "restore letter_deliveries_pending") }
+  // Restore config.json and mesh/cloud.json only when changed.
+  let cfg_txt = if hourly { pool.cfg_calls } else { pool.cfg_sessions }
+  let cfg_path = pool.dir + "/config.json"
+  let cloud_path = pool.dir + "/mesh/cloud.json"
+  if cr_file_text(cfg_path) != cfg_txt {
+    sched_must(station_sys::write_file_atomic(cfg_path, cfg_txt.to_bytes(), mode=384, sync=false), "restore config.json")
+  }
+  if cr_file_text(cloud_path) != CR_BASE_CLOUD {
+    sched_must(station_sys::write_file_atomic(cloud_path, CR_BASE_CLOUD.to_bytes(), mode=384, sync=false), "restore cloud.json")
+  }
+  // Reset only mutated tables/rows inside a single transaction using cached statements (db.run).
+  // Avoiding DELETE/INSERT on unchanged seeded tables (`threads`, `thread_sessions`, `sessions`,
+  // `entries`, `profile_status`, `scheduling_policy`) skips compiling/firing their triggers.
+  let pol = hcr_default_policy()
+  let pinned = if hourly { 0 } else { 1 }
+  let workdir = pool.dir + "/sessions/chat"
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + (HCR_NOW + 3600000L).to_string() + "}]}"
+  let existing = match db.all(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','entries','turns','cut_off_let_be','crash_waits','cap_admitted','jobs','station_notices','usage','handed_over','card_choices','pending_cards','pending_system_cards','usage_cache_dirty','usage_compactions','sidebar_said','runtime_sessions','turn_sync_seq','session_work','usage_chat_dirty','usage_chat_dirty_scope','card_post_scopes','sqlite_sequence')",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("table list: " + e.message)
+  }
+  let has_tbl : Map[String, Bool] = Map::new()
+  for r in existing { has_tbl.set(text_column(r, "name"), true) }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // 1) Clear non-seeded tables only if they actually hold rows.
+    for tbl in ["deliveries", "letter_deliveries", "letters", "turns", "cut_off_let_be", "crash_waits", "cap_admitted", "jobs", "station_notices", "usage", "handed_over", "card_choices", "pending_cards", "pending_system_cards", "usage_cache_dirty", "usage_compactions", "sidebar_said", "runtime_sessions", "turn_sync_seq"] {
+      if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM " + tbl, [])?
+      }
+    }
+    if has_tbl.contains("sqlite_sequence") && t.first("SELECT 1 FROM sqlite_sequence WHERE name!='threads' OR seq!=1 LIMIT 1", [])?.is_some() {
+      let _ = t.run("DELETE FROM sqlite_sequence", [])?
+    }
+    // 2) Entries: keep seed row (1,1) untouched if intact AND its trigger-maintained
+    // thread_state/thread_people rows are still present (and no stray rows for other threads).
+    // Deleting any row in thread=1 fires `thread_state_drop` / `sidebar_said_delete` for the whole thread,
+    // so whenever extra entries existed or (1,1) changed we re-insert (1,1) to rebuild all read indexes.
+    let e_ok = t.first("SELECT 1 FROM entries WHERE NOT (thread=1 AND n=1) LIMIT 1", [])?.is_none() &&
+    t.first("SELECT 1 FROM entries WHERE thread=1 AND n=1 AND kind='message' AND target IS NULL AND ts='1.1' AND author_kind='person' AND author='lin@example.com' AND text='hi' AND attachments IS NULL AND quotes IS NULL AND declared IS NULL AND at=1 AND client IS NULL AND profile IS NULL AND runtime IS NULL AND options IS NULL AND card IS NULL AND proposal IS NULL AND agent_identity IS NULL AND change IS NULL AND letter IS NULL AND notice IS NULL AND from_bot IS NULL", [])?.is_some() &&
+    t.first("SELECT 1 FROM thread_state WHERE thread!=1 LIMIT 1", [])?.is_none() &&
+    t.first("SELECT 1 FROM thread_people WHERE thread!=1 LIMIT 1", [])?.is_none() &&
+    t.first("SELECT 1 FROM thread_state WHERE thread=1 AND last_n=1 AND said_n=1 AND person_n=1 AND letters=0 LIMIT 1", [])?.is_some() &&
+    t.first("SELECT 1 FROM thread_people WHERE thread=1 AND author='lin@example.com' AND first_n=1 LIMIT 1", [])?.is_some()
+    if !e_ok {
+      if t.first("SELECT 1 FROM thread_state WHERE thread!=1 LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM thread_state WHERE thread!=1", [])?
+      }
+      if t.first("SELECT 1 FROM thread_people WHERE thread!=1 LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM thread_people WHERE thread!=1", [])?
+      }
+      let _ = t.run("DELETE FROM entries", [])?
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','lin@example.com','hi',1)", [])?
+    }
+    // 3) Sessions: remove extra sessions (e.g. 'b') and reset 'chat' only if any field changed.
+    if t.first("SELECT 1 FROM sessions WHERE key!='chat' LIMIT 1", [])?.is_some() {
+      let _ = t.run("DELETE FROM sessions WHERE key!='chat'", [])?
+    }
+    let s_ok = t.first(
+      "SELECT 1 FROM sessions WHERE key='chat' AND connect='ember' AND scope='chat' AND title IS NULL AND created_by IS NULL AND runtime='claude' AND profile='p1' AND profile_pinned=?1 AND profiles IS NULL AND model='claude-opus-4-1' AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rt-chat' AND workspace=?2 AND token='tok-chat' AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws='W1' AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
+      [base_codec::json_int(pinned), base_codec::json_str(workdir)],
+    )?.is_some()
+    if !s_ok {
+      let _ = t.run("DELETE FROM sessions WHERE key='chat'", [])?
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,runtime_session_id,workspace,token,created_at,last_active_at,ws) VALUES('chat','ember','chat','claude','p1',?1,'claude-opus-4-1','rt-chat',?2,'tok-chat',1,1,'W1')",
+        [base_codec::json_int(pinned), base_codec::json_str(workdir)],
+      )?
+    }
+    // 4) Threads & thread_sessions: skip DELETE/INSERT completely unless modified.
+    if t.first("SELECT 1 FROM threads WHERE id!=1 LIMIT 1", [])?.is_some() {
+      let _ = t.run("DELETE FROM threads WHERE id!=1", [])?
+    }
+    let th_ok = t.first("SELECT 1 FROM threads WHERE id=1 AND surface='chat' AND channel='CHAT' AND thread_ts='chat.1' AND title IS NULL AND created_by IS NULL AND created_at=1 AND archived_at IS NULL AND home='chat' AND hidden_at IS NULL AND hidden_by IS NULL AND shown_at IS NULL AND auto_title IS NULL AND auto_title_n IS NULL AND auto_title_changes=0 AND links IS NULL AND project IS NULL AND project_locked=0 AND auto_project=1 AND tags IS NULL AND default_hidden=0 AND cloud_evicted_at IS NULL AND project_rev=0 AND agent_numbers IS NULL", [])?.is_some()
+    if !th_ok {
+      let _ = t.run("DELETE FROM threads WHERE id=1", [])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','chat.1','chat',1)", [])?
+    }
+    if t.first("SELECT 1 FROM thread_sessions WHERE NOT (thread=1 AND session='chat') LIMIT 1", [])?.is_some() {
+      let _ = t.run("DELETE FROM thread_sessions WHERE NOT (thread=1 AND session='chat')", [])?
+    }
+    let ts_ok = t.first("SELECT 1 FROM thread_sessions WHERE thread=1 AND session='chat' AND connect='ember' AND joined_at=1 AND left_at IS NULL", [])?.is_some()
+    if !ts_ok {
+      let _ = t.run("DELETE FROM thread_sessions WHERE thread=1 AND session='chat'", [])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat','ember',1)", [])?
+    }
+    // 5) profile_status & scheduling_policy: rewrite only if changed.
+    let c1 = "{\"state\":\"ok\",\"account\":\"acct-a\",\"checkedAt\":" + HCR_NOW.to_string() + ",\"models\":[\"claude-opus-4-1\"]}"
+    let c3 = "{\"state\":\"ok\",\"account\":\"acct-b\",\"checkedAt\":" + HCR_NOW.to_string() + ",\"models\":[\"claude-opus-4-1\"]}"
+    let ps_bad = t.first(
+      "SELECT 1 FROM (SELECT count(*) AS c FROM profile_status) WHERE c!=3 UNION ALL SELECT 1 FROM profile_status WHERE profile NOT IN ('p1','p2','p3') OR quota_json IS NOT ?1 OR checked_at IS NOT ?2 OR quota_at IS NOT ?2 OR (profile IN ('p1','p2') AND check_json IS NOT ?3) OR (profile='p3' AND check_json IS NOT ?4) LIMIT 1",
+      [base_codec::json_str(quota), sql_db::int64_to_json(HCR_NOW), base_codec::json_str(c1), base_codec::json_str(c3)],
+    )?.is_some()
+    if ps_bad {
+      let _ = t.run("DELETE FROM profile_status", [])?
+      for it in [("p1", c1), ("p2", c1), ("p3", c3)] {
+        let _ = t.run(
+          "INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, ?3, ?4, ?3)",
+          [base_codec::json_str(it.0), base_codec::json_str(it.1), sql_db::int64_to_json(HCR_NOW), base_codec::json_str(quota)],
+        )?
+      }
+    }
+    let pol_ok = t.first("SELECT 1 FROM scheduling_policy WHERE ws='W1' AND epoch=?1 AND policy_hash=?2 AND json=?3", [sql_db::int64_to_json(pol.epoch), base_codec::json_str(pol.hash), base_codec::json_str(pol.text)])?.is_some()
+    let pol_extra = t.first("SELECT 1 FROM scheduling_policy WHERE ws!='W1' LIMIT 1", [])?.is_some()
+    if !pol_ok || pol_extra {
+      let _ = t.run("DELETE FROM scheduling_policy", [])?
+      let _ = t.run("INSERT INTO scheduling_policy(ws, epoch, policy_hash, json) VALUES('W1', ?1, ?2, ?3)", [sql_db::int64_to_json(pol.epoch), base_codec::json_str(pol.hash), base_codec::json_str(pol.text)])?
+    }
+    // 6) Clear derived dirty/work rows left behind by triggers during reset.
+    for tbl in ["usage_chat_dirty", "usage_chat_dirty_scope", "session_work"] {
+      if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM " + tbl, [])?
+      }
+    }
+    if has_tbl.contains("card_post_scopes") && t.first("SELECT 1 FROM card_post_scopes WHERE thread!=1 LIMIT 1", [])?.is_some() {
+      let _ = t.run("DELETE FROM card_post_scopes WHERE thread!=1", [])?
+    }
+    Ok(())
+  })
+  sched_must(res.is_ok(), "cr_pool_use reset failed")
+  sched_policy_kept("W1", pol)
+  (pool.dir, pool.engine, pool.db)
 }
 
 fn cr_at(hourly : Bool) -> String { if hourly { "at the hourly cap, " } else { "at the cap of sessions, " } }
@@ -84,9 +391,10 @@ fn cr_takes(db : sql_db::Db) -> Unit { sched_must(db.exec("DROP TRIGGER refused"
 
 test "cap restart: a turn cut off that waited there and could not go on after all is a person's, over the next restarts too" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("person")
   for hourly in [true, false] {
     let at = cr_at(hourly)
-    let (dir, engine, db) = cr_station("person", hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_cut_off(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -114,16 +422,17 @@ test "cap restart: a turn cut off that waited there and could not go on after al
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains("The station restarted"), at + "tried again: " + went.join("|"))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a turn stopped to go on on another run or afresh, put off there, goes on once, after a restart told to read back" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("switched")
   for of in [(true, false, true), (true, true, true), (false, false, true), (false, true, true), (true, true, false), (false, false, false)] {
     let (hourly, afresh, restarts) = of
     let at = cr_at(hourly) + (if afresh { "afresh" } else { "switched" }) + (if restarts { ", over restarts: " } else { ": " })
-    let (dir, engine, db) = cr_station((if afresh { "afresh" } else { "switched" }) + (if restarts { "" } else { "-live" }), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_stopped(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -144,16 +453,17 @@ test "cap restart: a turn stopped to go on on another run or afresh, put off the
       sched_must(went.length() == 1 && went[0].contains(with_unread_words(words, true)), at + "goes on: " + went.join("|"))
       sched_must(cr_stands(db, after) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, after))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: what was put off there and then could not begin is told why once, and is a person's from there on" (w : World) {
   station_sys::set_world(w)
   // (as there was room at either cap; as its folder, asked for first, was looked at; as a person asked for it at once)
+  let pool = cr_pool_new("refused")
   for way in ["calls", "sessions", "folder", "pressed"] {
     let (hourly, at) = (way == "calls", way + ": ")
-    let (dir, engine, db) = cr_station("refused-" + way, hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_stopped(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -184,18 +494,19 @@ test "cap restart: what was put off there and then could not begin is told why o
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains(with_unread_words(station_drivers::GO_ON_AFTER_FAILED, true)), at + "tried again: " + went.join("|"))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: what is said to a chat goes first there, over a restart too, and taken back what goes on by itself does" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("said")
   for hourly in [true, false] {
     // (what goes on by itself; whether what was said is taken back; whether the station starts again after that)
     for of in [("switched", false, true), ("cut off", true, false), ("cut off", true, true), ("switched", true, false), ("switched", true, true), ("a wait", true, false), ("a wait", true, true)] {
       let (has, back, restarts) = of
       let at = cr_at(hourly) + has + (if back { ", taken back" } else { "" }) + (if restarts { ", over a restart: " } else { ": " })
-      let (dir, engine, db) = cr_station("said-" + has.replace(" ", "-") + "-" + back.to_string() + "-" + restarts.to_string(), hourly)
+      let (dir, engine, db) = cr_pool_use(pool, hourly)
       if has == "switched" { cr_stopped(db) } else if has == "cut off" { cr_cut_off(db) } else { hcr_waits(db, "chat", 1) }
       let clock = ActorClock::new(HCR_NOW, 100L)
       hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -221,17 +532,18 @@ test "cap restart: what is said to a chat goes first there, over a restart too, 
         let words = if !back { "go on, please" } else if has == "switched" { station_drivers::GO_ON_AFTER_CAP } else if has == "cut off" { station_drivers::RESUME_AFTER_RESTART } else { "(30 seconds)" }
         sched_must(went.length() == 1 && went[0].contains(words) && cr_stands(db, after) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, after) + ", " + went.join("|"))
       })
-      engine.close()
     }
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: what was said before its chat waited there, not read as the station starts, takes it past no cap" (w : World) {
   station_sys::set_world(w)
   // (with a notice of the station's own beside it, which the process before handed over, or none)
+  let pool = cr_pool_new("said-unread")
   for hourly in [true, false] { for beside in [true, false] {
     let at = cr_at(hourly) + (if beside { "with a notice, " } else { "" })
-    let (dir, engine, db) = cr_station("said-unread-" + beside.to_string(), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let before = cr_start(db, dir, clock, launches)
@@ -249,19 +561,20 @@ test "cap restart: what was said before its chat waited there, not read as the s
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains("go on, please") && cr_stands(db, after) == "2 turns, 1 told, runs", at + "given, once: " + cr_stands(db, after) + ", " + went.join("|"))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a wait not over yet is waited out, whatever was put off there meanwhile" (w : World) {
   station_sys::set_world(w)
   // (what came of the process that put a notice off there, which the store keeps or not, or of the message it put off; whether
   // the chat asks a person beside, which the store has alone)
+  let pool = cr_pool_new("early")
   for of in [(true, "killed", false), (false, "killed", false), (true, "killed, kept", false), (false, "killed, kept", false), (true, "taken back", false), (false, "taken back", false), (true, "handed over", false), (false, "handed over", false), (true, "handed over", true), (false, "handed over", true), (true, "taken back", true), (false, "taken back", true), (true, "runs on", false), (false, "runs on", false)] {
     let (hourly, then, asks) = of
     let (back, waits_on) = (then == "taken back", then == "killed" || then == "taken back")
     let at = cr_at(hourly) + then + (if asks { " as it asks, " } else { ", " })
-    let (dir, engine, db) = cr_station("early-" + then.replace(", ", "-").replace(" ", "-") + (if asks { "-asks" } else { "" }), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     hcr_waits(db, "chat", 1)
     sched_must(db.run("UPDATE turns SET started_at=?1,ended_at=?1,wait_seconds=3600", [sql_db::int64_to_json(HCR_NOW)]).is_ok(), "an hour")
     let clock = ActorClock::new(HCR_NOW, 100L)
@@ -300,12 +613,13 @@ test "cap restart: a wait not over yet is waited out, whatever was put off there
       sched_must(went.length() == 1 && went[0].contains(if waits_on { "(3600 seconds)" } else { "The job is done." }), at + "once: " + went.join("|"))
       sched_must(went[0].contains("(3600 seconds)") == waits_on && cr_stands(db, after) == "3 turns, 1 told, runs", at + "in one turn: " + cr_stands(db, after) + ", " + went.join("|"))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a command ends what goes on by itself there only where it stops or clears the chat" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("command")
   for hourly in [true, false] {
     // (the command, what came of it, and how far it was as the process was killed; or that process runs on, and its chat could
     // not be told yet that it waits there: as any other round takes the command, or as the first of a start does)
@@ -318,7 +632,7 @@ test "cap restart: a command ends what goes on by itself there only where it sto
     ] {
       let (said, came, killed) = of
       let at = cr_at(hourly) + said + " " + came + ", killed " + killed + ": "
-      let (dir, engine, db) = cr_station("command" + said + "-" + came + "-" + killed, hourly)
+      let (dir, engine, db) = cr_pool_use(pool, hourly)
       cr_stopped(db)
       let clock = ActorClock::new(HCR_NOW, 100L)
       hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -359,16 +673,17 @@ test "cap restart: a command ends what goes on by itself there only where it sto
         let went = bpr_launched(launched)
         sched_must(went.length() == (if goes_on { 1 } else { 0 }) && after.active.contains("chat") == goes_on, at + cr_stands(db, after) + ", " + went.join("|"))
       })
-      engine.close()
     }
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: what the store would not take of a wait there is written as it takes it again, and goes on once" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("store")
   for hourly in [true, false] {
     let at = cr_at(hourly)
-    let (dir, engine, db) = cr_station("store", hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_stopped(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -392,8 +707,8 @@ test "cap restart: what the store would not take of a wait there is written as i
       cr_rounds(w, s, engine, db, after, clock, hourly, false)
       sched_must(cr_stands(db, after) == "3 turns, 1 told, runs" && bpr_launched(launched).length() == 1, at + "goes on once: " + cr_stands(db, after))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a turn cut off the store would not leave to a person goes on by itself still, here or in the next process, unless they let it be" (w : World) {
@@ -401,6 +716,7 @@ test "cap restart: a turn cut off the store would not leave to a person goes on 
   // (put off there first, or not; whether they let it be then; what of it the store refuses: the end of its wait, or the
   // word to its chat; whether that process runs on)
   let (wait, word) = ("DELETE ON crash_waits", "INSERT ON entries")
+  let pool = cr_pool_new("left")
   for of in [
     (true, true, false, wait, false), (false, true, false, wait, false), (true, false, false, wait, false), (true, true, true, wait, false), (false, true, true, wait, false), (true, false, true, wait, false),
     (true, true, false, word, false), (false, true, false, word, false), (true, false, false, word, false),
@@ -409,7 +725,7 @@ test "cap restart: a turn cut off the store would not leave to a person goes on 
   ] {
     let (hourly, queued, let_be, refused, runs_on) = of
     let at = cr_at(hourly) + (if queued { "" } else { "with no pause, " }) + (if let_be { "let be, " } else { "" }) + "refused " + refused + (if runs_on { ", runs on: " } else { ": " })
-    let (dir, engine, db) = cr_station("left-" + queued.to_string() + "-" + let_be.to_string() + (if runs_on { "-live" } else { "" }), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_cut_off(db)
     sched_must(crash_wait_kept(db, "chat", "cut", true).is_ok(), "waits to go on, its words read by nobody")
     let clock = ActorClock::new(HCR_NOW, 100L)
@@ -446,8 +762,8 @@ test "cap restart: a turn cut off the store would not leave to a person goes on 
         sched_must(went.length() == 1 && went[0].contains(with_unread_words(station_drivers::RESUME_AFTER_RESTART, true)), at + "goes on, told to read back: " + went.join("|"))
       }
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: what a pause goes on with is what the turn before it says, as the station starts and as its chat comes here" (w : World) {
@@ -526,10 +842,11 @@ test "cap restart: a stop the store does not take is said so, all as it was, and
   station_sys::set_world(w)
   // (as it waits in its account's queue; as it was to begin, its start kept till its folder is looked at; a turn a crash cut
   // off, all of whose wait but one write of it the store takes; as its chat is compacted meanwhile)
+  let pool = cr_pool_new("stop")
   for of in [(true, "queued"), (false, "queued"), (true, "begins"), (false, "begins"), (true, "crashed"), (false, "crashed"), (true, "compacts"), (false, "compacts")] {
     let (hourly, stands) = of
     let (at, begins, crashed) = (cr_at(hourly) + stands + ", ", stands == "begins", stands == "crashed")
-    let (dir, engine, db) = cr_station("stop-" + stands, hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     if crashed { cr_cut_off(db); sched_must(crash_wait_kept(db, "chat", "cut", true).is_ok(), "waits to go on") } else { cr_stopped(db) }
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -556,18 +873,19 @@ test "cap restart: a stop the store does not take is said so, all as it was, and
       cr_rounds(w, s, engine, db, after, clock, hourly, false)
       sched_must(bpr_launched(launched).length() == 0 && !after.failover.cap_queue.is_queued("chat"), at + "for good: " + cr_stands(db, after))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a thread's stop is taken with the end of the wait there or not at all, whatever else of the chat does not stop" (w : World) {
   station_sys::set_world(w)
   // (the store refuses the end of that wait at first, or that of what was said before the stop; it refuses the end of a
   // schedule of the chat; it takes all)
+  let pool = cr_pool_new("thread")
   for of in [(true, "its wait"), (false, "its wait"), (true, "an older message"), (false, "an older message"), (true, "a schedule"), (false, "a schedule"), (true, "nothing"), (false, "nothing")] {
     let (hourly, refused) = of
     let at = cr_at(hourly) + refused + " not stopped: "
-    let (dir, engine, db) = cr_station("thread-" + refused.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_stopped(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -602,16 +920,17 @@ test "cap restart: a thread's stop is taken with the end of the wait there or no
       // (who asks is told of what did not stop, that wait over or not)
       sched_must(stop_session(w, db, after, "chat", waiting_jobs(dir), ended=Some(StoppedInStore::{ waited: true, dropped: false, kept: false, told: false })).is_err() == (refused == "a schedule"), at + "and what did not stop")
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a pause told on another account goes on with what the one before it did, unless they let that be" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("inherits")
   for of in [(true, "resume", ""), (false, "resume", ""), (true, "message", ""), (false, "message", ""), (true, "resume", "cap:chat:30"), (false, "resume", "cap:chat:30"), (true, "resume", "cut"), (false, "resume", "cut")] {
     let (hourly, says, let_be) = of
     let at = cr_at(hourly) + says + (if let_be == "" { "" } else { ", let be as it stood by " + let_be }) + ": "
-    let (dir, engine, db) = cr_station("inherits", hourly)
+    let (dir, _engine, db) = cr_pool_use(pool, hourly)
     cr_cut_off(db)
     sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile) VALUES('cap:chat:30','chat','" + says + "'," + HCR_NOW.to_string() + "," + HCR_NOW.to_string() + ",'failed','other: session_cap',1,'p1')").is_ok(), "told of the one it had")
     if let_be != "" { sched_must(db.exec("INSERT INTO cut_off_let_be(session,turn,at) VALUES('chat','" + let_be + "',40)").is_ok(), "let be") }
@@ -624,12 +943,13 @@ test "cap restart: a pause told on another account goes on with what the one bef
     sched_must(cr_stands(db, owner) == "3 turns, 1 told, queued", at + "told of the new one: " + cr_stands(db, owner))
     // (let be as it stood by the turn cut off, it was asked for since: that pause says so)
     sched_must(cr_goes_on(db) == (says == "resume" && let_be != "cap:chat:30"), at + "goes on: " + cr_goes_on(db).to_string())
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a notice of the station's own takes the place of nothing that goes on by itself, and is no word of a person's" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("notice")
   for hourly in [true, false] {
     // (a turn cut off that a person let be, has not decided on yet or asked for, or one stopped to go on on another run, as
     // the notice came; what came of that process, the notice kept by the store or not)
@@ -637,7 +957,7 @@ test "cap restart: a notice of the station's own takes the place of nothing that
       let (has, then) = of
       let (switched, goes_on, lost) = (has == "switched", has == "switched" || has == "asked for", then == "killed")
       let at = cr_at(hourly) + has + ", " + then + ", "
-      let (dir, engine, db) = cr_station("notice-" + has.replace(" ", "-") + "-" + then.replace(", ", "-").replace(" ", "-"), hourly)
+      let (dir, engine, db) = cr_pool_use(pool, hourly)
       if switched { cr_stopped(db) } else { cr_cut_off(db) }
       let clock = ActorClock::new(HCR_NOW, 100L)
       hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -664,18 +984,19 @@ test "cap restart: a notice of the station's own takes the place of nothing that
           sched_must(went.length() == (if lost { 0 } else { 1 }) && (lost || (went[0].contains("The job is done.") && !went[0].contains(station_drivers::RESUME_AFTER_RESTART))), at + "nothing goes on: " + cr_stands(db, after) + ", " + went.join("|"))
         }
       })
-      engine.close()
     }
   }
+  cr_pool_close(pool)
 }
 
 test "cap restart: a turn cut off whose words nobody may have read is told to read back, however many restarts it waits there over" (w : World) {
   station_sys::set_world(w)
   // (cut off by an update of the station; by a crash)
+  let pool = cr_pool_new("unread")
   for of in [(true, true), (false, true), (true, false), (false, false)] {
     let (hourly, update) = of
     let at = cr_at(hourly) + (if update { "updated, " } else { "crashed, " })
-    let (dir, engine, db) = cr_station(if update { "unread-updated" } else { "unread-crashed" }, hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let before = cr_start(db, dir, clock, launches)
@@ -697,6 +1018,6 @@ test "cap restart: a turn cut off whose words nobody may have read is told to re
       // (begun, it waits no more: nothing is left of it for a later start)
       sched_must(ma_rows(db, "SELECT session FROM crash_waits").length() == 0 && cr_stands(db, after) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, after))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }

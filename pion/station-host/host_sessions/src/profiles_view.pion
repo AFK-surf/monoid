@@ -81,7 +81,7 @@ fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, consol
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true, mar_fast~ : Bool = false) -> Array[base_codec::Json] {
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true, mar_fast~ : Bool = false, tokens~ : Option[TokenQuotas] = None, now_ms~ : Option[Int64] = None) -> Array[base_codec::Json] {
   let console_only = is_console_only_mode(share)
   let key = profiles_key(viewer, mar_available, console_only, mar_fast~)
   match batch {
@@ -118,6 +118,11 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // language per profile would parse both config.json and cloud.json each time.
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
   let limits = team_limits_kept(db)
+  let view_now = match now_ms { Some(t) => t; None => clock_now_ms(w) }
+  let spent_map = active_spent_kept(db, view_now)
+  let read_auth_text = fn(path : String) -> Option[String] {
+    match read(path) { Ok(j) => Some(base_codec::json_stringify(j)); Err(_) => None }
+  }
   for i = 0; i < ps.length(); i = i + 1 {
     let p = ps[i]
     let id = field(p,"id")
@@ -126,9 +131,26 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
     // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
     match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
-    let (check,kept_quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
+    let (base_check, base_quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
+    let (check, kept_quota) = match tokens {
+      Some(tk) => match tk.status_writes.rows.get(id) {
+        Some(row) => {
+          let c = match row.check_json { Some((raw, _)) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_check }; None => base_check }
+          let q = match row.quota_json { Some((raw, _)) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_quota }; None => base_quota }
+          (c, q)
+        }
+        None => (base_check, base_quota)
+      }
+      None => (base_check, base_quota)
+    }
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
-    let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
+    let codex_account = if spent_map.length() > 0 && field(check, "account").trim() == "" && field(p, "runtime") == "codex" && dec_access_kind(p) == "subscription" {
+      let prof = driver_profile_of_json(p)
+      station_drivers::profile_codex_account(station_drivers::Profile::{ ..prof, home: home_of_profile(data, p) }, read_auth_text).unwrap_or("")
+    } else {
+      ""
+    }
+    let quota = project_quota_with_spent(p, check, colab_quota_for_viewer(data,p,kept_quota,sight), spent_map, tokens, lang, view_now, codex_account~)
     let host_reachable = fn(h : String) -> Bool { match share { Some(sh) => !sh.is_host_unreachable(h); None => true } }
     let models = match batch {
       Some(b) => match b.models.get(i) {

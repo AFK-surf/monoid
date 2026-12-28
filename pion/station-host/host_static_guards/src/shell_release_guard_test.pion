@@ -185,23 +185,23 @@ fn srg_engine_makers(blocks : Array[SrgBlock], structs : Map[String, String]) ->
   makers
 }
 
-fn srg_closed_by_helper(text : String, v : String, closers : Map[String, Int]) -> Int {
+fn srg_closed_by_helper(text : String, v : String, closers : Map[String, (Int, String)]) -> Int {
   let mut n = 0
   for cl in closers.keys() {
-    let idx = closers.get(cl).unwrap_or(0)
+    let (idx, suffix) = match closers.get(cl) { Some(p) => p; None => continue }
     let parts = text.split(cl + "(")
     for i in 1..<parts.length() {
       let before = parts[i - 1]
       if before.length() > 0 && srg_is_word(before.code_unit_at(before.length() - 1)) { continue }
       let args = srg_call_args(parts[i])
-      if idx < args.length() && args[idx] == v { n = n + 1 }
+      if idx < args.length() && args[idx] + suffix == v { n = n + 1 }
     }
   }
   n
 }
 
-fn srg_engine_closers(blocks : Array[SrgBlock]) -> Map[String, Int] {
-  let closers : Map[String, Int] = Map::new()
+fn srg_engine_closers(blocks : Array[SrgBlock], structs : Map[String, String]) -> Map[String, (Int, String)] {
+  let closers : Map[String, (Int, String)] = Map::new()
   let mut more = true
   while more {
     more = false
@@ -215,10 +215,15 @@ fn srg_engine_closers(blocks : Array[SrgBlock]) -> Map[String, Int] {
       for i in 0..<args.length() {
         let colon = args[i].index_of(":")
         if colon <= 0 { continue }
-        if args[i].slice(colon + 1, args[i].length()).trim() != "SessionEngine" { continue }
-        let pname = args[i].slice(0, colon).trim()
-        if srg_calls(text, pname + ".close()") > 0 || srg_closed_by_helper(text, pname, closers) > 0 {
-          closers.set(name, i)
+        let ptype = args[i].slice(colon + 1, args[i].length()).trim()
+        let suffix = if ptype == "SessionEngine" {
+          ""
+        } else {
+          match structs.get(ptype) { Some(f) => "." + f; None => continue }
+        }
+        let target = args[i].slice(0, colon).trim() + suffix
+        if srg_calls(text, target + ".close()") > 0 || srg_closed_by_helper(text, target, closers) > 0 {
+          closers.set(name, (i, suffix))
           more = true
           break
         }
@@ -308,7 +313,7 @@ fn srg_helpers(blocks : Array[SrgBlock]) -> Map[String, Bool] {
   helpers
 }
 
-fn srg_block_leaks(file_name : String, title : String, lines : Array[String], helpers : Map[String, Bool], makers : Map[String, SrgSlot], closers : Map[String, Int], out : Array[String]) -> Unit {
+fn srg_block_leaks(file_name : String, title : String, lines : Array[String], helpers : Map[String, Bool], makers : Map[String, SrgSlot], closers : Map[String, (Int, String)], out : Array[String]) -> Unit {
   let text = lines.join("\n")
   let (took, gave) = srg_took_gave(text, helpers, "")
   if took > gave {
@@ -340,7 +345,7 @@ fn srg_leaks(blocks : Array[SrgBlock], structs : Map[String, String]) -> Array[S
   let out : Array[String] = []
   let helpers = srg_helpers(blocks)
   let makers = srg_engine_makers(blocks, structs)
-  let closers = srg_engine_closers(blocks)
+  let closers = srg_engine_closers(blocks, structs)
   for b in blocks {
     if !b.title.starts_with("test \"") { continue }
     let title = if b.title.length() > 72 { b.title.slice(0, 72) } else { b.title }
@@ -414,12 +419,17 @@ test "shell guard: helpers returning a SessionEngine directly, in a tuple, or in
     "  let (dir, e, db) = make_station(name)",
     "  Rig::{ engine: e, db }", "}",
     "fn close_station(e : " + eng + ", dir : String) -> Unit { e.close() }",
-    "fn close_wrap(e : " + eng + ") -> Unit { close_station(e, \"\") }", "",
+    "fn close_wrap(e : " + eng + ") -> Unit { close_station(e, \"\") }",
+    "fn close_rig(r : Rig) -> Unit { r.engine.close() }",
+    "fn close_rig_wrap(r : Rig) -> Unit { close_rig(r) }", "",
   ].join("\n")
   let leaks = fn(body : Array[String]) -> Int { find_shell_leaks_in_source("r", helpers + srg_sample(body)).length() }
   debug_assert(leaks(["let r = make_rig(\"a\")"]) == 1, "struct rig without r.engine.close()")
   debug_assert(leaks(["let r = make_rig(\"a\")", "engine.close()"]) == 1, "engine.close() is not r.engine.close()")
   debug_assert(leaks(["let r = make_rig(\"a\")", "r.engine.close()"]) == 0, "struct rig closed")
+  debug_assert(leaks(["let r = make_rig(\"a\")", "close_rig(r)"]) == 0, "struct rig closed by struct helper")
+  debug_assert(leaks(["let r = make_rig(\"a\")", "close_rig_wrap(r)"]) == 0, "struct rig closed by wrapped struct helper")
+  debug_assert(leaks(["let r = make_rig(\"a\")", "let r2 = make_rig(\"b\")", "close_rig(r)"]) == 1, "struct helper only closes its own arg")
   debug_assert(leaks(["let (_, eng, _) = make_station(\"a\")"]) == 1, "tuple helper without close")
   debug_assert(leaks(["let (_, eng, _) = make_station(\"a\")", "eng.close()"]) == 0, "tuple helper closed")
   debug_assert(leaks(["let (_, eng, _) = make_station(\"a\")", "close_station(eng, \"a\")"]) == 0, "closed by helper")

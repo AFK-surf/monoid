@@ -130,8 +130,9 @@ test "left: a notice goes alone past what 取消 left, which the next thing a pe
   // process after the one it was held in; "since": told after; "stray": with a turn given up on that may be at work still;
   // "next": in the next process. Then more is said, or the press made first, here or in the next process, "unlooked" before
   // that one looked at any inbox)
+  let pool = bpr_pool_new(w, "left-notice", ["s1"])
   for how in ["blocked", "blocked, started", "since", "stray", "next"] { for by in ["said", "pressed"] { for next in ["here", "next process", "unlooked"] {
-    bpr_run(w, "left-notice-" + how + "-" + by, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let at = how + ", " + by + ", " + next
       let blocked = how.starts_with("blocked")
@@ -166,11 +167,13 @@ test "left: a notice goes alone past what 取消 left, which the next thing a pe
       debug_assert(sent.contains("the first ask") && ln_aside(db) == 0L, at + ": the turn begins with it: " + sent)
     })
   } } }
+  bpr_pool_close(pool)
 }
 
 test "left: a press on its own notice, or more said, before a notice's turn ran gives what was left with it" (w : World) {
+  let pool = bpr_pool_new(w, "left-before", ["s1"])
   for by in ["said", "pressed"] { for next in [false, true] {
-    bpr_run(w, "left-before-" + by, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let at = if next { "the next process" } else { "here" }
       let first = br_clock_owner(base, clock)
@@ -183,14 +186,16 @@ test "left: a press on its own notice, or more said, before a notice's turn ran 
       debug_assert(sent.contains("the first ask") && ln_aside(db) == 0L, at + ", " + by + ": the turn begins with it: " + sent)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "left: a notice's turn that failed is tried again by itself, and what was left waits still" (w : World) {
   // (its try "due", its context "compacted" before that, once a try the store did not take was made too ("untaken"); else
   // "pressed" as it is to come, or "cancelled" first, an "agent" of its chat heard just before and no inbox looked at between.
   // "network, read": it had read the notice, so it is gone on with)
+  let pool = bpr_pool_new(w, "left-failed", ["s1"])
   for how in ["network", "network, read", "limit"] { for then in ["due", "compacted", "untaken, compacted", "pressed", "cancelled", "agent, cancelled"] {
-    bpr_run(w, "left-failed-" + how + "-" + then, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = how + ", " + then
@@ -246,11 +251,13 @@ test "left: a notice's turn that failed is tried again by itself, and what was l
       }
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "left: at its full account a notice is queued alone, and goes so as there is room, as it is pressed, or its chat cleared meanwhile" (w : World) {
+  let pool = bpr_pool_new(w, "left-full", ["s1", "s2"])
   for by in ["room", "pressed", "cleared"] { for next in [false, true] {
-    bpr_run(w, "left-full-" + by, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let first = br_clock_owner(base, clock)
       let at = by + (if next { ", the next process" } else { "" })
@@ -284,11 +291,13 @@ test "left: at its full account a notice is queued alone, and goes so as there i
       rk_room(w, first)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "left: a turn since that waits by itself goes on by itself, in the next process and from its full account's queue too, without what was left" (w : World) {
+  let pool = bpr_pool_new(w, "left-goes-on", ["s1", "s2"])
   for full in [false, true] { for next in ["", "waiting", "due"] {
-    bpr_run(w, "left-goes-on-" + full.to_string() + "-" + next, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let first = br_clock_owner(base, clock)
       let at = (if full { "full" } else { "room" }) + ", next process: " + next
@@ -326,6 +335,7 @@ test "left: a turn since that waits by itself goes on by itself, in the next pro
       rk_room(w, second)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "left: an account that came makes the failed start of a notice's turn again, not what was left" (w : World) {
@@ -350,8 +360,9 @@ test "left: a notice that asks its place goes by itself where a press beside it 
   // ("left": pressed for what 取消 left, its turn not taken by the store; "unwritten": nor that it was asked for, so nothing
   // is let go of; "failed": for a turn that failed, the one to go on with it not taken; "told": nor to begin at all, which its
   // chat is told)
+  let pool = bpr_pool_new(w, "left-pressed", ["s1"])
   for how in ["left", "unwritten", "failed", "told"] {
-    bpr_run(w, "left-pressed-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let failed = how == "failed" || how == "told"
@@ -375,12 +386,14 @@ test "left: a notice that asks its place goes by itself where a press beside it 
       if how == "unwritten" { ln_waits(w, s, engine, db, owner, told, how + ", its turn over") }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "left: a message in a thread hidden by hand or left since keeps no press from going on with the chat's turn" (w : World) {
   // ("cancelled": as that turn waited to be tried again, so the message is put aside with it; "failed": nothing is held)
+  let pool = bpr_pool_new(w, "left-away", ["s1", "s2"])
   for away in ["UPDATE threads SET hidden_by='manual' WHERE id=2", "UPDATE thread_sessions SET left_at=1 WHERE thread=2 AND session='s1'"] { for how in ["cancelled", "failed"] {
-    bpr_run(w, "left-away-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
       let at = how + ", " + away
       jno_must_run(db, "UPDATE threads SET title='Named'", [])
@@ -407,6 +420,7 @@ test "left: a message in a thread hidden by hand or left since keeps no press fr
       owner.active["s1"].input.release(w)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "left: a notice alone that 取消 left waits for a person or the next one told, whatever account comes" (w : World) {
@@ -450,8 +464,9 @@ test "left: what was left in a thread put away or left since comes back to nobod
   // ("before": said there as 取消 was pressed, put aside with the rest, a notice's turn since going on by itself as there is
   // room on its account; "after": said there since, so both wait for a place; "between": said there since, and the own try of
   // a notice's turn cancelled before a look at the inbox put the rest back, so both are that one's)
+  let pool = bpr_pool_new(w, "left-gone", ["s1", "s2"])
   for gone in ["UPDATE threads SET hidden_by='manual' WHERE id=3", "UPDATE thread_sessions SET left_at=1 WHERE thread=3"] { for when in ["before", "after", "between"] {
-    bpr_run(w, "left-gone-" + when, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = when + ", " + gone
@@ -502,12 +517,14 @@ test "left: what was left in a thread put away or left since comes back to nobod
       debug_assert(!given.contains("over there"), at + ": not what was said there: " + given)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "left: a notice's turn a restart cut off goes on without what was left, which waits still" (w : World) {
   // (an update's restart, or a crash's; its prompt read by then or not)
+  let pool = bpr_pool_new(w, "left-cut-off", ["s1"])
   for how in ["update", "crash"] { for read in [true, false] { for by in ["said", "pressed"] {
-    bpr_run(w, "left-cut-off-" + how + "-" + by, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let first = br_clock_owner(base, clock)
       let at = how + ", " + (if read { "read" } else { "not read" }) + ", " + by
@@ -534,11 +551,13 @@ test "left: a notice's turn a restart cut off goes on without what was left, whi
       let _ = ln_asked(w, s, engine, db, owner, clock, told, by, at, if by == "said" { ["the first ask", "add this too"] } else { [] })
     })
   } } }
+  bpr_pool_close(pool)
 }
 
 test "left: what an agent or a bot says since goes alone past it too; what a person says into that turn brings it along" (w : World) {
+  let pool = bpr_pool_new(w, "left-others", ["s1"])
   for who in ["letter", "agent", "bot"] {
-    bpr_run(w, "left-others-" + who, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       ln_left(w, s, engine, db, owner, who)
@@ -563,12 +582,14 @@ test "left: what an agent or a bot says since goes alone past it too; what a per
       run.input.release(w)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "left: a command said since is done past what 取消 left; one given up with it waits its turn" (w : World) {
   // ("before": said while that try was to come, so it comes after what was said before it)
+  let pool = bpr_pool_new(w, "left-command", ["s1"])
   for what in ["-clear", "-compact"] { for when in ["since", "since, the next process", "before"] {
-    bpr_run(w, "left-command" + what, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let at = what + ", " + when
       let first = br_clock_owner(base, clock)
@@ -593,14 +614,19 @@ test "left: a command said since is done past what 取消 left; one given up wit
       let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, ["the first ask", "add this too"])
     })
   } }
+  bpr_pool_close(pool)
 }
 
-test "left: a command is nothing a person said to a 取消 before any look at it, and a stop lets go of nothing 取消 left after that" (w : World) {
+fn ln_command_again(w : World, older : String) -> Unit {
   // (what was said since a notice's turn waits for its own try: "there" in a thread put away as that try was cancelled too.
   // First, the command said as the first ask was cancelled. So many put aside by then, what the press on that one's notice
   // gives, or does: a "command" alone, or its turn "alone"; and whether the first ask waits still. `older`: in a store of before
   // that reads no edits yet, each said some other way first. "its edits first": an edit is numbered before its message, as
   // two threads made one may leave it. "edited there": its platform says so before that index is made)
+  let pool = if older == "" { Some(bpr_pool_new(w, "left-command-again", ["s1", "s2"])) } else { None }
+  let run_one = fn(body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
+    match pool { Some(p) => bpr_pool_run(p, body); None => bpr_run(w, "left-command-again", ["s1", "s2"], body) }
+  }
   for scene in [
     ("", ["-clear"], 2L, "command", true),
     ("", ["-compact"], 2L, "command", true),
@@ -614,11 +640,11 @@ test "left: a command is nothing a person said to a 取消 before any look at it
     // (or have done that one, brought back with the first ask, before it let go of both)
     ("-clear", ["there", "-stop"], 1L, "command", false),
     ("-compact", ["there", "-stop"], 1L, "command", false),
-  ] { for older in ["", "older", "older, its edits first", "older, edited there"] {
+  ] {
     let (then, said, aside, gives, keeps) = scene
     // (what is said after a command that keeps its place waits for that)
     for by in (if then != "" || said.contains("-clear") || said.contains("-compact") { ["pressed"] } else { ["pressed", "said"] }) {
-      bpr_run(w, "left-command-again", ["s1", "s2"], fn(s, engine, db, base, told) {
+      run_one(fn(s, engine, db, base, told) {
         let clock = ActorClock::new(1700000000000L, 0L)
         let owner = br_clock_owner(base, clock)
         let at = then + "; " + said.join(", ") + ", " + by + (if older != "" { ", a store " + older } else { "" })
@@ -665,13 +691,31 @@ test "left: a command is nothing a person said to a 取消 before any look at it
         let _ = ln_asked(w, s, engine, db, owner, clock, told, "said", at, next)
       })
     }
-  } }
+  }
+  match pool { Some(p) => bpr_pool_close(p); None => () }
+}
+
+test "left: a command is nothing a person said to a 取消 before any look at it, and a stop lets go of nothing 取消 left after that" (w : World) {
+  ln_command_again(w, "")
+}
+
+test "left: a command is nothing a person said to a 取消 before any look at it (older store)" (w : World) {
+  ln_command_again(w, "older")
+}
+
+test "left: a command is nothing a person said to a 取消 before any look at it (older store, its edits first)" (w : World) {
+  ln_command_again(w, "older, its edits first")
+}
+
+test "left: a command is nothing a person said to a 取消 before any look at it (older store, edited there)" (w : World) {
+  ln_command_again(w, "older, edited there")
 }
 
 test "left: a stop since, or the end of the process that held it, leaves it to its own 重试" (w : World) {
   // ("process": given into a turn that never said it read it, whose process held it yet as its own try was cancelled)
+  let pool = bpr_pool_new(w, "left-stopped", ["s1"])
   for how in ["stop", "-stop", "process"] {
-    bpr_run(w, "left-stopped-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       if how == "process" {
@@ -692,12 +736,14 @@ test "left: a stop since, or the end of the process that held it, leaves it to i
       let _ = ln_asked(w, s, engine, db, owner, clock, told, "pressed", how, ["the first ask"])
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "left: its chat is shown with nothing on its way and no start that failed, and nothing keeps its agent's posts back" (w : World) {
   // (as it was cancelled; as a notice's turn since ended so)
+  let pool = bpr_pool_new(w, "left-shown", ["s1"])
   for end in ["cancelled", "all_done", "waiting", "need_human"] {
-    bpr_run(w, "left-shown-" + end, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let shown = StatusProcesses::new()
       let owner = TurnOwner::{ ..br_clock_owner(base, clock), status_procs: Some(shown) }
@@ -718,6 +764,7 @@ test "left: its chat is shown with nothing on its way and no start that failed, 
       unregister_read_status_procs(owner.data, gen)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "left: what is said while the store does not give back what was left waits with it, and both go as it does" (w : World) {

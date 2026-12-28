@@ -797,7 +797,7 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
         let at_end = fn() -> Array[Int] {
           let shown : Array[Int] = []
           if !sorting_this() {
-            if windows() && sfbase::quota_age(quota()) != "" {
+            if windows() && sfbase::quota_limit_compact_label(quota()) != "" {
               shown.push(pl_end_age)
             }
             if !doing_or_failed() && (state_tone() >= 1 || (!usable() && state_text() == "")) {

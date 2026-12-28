@@ -53,7 +53,7 @@ fn hc_seed_profiles(db : sql_db::Db, now_ms : Int64) -> Unit {
 
 fn hc_make_cfg_json(dir : String) -> base_codec::Json {
   let raw = hc_cfg(dir)
-  let _ = station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes(), mode=384)
+  let _ = station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes(), mode=384, sync=false)
   match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("cfg json: " + e) }
 }
 

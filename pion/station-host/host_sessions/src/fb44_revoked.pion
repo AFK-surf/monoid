@@ -152,7 +152,7 @@ fn ProfileDoor::apply_borrowed_recheck_said(
   if self.is_borrow_unavailable(db, id) {
     return ("failed", false)
   }
-  let (_, stored_q) = status_of(db, id)
+  let (prev_c, stored_q) = self.status_of_with_pending(db, id)
   let before = max_i64(json_checked_at_ms(stored_q), prior_at)
   let said = if said_text == "" {
     base_codec::json_null()
@@ -161,6 +161,7 @@ fn ProfileDoor::apply_borrowed_recheck_said(
   }
   let check_j = prop(said, "check")
   let quota_j = prop(said, "quota")
+  let obs = self.tokens.classify_checked_account(id, prev_c, field(check_j, "account"))
   let says_over = field(check_j, "state") == "login"
   if force {
     let _ = self.revoke_login(db, id, field(check_j, "detail"), !says_over, before, profile, cloud, words, now_ms)
@@ -170,19 +171,32 @@ fn ProfileDoor::apply_borrowed_recheck_said(
   let q_state = field(quota_j, "state")
   let q_at = json_checked_at_ms(Some(quota_j))
   let quota_unanswered = prop(said, "quotaUnanswered") is Bool(true)
-  let quota_confirmed = (q_state == "ok" || q_state == "unsupported") && q_at > before
+  let quota_confirmed = !quota_unanswered && (q_state == "ok" || q_state == "unsupported") && (obs.drop_prior_quota || q_at > before)
   let already_revoked = self.tokens.borrowed.auth_revoked.contains(id)
   let good = check_ok && (quota_confirmed || (quota_unanswered && !already_revoked))
   if good {
-    let _ = self.tokens.borrowed.borrow_failed.remove(id)
-    if quota_confirmed {
-      let _ = self.tokens.borrowed.auth_revoked.remove(id)
-      let _ = self.tokens.borrowed.turn_auth_revoked.remove(id)
-    }
     let c_opt = match check_j { Obj(_) => Some(check_j); _ => None }
     let q_opt = if quota_confirmed { match quota_j { Obj(_) => Some(quota_j); _ => None } } else { None }
-    let _ = keep_check_and_quota_at(db, id, c_opt, q_opt, now_ms)
-    return ("ok", quota_unanswered)
+    let clear_quota = obs.drop_prior_quota && q_opt.is_none()
+    self.apply_account_switch_before_write(db, id, obs, q_opt.is_some(), clear_db_quota=!clear_quota)
+    if clear_quota {
+      self.drop_pending_quota_write(id)
+    }
+    match keep_check_and_quota_at(db, id, c_opt, q_opt, now_ms, clear_quota~) {
+      Ok(_) => {
+        if clear_quota {
+          self.tokens.status_writes.drop(id)
+        }
+        let _ = self.tokens.borrowed.borrow_failed.remove(id)
+        if quota_confirmed {
+          let _ = self.tokens.borrowed.auth_revoked.remove(id)
+          let _ = self.tokens.borrowed.turn_auth_revoked.remove(id)
+        }
+        self.tokens.sync_profile_account_key(id, obs.new_acc)
+        return ("ok", quota_unanswered)
+      }
+      Err(_) => return ("failed", false)
+    }
   }
   let _ = self.revoke_login(db, id, field(check_j, "detail"), !says_over, max_i64(before, q_at), profile, cloud, words, now_ms)
   ("login", false)
@@ -208,8 +222,10 @@ fn ProfileDoor::apply_local_recheck(
     let _ = self.revoke_login(db, id, "", true, 0L, profile, cloud, words, now_ms)
     return ("login", false)
   }
-  let (_, stored_q) = status_of(db, id)
+  let (prev_c, stored_q) = self.status_of_with_pending(db, id)
   let check_j = match base_codec::json_parse(check_text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let obs = self.tokens.classify_checked_account(id, prev_c, field(check_j, "account"))
+  let effective_stored_q = if obs.drop_prior_quota { None } else { stored_q }
   let has_quota = quota_text != ""
   let quota_j = if has_quota {
     match base_codec::json_parse(quota_text) { Ok(j) => j; Err(_) => base_codec::json_null() }
@@ -218,28 +234,40 @@ fn ProfileDoor::apply_local_recheck(
   }
   let unanswered = has_quota && (prop(quota_j, "unanswered") is Bool(true))
   let signed_out = has_quota && (prop(quota_j, "signedOut") is Bool(true))
-  let clean_quota = with_last_reading(stored_q, strip_quota_internal(quota_j), signed_out, now_ms)
-  if has_quota {
-    let keep_standing = quota_keep_standing(stored_q, signed_out, unanswered, now_ms)
-    if !keep_standing {
-      let _ = db.run_profile_status_profile(
-        "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
-        [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
-      )
-    }
-  }
+  let clean_quota = with_last_reading(effective_stored_q, strip_quota_internal(quota_j), signed_out, now_ms)
+  let keep_standing = has_quota && quota_keep_standing(effective_stored_q, signed_out, unanswered, now_ms)
   let q_state = field(clean_quota, "state")
   let c_state = field(check_j, "state")
   let quota_confirmed = !has_quota || (!unanswered && !signed_out && (q_state == "ok" || q_state == "unsupported"))
   let already_revoked = self.tokens.borrowed.auth_revoked.contains(id)
   let good = c_state == "ok" && (quota_confirmed || (unanswered && !already_revoked))
   if good {
-    if quota_confirmed {
-      let _ = self.tokens.borrowed.auth_revoked.remove(id)
-      let _ = self.tokens.borrowed.turn_auth_revoked.remove(id)
+    let q_opt = if has_quota && !keep_standing { Some(clean_quota) } else { None }
+    let clear_quota = obs.drop_prior_quota && q_opt.is_none()
+    self.apply_account_switch_before_write(db, id, obs, q_opt.is_some(), clear_db_quota=!clear_quota)
+    if clear_quota {
+      self.drop_pending_quota_write(id)
     }
-    let _ = keep_check_and_quota_at(db, id, Some(check_j), None, now_ms)
-    return ("ok", unanswered)
+    match keep_check_and_quota_at(db, id, Some(check_j), q_opt, now_ms, clear_quota~) {
+      Ok(_) => {
+        if clear_quota {
+          self.tokens.status_writes.drop(id)
+        }
+        if quota_confirmed {
+          let _ = self.tokens.borrowed.auth_revoked.remove(id)
+          let _ = self.tokens.borrowed.turn_auth_revoked.remove(id)
+        }
+        self.tokens.sync_profile_account_key(id, obs.new_acc)
+        return ("ok", unanswered)
+      }
+      Err(_) => return ("failed", false)
+    }
+  }
+  if has_quota && !keep_standing {
+    let _ = db.run_profile_status_profile(
+      "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
+      [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))], id
+    )
   }
   let detail = if field(check_j, "detail") != "" { field(check_j, "detail") } else { field(clean_quota, "detail") }
   let _ = self.revoke_login(db, id, detail, true, 0L, profile, cloud, words, now_ms)

@@ -136,6 +136,45 @@ fn next_history_gen(max_g : Int64, cur_g : Int64, hint : Int64) -> Result[Int64,
   Ok(if chosen > 0L { chosen } else { 1L })
 }
 
+fn HistorySidecarWorkerState::select_open_gen(
+  self : HistorySidecarWorkerState,
+  data : String,
+  dir : String,
+  cur_g : Int64,
+) -> Result[Unit, String] {
+  if self.force_new_gen {
+    let max_g = list_history_sidecar_max_gen(dir)?
+    self.active_gen = next_history_gen(max_g, cur_g, self.next_gen_hint)?
+    self.active_is_new = true
+    cleanup_orphan_history_sidecar_gens(data, dir, cur_g, self.active_gen)
+  } else if cur_g == 0L {
+    let (init_g, resumed) = choose_initial_history_gen(dir)?
+    self.active_gen = init_g
+    self.active_is_new = true
+    if resumed {
+      self.opened_resumed = true
+      self.active_used_sync_off = true
+    }
+    cleanup_orphan_history_sidecar_gens(data, dir, 0L, init_g)
+  } else {
+    match choose_resumable_history_compaction_gen(dir, cur_g)? {
+      Some(rg) => {
+        self.active_gen = rg
+        self.active_is_new = true
+        self.opened_resumed = true
+        self.active_used_sync_off = true
+        cleanup_orphan_history_sidecar_gens(data, dir, cur_g, rg)
+      }
+      None => {
+        self.active_gen = cur_g
+        self.active_is_new = false
+        cleanup_orphan_history_sidecar_gens(data, dir, cur_g, cur_g)
+      }
+    }
+  }
+  Ok(())
+}
+
 /// Strictly deletes only verified history-owned `history-v2-*` artifacts for generations
 /// other than `keep_gen`, plus verified legacy `history-v1-*` artifacts.
 /// Never touches foreign DBs, entries sidecar, jobs sidecar, or Bloom filters.

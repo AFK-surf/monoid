@@ -244,7 +244,7 @@ test "retry_wait_r10 4: single-query transient DB read error fails closed and re
           saw_err[0] = true
           renamed[0] = false
           restored[0] = true
-          let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+          let _ = db.exec("DROP VIEW temp.turns")
         } else if armed[0] && !renamed[0] && !restored[0] && (sql.contains("FROM deliveries") || sql.contains("FROM turns")) {
           if sql.contains("FROM turns WHERE session_key") {
             // Query already ran once; arm for the next one only if not yet hit.
@@ -252,26 +252,26 @@ test "retry_wait_r10 4: single-query transient DB read error fails closed and re
           }
           armed[0] = false
           renamed[0] = true
-          let _ = db.exec("ALTER TABLE turns RENAME TO turns_away")
+          let _ = db.exec("CREATE TEMP VIEW turns AS SELECT * FROM away")
         }
       }))
       if case_ == "active" || case_ == "hydrate" {
         db.set_query_observer(None)
-        let _ = db.exec("ALTER TABLE turns RENAME TO turns_away")
+        let _ = db.exec("CREATE TEMP VIEW turns AS SELECT * FROM away")
         renamed[0] = true
         db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
           if renamed[0] && rows == -1 && sql.contains("FROM turns") {
             saw_err[0] = true
             renamed[0] = false
             restored[0] = true
-            let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+            let _ = db.exec("DROP VIEW temp.turns")
           }
         }))
       }
       let _ = deliver_pending(w, s, engine, db, owner)
       db.set_query_observer(None)
       if renamed[0] {
-        let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+        let _ = db.exec("DROP VIEW temp.turns")
       }
       if case_ == "active" || case_ == "hydrate" {
         debug_assert(saw_err[0], tag + ": transient turns error must have fired")

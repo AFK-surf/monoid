@@ -605,3 +605,20 @@ test "short keyed ranges keep the last duplicate and count the same work as the 
   let nan = row(sdf_num(0.0 / 0.0))
   sdf_must(share_same_key(missing, nan, ["id"]) && share_same_key(nan, missing, ["id"]), "null number token")
 }
+
+test "diff_objects handles large sorted maps with colliding share_key_bit keys and duplicate-key fallbacks" {
+  let old_fs : Array[(String, base_codec::Json)] = []
+  let new_fs : Array[(String, base_codec::Json)] = []
+  for i in 0..<200 {
+    let k = "ws-01M3HNG540559HJG7H4RCWW/st-0:" + (1000 + i).to_string()
+    let v = base_codec::json_obj([("active", base_codec::json_str("messages"))])
+    old_fs.push((k, v))
+    new_fs.push((k, if i == 137 { base_codec::json_obj([("active", base_codec::json_str("files"))]) } else { v }))
+  }
+  let ops = diff(base_codec::json_obj(old_fs), base_codec::json_obj(new_fs))
+  sdf_must(ops.length() == 1, "expected 1 diff op for single updated key, got " + ops.length().to_string())
+  let dup_a = base_codec::json_obj([("k", base_codec::json_int(1)), ("z", base_codec::json_int(2)), ("k", base_codec::json_int(3))])
+  let dup_b = base_codec::json_obj([("k", base_codec::json_int(1)), ("z", base_codec::json_int(9)), ("k", base_codec::json_int(3))])
+  let dup_ops = diff(dup_a, dup_b)
+  sdf_must(dup_ops.length() == 1, "duplicate-key object diff must still emit 1 op")
+}

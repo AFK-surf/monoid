@@ -738,6 +738,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["waysKind", opt("String"), { doc: "attempts | relays: what `ways` lists." }],
     ["ways", vec("DiagWay"), { default: true }],
     ["copyText", "String"],
+    ["asleep", opt("String"), { doc: "sleeping | wake_failed | offline | woken: how the Hub keeps a serverless station that is not up (it said it sleeps, its last wake failed, it went without a word, or it is up again and its link is yet to be made). Absent for any other station, and from a core from before." }],
+    ["asleepWhy", opt("String"), { doc: "Why its last wake failed, as the Hub says it (`wake_failed` alone). Absent where the Hub gave no reason." }],
   ], { doc: "Local connection diagnostics for an offline or silent station (`stationDiag`)." }),
   StationNet: struct([
     ["path", "String", { doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],

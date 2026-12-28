@@ -424,6 +424,7 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
   }
   let lit = fn() { on() && action() == "" }
   headless::toggle(made_for=loc, parent, .Button, name, lit, fn(_) { press() }, disabled=busy, fn(t, _) {
+    hand_since_rest_node(t, busy)
     t
     .grow(.Is(1.0), loc="src/controls/notify_node.pion@ui")
     .basis(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui")
@@ -615,6 +616,7 @@ fn way_card_node(parent : view::View, look : NoticeLook, way : WayPicture, name 
     .edge(.By(fn() { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { theme().p.line }) }), loc="src/controls/notify_node.pion@ui")
     // (pressed anywhere, as its switch: the whole tile takes the press)
     .on_press(fn() { if !busy() { press() } })
+    |> press_kept_node(fn() { false }, busy)
     |> ignore
     way_picture_node(t, look, way, fn() { action() != "" })
     // (its name and its switch on one line; what allows it, longer, goes on to a line under its name where it has not

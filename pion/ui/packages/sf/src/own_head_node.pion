@@ -248,6 +248,7 @@ pub fn action_node(parent : view::View, label : () -> String, press : () -> Unit
         style_node(a, fn() { pg_action() }, loc="src/controls/own_head_node.pion@ui")
         let words = words_node(a, label, style, loc="src/controls/own_head_node.pion@ui")
         words_at_work_node(a, words, busy, style, loc="src/controls/own_head_node.pion@ui")
+        hand_since_rest_node(a, busy)
         view::Live::Is(if comma_look_now() { comma_control_corner } else { 1.0e6 })
       })
       |> ignore

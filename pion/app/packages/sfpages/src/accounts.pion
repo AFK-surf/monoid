@@ -2113,10 +2113,14 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
   // (each worked out once for each change of the account, what reads it woken only where it comes out otherwise)
   let quota_now = signals::computed(fn(_) { settings::field(p(), "quota") }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
   let quota = fn() { quota_now.get() }
-  let windows_now = signals::computed(fn(_) { sfbase::quota_windows(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let pq_now = signals::computed(fn(_) { sfbase::profile_quota_of(quota()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let pq = fn() { pq_now.get() }
+  let windows_now = signals::computed(fn(_) { sfbase::quota_windows(pq()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let windows = fn() { windows_now.get() }
-  let age_now = signals::computed(fn(_) { sfbase::quota_age(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let age_now = signals::computed(fn(_) { sfbase::quota_age(pq()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let age = fn() { age_now.get() }
+  let dials_caption_now = signals::computed(fn(_) { sfbase::quota_limit_dials_caption(pq()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let dials_caption = fn() { dials_caption_now.get() }
   let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let credits = fn() { credits_now.get() }
   let credits_note_now = signals::computed(fn(_) { if windows().length() == 0 { settings::opt_text(quota(), "detail").unwrap_or("") } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2163,7 +2167,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
           sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
           bl.box(fn(r) {
             sf::style_node(r, fn() { pq_read_room() }, loc="src/sfpages/accounts.pion@stillfail")
-            sf::words_node(r, age, fn() { pq_read_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+            sf::words_node(r, dials_caption, fn() { pq_read_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
           }, loc="src/sfpages/accounts.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2179,8 +2183,13 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
               }
             }, fn() { }, chevron=false, goes=false, busy=refreshing, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
           } else if w == 1 {
+            let limit_busy = fn() {
+              refreshing() || (sfbase::quota_is_limit_hit(pq()) && collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("refreshing"))
+            }
             sf::link_row_node(x, fn() {
-              if refreshing() && settings::opt_text(quota(), "detail").unwrap_or("") == "" {
+              if sfbase::quota_is_limit_hit(pq()) {
+                sf::t("android-settings.quota.limitHit")
+              } else if refreshing() && settings::opt_text(quota(), "detail").unwrap_or("") == "" {
                 sf::t("android-settings.quota.checking")
               } else {
                 let q = quota()
@@ -2196,18 +2205,26 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
                 }
               }
             }, fn() { }, note=fn() {
-              let q = quota()
-              let st = settings::text(q, "state")
-              // (without the link it gives: the trouble's card over it has it, to copy and open)
-              let detail = trouble_words(settings::opt_text(q, "detail").unwrap_or(""))
-              settings::join([detail, if refreshing() && detail != "" {
-                sf::t("android-settings.quota.checking")
-              } else if !refreshing() && st != "unsupported" {
-                settings::text(settings::field(q, "checkedAt"), "ago")
+              if sfbase::quota_is_limit_hit(pq()) {
+                if refreshing() {
+                  sf::t("android-settings.quota.limitRefreshing")
+                } else {
+                  sfbase::quota_limit_subtext(pq())
+                }
               } else {
-                ""
-              }], " · ")
-            }, chevron=false, goes=false, busy=refreshing, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
+                let q = quota()
+                let st = settings::text(q, "state")
+                // (without the link it gives: the trouble's card over it has it, to copy and open)
+                let detail = trouble_words(settings::opt_text(q, "detail").unwrap_or(""))
+                settings::join([detail, if refreshing() && detail != "" {
+                  sf::t("android-settings.quota.checking")
+                } else if !refreshing() && st != "unsupported" {
+                  settings::text(settings::field(q, "checkedAt"), "ago")
+                } else {
+                  ""
+                }], " · ")
+              }
+            }, chevron=false, goes=false, busy=limit_busy, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
           } else if w == 2 {
             sf::block_node(x, fn(bl) {
               sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
@@ -2232,6 +2249,18 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
             }, loc="src/sfpages/accounts.pion@stillfail")
           }
         }, loc="src/sfpages/accounts.pion@stillfail")
+      }, loc="src/sfpages/accounts.pion@stillfail")
+      g.show(at_once=true, fn() { sfbase::quota_is_scoped_limit_hit(pq()) }, fn(x) {
+        let scoped_busy = fn() {
+          refreshing() || collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("refreshing")
+        }
+        sf::link_row_node(x, fn() { sf::t("android-settings.quota.limitHit") }, fn() { }, note=fn() {
+          if refreshing() {
+            sf::t("android-settings.quota.limitRefreshing")
+          } else {
+            sfbase::quota_limit_subtext(pq())
+          }
+        }, chevron=false, goes=false, busy=scoped_busy, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
       g.show(at_once=true, fn() { credits() != "" }, fn(x) {
         sf::link_row_node(x, fn() { sf::t("android-settings.quota.credits") }, fn() { }, note=credits_note, value=credits, goes=false, loc="src/sfpages/accounts.pion@stillfail")

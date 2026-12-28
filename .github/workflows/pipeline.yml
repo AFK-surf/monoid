@@ -5518,6 +5518,15 @@ jobs:
           path: ${{ runner.temp }}/web-split
           if-no-files-found: error
           retention-days: 7
+      - if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: "web-split-failure-${{ github.run_id }}-${{ github.run_attempt }}"
+          path: ${{ runner.temp }}/.profiles-*.placeholders
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
 
   static:
     needs: [plan, api, app-web, web-split]

@@ -631,6 +631,7 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     peer_diag: None,
     net: if events_head.is_some() { None } else { net },
     cloud_down: cloud_is_down,
+    asleep: self.station_asleep_said(st, ws, sid),
     now_ms: self.choose_now(),
     utc_offset_min: self.utc_offset_min,
     brand: i18n::product_of(self.cloud_origin).name,
@@ -639,6 +640,28 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
   }
   let with_routes = views::StationDiagInput::{ ..input, peer_diag: self.station_peer_diag(st) }
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationDiag(views::project_station_diag(with_routes))))
+}
+
+/// How serverless station `sid` of `ws` (`st`) stands while it is not up: as its workspace's Hub keeps it
+/// (`HubClientPool::station_asleep`), or `woken` where the Hub says it is up and its link is yet to be made: the last
+/// try was answered that it sleeps, which it no longer does. A later try that fails for anything else is a fault as any
+/// station's, so `woken` never hides one.
+fn ClientCore::station_asleep_said(self : ClientCore, st : String, ws : String, sid : String) -> Option[(String, String)] {
+  let pool = match self.hub_connects.pool { Some(p) => p; None => return None }
+  if !pool.serverless_online(ws, sid) { return pool.station_asleep(ws, sid) }
+  match self.station_events(st) {
+    Some(ev) if ev.link.state != "online" => match ev.link.why {
+      LinkWhy::Failed(e) if is_station_sleeping_error(e) => Some(("woken", ""))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// The Hub's presence of its stations may have moved (`HubClientPool::watch`): the diagnostics shown said again, as
+/// each says how the Hub keeps its station (`asleep`), which no change of its link tells.
+pub fn ClientCore::hub_presence_moved(self : ClientCore) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationDiag" }, names=Some(["stationDiag"]))
 }
 
 pub fn ClientCore::set_station_diag_reader(self : ClientCore, st : String, read : () -> Option[mesh::PeerDiag]) -> Unit {

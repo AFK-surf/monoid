@@ -340,88 +340,156 @@ fn strings_within(v : base_codec::Json, most : Int) -> Bool {
   }
 }
 
-/// The check `set` makes of a map it keeps whole once changed (`remoteTabs`, `previewSizes`, `sidebars`, `trouble`,
-/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`): `Err(field)` for one holding what it may not.
-pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, String] {
-  let each = fn(field : String, ok : (String, base_codec::Json) -> Bool) -> Bool {
-    match prefs.get(field) {
-      Some(base_codec::Json::Obj(fs)) => {
-        for i in 0..<fs.length() {
-          if !ok(fs[i].0, fs[i].1) {
-            return false
-          }
-        }
-        true
-      }
-      _ => true
-    }
-  }
-  match prefs.get("saveTo") {
-    Some(base_codec::Json::Obj(fs)) => {
-      for f in fs {
-        match f.1 { base_codec::Json::Str(_) => (); _ => return Err("saveTo") }
-      }
-    }
-    Some(base_codec::Json::Null) | None => ()
-    _ => return Err("saveTo")
-  }
-  match prefs.get("webPartitions") {
-    Some(base_codec::Json::Obj(fs)) => {
-      for f in fs {
-        match f.1 { base_codec::Json::Str(_) | base_codec::Json::Null => (); _ => return Err("webPartitions") }
-      }
-    }
-    Some(base_codec::Json::Null) | None => ()
-    _ => return Err("webPartitions")
-  }
-  match prefs.get("qcc") {
-    Some(base_codec::Json::Obj(fs)) => {
-      for f in fs {
-        match f.1 { base_codec::Json::Str(s) if utf16_len(s) <= 512 => (); _ => return Err("qcc") }
-      }
-    }
-    Some(base_codec::Json::Null) | None => ()
-    _ => return Err("qcc")
-  }
-  if !each("remoteTabs", fn(_k : String, v : base_codec::Json) -> Bool {
-    match v {
-      base_codec::Json::Str(s) => utf16_len(s) <= 16384
-      _ => false
-    }
-  }) {
-    return Err("remoteTabs")
-  }
-  if !each("previewSizes", fn(_k : String, v : base_codec::Json) -> Bool {
-    match v {
-      base_codec::Json::Str(s) => is_preview_size(s)
-      _ => false
-    }
-  }) {
-    return Err("previewSizes")
-  }
-  if !each("sidebars", fn(_k : String, v : base_codec::Json) -> Bool {
-    match v {
-      base_codec::Json::Str(s) => is_sidebar_size(s)
-      _ => false
-    }
-  }) {
-    return Err("sidebars")
-  }
-  if !each("trouble", fn(k : String, v : base_codec::Json) -> Bool {
-    let key_ok = k.ends_with("\nseen") || k.ends_with("\ngone")
-    key_ok && match v {
+fn is_kept_map_field(field : String) -> Bool {
+  field == "saveTo" || field == "webPartitions" || field == "qcc" || field == "remoteTabs" ||
+  field == "previewSizes" || field == "sidebars" || field == "trouble" || field == "jobsSeen" || field == "failsGone"
+}
+
+fn check_kept_map_entry(field : String, k : String, v : base_codec::Json) -> Bool {
+  match field {
+    "saveTo" => v is base_codec::Json::Str(_)
+    "webPartitions" => v is base_codec::Json::Str(_) || v is base_codec::Json::Null
+    "qcc" => match v { base_codec::Json::Str(s) => utf16_len(s) <= 512; _ => false }
+    "remoteTabs" => match v { base_codec::Json::Str(s) => utf16_len(s) <= 16384; _ => false }
+    "previewSizes" => match v { base_codec::Json::Str(s) => is_preview_size(s); _ => false }
+    "sidebars" => match v { base_codec::Json::Str(s) => is_sidebar_size(s); _ => false }
+    "trouble" => (k.ends_with("\nseen") || k.ends_with("\ngone")) && match v {
       base_codec::Json::Null => true
       base_codec::Json::Str(s) => utf16_len(s) <= 2000
       _ => false
     }
-  }) {
-    return Err("trouble")
+    "jobsSeen" => strings_within(v, 300)
+    "failsGone" => strings_within(v, 400)
+    _ => true
   }
-  if !each("jobsSeen", fn(_k : String, v : base_codec::Json) -> Bool { strings_within(v, 300) }) {
-    return Err("jobsSeen")
+}
+
+pub fn check_kept_map_field(field : String, value : Option[base_codec::Json]) -> Bool {
+  match field {
+    "saveTo" | "webPartitions" | "qcc" => match value {
+      Some(base_codec::Json::Obj(fs)) => {
+        for f in fs { if !check_kept_map_entry(field, f.0, f.1) { return false } }
+        true
+      }
+      Some(base_codec::Json::Null) | None => true
+      _ => false
+    }
+    "remoteTabs" | "previewSizes" | "sidebars" | "trouble" | "jobsSeen" | "failsGone" => match value {
+      Some(base_codec::Json::Obj(fs)) => {
+        for f in fs { if !check_kept_map_entry(field, f.0, f.1) { return false } }
+        true
+      }
+      _ => true
+    }
+    _ => true
   }
-  if !each("failsGone", fn(_k : String, v : base_codec::Json) -> Bool { strings_within(v, 400) }) {
-    return Err("failsGone")
+}
+
+/// The check `set` makes of a map it keeps whole once changed (`remoteTabs`, `previewSizes`, `sidebars`, `trouble`,
+/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`): `Err(field)` for one holding what it may not.
+pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, String] {
+  for field in ["saveTo", "webPartitions", "qcc", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"] {
+    if !check_kept_map_field(field, prefs.get(field)) {
+      return Err(field)
+    }
   }
   Ok(())
+}
+
+// Fast path for single-key updates in an already-sorted map preference field (no Map alloc, no sort,
+// preserves physical_equal on every untouched entry). Returns None to fall back to the general path.
+fn prefs_single_map_update(
+  prev : Option[base_codec::Json],
+  field : String,
+  value : base_codec::Json,
+  fill : Bool,
+  now : Int64,
+  validated : Bool,
+) -> Option[Result[base_codec::Json, String]] {
+  if fill { return None }
+  guard value is base_codec::Json::Obj(vfs) && vfs.length() == 1 else { return None }
+  let sk = vfs[0].0
+  let mut entry = vfs[0].1
+  if entry is base_codec::Json::Null { return None }
+  // Only handle simple fields and chatTabs here; complex normalizers keep the general path.
+  match field {
+    "chatTabs" | "sidebars" | "previewSizes" | "remoteTabs" | "filesTabs" | "openChat" | "lastChat" |
+    "jobsSeen" | "saveTo" | "webPartitions" | "qcc" | "trouble" | "moveTo" | "dropFiles" |
+    "driveViews" | "driveFavorites" | "driveFavoritesHidden" | "resume" | "lockNotice" | "rails" |
+    "boardDrafts" | "speechConfig" => ()
+    _ => return None
+  }
+  let prev_fs = match prev {
+    Some(base_codec::Json::Obj(fs)) => fs
+    None => []
+    Some(_) => return None
+  }
+  let n = prev_fs.length()
+  let mut found = -1
+  let mut insert_at = n
+  let mut last_at = 0L
+  let is_tabs = field == "chatTabs"
+  for i in 0..<n {
+    let k = prev_fs[i].0
+    if i > 0 && prev_fs[i - 1].0 >= k { return None }
+    if found < 0 {
+      if k == sk {
+        found = i
+      } else if insert_at == n && k > sk {
+        insert_at = i
+      }
+    }
+    if is_tabs {
+      match base_codec::json_get(prev_fs[i].1, "at") {
+        Some(base_codec::Json::Num(num, _)) => {
+          let a = num.to_int64()
+          if a > last_at { last_at = a }
+        }
+        _ => ()
+      }
+    }
+  }
+  if is_tabs {
+    if found < 0 && n >= TABS_KEPT { return None }
+    match entry {
+      base_codec::Json::Obj(efs) => {
+        match base_codec::json_get(entry, "tabs") {
+          Some(base_codec::Json::Arr(_)) => ()
+          _ => return Some(Err("invalid:chatTabs." + sk + ":missing tabs"))
+        }
+        let next_at = if now > last_at + 1L { now } else { last_at + 1L }
+        let new_fs : Array[(String, base_codec::Json)] = Array::with_capacity(efs.length() + 1)
+        for fi in 0..<efs.length() {
+          if efs[fi].0 != "at" { new_fs.push(efs[fi]) }
+        }
+        new_fs.push(("at", base_codec::json_int64(next_at)))
+        entry = base_codec::json_obj(new_fs)
+      }
+      _ => return None
+    }
+  } else if field == "jobsSeen" {
+    match entry {
+      base_codec::Json::Arr(xs) if xs.length() > JOBS_SEEN_KEPT => {
+        let trimmed : Array[base_codec::Json] = []
+        let start = xs.length() - JOBS_SEEN_KEPT
+        for ti in start..<xs.length() { trimmed.push(xs[ti]) }
+        entry = base_codec::json_arr(trimmed)
+      }
+      _ => ()
+    }
+  }
+  if validated && is_kept_map_field(field) && !check_kept_map_entry(field, sk, entry) {
+    return None
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(if found >= 0 { n } else { n + 1 })
+  if found >= 0 {
+    for i in 0..<n {
+      out.push(if i == found { (sk, entry) } else { prev_fs[i] })
+    }
+  } else {
+    for i in 0..<insert_at { out.push(prev_fs[i]) }
+    out.push((sk, entry))
+    for i in insert_at..<n { out.push(prev_fs[i]) }
+  }
+  Some(Ok(base_codec::json_obj(out)))
 }

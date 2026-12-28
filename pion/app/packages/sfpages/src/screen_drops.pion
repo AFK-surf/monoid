@@ -124,7 +124,7 @@ fn ScreenSess::pump(self : ScreenSess) -> Unit {
   match waiting {
     Some(d) => {
       if self.src.read_only {
-        d.error = sfbase::read_only_words
+        d.error = sf::t("android-misc.drive.upload.failed", args=[("error", sfbase::read_only_words)])
         d.state.set("failed")
         self.pump()
         return
@@ -156,7 +156,7 @@ fn ScreenSess::drop_install(self : ScreenSess, d : ScreenDropItem) -> Unit {
         self.pumping = false
         self.pump()
       }
-      Err(e) => self.drop_failed(d, settings::text(Some(e), "message"))
+      Err(e) => self.drop_failed(d, sfbase::error_words(e))
     }
   }
   device_asks(fn() { (self.src.call)("screen.install", codec::Json::Object(params), answered) })
@@ -211,7 +211,7 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
             self.drop_part(d, next, sfbase::dv_part_first, rewinds=rewinds + 1)
           } else {
             // nothing more taken: a part the station could not take
-            self.drop_failed(d, sf::t("android-chat.file.uploadFailed"))
+            self.drop_failed(d, "")
           }
         } else {
           d.sent.set(next)
@@ -258,9 +258,18 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
 }
 
 ///|
+/// `d` not taken, and `why` (empty: not said): that it did not go up; gone up, the device's own answer alone, why it was
+/// not installed (that it was not, where that is empty).
 fn ScreenSess::drop_failed(self : ScreenSess, d : ScreenDropItem, why : String) -> Unit {
   // (why first: its row is told by its state)
-  d.error = why
+  let up = d.state.get() == "installing"
+  d.error = if why == "" {
+    sf::t(if up { "android-misc.versions.installFailed" } else { "android-chat.file.uploadFailed" })
+  } else if up {
+    why
+  } else {
+    sf::t("android-misc.drive.upload.failed", args=[("error", why)])
+  }
   d.state.set("failed")
   self.pumping = false
   self.pump()

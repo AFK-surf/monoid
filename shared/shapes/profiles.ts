@@ -109,6 +109,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["seenAt", opt("i64"), { client: opt("I54"), doc: "Its windows are what Claude Code told as a turn ran (a `claude setup-token` login's, which cannot ask its\nprovider), not read from the provider: when they were last seen (`time.seenAt`). None: read from the provider." }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`, `lastActiveAt`, …)." }],
     ["last", opt("QuotaLast"), { doc: "As ProfileQuota's." }],
+    ["limitHitAt", opt("i64"), { client: opt("I54"), doc: "When this subscription hit a real rate limit before a newer quota reading arrived (ms); absent once a fresher reading lands." }],
+    ["limitRefreshState", opt("String"), { doc: "Post-limit quota refresh state while `limitHitAt` stands: `refreshing` | `failed` | `stale`." }],
+    ["limitScope", opt("String"), { doc: "Single model group hit by the limit when only one scope is spent (e.g. Antigravity `gemini` or `3p`); absent for whole-account limits." }],
   ], { doc: "An allowance: its windows shortest first." }),
   TeamLimit: struct([
     ["nextTryAt", "i64", { client: "I54", doc: "From when a chat that needs the account tries it again." }],
@@ -309,6 +312,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["machines", opt(vec("ProfileMachine")), { doc: "As Quota's: a row each in a section of their own on its page." }],
     ["time", opt(map("Ago")), { doc: "When it was read (`checkedAt`), in words." }],
     ["last", opt("QuotaLast"), { doc: "What was last read of one that cannot be read now; absent where it can, where nothing ever was, once all of it has refilled, and from a station of before." }],
+    ["limitHitAt", opt("i64"), { client: opt("I54"), doc: "As Quota's." }],
+    ["limitRefreshState", opt("String"), { doc: "As Quota's." }],
+    ["limitScope", opt("String"), { doc: "As Quota's." }],
   ], { doc: "An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):\neach window's chip, why it cannot be read, its credits, its resets, its machines, when it was read. The rest of a\nQuota (its plan, its credits' figures, its windows' percentages and times, what its machines' words are made of) is the\ncore's." }),
   QuotaLast: struct([
     ["ago", "String", { doc: "How long ago it was read, in words." }],
@@ -532,6 +538,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["detail", opt("String"), { said: true }],
     ["creditsText", opt("String")],
     ["last", opt("QuotaLast"), { doc: "As ProfileQuota's." }],
+    ["limitHitAt", opt("i64"), { client: opt("I54"), doc: "As Quota's." }],
+    ["limitRefreshState", opt("String"), { doc: "As Quota's." }],
+    ["limitScope", opt("String"), { doc: "As Quota's." }],
   ], { doc: "An allowance as an account's row draws it: its windows' chips, why it has none, its credits." }),
   WorkspaceProfile: struct([
     ["key", "String", { doc: "The share's id, or station/profile for one on a station only." }],

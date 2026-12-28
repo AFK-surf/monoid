@@ -632,7 +632,7 @@ fn live_publish(
             None => false
           }
           let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > 0) && !stepped_on_whole {
-            match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager) {
+            match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager, verified_packs=verified_packs) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
                 note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }

@@ -11,8 +11,8 @@ let S3_STOPPED : String = "S3 backup cancelled"
 let live_stale : String = "The backup changed during export. Export it again."
 let LIVE_STEP_YIELDED : String = "Live publication yielded for newer head"
 let LIVE_VERIFIED_PACKS_TTL_MS : Int64 = 3600000L
-let LIVE_VERIFIED_PACKS_MAX : Int = 4096
-let LIVE_VERIFIED_PACKS_MAX_ENTRIES : Int = 65536
+let LIVE_VERIFIED_PACKS_MAX : Int = 16384
+let LIVE_VERIFIED_PACKS_MAX_ENTRIES : Int = 196608
 let LIVE_INVENTORY_YIELD_MS : Int64 = 20000L
 let LIVE_PREFETCH_LOG_FILE_MAX : Int64 = 1048576L
 let LIVE_PREFETCH_LOG_TOTAL_MAX : Int64 = 8388608L
@@ -71,14 +71,17 @@ struct LiveVerifiedPacks {
   mut sweep_seq : Int
   mut total_entries : Int
   mut earliest_verified_at_mono_ms : Int64
+  mut disk_dirty : Bool
+  mut disk_origin : String
   step : LiveStepReuse
 }
 
 fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
-  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L, step: LiveStepReuse::new() }
+  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L, disk_dirty: false, disk_origin: "", step: LiveStepReuse::new() }
 }
 
 fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
+  if self.packs.length() > 0 { self.disk_dirty = true }
   self.packs.clear()
   self.sweep_seq = -1
   self.total_entries = 0
@@ -88,7 +91,7 @@ fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
 
 fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit {
   if let Some(vp) = self.packs.get(locator) {
-    let _ = self.packs.remove(locator)
+    let _ = self.packs.remove(locator); self.disk_dirty = true
     if self.packs.length() == 0 { self.total_entries = 0; self.earliest_verified_at_mono_ms = 0L; return }
     self.total_entries -= vp.entries.length()
     if self.total_entries < 0 { self.total_entries = 0 }
@@ -104,6 +107,7 @@ fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit
 }
 
 fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
+  if self.sweep_seq < 0 && self.step.pin == "" { self.sweep_seq = sweep_seq; return }
   if (self.packs.length() > 0 || self.step.pin != "") && self.sweep_seq != sweep_seq { self.clear() }
   if self.packs.length() == 0 && self.step.pin == "" { self.sweep_seq = sweep_seq }
 }
@@ -118,6 +122,7 @@ fn LiveVerifiedPacks::prune_expired(self : LiveVerifiedPacks, now_mono_ms : Int6
     if live_verified_pack_expired(self.packs[k], now_mono_ms) { expired.push(k) }
   }
   for k in expired { let _ = self.packs.remove(k) }
+  if expired.length() > 0 { self.disk_dirty = true }
   let mut total = 0
   let mut earliest = 0L
   let mut has_any = false
@@ -137,7 +142,7 @@ fn LiveVerifiedPacks::covers(self : LiveVerifiedPacks, locator : String, hashes 
   let vp = match self.packs.get(locator) { Some(v) => v; None => return false }
   if live_verified_pack_expired(vp, now_mono_ms) {
     self.total_entries -= vp.entries.length()
-    let _ = self.packs.remove(locator)
+    let _ = self.packs.remove(locator); self.disk_dirty = true
     if self.packs.length() == 0 {
       self.total_entries = 0
       self.earliest_verified_at_mono_ms = 0L
@@ -180,7 +185,7 @@ fn LiveVerifiedPacks::record(
   if self.packs.length() == 0 || now_mono_ms < self.earliest_verified_at_mono_ms {
     self.earliest_verified_at_mono_ms = now_mono_ms
   }
-  self.packs.set(locator, LiveVerifiedPack::{ entries: entries, verified_at_mono_ms: now_mono_ms })
+  self.packs.set(locator, LiveVerifiedPack::{ entries: entries, verified_at_mono_ms: now_mono_ms }); self.disk_dirty = true
   true
 }
 

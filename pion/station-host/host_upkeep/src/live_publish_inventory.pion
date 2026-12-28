@@ -147,7 +147,7 @@ fn live_clear_verified(st : LiveInvState, hash : String) -> Unit {
   st.verified_b_pages.set(hash, "")
 }
 
-fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, from_stale_seq : Bool = false) -> Result[Unit, String] {
+fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, from_stale_seq : Bool = false, verified_packs : Option[LiveVerifiedPacks] = None) -> Result[Unit, String] {
   let mut attempts = 0
   let mut first = from_stale_seq
   while true {
@@ -163,6 +163,7 @@ fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, fro
             let b_pid = live_page_id(snap.cat, "b:s:" + hash)
             let new_path = live_bundle_path(snap.cat, new_loc)?
             if !live_exists_sink(snap.cat.sink, new_path)? {
+              if let Some(vp) = verified_packs { vp.remove(new_loc) }
               if snap.has_changed() || snap.mod_seq != seq_before { attempts = live_refresh_next(snap, attempts)?; continue }
               live_clear_verified(st, hash)
               st.verified_c_pages.set(hash, c_pid); st.confirmed_broken_locators.set(hash, new_loc); st.inv.broken.set(hash, true)
@@ -178,8 +179,12 @@ fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, fro
                 st.verified_small.set(hash, new_loc); st.verified_c_pages.set(hash, c_pid); st.verified_b_pages.set(hash, b_pid); st.inv.present.set(hash, true)
                 return Ok(())
               }
-              Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && (snap.has_changed() || snap.mod_seq != seq_before) => {
-                attempts = live_refresh_next(snap, attempts)?; continue
+              Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
+                if let Some(vp) = verified_packs { vp.remove(new_loc) }
+                if snap.has_changed() || snap.mod_seq != seq_before {
+                  attempts = live_refresh_next(snap, attempts)?; continue
+                }
+                return Err(e)
               }
               Err(e) => return Err(e)
             }
@@ -311,7 +316,7 @@ fn live_inventory_verified_inner(
           None => {
             // Leaf rotation between reading `c:` and `b:s:` may have moved or deleted the entry.
             if c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq || snap.has_changed() {
-              live_recheck_entry(snap, hash, st, from_stale_seq=true)?
+              live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
               last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
             } else {
               return Err("Invalid S3 bundle reference")
@@ -331,7 +336,7 @@ fn live_inventory_verified_inner(
       st.inv.present.set(hash, true)
       st.verified_cas.set(hash, path)
     } else if snap.has_changed() || c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-      live_recheck_entry(snap, hash, st, from_stale_seq=true)?
+      live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
       last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
     } else {
       st.confirmed_broken_paths.set(hash, path)
@@ -348,9 +353,10 @@ fn live_inventory_verified_inner(
       groups.set(locator, hashes)
       for hash in hashes { st.inv.present.set(hash, true) }
     } else {
+      if let Some(vp) = verified_packs { vp.remove(locator) }
       for hash in hashes {
         if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-          live_recheck_entry(snap, hash, st, from_stale_seq=true)?
+          live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
           last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
         } else {
           st.confirmed_broken_locators.set(hash, locator)
@@ -383,7 +389,7 @@ fn live_inventory_verified_inner(
         }
         if !stale { return Err(e) }
         if snap.has_changed() { snap.refresh()? }
-        for hash in hashes { live_recheck_entry(snap, hash, st)? }
+        for hash in hashes { live_recheck_entry(snap, hash, st, verified_packs=verified_packs)? }
         last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
       }
       Err(e) => return Err(e)

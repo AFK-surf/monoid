@@ -113,9 +113,14 @@ fn ProfileDoor::fail_agy_job(self : ProfileDoor, db : sql_db::Db, job : ProfileJ
   answer_refused(self.asker(job.ask),status,words)
   for f in self.tokens.check_followers(job.ask) { answer_refused(Some(f),status,words) }
   match job.work {
-    QuotaAny(id,_,ticket,_) => {
+    QuotaAny(id,_,ticket,login_gen) => {
       if self.tokens.quota_in_flight.get(id) == Some(ticket) {
         let _ = self.tokens.quota_in_flight.remove(id)
+      }
+      let active_req = self.tokens.take_active_quota_req(ticket)
+      if self.quota_answer_current(id, ticket, login_gen) {
+        let acc = match active_req { Some(r) => r.account_key; None => self.tokens.profile_account_keys.get(id).unwrap_or("") }
+        self.tokens.fail_limit_refresh_for_req(id, acc, now)
       }
       // Changing the login clears the ticket before the queued job can settle its borrowers.
       self.settle_lent_health_for(db,id,false,now)

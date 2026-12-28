@@ -48,19 +48,302 @@ fn bpr_sessions(db : sql_db::Db, sessions : Array[String]) -> Unit {
   }
 }
 
+fn bpr_cfg(dir : String) -> String {
+  "{\"language\":\"en\",\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"B\",\"runtime\":\"codex\",\"home\":\"" + dir + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}}]}"
+}
+
+fn bpr_cloud() -> String {
+  "{\"station\":\"station-b\",\"workspace\":\"" + BPR_WS + "\"}"
+}
+
 fn bpr_station(name : String, sessions : Array[String]) -> (String, SessionEngine, sql_db::Db) {
   let dir = scratch("borrow-parked-" + name)
-  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"B\",\"runtime\":\"codex\",\"home\":\"" + dir + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}}]}"
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config.json")
-  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", ("{\"station\":\"station-b\",\"workspace\":\"" + BPR_WS + "\"}").to_bytes(), 384), "cloud.json")
+  let cfg = bpr_cfg(dir)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), sync=false), "config.json")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", bpr_cloud().to_bytes(), 384, sync=false), "cloud.json")
   bpr_store(dir + "/stillfail.db", sessions)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
   let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  let _ = db.set_no_ckpt_on_close(true)
   for key in sessions { debug_assert(station_sys::mkdir_p(dir + "/sessions/" + key), "its workspace") }
   debug_assert(db.run("UPDATE sessions SET workspace=?1||key", [base_codec::json_str(dir + "/sessions/")]).is_ok(), "where that is")
   (dir, engine, db)
+}
+
+struct BprPool {
+  w : World
+  dir : String
+  engine : SessionEngine
+  db : sql_db::Db
+  sessions : Array[String]
+  cfg : String
+  cloud : String
+  base_triggers : Map[String, Bool]
+  mut uses : Int
+}
+
+fn bpr_pool_new(w : World, name : String, sessions : Array[String]) -> BprPool {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("pool-" + name, sessions)
+  cr_assert_table_cols(db, "sessions", 35)
+  cr_assert_table_cols(db, "threads", 24)
+  cr_assert_table_cols(db, "thread_sessions", 5)
+  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "turns", 21)
+  let base_triggers : Map[String, Bool] = Map::new()
+  match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
+    Ok(rows) => { for r in rows { base_triggers.set(text_column(r, "name"), true) } }
+    Err(e) => panic("bpr base triggers: " + e.message)
+  }
+  BprPool::{
+    w,
+    dir,
+    engine,
+    db,
+    sessions,
+    cfg: bpr_cfg(dir),
+    cloud: bpr_cloud(),
+    base_triggers,
+    uses: 0,
+  }
+}
+
+fn bpr_pool_close(pool : BprPool) -> Unit {
+  pool.engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool.dir)
+}
+
+fn bpr_pool_reset(pool : BprPool) -> Unit {
+  let n = pool.uses
+  pool.uses = n + 1
+  if n == 0 { return }
+  let db = pool.db
+  let _ = db.exec("PRAGMA query_only=0")
+  db.set_query_observer(None)
+  cr_reset_engine(pool.engine)
+  cr_drop_temp_objects(db)
+  // Drop any non-base main triggers installed by the previous iteration.
+  let cur_trigs = match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
+    Ok(rs) => rs
+    Err(e) => panic("bpr triggers: " + e.message)
+  }
+  if cur_trigs.length() > pool.base_triggers.length() {
+    for r in cur_trigs {
+      let nm = text_column(r, "name")
+      if !pool.base_triggers.contains(nm) {
+        sched_must(db.exec("DROP TRIGGER IF EXISTS \"" + nm + "\"").is_ok(), "drop trigger " + nm)
+      }
+    }
+  }
+  // Restore any indexes dropped by the previous iteration.
+  let idx_rows = match db.all(
+    "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('sessions_live','deliveries_pending','letter_deliveries_pending','card_choices_untold','entries_edits')",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("bpr idx check: " + e.message)
+  }
+  let has_idx : Map[String, Bool] = Map::new()
+  for r in idx_rows { has_idx.set(text_column(r, "name"), true) }
+  if !has_idx.contains("sessions_live") { sched_must(db.exec("CREATE INDEX sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL").is_ok(), "restore sessions_live") }
+  if !has_idx.contains("deliveries_pending") { sched_must(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "restore deliveries_pending") }
+  if !has_idx.contains("letter_deliveries_pending") { sched_must(db.exec("CREATE INDEX letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL").is_ok(), "restore letter_deliveries_pending") }
+  if !has_idx.contains("card_choices_untold") { sched_must(db.exec("CREATE INDEX card_choices_untold ON card_choices (session, at) WHERE told_at IS NULL").is_ok(), "restore card_choices_untold") }
+  if !has_idx.contains("entries_edits") { sched_must(db.exec("CREATE INDEX entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL").is_ok(), "restore entries_edits") }
+  // Restore config.json, mesh/cloud.json, and remove stray share/state.json if created.
+  let cfg_path = pool.dir + "/config.json"
+  let cloud_path = pool.dir + "/mesh/cloud.json"
+  if cr_file_text(cfg_path) != pool.cfg {
+    sched_must(station_sys::write_file_atomic(cfg_path, pool.cfg.to_bytes(), sync=false), "restore bpr config.json")
+  }
+  if cr_file_text(cloud_path) != pool.cloud {
+    sched_must(station_sys::write_file_atomic(cloud_path, pool.cloud.to_bytes(), 384, sync=false), "restore bpr cloud.json")
+  }
+  let stopped_log = pool.dir + "/move/stopped.log"
+  if station_sys::lstat_raw(stopped_log).is_some() {
+    let _ = (station_jobs::sys_fs().remove_file)(stopped_log)
+  }
+  let share_state = pool.dir + "/share/state.json"
+  if station_sys::lstat_raw(share_state).is_some() {
+    let _ = (station_jobs::sys_fs().remove_file)(share_state)
+  }
+  let sessions = pool.sessions
+  let ns = sessions.length().to_int64()
+  let work_prefix = pool.dir + "/sessions/"
+  let existing = match db.all(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','cut_off_let_be','crash_waits','cap_admitted','jobs','station_notices','usage','handed_over','card_choices','pending_cards','pending_system_cards','usage_cache_dirty','usage_compactions','sidebar_said','scheduling_policy','profile_status','runtime_sessions','turn_sync_seq','hub_inbox_receipts','hub_inbox_actions','hub_inbox_pending','hub_inbox_cursor','hub_relay_dedup','hub_handover_peers','slack_stops','session_work','usage_chat_dirty','usage_chat_dirty_scope','card_post_scopes','sqlite_sequence')",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("bpr table list: " + e.message)
+  }
+  let has_tbl : Map[String, Bool] = Map::new()
+  for r in existing { has_tbl.set(text_column(r, "name"), true) }
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for tbl in ["deliveries", "letter_deliveries", "letters", "cut_off_let_be", "crash_waits", "cap_admitted", "jobs", "station_notices", "usage", "handed_over", "card_choices", "pending_cards", "pending_system_cards", "usage_cache_dirty", "usage_compactions", "sidebar_said", "scheduling_policy", "profile_status", "runtime_sessions", "turn_sync_seq", "hub_inbox_receipts", "hub_inbox_actions", "hub_inbox_pending", "hub_inbox_cursor", "hub_relay_dedup", "hub_handover_peers", "slack_stops"] {
+      if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM " + tbl, [])?
+      }
+    }
+    if has_tbl.contains("sqlite_sequence") && t.first("SELECT 1 FROM sqlite_sequence WHERE name!='threads' OR seq!=?1 LIMIT 1", [sql_db::int64_to_json(ns)])?.is_some() {
+      let _ = t.run("DELETE FROM sqlite_sequence", [])?
+    }
+    // Check sessions (all 35 columns).
+    let mut s_ok = match t.first("SELECT COUNT(*) AS c FROM sessions", [])? {
+      Some(r) => int_column(r, "c") == ns
+      None => false
+    }
+    if s_ok {
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let ok = t.first(
+          "SELECT 1 FROM sessions WHERE key=?1 AND connect='ember' AND scope=?1 AND title IS NULL AND created_by IS NULL AND runtime='codex' AND profile=?2 AND profile_pinned=0 AND profiles IS NULL AND model IS NULL AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rs-1' AND workspace=?3 AND token=?4 AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws=?5 AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
+          [base_codec::json_str(k), base_codec::json_str(BPR_PROFILE), base_codec::json_str(work_prefix + k), base_codec::json_str("tok-" + k), base_codec::json_str(BPR_WS)],
+        )?.is_some()
+        if !ok { s_ok = false; break }
+      }
+    }
+    if !s_ok {
+      let _ = t.run("DELETE FROM sessions", [])?
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let _ = t.run(
+          "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES(?1,'ember',?1,'codex',?2,?3,?4,1,1,?5,'rs-1')",
+          [base_codec::json_str(k), base_codec::json_str(BPR_PROFILE), base_codec::json_str(work_prefix + k), base_codec::json_str("tok-" + k), base_codec::json_str(BPR_WS)],
+        )?
+      }
+    }
+    // Check threads (all 24 columns).
+    let mut th_ok = match t.first("SELECT COUNT(*) AS c FROM threads", [])? {
+      Some(r) => int_column(r, "c") == ns
+      None => false
+    }
+    if th_ok {
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let ok = t.first(
+          "SELECT 1 FROM threads WHERE id=?1 AND surface='chat' AND channel='CHAT' AND thread_ts=?2 AND title IS NULL AND created_by IS NULL AND created_at=1 AND archived_at IS NULL AND home=?3 AND hidden_at IS NULL AND hidden_by IS NULL AND shown_at IS NULL AND auto_title IS NULL AND auto_title_n IS NULL AND auto_title_changes=0 AND links IS NULL AND project IS NULL AND project_locked=0 AND auto_project=1 AND tags IS NULL AND default_hidden=0 AND cloud_evicted_at IS NULL AND project_rev=0 AND agent_numbers IS NULL",
+          [tid, base_codec::json_str(k + ".1"), base_codec::json_str(k)],
+        )?.is_some()
+        if !ok { th_ok = false; break }
+      }
+    }
+    if !th_ok {
+      let _ = t.run("DELETE FROM threads", [])?
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?3,1)", [tid, base_codec::json_str(k + ".1"), base_codec::json_str(k)])?
+      }
+    }
+    // Check thread_sessions (all 5 columns).
+    let mut ts_ok = match t.first("SELECT COUNT(*) AS c FROM thread_sessions", [])? {
+      Some(r) => int_column(r, "c") == ns
+      None => false
+    }
+    if ts_ok {
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let ok = t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session=?2 AND connect='ember' AND joined_at=1 AND left_at IS NULL", [tid, base_codec::json_str(k)])?.is_some()
+        if !ok { ts_ok = false; break }
+      }
+    }
+    if !ts_ok {
+      let _ = t.run("DELETE FROM thread_sessions", [])?
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [tid, base_codec::json_str(k)])?
+      }
+    }
+    // Check entries (all 23 columns) plus trigger-maintained thread_state / thread_people.
+    let mut e_ok = match (t.first("SELECT COUNT(*) AS c FROM entries", [])?, t.first("SELECT COUNT(*) AS c FROM thread_state", [])?, t.first("SELECT COUNT(*) AS c FROM thread_people", [])?) {
+      (Some(a), Some(b), Some(c)) => int_column(a, "c") == ns && int_column(b, "c") == ns && int_column(c, "c") == ns
+      _ => false
+    }
+    if e_ok {
+      for i in 0..<sessions.length() {
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let ok = t.first(
+          "SELECT 1 FROM entries WHERE thread=?1 AND n=1 AND kind='message' AND target IS NULL AND ts='1.1' AND author_kind='person' AND author='lin@example.com' AND text='hi' AND attachments IS NULL AND quotes IS NULL AND declared IS NULL AND at=1 AND client IS NULL AND profile IS NULL AND runtime IS NULL AND options IS NULL AND card IS NULL AND proposal IS NULL AND agent_identity IS NULL AND change IS NULL AND letter IS NULL AND notice IS NULL AND from_bot IS NULL",
+          [tid],
+        )?.is_some() &&
+        t.first("SELECT 1 FROM thread_state WHERE thread=?1 AND last_n=1 AND said_n=1 AND person_n=1 AND letters=0 LIMIT 1", [tid])?.is_some() &&
+        t.first("SELECT 1 FROM thread_people WHERE thread=?1 AND author='lin@example.com' AND first_n=1 LIMIT 1", [tid])?.is_some()
+        if !ok { e_ok = false; break }
+      }
+    }
+    if !e_ok {
+      if t.first("SELECT 1 FROM thread_state LIMIT 1", [])?.is_some() { let _ = t.run("DELETE FROM thread_state", [])? }
+      if t.first("SELECT 1 FROM thread_people LIMIT 1", [])?.is_some() { let _ = t.run("DELETE FROM thread_people", [])? }
+      let _ = t.run("DELETE FROM entries", [])?
+      for i in 0..<sessions.length() {
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','1.1','person','lin@example.com','hi',1)", [tid])?
+      }
+    }
+    // Check turns (all 21 columns).
+    let mut tu_ok = match t.first("SELECT COUNT(*) AS c FROM turns", [])? {
+      Some(r) => int_column(r, "c") == ns
+      None => false
+    }
+    if tu_ok {
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let ok = t.first(
+          "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND kind='input' AND started_at=10 AND ended_at=20 AND outcome='failed' AND detail='rate_limit:quota' AND declared IS NULL AND wait_seconds IS NULL AND wait_for IS NULL AND need IS NULL AND about_thread=?3 AND about_n=1 AND about_ts IS NULL AND wait_watch IS NULL AND profile=?4 AND person IS NULL AND thread=?3 AND state_seq IS NULL AND progress_seq IS NULL AND held_stamped IS NULL",
+          [base_codec::json_str("t-" + k), base_codec::json_str(k), tid, base_codec::json_str(BPR_PROFILE)],
+        )?.is_some()
+        if !ok { tu_ok = false; break }
+      }
+    }
+    if !tu_ok {
+      if has_tbl.contains("session_work") && t.first("SELECT 1 FROM session_work LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM session_work", [])?
+      }
+      let _ = t.run("DELETE FROM turns", [])?
+      for i in 0..<sessions.length() {
+        let k = sessions[i]
+        let tid = sql_db::int64_to_json((i + 1).to_int64())
+        let _ = t.run(
+          "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,about_thread,about_n,profile) VALUES(?1,?2,'input',10,20,'failed','rate_limit:quota',?3,?3,1,?4)",
+          [base_codec::json_str("t-" + k), base_codec::json_str(k), tid, base_codec::json_str(BPR_PROFILE)],
+        )?
+      }
+    }
+    // Clear derived dirty rows left behind by triggers during reset.
+    // (`session_work` is kept in sync by `turns` triggers — refreshed above only when `turns` is rebuilt.)
+    for tbl in ["usage_chat_dirty", "usage_chat_dirty_scope"] {
+      if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM " + tbl, [])?
+      }
+    }
+    if has_tbl.contains("card_post_scopes") && t.first("SELECT 1 FROM card_post_scopes WHERE thread > ?1 OR thread < 1 LIMIT 1", [sql_db::int64_to_json(ns)])?.is_some() {
+      let _ = t.run("DELETE FROM card_post_scopes WHERE thread > ?1 OR thread < 1", [sql_db::int64_to_json(ns)])?
+    }
+    Ok(())
+  })
+  sched_must(res.is_ok(), "bpr_pool_reset failed")
+}
+
+fn bpr_pool_run(pool : BprPool, body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
+  let w = pool.w
+  station_sys::set_world(w)
+  bpr_pool_reset(pool)
+  scope(w, fn(s : Scope) -> Unit {
+    let share = host_upkeep::ShareHandle::start(w, s, pool.dir, host_mesh::PlaneInbox::new())
+    let launches : Channel[ActorRunnerRequest] = Channel::new(1)
+    let told : Channel[String] = Channel::new(16)
+    bpr_launcher(s, launches, told)
+    body(s, pool.engine, pool.db, bpr_owner(pool.dir, share, launches), told)
+    launches.close()
+    share.stop()
+  })
 }
 
 // The sessions actor's owner, borrowing through `share` and launching runners in process (each launch told `launches`).

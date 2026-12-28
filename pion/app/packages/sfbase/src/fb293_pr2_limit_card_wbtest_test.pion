@@ -1,0 +1,84 @@
+import "codec"
+import "sf"
+
+fn fb293_parse_json(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(j) => j
+    Err(e) => panic("json parse failed: " + e.to_string())
+  }
+}
+
+test "fb293 pr2: honest limit-hit quota card helpers keep 22% greyed, quota_is_now=false, and accurate subtext" {
+  sf::set_words(fill)
+  sf::set_language(Some("zh"))
+  let make_q = fn(refresh_state : String) {
+    profile_quota_of(Some(fb293_parse_json(
+      "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"已触及限额\",\"limitHitAt\":1700000720000,\"limitRefreshState\":\"" + refresh_state + "\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":22,\"level\":\"old\"},{\"label\":\"本周\",\"mark\":\"W\",\"left\":68,\"level\":\"old\"}]}}"
+    )))
+  }
+
+  let q_ref = make_q("refreshing")
+  if quota_is_now(q_ref) { panic("limit-hit whole account must have quota_is_now == false") }
+  if !has_quota(q_ref) { panic("limit-hit with last windows must still show greyed chips/dials") }
+  if !quota_is_limit_hit(q_ref) { panic("quota_is_limit_hit must be true") }
+
+  let wins = quota_windows(q_ref)
+  if wins.length() != 2 || quota_left(Some(wins[0])) != 22 || quota_level(Some(wins[0])) != "old" {
+    panic("greyed last window must preserve 22% and never fabricate 0%")
+  }
+
+  if quota_limit_subtext(q_ref) != "正在刷新额度" {
+    panic("refreshing subtext mismatch: " + quota_limit_subtext(q_ref))
+  }
+  if quota_limit_compact_label(q_ref) != "已触及限额 · 12 分钟前" {
+    panic("compact label mismatch: " + quota_limit_compact_label(q_ref))
+  }
+  if quota_limit_dials_caption(q_ref) != "上次读取剩 22% · 12 分钟前" {
+    panic("dials caption mismatch: " + quota_limit_dials_caption(q_ref))
+  }
+  let q_no_age = profile_quota_of(Some(fb293_parse_json(
+    "{\"state\":\"unavailable\",\"windows\":[],\"limitHitAt\":1700000720000,\"limitRefreshState\":\"stale\",\"last\":{\"ago\":\"\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}"
+  )))
+  if quota_limit_dials_caption(q_no_age) != "上次读取剩 22%" {
+    panic("dials caption without age mismatch: " + quota_limit_dials_caption(q_no_age))
+  }
+
+  let q_fail = make_q("failed")
+  if quota_limit_subtext(q_fail) != "暂时无法更新 · 12 分钟前" {
+    panic("failed subtext mismatch: " + quota_limit_subtext(q_fail))
+  }
+
+  let q_stale = make_q("stale")
+  if quota_limit_subtext(q_stale) != "上次读取于 12 分钟前" {
+    panic("stale subtext mismatch: " + quota_limit_subtext(q_stale))
+  }
+
+  // Old payload without limitHitAt remains unaffected.
+  let q_old = profile_quota_of(Some(fb293_parse_json(
+    "{\"state\":\"unavailable\",\"windows\":[],\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}"
+  )))
+  if quota_is_limit_hit(q_old) { panic("old unavailable payload must not be limit-hit") }
+  if quota_limit_compact_label(q_old) != "12 分钟前" {
+    panic("old payload compact label must fall back to age")
+  }
+
+  // P2-7: Single-group Antigravity limit keeps healthy group live and appends limited group greyed (`old`).
+  let q_scoped = profile_quota_of(Some(fb293_parse_json(
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时 · 3p\",\"mark\":\"3p 5H\",\"scope\":\"3p\",\"left\":75,\"level\":\"ok\"}],\"limitHitAt\":1700000720000,\"limitRefreshState\":\"refreshing\",\"limitScope\":\"gemini\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"label\":\"5 小时 · Gemini\",\"mark\":\"Gemini 5H\",\"scope\":\"gemini\",\"left\":60,\"level\":\"ok\"}]}}"
+  )))
+  if !quota_is_now(q_scoped) { panic("single-group limit must keep quota_is_now == true") }
+  if quota_is_limit_hit(q_scoped) { panic("single-group limit must not trigger whole-card quota_is_limit_hit") }
+  if !quota_is_scoped_limit_hit(q_scoped) { panic("single-group limit must set quota_is_scoped_limit_hit == true") }
+  let sw = quota_windows(q_scoped)
+  if sw.length() != 2 || sw[0].level != "ok" || sw[1].level != "old" {
+    panic("single-group quota_windows must keep healthy live and grey limited group")
+  }
+  if quota_limit_subtext(q_scoped) != "正在刷新额度" {
+    panic("single-group refreshing subtext mismatch: " + quota_limit_subtext(q_scoped))
+  }
+  let scoped_compact = quota_limit_compact_label(q_scoped)
+  if !scoped_compact.contains("已触及限额") || !scoped_compact.contains("12 分钟前") {
+    panic("single-group compact label should include limitHit + ago, got: " + scoped_compact)
+  }
+  sf::set_language(Option::None)
+}

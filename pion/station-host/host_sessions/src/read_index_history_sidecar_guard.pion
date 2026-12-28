@@ -100,6 +100,36 @@ fn choose_initial_history_gen(dir : String) -> Result[(Int64, Bool), String] {
   Ok((1L, false))
 }
 
+fn choose_resumable_history_compaction_gen(dir : String, cur_g : Int64) -> Result[Option[Int64], String] {
+  let names = match station_sys::read_dir_strict(dir) {
+    Ok(Some(xs)) => xs
+    Ok(None) => return Ok(None)
+    Err(_) => return Err("readdir_failed")
+  }
+  let cands : Array[Int64] = []
+  for name in names {
+    match builders_search::parse_history_sidecar_gen_filename(name) {
+      Some(g) if g > cur_g && !cands.contains(g) => cands.push(g)
+      _ => ()
+    }
+  }
+  for i in 1..<cands.length() {
+    let v = cands[i]
+    let mut j = i
+    while j > 0 && cands[j - 1] < v {
+      cands[j] = cands[j - 1]
+      j = j - 1
+    }
+    cands[j] = v
+  }
+  for g in cands {
+    if builders_search::probe_history_sidecar_resumable(dir + "/" + builders_search::history_sidecar_gen_filename(g))? {
+      return Ok(Some(g))
+    }
+  }
+  Ok(None)
+}
+
 /// Peeks the first due racy retry item WITHOUT popping it when stable (so early returns in
 /// health checks never drop due items). Only when `history_file_time_is_stable` reports `Ok(false)`
 /// does it remove and re-enqueue at `retry_att + 1` (or drop at cap), returning `Some(idle)`

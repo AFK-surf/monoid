@@ -48,9 +48,25 @@ fn resolve_account_key(db : sql_db::Db, prof : station_drivers::Profile) -> Stri
   account_or_home(prof, stored_account_key(db, prof.id))
 }
 
-fn resolve_account_key_by_id(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, id : String, runtime : String, snapshot~ : Option[ProfileStatusSnapshot] = None) -> String {
+fn resolve_account_key_by_id(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, id : String, runtime : String, snapshot~ : Option[ProfileStatusSnapshot] = None, owner~ : Option[TurnOwner] = None) -> String {
   let eff_rt = if runtime != "" { runtime } else { entry_runtime(cfg, id) }
   if eff_rt == "acp" { return id }
+  let override_state = match owner {
+    Some(o) => match o.failover.resolve_profile_account {
+      Some(f) => f(db, id)
+      None => ProfileAccountOverride::UseStored
+    }
+    None => ProfileAccountOverride::UseStored
+  }
+  match override_state {
+    Isolated(k) => return k
+    Confirmed(Some(a)) => return a
+    Confirmed(None) => return match failover_profile_config(w, cfg, data, id, eff_rt) {
+      Ok(prof) => account_or_home(prof, None)
+      Err(_) => id
+    }
+    UseStored => ()
+  }
   let account = match snapshot { Some(s) => s.account_key(id); None => stored_account_key(db, id) }
   match account {
     Some(a) => a
@@ -831,7 +847,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let runtime = text_column(row, "runtime")
   let model = text_column(row, "model")
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, failed_profile, runtime)
+  let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, failed_profile, runtime, owner=Some(owner))
   let rejected_model = if model != "" {
     model
   } else {
@@ -951,7 +967,7 @@ fn spend_profile_commit(
     Ok(p) => profile_is_api_key(p)
     Err(_) => false
   }
-  let failed_acc = resolve_account_key_by_id(w, db, cfg, owner.data, failed_profile, runtime)
+  let failed_acc = resolve_account_key_by_id(w, db, cfg, owner.data, failed_profile, runtime, owner=Some(owner))
   if !mark_spent {
     ()
   } else if is_api && station_drivers::is_credit_failure(error_msg) {
@@ -980,6 +996,12 @@ fn spend_profile_commit(
     match failed_entry {
       Some(e) => refused_note(owner, key, match ws { Some(id) => id; None => failover_home_ws(w, owner.data).unwrap_or("") }, e, runtime, failed_acc, group, now_ms)
       None => ()
+    }
+    if !is_api && !owner.failover.spent_admin.contains(spent_key(failed_acc, group)) {
+      match owner.failover.on_limit_quota_refresh {
+        Some(refresh) => refresh(failed_profile, failed_acc, now_ms, failed_entry)
+        None => ()
+      }
     }
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }

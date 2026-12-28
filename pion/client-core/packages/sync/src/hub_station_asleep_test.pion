@@ -1,0 +1,112 @@
+// How the Hub keeps a station that can be woken (`HubClientPool::station_asleep`), as its diagnostics say it
+// (`stationDiag`'s `asleep`): asleep, its last wake failed and why, or a serverless one gone without a word. Its link
+// answers `station_sleeping` for all three, so nothing else tells a station that sleeps from one that does not wake.
+
+fn asleep_hub(stations : String) -> FakeHub {
+  let h = FakeHub::new()
+  h.pool.wake_asleep_k("a", "up", fn(_ : effect::Exit[Bool]) -> Unit { })
+  h.drain()
+  wake_asleep_welcomed(h, stations)
+  h
+}
+
+fn asleep_said(h : FakeHub, station : String) -> String {
+  match h.pool.station_asleep("a", station) {
+    Some((how, why)) => how + "|" + why
+    None => "none"
+  }
+}
+
+fn asleep_life(h : FakeHub, station : String, status : String, at : Int, value : String) -> Unit {
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"" + station + "\",\"status\":\"" + status + "\",\"mode\":\"serverless\",\"at\":" + at.to_string() + ",\"value\":" + value + "}")
+}
+
+test "a station that can be woken is said as the Hub keeps it: asleep, failed to wake, or gone without a word" {
+  let h = asleep_hub("[{\"station\":\"up\",\"status\":\"online\",\"mode\":\"serverless\"},{\"station\":\"slept\",\"status\":\"sleeping\",\"mode\":\"serverless\"},{\"station\":\"failed\",\"status\":\"wake_failed\",\"mode\":\"serverless\"},{\"station\":\"lost\",\"status\":\"offline\",\"mode\":\"serverless\"},{\"station\":\"desk\",\"status\":\"offline\"}]")
+  hub_must(asleep_said(h, "slept") == "sleeping|", "asleep")
+  hub_must(asleep_said(h, "failed") == "wake_failed|", "failed to wake: a roster says no why")
+  hub_must(asleep_said(h, "lost") == "offline|", "a serverless one gone without a word")
+  hub_must(asleep_said(h, "up") == "none" && asleep_said(h, "desk") == "none" && asleep_said(h, "unlisted") == "none", "none for one up, a resident one down, one the Hub does not list")
+  hub_must(h.pool.station_asleep("b", "slept") is None, "none in a workspace that has no such station")
+  hub_must(h.pool.station_sleeping("a", "slept") && h.pool.station_sleeping("a", "failed") && h.pool.station_sleeping("a", "lost"), "each still woken by a write")
+  h.stop()
+}
+
+test "a wake that failed is said with the Hub's reason as it is heard, and no more once the station is up" {
+  let h = asleep_hub("[{\"station\":\"up\",\"status\":\"online\",\"mode\":\"serverless\"},{\"station\":\"slept\",\"status\":\"sleeping\",\"mode\":\"serverless\",\"at\":1}]")
+  let told : Array[Int] = [0]
+  h.pool.watch("station-diag", fn() -> Unit { told[0] += 1 })
+  let why = "L4ES sandbox state running (rev 7, data retained)"
+  asleep_life(h, "slept", "wake_failed", 2, "{\"status\":\"wake_failed\",\"mode\":\"serverless\",\"code\":\"station_not_connecting\",\"error\":\"" + why + "\",\"at\":2}")
+  hub_must(asleep_said(h, "slept") == "wake_failed|station_not_connecting: " + why, "the Hub's code and words")
+  hub_must(told[0] == 1, "its watchers told as the life is heard")
+  // (a roster of the same failed wake says no why: the one heard is kept; of a later one, none)
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("no link") }
+  let again = link.life_with_why("a/slept", hub_life(hub_test_json("{\"status\":\"wake_failed\",\"mode\":\"serverless\",\"at\":2}")))
+  hub_must(again.why == "station_not_connecting: " + why, "kept across a roster of the same wake")
+  let later = link.life_with_why("a/slept", hub_life(hub_test_json("{\"status\":\"wake_failed\",\"mode\":\"serverless\",\"at\":9}")))
+  hub_must(later.why == "", "never said of another wake")
+  asleep_life(h, "slept", "wake_failed", 3, "{\"status\":\"wake_failed\",\"mode\":\"serverless\",\"error\":\"" + why + "\",\"at\":3}")
+  hub_must(asleep_said(h, "slept") == "wake_failed|" + why, "its words alone where it gives no code")
+  asleep_life(h, "slept", "wake_failed", 4, "{\"status\":\"wake_failed\",\"mode\":\"serverless\",\"at\":4}")
+  hub_must(asleep_said(h, "slept") == "wake_failed|", "no reason made up")
+  asleep_life(h, "slept", "sleeping", 5, "{\"status\":\"sleeping\",\"mode\":\"serverless\",\"code\":\"old\",\"at\":5}")
+  hub_must(asleep_said(h, "slept") == "sleeping|", "a reason is a failed wake's alone")
+  asleep_life(h, "slept", "online", 6, "{\"status\":\"online\",\"mode\":\"serverless\",\"at\":6}")
+  hub_must(asleep_said(h, "slept") == "none", "up")
+  hub_must(told[0] == 5, "told of each")
+  h.stop()
+}
+
+test "stationDiag says how the Hub keeps a serverless station, and says it again as the Hub's word of it moves" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let core = sdg_core(h.rt, HeldStation::new())
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  // (as `core_runtime` joins the two: the pool's watcher says the diagnostics shown again)
+  h.pool.watch("station-diag", fn() -> Unit { core.hub_presence_moved() })
+  sdg_must(base_codec::json_get(sdg_value(core, 61), "asleep") is Some(base_codec::Json::Null), "nothing said before the Hub's roster")
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + OPS_WS + "\",\"workspace\":\"" + OPS_WS + "\",\"stations\":[{\"station\":\"st1\",\"status\":\"sleeping\",\"mode\":\"serverless\",\"at\":1}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  let listed = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
+  sdg_must(listed.contains("\"asleep\":\"sleeping\"") || sdg_text(sdg_value(core, 62), "asleep") == "sleeping", "asleep, as the roster says: " + listed)
+  let _ = ops_frames(core)
+  h.control("{\"type\":\"client.life\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"st1\",\"status\":\"wake_failed\",\"mode\":\"serverless\",\"at\":2,\"value\":{\"status\":\"wake_failed\",\"mode\":\"serverless\",\"code\":\"wake_timeout\",\"error\":\"L4ES sandbox state pending\",\"at\":2}}")
+  let failed = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
+  sdg_must(failed.contains("wake_failed") && failed.contains("wake_timeout: L4ES sandbox state pending"), "a failed wake pushed to the page that shows it, with why: " + failed)
+  h.control("{\"type\":\"client.life\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"st1\",\"status\":\"online\",\"mode\":\"serverless\",\"at\":3}")
+  sdg_must(base_codec::json_get(sdg_value(core, 63), "asleep") is Some(base_codec::Json::Null), "nothing said of one that is up")
+  h.stop()
+}
+
+test "a serverless station up again is said woken till its link is made, and a try that fails otherwise is a fault" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let core = sdg_core(h.rt, HeldStation::new())
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.rt.advance(40)
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + OPS_WS + "\",\"workspace\":\"" + OPS_WS + "\",\"stations\":[{\"station\":\"st1\",\"status\":\"sleeping\",\"mode\":\"serverless\",\"at\":1}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  let ev = match core.station_events(OPS_WS + "/st1") { Some(e) => e; None => panic("no stream of the station") }
+  let said = fn(id : Int) -> String { sdg_text(sdg_value(core, id), "asleep") }
+  ev.link.ended(false, false, false, Some(hub_error("station_sleeping")))
+  sdg_must(said(71) == "sleeping", "asleep: as the Hub keeps it")
+  h.control("{\"type\":\"client.life\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"st1\",\"status\":\"online\",\"mode\":\"serverless\",\"at\":2}")
+  sdg_must(said(72) == "woken", "up, not tried again yet: " + said(73))
+  ev.link.woken()
+  sdg_must(said(74) == "woken", "being tried again")
+  ev.link.ended(false, false, false, Some(hub_error("hub_timeout")))
+  sdg_must(base_codec::json_get(sdg_value(core, 75), "asleep") is Some(base_codec::Json::Null), "a try that failed for anything else: a fault, not hidden")
+  ev.link.ended(false, false, false, Some(hub_error("station_sleeping")))
+  ev.link.opened()
+  sdg_must(base_codec::json_get(sdg_value(core, 76), "asleep") is Some(base_codec::Json::Null), "nothing said once its link is up")
+  ev.link.ended(false, false, false, Some(hub_error("station_sleeping")))
+  h.control("{\"type\":\"client.life\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"st1\",\"status\":\"online\",\"mode\":\"resident\",\"at\":3}")
+  sdg_must(base_codec::json_get(sdg_value(core, 77), "asleep") is Some(base_codec::Json::Null), "never of a resident station")
+  h.stop()
+}

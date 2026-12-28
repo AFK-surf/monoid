@@ -1,0 +1,711 @@
+// Regression tests for:
+// 1. Resuming an unpublished compaction generation (`cur_g > 0`) across a hot-reload restart
+//    (skipping foreign DBs and sealed rolled-back orphans, and propagating SQLite busy).
+// 2. Linux btrfs reboot `st_dev` drift in-place `files.dev` refresh for plain (<4 MiB and >4 MiB),
+//    appended plain, tampered plain (0-FN rebuild), unchanged seekable `.zst` (0 unpack), and
+//    seek-table-changed `.zst` (rebuild).
+
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rhsv6_u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn rhsv6_mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ rhsv6_u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ rhsv6_u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ rhsv6_u64_shr(x, 31)
+}
+
+fn rhsv6_str_hash64(seed : Int64, s : String) -> Int64 {
+  let b = s.to_bytes()
+  let mut h = rhsv6_mix64(seed ^ b.length().to_int64())
+  let mut i = 0
+  let n = b.length()
+  while i + 8 <= n {
+    h = rhsv6_mix64(h ^ b.read_u64_le(i).to_int64())
+    i = i + 8
+  }
+  let mut tail = 0L
+  let mut sh = 0
+  while i < n {
+    tail = tail | ((b[i].to_int() & 0xFF).to_int64() << sh)
+    sh = sh + 8
+    i = i + 1
+  }
+  rhsv6_mix64(h ^ tail ^ 0x9E3779B97F4A7C15L)
+}
+
+struct Rhsv6FileRow {
+  fid : Int64
+  path : String
+  runtime : String
+  is_zst : Bool
+  dev : Int64
+  ino : Int64
+  indexed_size : Int64
+  observed_size : Int64
+  mtime_ms : Int64
+  mtime_nsec : Int
+  ctime_ms : Int64
+  ctime_nsec : Int
+  head_crc : Int64
+  tail_crc : Int64
+  prefix_crc : Int64
+  total_entries : Int64
+  end_read_state : String
+  trust_level : Int
+  status : Int
+  commit_gen : Int64
+  updated_at : Int64
+}
+
+fn rhsv6_file_hash64(r : Rhsv6FileRow) -> Int64 {
+  let mut h = rhsv6_mix64(r.fid ^ 0x6A09E667F3BCC908L)
+  h = rhsv6_mix64(h ^ rhsv6_str_hash64(0xBB67AE8584CAA73BL, r.path))
+  h = rhsv6_mix64(h ^ rhsv6_str_hash64(0x3C6EF372FE94F82BL, r.runtime))
+  h = rhsv6_mix64(h ^ (if r.is_zst { 1L } else { 0L }) ^ 0xA54FF53A5F1D36F1L)
+  h = rhsv6_mix64(h ^ r.dev ^ 0x4F1BBCDCBFA53E0AL)
+  h = rhsv6_mix64(h ^ r.ino ^ 0x510E527FADE682D1L)
+  h = rhsv6_mix64(h ^ r.indexed_size ^ 0x9B05688C2B3E6C1FL)
+  h = rhsv6_mix64(h ^ r.observed_size ^ 0x6C62272E07BB0142L)
+  h = rhsv6_mix64(h ^ r.mtime_ms ^ (r.mtime_nsec.to_int64() << 32))
+  h = rhsv6_mix64(h ^ r.ctime_ms ^ (r.ctime_nsec.to_int64() << 32))
+  h = rhsv6_mix64(h ^ r.head_crc ^ 0x1F83D9ABFB41BD6BL)
+  h = rhsv6_mix64(h ^ r.tail_crc ^ 0x5BE0CD19137E2179L)
+  h = rhsv6_mix64(h ^ r.prefix_crc ^ 0x3A39CE37198964C3L)
+  h = rhsv6_mix64(h ^ r.total_entries ^ 0x243F6A8885A308D3L)
+  h = rhsv6_mix64(h ^ rhsv6_str_hash64(0x13198A2E03707344L, r.end_read_state))
+  h = rhsv6_mix64(h ^ r.trust_level.to_int64() ^ 0x85EBCA6B27D4EB4FL)
+  h = rhsv6_mix64(h ^ r.status.to_int64() ^ 0xA4093822299F31D0L)
+  h = rhsv6_mix64(h ^ r.commit_gen ^ 0xD1B54A32D192ED03L)
+  rhsv6_mix64(h ^ r.updated_at ^ 0x082EFA98EC4E6C89L)
+}
+
+fn rhsv6_crc32_byte(crc : Int64, b : Int64) -> Int64 {
+  let mut c = (crc ^ (b & 0xFFL)) & 0xFFFFFFFFL
+  for _ in 0..<8 {
+    if (c & 1L) != 0L {
+      c = ((c >> 1) & 0x7FFFFFFFL) ^ 0xEDB88320L
+    } else {
+      c = (c >> 1) & 0x7FFFFFFFL
+    }
+  }
+  c
+}
+
+fn rhsv6_crc32_len_str(crc : Int64, s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let n = bs.length().to_int64()
+  let mut c = crc
+  c = rhsv6_crc32_byte(c, n & 0xFFL)
+  c = rhsv6_crc32_byte(c, (n >> 8) & 0xFFL)
+  c = rhsv6_crc32_byte(c, (n >> 16) & 0xFFL)
+  c = rhsv6_crc32_byte(c, (n >> 24) & 0xFFL)
+  for i in 0..<bs.length() {
+    c = rhsv6_crc32_byte(c, (bs[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn rhsv6_compute_meta_crc(m : Map[String, String]) -> String {
+  let get = fn(k : String) -> String { m.get(k).unwrap_or("") }
+  let mut c = 0xFFFFFFFFL
+  c = rhsv6_crc32_len_str(c, "history-sidecar-meta-v2")
+  for k in [
+    "format_version",
+    "parser_tag",
+    "commit_gen",
+    "ready",
+    "next_fid",
+    "next_bid",
+    "sealed_max_chunk",
+    "files_count",
+    "files_xor",
+    "blocks_count",
+    "blocks_xor",
+    "postings_count",
+    "postings_xor",
+    "active_postings_count",
+    "active_postings_xor",
+  ] {
+    c = rhsv6_crc32_len_str(c, get(k))
+  }
+  ((c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL).to_string()
+}
+
+fn rhsv6_parse_i64(s : String) -> Int64 {
+  let n = s.length()
+  if n == 0 { panic("empty i64") }
+  let neg = s.code_unit_at(0) == 45
+  let mut i = if neg { 1 } else { 0 }
+  let mut acc = 0L
+  while i < n {
+    let cu = s.code_unit_at(i)
+    let d = (cu - 48).to_int64()
+    acc = if neg { acc * 10L - d } else { acc * 10L + d }
+    i = i + 1
+  }
+  acc
+}
+
+fn rhsv6_read_file_row(db : sql_db::Db, fpath : String) -> Rhsv6FileRow {
+  let mut found : Option[Rhsv6FileRow] = None
+  debug_assert(
+    db.each_row_args(
+      "SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path = ?1 AND status = 0",
+      [sql_db::SqlArg::Str(fpath)],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        found = Some(Rhsv6FileRow::{
+          fid: cur.i64(0, 0L),
+          path: cur.str(1),
+          runtime: cur.str(2),
+          is_zst: cur.i64(3, 0L) != 0L,
+          dev: cur.i64(4, 0L),
+          ino: cur.i64(5, 0L),
+          indexed_size: cur.i64(6, 0L),
+          observed_size: cur.i64(7, 0L),
+          mtime_ms: cur.i64(8, 0L),
+          mtime_nsec: cur.i64(9, 0L).to_int(),
+          ctime_ms: cur.i64(10, 0L),
+          ctime_nsec: cur.i64(11, 0L).to_int(),
+          head_crc: cur.i64(12, 0L),
+          tail_crc: cur.i64(13, 0L),
+          prefix_crc: cur.i64(14, 0L),
+          total_entries: cur.i64(15, 0L),
+          end_read_state: cur.str(16),
+          trust_level: cur.i64(17, 0L).to_int(),
+          status: cur.i64(18, 0L).to_int(),
+          commit_gen: cur.i64(19, 0L),
+          updated_at: cur.i64(20, 0L),
+        })
+      },
+    ).is_ok(),
+    "read files row",
+  )
+  match found { Some(r) => r; None => panic("missing file row: " + fpath) }
+}
+
+fn rhsv6_whole_seconds(ms : Int64) -> Int64 {
+  let s = ms / 1000L
+  if ms % 1000L < 0L { s - 1L } else { s }
+}
+
+fn rhsv6_shift_posix_file_id_dev(fid : String, dev_delta : Int64) -> String {
+  let parts : Array[String] = []
+  for p in fid.split(":") { parts.push(p) }
+  debug_assert(parts.length() == 3 && parts[0] == "file", "expected POSIX file:<dev>:<ino> fid: " + fid)
+  let new_dev = rhsv6_parse_i64(parts[1]) + dev_delta
+  "file:" + new_dev.to_string() + ":" + parts[2]
+}
+
+fn rhsv6_rewrite_seal_dev(db_path : String, dev_delta : Int64) -> Unit {
+  let seal_p = builders_search::sidecar_seal_path_for_db(db_path)
+  let (live_fid, live_sz, live_mt) = match sql_db::file_stat_of(db_path) {
+    Some(s) => s
+    None => panic("stat db for seal rewrite")
+  }
+  let mut crc = ""
+  let existing = match sql_db::read_small_file(seal_p, 512) {
+    Some(s) => s
+    None => panic("expected existing seal at " + seal_p)
+  }
+  for line in existing.split("\n") {
+    let t = line.trim()
+    if t.starts_with("meta_crc=") { crc = t.slice(9, t.length()) }
+  }
+  debug_assert(crc != "", "existing seal has meta_crc")
+  let drifted_fid = rhsv6_shift_posix_file_id_dev(live_fid, dev_delta)
+  let body = "v=1\nfile_id=" + drifted_fid +
+  "\nfile_size=" + live_sz.to_string() +
+  "\nmtime_ns=" + live_mt.to_string() +
+  "\nmeta_crc=" + crc + "\n"
+  debug_assert(sql_db::write_file_atomic(seal_p, body), "write drifted seal")
+}
+
+fn rhsv6_rewrite_file_row(
+  db_path : String,
+  fpath : String,
+  dev_delta : Int64,
+  override_ctime~ : Option[(Int64, Int)] = None,
+  override_tail_crc~ : Option[Int64] = None,
+  preserve_seal_with_drifted_dev~ : Bool = false,
+) -> Int64 {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let old_r = rhsv6_read_file_row(db, fpath)
+  let new_dev = old_r.dev + dev_delta
+  let (n_cm, n_cn) = match override_ctime { Some(p) => p; None => (old_r.ctime_ms, old_r.ctime_nsec) }
+  let n_tc = match override_tail_crc { Some(v) => v; None => old_r.tail_crc }
+  let new_r = Rhsv6FileRow::{ ..old_r, dev: new_dev, ctime_ms: n_cm, ctime_nsec: n_cn, tail_crc: n_tc }
+  let meta : Map[String, String] = Map::new()
+  debug_assert(
+    db.each_row_args("SELECT key, value FROM meta", [], fn(c : sql_db::RowCursor) -> Unit {
+      meta.set(c.str(0), c.str(1))
+    }).is_ok(),
+    "read meta",
+  )
+  let old_xor = rhsv6_parse_i64(meta.get("files_xor").unwrap_or("0"))
+  let new_xor = old_xor ^ rhsv6_file_hash64(old_r) ^ rhsv6_file_hash64(new_r)
+  meta.set("files_xor", new_xor.to_string())
+  let new_crc = rhsv6_compute_meta_crc(meta)
+  debug_assert(
+    db.run_args(
+      "UPDATE files SET dev = ?1, ctime_ms = ?2, ctime_nsec = ?3, tail_crc = ?4 WHERE fid = ?5",
+      [
+        sql_db::SqlArg::I64(new_dev),
+        sql_db::SqlArg::I64(n_cm),
+        sql_db::SqlArg::I64(n_cn.to_int64()),
+        sql_db::SqlArg::I64(n_tc),
+        sql_db::SqlArg::I64(old_r.fid),
+      ],
+    ).is_ok(),
+    "update files dev",
+  )
+  debug_assert(db.run_args("UPDATE meta SET value = ?1 WHERE key = 'files_xor'", [sql_db::SqlArg::Str(new_xor.to_string())]).is_ok(), "update files_xor")
+  debug_assert(db.run_args("UPDATE meta SET value = ?1 WHERE key = 'meta_crc'", [sql_db::SqlArg::Str(new_crc)]).is_ok(), "update meta_crc")
+  let _ = db.wal_checkpoint_truncate()
+  db.close()
+  if preserve_seal_with_drifted_dev {
+    rhsv6_rewrite_seal_dev(db_path, dev_delta)
+  } else {
+    let _ = station_sys::unlink(builders_search::sidecar_seal_path_for_db(db_path))
+  }
+  old_r.dev
+}
+
+fn rhsv6_dead_blocks(snap : builders_search::HistorySidecarMetaSnapshot) -> Int64 {
+  snap.next_bid - 1L - snap.blocks_count + snap.staged_blocks_count
+}
+
+fn rhsv6_file_dev_in_db(db_path : String, fpath : String) -> Int64 {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let r = rhsv6_read_file_row(db, fpath)
+  db.close()
+  r.dev
+}
+
+fn rhsv6_query_hit(db_path : String, needle : String, wall : Int64) -> Bool {
+  let r = match builders_search::HistorySidecarReader::open_fast(db_path, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let ok = match r.query([needle], wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => h.candidate_blocks() >= 1
+    _ => false
+  }
+  r.close()
+  ok
+}
+
+fn rhsv6_seed_session(db : sql_db::Db, key : String, created : Int64, active : Int64, rt_id : String) -> Unit {
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('" +
+      key + "','ember','t','claude','cc','/w/s','tok_" + key + "'," +
+      created.to_string() + "," + active.to_string() + ",'" + rt_id + "','W');",
+    ).is_ok(),
+    "seed session " + key,
+  )
+}
+
+test "read_index_history_sidecar_v6: published gen compaction resumes across hot-reload and skips foreign/sealed gens" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // Case A: V2(1) published with s1/s2/s3 -> rotate to gen 2 -> index 1 file -> stop ->
+  // fresh worker resumes gen 2 without rebuilding s1 or creating gen 3, publishes V2(2), deletes gen 1.
+  let d1 = rhs_tmp("v6-compact-hot")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w-s"), "mkdir p1")
+  rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d1 + "/prof/projects/-w-s/s1.jsonl", rhsext_asst("v6_hot_s1_alpha", 1))
+  rhs_write(d1 + "/prof/projects/-w-s/s2.jsonl", rhsext_asst("v6_hot_s2_beta", 2))
+  rhs_write(d1 + "/prof/projects/-w-s/s3.jsonl", rhsext_asst("v6_hot_s3_gamma", 3))
+  let db1 = rhsext_seed_store(d1, "s1", "s1")
+  rhsv6_seed_session(db1, "s2", 2L, 20L, "s2")
+  rhsv6_seed_session(db1, "s3", 3L, 30L, "s3")
+  let b1 = ReadIndexBuilder::new(d1 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
+  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "gen 1 published")
+
+  let _ = st1.schedule_rotation(d1, host_shim::now_ms(), false)
+  let _ = b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
+  let g1_p = builders_search::history_sidecar_db_path(d1, 1L)
+  let g2_p = builders_search::history_sidecar_db_path(d1, 2L)
+  let g3_p = builders_search::history_sidecar_db_path(d1, 3L)
+  debug_assert(st1.active_gen == 2L && st1.active_is_new && st1.cnt_indexed == 1 && !st1.scan_done, "gen 2 indexed 1 file before stop")
+  st1.flush_and_close(d1 + "/stillfail.db", wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }), reason="stop")
+  debug_assert(sql_db::file_stat_of(g2_p).is_some(), "gen 2 kept on stop")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(d1, 2L)).is_none(), "unpublished gen 2 has no seal")
+  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "V2(1) still live")
+  debug_assert(match builders_search::probe_history_sidecar_resumable(g2_p) { Ok(true) => true; _ => false }, "gen 2 with 1 file is resumable")
+
+  // Simulate hot-reload restart with a completely fresh worker state.
+  let st1_re = HistorySidecarWorkerState::new()
+  let logs1_re : Array[String] = []
+  let _ = b1.step_history_sidecar(Some(db1), st1_re, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1_re.push(l) }))
+  debug_assert(st1_re.active_gen == 2L && st1_re.active_is_new && st1_re.opened_resumed, "fresh worker resumed gen 2")
+  debug_assert(st1_re.cnt_indexed == 0 && st1_re.cnt_delta == 0 && st1_re.cnt_rebuilt == 0, "already-indexed first file took UpToDate")
+  debug_assert(sql_db::file_stat_of(g3_p).is_none(), "must not create gen 3")
+  rhs_run_builder_to_idle(b1, db1, st1_re, w, wall, logs1_re)
+  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(2L), "published V2(2)")
+  debug_assert(sql_db::file_stat_of(g1_p).is_none() && sql_db::file_stat_of(g3_p).is_none(), "gen 1 deleted and gen 3 never created")
+  debug_assert(rhsv6_query_hit(g2_p, "v6_hot_s1_alpha", wall), "s1 searchable")
+  debug_assert(rhsv6_query_hit(g2_p, "v6_hot_s2_beta", wall), "s2 searchable")
+  debug_assert(rhsv6_query_hit(g2_p, "v6_hot_s3_gamma", wall), "s3 searchable")
+  db1.close(); host_native::release_shell(); rhs_cleanup(d1)
+
+  // Case B: cur_g == 1 with foreign history-v2-9.db, sealed orphan history-v2-5.db, and
+  // unsealed in-progress history-v2-2.db -> skips 9 & 5, preserves 9, resumes 2.
+  let d2 = rhs_tmp("v6-compact-multi")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w-s"), "mkdir p2")
+  rhs_write(d2 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d2 + "/prof/projects/-w-s/m1.jsonl", rhsext_asst("v6_multi_m1", 1))
+  rhs_write(d2 + "/prof/projects/-w-s/m2.jsonl", rhsext_asst("v6_multi_m2", 2))
+  let db2 = rhsext_seed_store(d2, "m1", "m1")
+  rhsv6_seed_session(db2, "m2", 2L, 20L, "m2")
+  let b2 = ReadIndexBuilder::new(d2 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st2 = HistorySidecarWorkerState::new()
+  let logs2 : Array[String] = []
+  rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
+  let _ = st2.schedule_rotation(d2, host_shim::now_ms(), false)
+  let _ = b2.step_history_sidecar(Some(db2), st2, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
+  st2.flush_and_close(d2 + "/stillfail.db", wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }), reason="stop")
+
+  let g9_p = builders_search::history_sidecar_db_path(d2, 9L)
+  rhsv3_seed_meta_only_kv(g9_p)
+  let g5_p = builders_search::history_sidecar_db_path(d2, 5L)
+  let w5 = match builders_search::HistorySidecarWriter::open(g5_p, d2 + "/stillfail.db") { Ok(x) => x; Err(e) => panic(e) }
+  let _ = match w5.index_file(d2 + "/prof/projects/-w-s/m1.jsonl", "claude", world=Some(w), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(w5.write_seal(wall_ms=wall).is_ok(), "seal orphan gen 5")
+  w5.close()
+  debug_assert(match builders_search::probe_history_sidecar_resumable(g9_p) { Ok(false) => true; _ => false }, "foreign gen 9 rejected")
+  debug_assert(match builders_search::probe_history_sidecar_resumable(g5_p) { Ok(false) => true; _ => false }, "sealed orphan gen 5 rejected")
+  debug_assert(match builders_search::probe_history_sidecar_resumable(d2 + "/missing-gen.db") { Ok(false) => true; _ => false }, "missing file rejected")
+  let g_bad = builders_search::history_sidecar_dir(d2) + "/history-v2-8.db"
+  rhs_write(g_bad, "NOTADB")
+  debug_assert(match builders_search::probe_history_sidecar_resumable(g_bad) { Ok(false) => true; _ => false }, "corrupt file rejected")
+  debug_assert(match choose_resumable_history_compaction_gen(builders_search::history_sidecar_dir(d2), 1L) { Ok(Some(2L)) => true; _ => false }, "picks gen 2 below 9/8/5")
+
+  // Verify SQLite busy propagates as Err rather than Ok(false).
+  // Commit a no-op write under locking_mode=EXCLUSIVE to hold a real read-blocking lock even in WAL mode.
+  let g2_d2 = builders_search::history_sidecar_db_path(d2, 2L)
+  let locker = match sql_db::Db::attach_isolated(g2_d2, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(locker.exec("PRAGMA locking_mode = EXCLUSIVE").is_ok(), "locker exclusive mode")
+  let lock_w = locker.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      match tx.run_args("UPDATE meta SET value = value WHERE key = 'ready'", []) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  debug_assert(lock_w.is_ok(), "locker write holds exclusive lock")
+  let busy_res = builders_search::probe_history_sidecar_resumable(g2_d2, wait_ms=20)
+  let _ = locker.exec("PRAGMA locking_mode = NORMAL")
+  locker.close()
+  debug_assert(busy_res is Err(_), "busy lock must return Err")
+
+  let st2_re = HistorySidecarWorkerState::new()
+  let logs2_re : Array[String] = []
+  let _ = b2.step_history_sidecar(Some(db2), st2_re, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2_re.push(l) }))
+  debug_assert(st2_re.active_gen == 2L && st2_re.active_is_new && st2_re.opened_resumed, "resumed gen 2 ignoring 9/8/5")
+  rhs_run_builder_to_idle(b2, db2, st2_re, w, wall, logs2_re)
+  debug_assert(builders_search::read_history_sidecar_current(d2) == Some(2L), "published V2(2)")
+  debug_assert(sql_db::file_stat_of(g9_p).is_some() && rhsv3_read_meta_app(g9_p) == "keep_kv", "foreign gen 9 preserved")
+  debug_assert(rhsv6_query_hit(g2_d2, "v6_multi_m1", wall) && rhsv6_query_hit(g2_d2, "v6_multi_m2", wall), "m1/m2 searchable")
+  db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+}
+
+test "read_index_history_sidecar_v6: btrfs reboot st_dev drift refreshes dev in place with zero dead blocks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v6-btrfs-dev")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "shell")
+  let client = builders_core::ShellClient::new()
+  let main_p = dir + "/stillfail.db"
+  let main_db = rhsext_seed_store(dir, "", "")
+  let sdir = builders_search::history_sidecar_dir(dir)
+  debug_assert(station_sys::mkdir_p(sdir), "mkdir sdir")
+  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+
+  let small_p = dir + "/small.jsonl"
+  let big_p = dir + "/big.jsonl"
+  let app_p = dir + "/append.jsonl"
+  let tamp_p = dir + "/tamper.jsonl"
+  let zst_base = dir + "/arch.jsonl"
+  let zst_p = zst_base + ".zst"
+  let zchg_base = dir + "/zchg.jsonl"
+  let zchg_p = zchg_base + ".zst"
+
+  rhs_write(small_p, rhs_make_line("2026-10-18T08:00:00Z", "btrfs small tok SMALL_DEV_OK_11"))
+  let pad = rhs_make_line("2026-10-18T08:00:00Z", "padding line 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let big_sb = StringBuilder::new()
+  big_sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "btrfs big tok BIG_DEV_OK_22"))
+  for _ in 0..<28000 { big_sb.write_string(pad) }
+  rhs_write(big_p, big_sb.to_string())
+  debug_assert(match sql_db::file_stat_of(big_p) { Some(s) => s.1 > 4194304L; None => false }, "big.jsonl > 4 MiB")
+  rhs_write(app_p, rhs_make_line("2026-10-18T08:00:00Z", "btrfs app prefix APP_PRE_33"))
+  let t_old = rhs_make_line("2026-10-18T08:00:00Z", "btrfs tamper OLD_TOK_44_AAA")
+  let t_new = rhs_make_line("2026-10-18T08:00:00Z", "btrfs tamper NEW_TOK_44_BBB")
+  debug_assert(t_old.length() == t_new.length(), "same tamper length")
+  rhs_write(tamp_p, t_old)
+
+  let z_sb = StringBuilder::new()
+  z_sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "btrfs zst unchanged ZST_OK_55 filler text for seekable multi frame"))
+  for _ in 0..<12 { z_sb.write_string(rhs_make_line("2026-10-18T08:00:01Z", "btrfs zst filler line abcdef0123456789 abcdef0123456789")) }
+  rhs_write(zst_base, z_sb.to_string())
+  rhs_pack_seekable_zst(client, zst_base, zst_p)
+
+  let zc_sb = StringBuilder::new()
+  zc_sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "btrfs zchg new ZST_CHG_NEW_66 filler text for seekable multi frame"))
+  for _ in 0..<12 { zc_sb.write_string(rhs_make_line("2026-10-18T08:00:01Z", "btrfs zchg filler line abcdef0123456789 abcdef0123456789")) }
+  rhs_write(zchg_base, zc_sb.to_string())
+  rhs_pack_seekable_zst(client, zchg_base, zchg_p)
+
+  let real_unpack = Some(fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+    match host_shim::zstd_unpack_local(raw, max_bytes) {
+      Some(res) => res
+      None => Err("zstd_unpack_unavailable")
+    }
+  })
+
+  let wr0 = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  for p in [small_p, big_p, app_p, tamp_p, zst_base, zchg_base] {
+    match wr0.index_file(p, "claude", zstd_unpack=real_unpack, world=Some(w), wall_ms=wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("expected IndexedFull for " + p)
+      Err(e) => panic("index_file failed for " + p + ": " + e)
+    }
+  }
+  debug_assert(wr0.write_seal(wall_ms=wall).is_ok(), "initial seal")
+  wr0.close()
+
+  // Simulate post-reboot state: append to app_p, tamper tamp_p in place (restoring exact mtime
+  // and syncing ctime in pre-reboot DB row so only full prefix CRC detects the tamper), and drift
+  // `files.dev = live_dev + 1` (so live_dev != stored dev).
+  rhs_append_inplace(client, app_p, rhs_make_line("2026-10-18T08:05:00Z", "btrfs app tail APP_TAIL_33"))
+  let pre_tamp = match fs::lstat(w, tamp_p) { Ok(m) => m; Err(_) => panic("lstat pre_tamp") }
+  rhsl_write_at_inplace(client, tamp_p, 0L, t_new)
+  debug_assert(
+    fs::set_times_ns(
+      w,
+      tamp_p,
+      rhsv6_whole_seconds(pre_tamp.atime_ms),
+      pre_tamp.atime_nsec,
+      rhsv6_whole_seconds(pre_tamp.mtime_ms),
+      pre_tamp.mtime_nsec,
+    ).is_ok(),
+    "restore tamp_p mtime",
+  )
+  let post_tamp = match fs::lstat(w, tamp_p) { Ok(m) => m; Err(_) => panic("lstat post_tamp") }
+  let live_small_dev = rhsv6_rewrite_file_row(hp, small_p, 1L)
+  let live_big_dev = rhsv6_rewrite_file_row(hp, big_p, 1L)
+  let live_app_dev = rhsv6_rewrite_file_row(hp, app_p, 1L)
+  let _ = rhsv6_rewrite_file_row(hp, tamp_p, 1L, override_ctime=Some((post_tamp.ctime_ms, post_tamp.ctime_nsec)))
+  let live_zst_dev = rhsv6_rewrite_file_row(hp, zst_base, 1L)
+  let _ = rhsv6_rewrite_file_row(hp, zchg_base, 1L, override_tail_crc=Some(123456789L))
+
+  let wr1 = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr1.verify_integrity() == Ok(true), "simulated drifted sidecar passes verify_integrity")
+  let snap0 = match wr1.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rhsv6_dead_blocks(snap0) == 0L, "initial dead_blocks == 0")
+
+  // 1. Unchanged plain <4 MiB.
+  match wr1.index_file(small_p, "claude", world=Some(w), wall_ms=wall, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, 0, _)) => ()
+    _ => panic("small plain drifted dev must refresh in place via IndexedDelta(0)")
+  }
+  let snap1 = match wr1.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rhsv6_dead_blocks(snap1) == 0L && snap1.blocks_count == snap0.blocks_count && snap1.next_bid == snap0.next_bid, "small refresh leaves 0 dead blocks and same bid/count")
+  debug_assert(rhsv6_file_dev_in_db(hp, small_p) == live_small_dev, "small dev refreshed")
+
+  // 2. Unchanged plain >4 MiB.
+  match wr1.index_file(big_p, "claude", world=Some(w), wall_ms=wall, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, 0, _)) => ()
+    _ => panic("big plain drifted dev must refresh in place via IndexedDelta(0)")
+  }
+  let snap2 = match wr1.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rhsv6_dead_blocks(snap2) == 0L && snap2.blocks_count == snap0.blocks_count && snap2.next_bid == snap0.next_bid, "big refresh leaves 0 dead blocks and same bid/count")
+  debug_assert(rhsv6_file_dev_in_db(hp, big_p) == live_big_dev, "big dev refreshed")
+
+  // 3. Appended plain after reboot (even with trust_append_only=true, full CRC runs and appends with 0 dead blocks).
+  match wr1.index_file(app_p, "claude", world=Some(w), wall_ms=wall, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, _)) => ()
+    _ => panic("appended plain drifted dev must use IndexedDelta")
+  }
+  let snap3 = match wr1.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rhsv6_dead_blocks(snap3) == 0L, "append refresh leaves 0 dead blocks")
+  debug_assert(rhsv6_file_dev_in_db(hp, app_p) == live_app_dev, "append dev refreshed")
+
+  // 4. Unchanged seekable .zst: 0 decompressions, 0 dead blocks.
+  let unpack_calls = [0]
+  let counting_unpack = Some(fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+    unpack_calls[0] = unpack_calls[0] + 1
+    match host_shim::zstd_unpack_local(raw, max_bytes) {
+      Some(res) => res
+      None => Err("zstd_unpack_unavailable")
+    }
+  })
+  match wr1.index_file(zst_base, "claude", zstd_unpack=counting_unpack, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, 0, _)) => ()
+    _ => panic("unchanged zst drifted dev must refresh in place")
+  }
+  let snap4 = match wr1.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(unpack_calls[0] == 0 && rhsv6_dead_blocks(snap4) == 0L && snap4.blocks_count == snap3.blocks_count, "zst refresh does 0 unpack and 0 dead blocks")
+  debug_assert(rhsv6_file_dev_in_db(hp, zst_base) == live_zst_dev, "zst dev refreshed")
+
+  // 5. Tampered plain (same size/mtime/ctime/ino, drifted dev): full CRC forces Rebuilt (0-FN).
+  let live_tamp = match fs::lstat(w, tamp_p) { Ok(m) => m; Err(_) => panic("lstat live_tamp") }
+  let tdb = match sql_db::Db::attach_isolated(hp, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let trow = rhsv6_read_file_row(tdb, tamp_p)
+  tdb.close()
+  debug_assert(
+    live_tamp.dev != trow.dev &&
+    live_tamp.ino == trow.ino &&
+    live_tamp.size == trow.observed_size &&
+    live_tamp.mtime_ms == trow.mtime_ms &&
+    live_tamp.mtime_nsec == trow.mtime_nsec &&
+    live_tamp.ctime_ms == trow.ctime_ms &&
+    live_tamp.ctime_nsec == trow.ctime_nsec,
+    "tamper metadata must match every field except dev",
+  )
+  match wr1.index_file(tamp_p, "claude", world=Some(w), wall_ms=wall, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => ()
+    _ => panic("tampered plain drifted dev must rebuild")
+  }
+
+  // 6. Seek-table-changed .zst with drifted dev: must rebuild.
+  match wr1.index_file(zchg_base, "claude", zstd_unpack=real_unpack, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => ()
+    _ => panic("seek-table-changed zst drifted dev must rebuild")
+  }
+
+  debug_assert(wr1.verify_integrity() == Ok(true), "post-refresh verify_integrity")
+  debug_assert(wr1.write_seal(wall_ms=wall).is_ok(), "post-refresh seal")
+  wr1.close()
+
+  // Reader searches verify zero fallback / full recall on every case.
+  let rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let fb = fn(_fp : String, _rt : String, _b : Int, _wt : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] { Ok((0L, [])) }
+  match rd.collect_session_with_fallback(w, [(small_p, "claude"), (big_p, "claude")], ["small_dev_ok_11"], 10, fb, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => debug_assert(hs.length() == 1 && st.files_fallback == 0, "small hit with 0 fallback")
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("small fallback: " + e)
+  }
+  match rd.collect_session_with_fallback(w, [(big_p, "claude")], ["big_dev_ok_22"], 10, fb, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => debug_assert(hs.length() == 1 && st.files_fallback == 0, "big hit with 0 fallback")
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("big fallback: " + e)
+  }
+  rd.close()
+  debug_assert(rhsv6_query_hit(hp, "app_pre_33", wall) && rhsv6_query_hit(hp, "app_tail_33", wall), "app prefix+tail hit")
+  debug_assert(rhsv6_query_hit(hp, "new_tok_44_bbb", wall) && !rhsv6_query_hit(hp, "old_tok_44_aaa", wall), "tamper shows new only")
+  debug_assert(rhsv6_query_hit(hp, "zst_ok_55", wall), "zst hit")
+  debug_assert(rhsv6_query_hit(hp, "zst_chg_new_66", wall), "zchg hit")
+
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v6: seal st_dev drift refreshes in place without rotation and cleans old gens" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // Part A: full worker e2e across simulated btrfs reboot where both files.dev and .seal file_id dev drift.
+  let d1 = rhs_tmp("v6-seal-drift-e2e")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w-s"), "mkdir p1")
+  rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let s1_p = d1 + "/prof/projects/-w-s/sd1.jsonl"
+  rhs_write(s1_p, rhsext_asst("v6_seal_drift_tok_77", 1))
+  let db1 = rhsext_seed_store(d1, "sd1", "sd1")
+  let b1 = ReadIndexBuilder::new(d1 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  rhs_run_builder_to_idle(b1, db1, st1, w, wall, logs1)
+  let g1_p = builders_search::history_sidecar_db_path(d1, 1L)
+  let g2_p = builders_search::history_sidecar_db_path(d1, 2L)
+  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "gen 1 published")
+  let live_fid1 = match sql_db::file_id_of(g1_p) { Some(f) => f; None => panic("g1 fid") }
+  debug_assert(builders_search::inspect_history_seal_owner(g1_p, live_fid1) is builders_search::HistorySealOwner::Owned(_, _, _), "initial seal Owned")
+
+  let _ = rhsv6_rewrite_file_row(g1_p, s1_p, 1L, preserve_seal_with_drifted_dev=true)
+  debug_assert(builders_search::inspect_history_seal_owner(g1_p, live_fid1) is builders_search::HistorySealOwner::SameFidCorrupt, "drifted seal is SameFidCorrupt")
+
+  let st1_re = HistorySidecarWorkerState::new()
+  let logs1_re : Array[String] = []
+  rhs_run_builder_to_idle(b1, db1, st1_re, w, wall, logs1_re)
+  for l in logs1_re {
+    debug_assert(!l.contains("outcome=rotated"), "must not rotate on drifted seal/dev: " + l)
+  }
+  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "still V2(1)")
+  debug_assert(sql_db::file_stat_of(g2_p).is_none(), "gen 2 never created")
+  let wr_chk = match builders_search::HistorySidecarWriter::open(g1_p, d1 + "/stillfail.db") { Ok(x) => x; Err(e) => panic(e) }
+  let snap_chk = match wr_chk.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  wr_chk.close()
+  debug_assert(rhsv6_dead_blocks(snap_chk) == 0L, "dead_blocks == 0 after drifted seal refresh")
+  debug_assert(builders_search::inspect_history_seal_owner(g1_p, live_fid1) is builders_search::HistorySealOwner::Owned(_, _, _), "new seal re-signed Owned with live_dev")
+  let rd = match builders_search::HistorySidecarReader::open_fast(g1_p, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let fb = fn(_fp : String, _rt : String, _b : Int, _wt : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] { Ok((0L, [])) }
+  match rd.collect_session_with_fallback(w, [(s1_p, "claude")], ["v6_seal_drift_tok_77"], 10, fb, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => debug_assert(hs.length() == 1 && st.files_fallback == 0, "hit with 0 fallback")
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback: " + e)
+  }
+  rd.close()
+  db1.close(); host_native::release_shell(); rhs_cleanup(d1)
+
+  // Part B: cleanup deletes gen 1 with drifted-dev seal once V2(2) is published, while still
+  // protecting different-ino, WRONG_OWNER, and non-POSIX file_ids as Foreign.
+  let d2 = rhs_tmp("v6-seal-drift-clean")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w-s"), "mkdir p2")
+  rhs_write(d2 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let c1_p = d2 + "/prof/projects/-w-s/cd1.jsonl"
+  rhs_write(c1_p, rhsext_asst("v6_seal_clean_tok_88", 1))
+  let db2 = rhsext_seed_store(d2, "cd1", "cd1")
+  let b2 = ReadIndexBuilder::new(d2 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st2 = HistorySidecarWorkerState::new()
+  let logs2 : Array[String] = []
+  rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
+  let cg1 = builders_search::history_sidecar_db_path(d2, 1L)
+  let cg2 = builders_search::history_sidecar_db_path(d2, 2L)
+  let sdir2 = builders_search::history_sidecar_dir(d2)
+  let cfid1 = match sql_db::file_id_of(cg1) { Some(f) => f; None => panic("cg1 fid") }
+  let cparts : Array[String] = []
+  for p in cfid1.split(":") { cparts.push(p) }
+  let diff_ino_fid = "file:" + cparts[1] + ":" + (rhsv6_parse_i64(cparts[2]) + 1L).to_string()
+  let drifted_fid = rhsv6_shift_posix_file_id_dev(cfid1, 1L)
+  debug_assert(builders_search::inspect_history_seal_owner(cg1, diff_ino_fid) is builders_search::HistorySealOwner::Foreign, "different ino stays Foreign")
+  debug_assert(builders_search::inspect_history_seal_owner(cg1, "WRONG_OWNER") is builders_search::HistorySealOwner::Foreign, "WRONG_OWNER stays Foreign")
+  debug_assert(builders_search::inspect_history_seal_owner(cg1, "file:0:0") is builders_search::HistorySealOwner::Foreign, "zero ino stays Foreign")
+  debug_assert(builders_search::inspect_history_seal_owner(cg1, "win:1:2") is builders_search::HistorySealOwner::Foreign, "non-POSIX stays Foreign")
+  debug_assert(builders_search::inspect_history_seal_owner(cg1, drifted_fid) is builders_search::HistorySealOwner::SameFidCorrupt, "same ino diff dev is SameFidCorrupt")
+
+  // Write drifted-dev seal on gen 1, publish V2(2), and confirm cleanup deletes gen 1.
+  rhsv6_rewrite_seal_dev(cg1, 1L)
+  let w2 = match builders_search::HistorySidecarWriter::open(cg2, d2 + "/stillfail.db") { Ok(x) => x; Err(e) => panic(e) }
+  let _ = match w2.index_file(c1_p, "claude", world=Some(w), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(w2.write_seal(wall_ms=wall).is_ok(), "seal cg2")
+  w2.close()
+  debug_assert(builders_search::write_history_sidecar_current(d2, 2L).is_ok(), "publish V2(2)")
+  cleanup_old_history_sidecar_gens(d2, sdir2, 2L)
+  debug_assert(sql_db::file_stat_of(cg1).is_none() && sql_db::file_stat_of(builders_search::history_sidecar_seal_path(d2, 1L)).is_none(), "gen 1 with drifted seal deleted")
+  debug_assert(sql_db::file_stat_of(cg2).is_some(), "gen 2 preserved")
+  db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+}

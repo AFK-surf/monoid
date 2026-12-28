@@ -2490,7 +2490,20 @@ test("only the still.fail static job overlays the four files from the read-only 
     }
   }
   const uploads = steps.filter(s => s.uses?.startsWith("actions/upload-artifact@"));
-  assert.deepEqual(uploads.map(s => s.with?.path), ["${{ runner.temp }}/web-split"]);
+  assert.deepEqual(uploads.map(s => s.with?.path), [
+    "${{ runner.temp }}/web-split",
+    "${{ runner.temp }}/.profiles-*.placeholders",
+  ]);
+  assert.equal(uploads[0]!.if, undefined);
+  assert.equal(uploads[1]!.if, "failure()");
+  assert.equal(uploads[1]!["continue-on-error"], true);
+  assert.equal(uploads[1]!.with?.["include-hidden-files"], true);
+  assert.equal(uploads[1]!.with?.["if-no-files-found"], "ignore");
+  assert.equal(uploads[1]!.with?.["retention-days"], 3);
+  assert.equal(
+    jobs.static!.steps!.filter(s => s.uses?.startsWith("actions/download-artifact@") && s.with?.name === uploads[1]!.with?.name).length,
+    0,
+  );
   const downloads = jobs.static!.steps!.filter(s => s.uses?.startsWith("actions/download-artifact@") && s.with?.name === uploads[0]!.with?.name);
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0]!.if, "needs.web-split.result == 'success'");
