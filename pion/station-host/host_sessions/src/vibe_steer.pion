@@ -149,7 +149,8 @@ fn vibe_marks_taken(p : AcpProcess, input : RunnerInput, raw : String) -> Bool {
     if t.seq <= 0 { continue }
     if !t.id.starts_with("vibe:") { let _ = input.receipt(t.seq, BatchReceipt::Echo); continue }
     p.warm.vibe_sequences.set(t.id, t.seq)
-    p.warm.vibe_pending_reads.push((t.id, false))
+    // (one handed over with its process is waited for already)
+    if !vibe_waits_read(p, t.id) { p.warm.vibe_pending_reads.push((t.id, false)) }
   }
   true
 }

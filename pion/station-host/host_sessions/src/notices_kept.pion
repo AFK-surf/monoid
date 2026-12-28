@@ -4,7 +4,8 @@
 // or this station went with it. Then what the agent itself kept decides, as for any message (written_ids.pion), and
 // where that cannot be told, whether it said anything since (opener_owed.pion `owed_given_over`).
 // - What a chat's leader is owed is kept apart (job_runs `opener_owed.pion`), never here.
-// - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings.
+// - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings. It is kept all
+//   the same where the next station is to hear by its name whether it was read (`keep_written`).
 // - A row nobody named as unread (`take_up_notices`) as the station starts may have been read just before: it says so.
 // - A station from before knows no such row: it is told the notices in the hand-over's own words, as ever. One that
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
@@ -229,6 +230,20 @@ fn InboxNotices::owe_save(self : InboxNotices, key : String, n : InboxNotice) ->
   let k = match n.kept { Some(k) => k; None => return }
   for i, u in self.unsaved { if u.1.kept is Some(had) && had.id == k.id { self.unsaved[i] = (key, n); return } }
   self.unsaved.push((key, n))
+}
+
+/// What `key` was told in memory alone, through `upto`, and was written into `turn` under `name`: kept from here on as any
+/// other, for its station goes. (What went under another name before is kept already.)
+fn InboxNotices::keep_written(self : InboxNotices, key : String, upto : Int64, turn : String, name : String, at : Int64) -> Unit {
+  let notes = self.pending.get(key).unwrap_or([])
+  for i in 0..<notes.length() {
+    let n = notes[i]
+    if n.id > upto || n.kept.is_some() || n.owes.is_some() { continue }
+    let k = self.kept_new()
+    k.to(turn, name, at, written=true)
+    notes[i] = InboxNotice::{ ..n, kept: Some(k) }
+    self.owe_save(key, notes[i])
+  }
 }
 
 fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {

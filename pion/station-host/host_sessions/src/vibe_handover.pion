@@ -93,14 +93,16 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
               }
             }
             // Keep the legacy unread marks below. New hosts also need the uncommitted
-            // input for each delivery so that a read after takeover commits it once (none: one in flight is the first).
-            let refs : Array[base_codec::Json] = []
-            for b in run.queue.written {
-              let fields : Array[(String, base_codec::Json)] = []
-              vibe_pending_fields(fields, b.pending)
-              refs.push(base_codec::json_obj(fields))
+            // input for each delivery so that a read after takeover commits it once.
+            if vpr_count > 0 && vpr_count == run.queue.written.length() {
+              let refs : Array[base_codec::Json] = []
+              for b in run.queue.written {
+                let fields : Array[(String, base_codec::Json)] = []
+                vibe_pending_fields(fields, b.pending)
+                refs.push(base_codec::json_obj(fields))
+              }
+              new_afs.push(("vibeWrittenInputs", base_codec::json_arr(refs)))
             }
-            new_afs.push(("vibeWrittenInputs", base_codec::json_arr(refs)))
             let new_sfs : Array[(String, base_codec::Json)] = []
             for sf in sfs {
               if sf.0 == "agent" {
@@ -186,14 +188,34 @@ fn vibe_flight_holds(vif : base_codec::Json) -> Bool {
 // What Vibe was written and has yet to read, under the name each went by. None: the station before did not say it of each.
 fn vibe_handed_inputs(agent : base_codec::Json) -> Option[Array[(String, base_codec::Json)]] {
   let ids = match prop(agent, "vibePendingReads") { Arr(xs) => xs; _ => [] }
-  match prop(agent, "vibeWrittenInputs") {
-    Arr(refs) if refs.length() == ids.length() => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i, ref in refs { out.push((field(ids[i], "id"), ref)) }
-      Some(out)
-    }
-    _ => None
+  let said = match prop(agent, "vibeWrittenInputs") { Arr(xs) => xs; _ => [] }
+  let refs = if said.length() == 0 && ids.length() == 1 { vibe_only_input(agent) } else { said }
+  if refs.length() != ids.length() { return None }
+  let out : Array[(String, base_codec::Json)] = []
+  for i, ref in refs { out.push((field(ids[i], "id"), ref)) }
+  Some(out)
+}
+
+// Of the only one Vibe has, a station from before that had it from another says no more than which messages are unread.
+// Empty: not even that (the station's own reminder).
+fn vibe_only_input(agent : base_codec::Json) -> Array[base_codec::Json] {
+  let ds : Array[base_codec::Json] = []
+  for b in (match prop(agent, "vibeSteerBatches") { Arr(xs) => xs; _ => [] }) {
+    if b is Arr(entries) { for e in entries { ds.push(base_codec::json_obj([("thread", prop(e, "thread")), ("n", prop(e, "n")), ("letter", prop(e, "apart"))])) } }
   }
+  if ds.length() == 0 { [] } else { [base_codec::json_obj([("deliveries", base_codec::json_arr(ds))])] }
+}
+
+// As its station goes: of what Vibe has unread, the notices that are in memory alone, whose words the next station would
+// say again.
+fn vibe_unread_kept(owner : TurnOwner, key : String, run : Running, agent : String, at : Int64) -> Unit {
+  let said = match base_codec::json_parse(agent) { Ok(j) => j; Err(_) => return }
+  let unread : Array[String] = []
+  if prop(said, "vibePendingReads") is Arr(xs) { for x in xs { unread.push(field(x, "id")) } }
+  if prop(said, "vibeInFlight") is Obj(_) { unread.push(field(prop(said, "vibeInFlight"), "id")) }
+  let keep = fn(p : PendingInput, name : String) -> Unit { if unread.contains(name) { owner.notices.keep_written(key, p.notices_upto, run.turn, name, at) } }
+  for b in run.queue.written { keep(b.pending, b.id) }
+  if run.pending is Some(p) { keep(p, run.queue.id) }
 }
 
 // (Of the station's own notices with it nothing: a process numbers them for itself, and the store has the name they went

@@ -157,30 +157,32 @@ fn InboxNotices::snapshot_through(self : InboxNotices, key : String, through : I
   out
 }
 
-fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Int {
-  if notes.length() == 0 { return 0 }
+// `notes` of `key` with their texts, those left out that the store does not give just now.
+fn InboxNotices::with_texts(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Array[InboxNotice] {
   let mut need_load = false
   for note in notes { if note.kept is Some(k) && !k.text_loaded { need_load = true; break } }
-  let ready_notes = if need_load {
-    match self.store {
-      Some(db) => {
-        let (ready, missing, had_err) = self.load_kept_texts(db, notes)
-        if missing.length() > 0 {
-          self.drop_missing_kept(missing)
-          notes_less(self.given, key, missing)
-        }
-        if had_err { self.look = true }
-        ready
+  if !need_load { return notes }
+  match self.store {
+    Some(db) => {
+      let (ready, missing, had_err) = self.load_kept_texts(db, notes)
+      if missing.length() > 0 {
+        self.drop_missing_kept(missing)
+        notes_less(self.given, key, missing)
       }
-      None => {
-        let ready : Array[InboxNotice] = []
-        for note in notes { if !(note.kept is Some(k) && !k.text_loaded) { ready.push(note) } }
-        ready
-      }
+      if had_err { self.look = true }
+      ready
     }
-  } else {
-    notes
+    None => {
+      let ready : Array[InboxNotice] = []
+      for note in notes { if !(note.kept is Some(k) && !k.text_loaded) { ready.push(note) } }
+      ready
+    }
   }
+}
+
+fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Int {
+  if notes.length() == 0 { return 0 }
+  let ready_notes = self.with_texts(key, notes)
   if ready_notes.length() == 0 { return 0 }
   let merged : Array[InboxNotice] = []
   let seen : Map[Int64, Bool] = Map::new()

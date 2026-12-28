@@ -1439,6 +1439,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
             _ => ()
           }
         }
+        vibe_unread_kept(owner, key, run, told.get(key).unwrap_or(""), wall_now())
         handed.set(key, run.turn); return
       }
       None => { host_runtime::cancel(run.stop); note(); (Some("station stopped"), TurnFailKind::Other) }
