@@ -146,12 +146,13 @@ fn bw_before(t : ui::Tester, label : String, size : Double, line : Double, least
 
 ///|
 /// A hand (a finger, then the mouse) down in `t` on what stands at `at`, around its work (`busy`), and let go once that is
-/// done: a press of its own (`presses`, how many it has had) only where no frame drew its work, or where it was on it
-/// before that and it `keeps` such a hand.
+/// done: a press of its own (`presses`, how many it has had) only where it was on it before that work and it `keeps` such a
+/// hand. Pressed once a frame has drawn it done, its own again.
 fn bw_hands(t : ui::Tester, busy : signals::Signal[Bool], at : (Double, Double), keeps : Bool, presses : () -> Int, tag : String) -> Unit {
   for finger in [true, false] {
     t.host_says_finger(Some(finger))
-    for how in ["on it before", "down before, heard of after", "down before a frame of it", "down in it", "down in it, heard of after", "down before a frame of its end", "no frame of it", "no frame of it, heard of after"] {
+    for how in ["on it before", "down before, heard of after", "down before a frame of it", "down in it", "down in it, heard of after", "down before a frame of its end", "down in the next, begun before a frame", "no frame of it", "no frame of it, heard of after"] {
+      let tag = "\{tag}, by \{if finger { "a finger" } else { "the mouse" }} \{how}"
       let (was, undrawn) = (presses(), how.starts_with("no frame of it"))
       let put = fn(kind : Int, when : Double) { t.touch_at(kind, at.0, at.1, when) }
       let begun = t.time()
@@ -160,10 +161,16 @@ fn bw_hands(t : ui::Tester, busy : signals::Signal[Bool], at : (Double, Double),
       busy.set(true)
       if how == "down before a frame of it" { put(0, t.time()) }
       if !undrawn { t.run_for(100.0) }
+      if how.starts_with("down in the next") {
+        busy.set(false)
+        busy.set(true)
+        t.run_for(100.0)
+      }
       let then = t.time()
-      if how == "down in it" { put(0, then) }
+      if how.starts_with("down in") && !how.ends_with("heard of after") { put(0, then) }
       t.advance(8.0)
       busy.set(false)
+      if t.wanted_after() == dmath::inf() { panic("\{tag}: done, no frame asked for") }
       if how == "down before a frame of its end" || how == "no frame of it" { put(0, t.time()) }
       t.draw()
       t.advance(8.0)
@@ -172,8 +179,12 @@ fn bw_hands(t : ui::Tester, busy : signals::Signal[Bool], at : (Double, Double),
       put(2, t.time())
       t.move_to(290.0, 400.0)
       t.run_for(part_whole_ms)
-      let own = if undrawn || (keeps && how == "on it before") { 1 } else { 0 }
-      if presses() - was != own { panic("\{tag}, by \{if finger { "a finger" } else { "the mouse" }} \{how}: \{presses() - was} presses its own") }
+      let own = if keeps && how == "on it before" { 1 } else { 0 }
+      if presses() - was != own { panic("\{tag}: \{presses() - was} presses its own") }
+      t.tap(at.0, at.1)
+      if presses() - was != own + 1 { panic("\{tag}: pressed since, \{presses() - was - own} presses") }
+      t.move_to(290.0, 400.0)
+      t.run_for(part_whole_ms)
     }
   }
 }
@@ -1165,9 +1176,6 @@ test "a switch, a way of telling, a sidebar's update, a way-in button and what a
         let (x, y, w, h) = spot.0
         let tag = "comma=\{comma} \{kind} at \{bw_at(spot.0)}"
         bw_hands(t, busy, (x + w / 2.0, y + h / 2.0), spot.1, fn() { presses.v }, tag)
-        let was = presses.v
-        t.tap(x + w / 2.0, y + h / 2.0)
-        if presses.v != was + 1 { panic("\{tag}: pressed since, \{presses.v - was} presses") }
       }
     }
   }
