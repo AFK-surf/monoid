@@ -775,18 +775,15 @@ fn ClientCore::warm_overview_fields(self : ClientCore, station : String, promote
   }
 }
 
-/// Chat readers need only fields in the chat part. The four live readings do not apply here.
-fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
-    return None
-  }
-  match self.warm_overview_fields(station, promote_base=!self.db.verified_tables.contains("station_part")) {
-    Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true))
+/// Chat readers need only fields in the chat part; outline readers pass `part="connects"`.
+fn ClientCore::chat_overview_warm(self : ClientCore, station : String, part : String = "chat") -> Option[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) { return None }
+  let parted = self.db.verified_tables.contains("station_part")
+  match self.warm_overview_fields(station, promote_base=!parted) {
+    Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true, connects=part == "connects"))
     None => ()
   }
-  if self.db.verified_tables.contains("station_part") {
-    return self.overview_part(station, "chat")
-  }
+  if parted { return self.overview_part(station, part) }
   self.choose_overview(station)
 }
 

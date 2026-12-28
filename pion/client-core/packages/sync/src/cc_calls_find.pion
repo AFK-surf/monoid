@@ -214,8 +214,7 @@ fn ClientCore::outline_found(
     let kept = self.outline_people_cached(st, th, of)
     let ext = self.outline_elsewhere(st, summary, kept)
     if ext.length() > 0 {
-      let overview = self.choose_overview_or_null(st)
-      let source_of = self.outline_sources(st, overview)
+      let source_of = self.outline_sources(st, self.chat_overview_warm(st, part="connects").unwrap_or(base_codec::Json::Null))
       let (viewer, slack_users) = self.page_viewer(st)
       for e in ext {
         let s = e.said

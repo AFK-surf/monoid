@@ -327,13 +327,7 @@ fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_code
       (None, Some(rest), resolved_st, resolved_sess, bound)
     }
   }
-  let doc = match row {
-    Some(r) => match base_codec::json_parse(r.json) {
-      base_codec::JsonParseResult::Ok(d) => d
-      _ => base_codec::Json::Null
-    }
-    None => base_codec::Json::Null
-  }
+  let doc = match row { Some(r) => search_decode(r.json); None => base_codec::Json::Null }
   let final_th = match eff_th {
     Some(t) => Some(t)
     None => match base_codec::json_get(doc, "thread") {
@@ -365,17 +359,12 @@ fn ClientCore::tabs_chat_of(self : ClientCore, key : String) -> (Array[base_code
     match store::get_thread(self.db, eff_st, th) {
       sql::SqlResult::Ok(Some(tr)) => {
         has_thread = true
-        match base_codec::json_parse(tr.json) {
-          base_codec::JsonParseResult::Ok(tj) => {
-            for m in present::cj_arr(tj, "sessions") {
-              match base_codec::json_get(m, "session") {
-                Some(base_codec::Json::Str(k)) if k.length() > 0 =>
-                if !thread_keys.contains(k) { thread_keys.push(k) }
-                _ => ()
-              }
+        if base_codec::json_parse(tr.json) is base_codec::JsonParseResult::Ok(tj) {
+          for m in present::cj_arr(tj, "sessions") {
+            if base_codec::json_get(m, "session") is Some(base_codec::Json::Str(k)) && k.length() > 0 && !thread_keys.contains(k) {
+              thread_keys.push(k)
             }
           }
-          _ => ()
         }
       }
       _ => ()
@@ -669,10 +658,7 @@ fn ClientCore::call_outline_rows(self : ClientCore, id : Int64, params : base_co
     sql::SqlResult::Ok(rows) => {
       let xs : Array[(Int, base_codec::Json)] = []
       for r in rows {
-        match base_codec::json_parse(r.1) {
-          base_codec::JsonParseResult::Ok(v) => xs.push((r.0, v))
-          _ => ()
-        }
+        if base_codec::json_parse(r.1) is base_codec::JsonParseResult::Ok(v) { xs.push((r.0, v)) }
       }
       for m in present::merge_messages(xs, self.lang) {
         if present::cj_text(m, "authorKind") == Some("person") {
@@ -723,8 +709,7 @@ fn ClientCore::call_outline_rows(self : ClientCore, id : Int64, params : base_co
     for e in ext_list {
       ext_by_key.set(e.key, e)
     }
-    let overview = self.choose_overview_or_null(st)
-    let source_of = self.outline_sources(st, overview)
+    let source_of = self.outline_sources(st, self.chat_overview_warm(st, part="connects").unwrap_or(base_codec::Json::Null))
     let (viewer, slack_users) = self.page_viewer(st)
     for k_json in keys {
       let k = match k_json { base_codec::Json::Str(s) => s; _ => continue }
