@@ -323,8 +323,9 @@ fn feishu_connect_owned_by_starter(
   }
 }
 
-/// True if `connect_id` is an enabled local Feishu connect in `want_ws` with `feishu.shared == true`,
-/// or a remote Feishu/Lark connect in `remote-connects.json` for `want_ws` with `described.shared == true`.
+/// True if `connect_id` is an enabled Feishu connect in `want_ws` marked `shared: true`.
+/// Checks `remote-connects.json` first (matching `remote_api_station` / `remote_connect_post_open` routing):
+/// when a remote/Hub record exists for `connect_id`, ONLY that remote/Hub `described` decides (no local fallback).
 /// Missing `shared` on older peers/Hub fails closed (`false`).
 fn feishu_connect_is_shared(
   data : String,
@@ -333,17 +334,17 @@ fn feishu_connect_is_shared(
   home_ws : String,
 ) -> Bool {
   if connect_id == "" || connect_id == "chat" { return false }
-  match local_connect_of_ws(data, connect_id, want_ws, home_ws) {
-    Some(c) if c.enabled && c.kind == "feishu" && c.feishu_shared => return true
-    _ => ()
-  }
   match remote_connect_of(data, connect_id) {
     Some((_, desc)) => {
       let route_ws = field(desc, "workspace")
       let kind_ok = field(desc, "kind") == "feishu" || field(desc, "platform") == "lark"
-      want_ws != "" && route_ws == want_ws && kind_ok && prop(desc, "shared") is Bool(true)
+      return want_ws != "" && route_ws == want_ws && kind_ok && prop(desc, "shared") is Bool(true)
     }
-    None => false
+    None => ()
+  }
+  match local_connect_of_ws(data, connect_id, want_ws, home_ws) {
+    Some(c) if c.enabled && c.kind == "feishu" && c.feishu_shared => true
+    _ => false
   }
 }
 
@@ -369,8 +370,8 @@ struct SharedFeishuConnect {
   bind_model : String
 }
 
-/// All enabled Feishu connects in `want_ws` marked `shared: true` (local + remote `remote-connects.json`,
-/// deduplicated, never including non-shared department connects).
+/// All enabled Feishu connects in `want_ws` marked `shared: true` (remote `remote-connects.json` first,
+/// then local `config.json`, deduplicated so a stale local entry never shadows a remote/Hub-hosted connect).
 fn shared_feishu_connects(
   data : String,
   want_ws : String,
@@ -378,6 +379,31 @@ fn shared_feishu_connects(
 ) -> Array[SharedFeishuConnect] {
   let out : Array[SharedFeishuConnect] = []
   let seen : Map[String, Bool] = Map::new()
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for kv in records {
+        let (local_key, rec) = kv
+        let station = field(rec, "station")
+        if station == "" { continue }
+        seen.set(local_key, true)
+        let desc = prop(rec, "described")
+        if want_ws != "" &&
+        field(desc, "workspace") == want_ws &&
+        (field(desc, "kind") == "feishu" || field(desc, "platform") == "lark") &&
+        prop(desc, "shared") is Bool(true) {
+          let bind = prop(desc, "bind")
+          out.push(SharedFeishuConnect::{
+            id: local_key,
+            station,
+            bind_profile: field(bind, "profile"),
+            bind_runtime: field(bind, "runtime"),
+            bind_model: field(bind, "model"),
+          })
+        }
+      }
+    }
+    _ => ()
+  }
   let home_opt = home_ws_opt(home_ws)
   for c in host_connects::read_connects_config_path(data) {
     if c.enabled && c.kind == "feishu" && c.feishu_shared && connect_effective_ws(c, home_opt) == want_ws && !seen.contains(c.id) {
@@ -389,33 +415,6 @@ fn shared_feishu_connects(
         bind_runtime: c.bind_runtime,
         bind_model: field(c.bind_json, "model"),
       })
-    }
-  }
-  if want_ws != "" {
-    match remote_connects_kept(data) {
-      Obj(records) => {
-        for kv in records {
-          let (local_key, rec) = kv
-          let station = field(rec, "station")
-          let desc = prop(rec, "described")
-          if station != "" &&
-          field(desc, "workspace") == want_ws &&
-          (field(desc, "kind") == "feishu" || field(desc, "platform") == "lark") &&
-          prop(desc, "shared") is Bool(true) &&
-          !seen.contains(local_key) {
-            seen.set(local_key, true)
-            let bind = prop(desc, "bind")
-            out.push(SharedFeishuConnect::{
-              id: local_key,
-              station,
-              bind_profile: field(bind, "profile"),
-              bind_runtime: field(bind, "runtime"),
-              bind_model: field(bind, "model"),
-            })
-          }
-        }
-      }
-      _ => ()
     }
   }
   out

@@ -407,7 +407,8 @@ pub fn apply_connect_config_patch(
             next_f.clear()
             for pair in kept_f { next_f.push(pair) }
           }
-          _ => ()
+          Some(_) => return Err("feishu.shared must be a boolean")
+          None => ()
         }
         match base_codec::json_get(patch_obj, "tenant") {
           Some(Obj(tfs)) => {

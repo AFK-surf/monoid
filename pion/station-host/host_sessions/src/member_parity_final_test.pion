@@ -171,6 +171,41 @@ test "connect_put feishu.shared: admin-only gate, bool validation, omit preserve
   debug_assert(put_new_connect(cfg, admin, "fs-a-shared", fs_input(Some(base_codec::json_bool(true)))).is_ok(), "admin create shared=true ok")
   let c4 = connects_of(base_codec::json_obj(cfg))[1]
   debug_assert(prop(prop(c4, "feishu"), "shared") is Bool(true), "admin create writes shared=true")
+
+  // 10. Non-boolean feishu.shared on edit returns 400 and leaves existing config unchanged.
+  let snap_before_bad = base_codec::json_stringify(base_codec::json_obj(cfg))
+  match put_connect_entry(cfg, admin, "fs-a-shared", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_str("yes"))]))])) {
+    Err(r) => debug_assert(r.status == 400, "non-bool edit 400, got " + r.status.to_string())
+    Ok(_) => panic("non-bool edit must fail with 400")
+  }
+  debug_assert(base_codec::json_stringify(base_codec::json_obj(cfg)) == snap_before_bad, "failed non-bool edit must leave cfg unchanged")
+
+  // 11. Switching kind away from a shared feishu connect by non-admin returns 403.
+  match put_connect_entry(cfg, member, "fs-a-shared", base_codec::json_obj([("kind", base_codec::json_str("slack"))])) {
+    Err(r) => debug_assert(r.status == 403, "member kind switch off shared feishu 403, got " + r.status.to_string())
+    Ok(_) => panic("member kind switch off shared feishu must fail with 403")
+  }
+
+  // 12. Org-managed non-agent station denies workspace owner/admin (manages() == false), while org-managed agent station allows workspace admin.
+  let org_non_agent_owner = Asker::{
+    viewer: host_mesh::Viewer::{ ..pft_viewer("owner", "ws-home", home=true), managed_by_org: true, org_mode: "" },
+    words: words,
+    home: "ws-home",
+    decision_models: [],
+    profile_checks: Map::new(),
+  }
+  let org_agent_admin = Asker::{
+    viewer: host_mesh::Viewer::{ ..pft_viewer("admin", "ws-home", home=true), managed_by_org: true, org_mode: "agent" },
+    words: words,
+    home: "ws-home",
+    decision_models: [],
+    profile_checks: Map::new(),
+  }
+  match put_connect_entry(cfg, org_non_agent_owner, "fs-m", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(true))]))])) {
+    Err(r) => debug_assert(r.status == 403, "org-managed non-agent owner 403, got " + r.status.to_string())
+    Ok(_) => panic("org-managed non-agent owner must fail with 403")
+  }
+  debug_assert(put_connect_entry(cfg, org_agent_admin, "fs-m", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(true))]))])).is_ok(), "org-managed agent admin allowed")
 }
 
 test "member parity helpers: SSE detection, resources process scrubbing, poster filter, peek/open/report" {

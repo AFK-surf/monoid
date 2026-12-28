@@ -210,8 +210,9 @@ test "feishu.shared: parses default false, overview omits false and emits true, 
   let shared_cfg = LiveConnectConfig::{ ..base, feishu_shared: true }
   debug_assert(connect_worker_fingerprint(dir, base) == connect_worker_fingerprint(dir, shared_cfg), "feishu_shared does not alter worker fingerprint")
 
-  // apply_connect_config_patch sets shared:true and removes key on shared:false.
+  // apply_connect_config_patch sets shared:true, removes key on shared:false, and rejects non-bool.
   let root = match base_codec::json_parse(cfg_str) { Ok(Obj(fs)) => fs; _ => panic("parse") }
+  debug_assert(apply_connect_config_patch(root, "fs-priv", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_str("yes"))]))])) is Err("feishu.shared must be a boolean"), "non-bool patch rejected")
   debug_assert(apply_connect_config_patch(root, "fs-priv", base_codec::json_obj([("feishu", base_codec::json_obj([("shared", base_codec::json_bool(true))]))])) is Ok(true), "patch true")
   let after_true = connects_of_config(base_codec::json_obj(root))
   debug_assert(after_true[0].feishu_shared, "patched to shared=true")

@@ -388,7 +388,7 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
         }
         let updated = base_codec::json_obj([
           ("station", base_codec::json_str(station_mesh::HUB_PEER)),
-          ("described", prop(had, "described")),
+          ("described", sync_described_shared(prop(had, "described"), false)),
           ("connectId", base_codec::json_str(hub_connect_id)),
         ])
         base_codec::json_obj_set(fs, local, updated)
@@ -400,7 +400,7 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
           Err("the remote connect was not updated")
         }
       } else {
-        let updated = base_codec::json_obj([("station", base_codec::json_str(station)), ("described", prop(had, "described"))])
+        let updated = base_codec::json_obj([("station", base_codec::json_str(station)), ("described", sync_described_shared(prop(had, "described"), false))])
         base_codec::json_obj_set(fs, local, updated)
         if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
           remote_meta_note_route(data, local)
@@ -480,6 +480,14 @@ fn match_hub_connector_id(
   }
 }
 
+fn sync_described_shared(desc : base_codec::Json, shared : Bool) -> base_codec::Json {
+  if shared {
+    with_key(desc, "shared", base_codec::json_bool(true))
+  } else {
+    without_key(desc, "shared")
+  }
+}
+
 fn build_hub_fallback_described(
   want_ws : String,
   want_kind : String,
@@ -487,12 +495,16 @@ fn build_hub_fallback_described(
   claim : Option[base_codec::Json],
   existing_desc : Option[base_codec::Json],
 ) -> base_codec::Json {
+  let row_shared = prop(hub_row, "shared") is Bool(true)
   match existing_desc {
     Some(d) if is_obj(d) && field(d, "kind") != "" && (field(d, "workspace") == "" || field(d, "workspace") == want_ws) => {
-      if field(d, "workspace") == "" {
-        return with_key(d, "workspace", base_codec::json_str(want_ws))
+      let base = if field(d, "workspace") == "" {
+        with_key(d, "workspace", base_codec::json_str(want_ws))
+      } else {
+        d
       }
-      return d
+      let is_feishu = field(base, "kind") == "feishu" || field(base, "platform") == "lark"
+      return sync_described_shared(base, is_feishu && row_shared)
     }
     _ => ()
   }
@@ -519,6 +531,7 @@ fn build_hub_fallback_described(
   if team != "" { fields.push(("team", base_codec::json_str(team))) }
   if bot_name != "" { fields.push(("botName", base_codec::json_str(bot_name))) }
   match prop(hub_row, "bind") { Obj(_) => fields.push(("bind", prop(hub_row, "bind"))); _ => () }
+  if kind == "feishu" && row_shared { fields.push(("shared", base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
 }
 
@@ -786,9 +799,11 @@ fn reconcile_remote_connects_impl(
         let local = connect_local_of(cid, origin, here)
         match base_codec::json_get(kept, local) {
           Some(had) => {
-            let had_ws = field(prop(had, "described"), "workspace")
+            let had_desc = prop(had, "described")
+            let had_ws = field(had_desc, "workspace")
             if had_ws != "" && ws != "" && had_ws != ws { continue }
             let cur_station = field(had, "station")
+            let had_shared = prop(had_desc, "shared") is Bool(true)
             if !removed && holder != "" && holder != station_mesh::HUB_PEER {
               if holder == here {
                 // Keep a confirmed Hub alias intact when a stale local claim was skipped during refresh.
@@ -800,16 +815,23 @@ fn reconcile_remote_connects_impl(
                   deleted_keys.push(local)
                   phase1_changed = phase1_changed + 1
                 }
-              } else if cur_station != holder && (!keep_hub || cur_station != station_mesh::HUB_PEER) {
-                let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
-                base_codec::json_obj_set(fs, local, updated)
-                dirty_keys.push(local)
-                phase1_changed = phase1_changed + 1
+              } else if !keep_hub || cur_station != station_mesh::HUB_PEER {
+                let claim_shared = claim_kind == "feishu" && prop(c, "shared") is Bool(true)
+                if cur_station != holder || had_shared != claim_shared {
+                  let updated = base_codec::json_obj([
+                    ("station", base_codec::json_str(holder)),
+                    ("described", sync_described_shared(had_desc, claim_shared)),
+                  ])
+                  base_codec::json_obj_set(fs, local, updated)
+                  dirty_keys.push(local)
+                  phase1_changed = phase1_changed + 1
+                }
               }
             } else if removed || holder == station_mesh::HUB_PEER {
-              let matched_hub = {
-                let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
-                if live != "" { live } else {
+              let live_row = match_hub_connector_row(hub_rows, ws, claim_kind, local, cid, fp)
+              let matched_hub = match live_row {
+                Some(row) => field(row, "connectId")
+                None => {
                   let kept_id = find_existing_hub_cid(ws, claim_kind, local, cid, fp, ws != "" && hub_rows.length() > 0)
                   if kept_id == "" { "" } else {
                     let mut other = false
@@ -820,10 +842,14 @@ fn reconcile_remote_connects_impl(
                   }
                 }
               }
-              if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
+              let hub_shared = match live_row {
+                Some(row) => (claim_kind == "feishu" || field(had_desc, "kind") == "feishu" || field(had_desc, "platform") == "lark") && prop(row, "shared") is Bool(true)
+                None => false
+              }
+              if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub || had_shared != hub_shared) {
                 let updated = base_codec::json_obj([
                   ("station", base_codec::json_str(station_mesh::HUB_PEER)),
-                  ("described", prop(had, "described")),
+                  ("described", sync_described_shared(had_desc, hub_shared)),
                   ("connectId", base_codec::json_str(matched_hub)),
                 ])
                 base_codec::json_obj_set(fs, local, updated)

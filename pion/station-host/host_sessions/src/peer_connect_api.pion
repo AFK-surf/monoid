@@ -252,7 +252,7 @@ fn resolve_api_connect(
       let ids : Array[String] = []
       for s in shared { ids.push(s.id) }
       ids.sort()
-      return Err("Multiple shared Feishu bots are available (" + ids.join(", ") + "); specify `connect` explicitly.")
+      return Err("Multiple shared Feishu bots are available (" + ids.join(", ") + "); pass `to` for a joined Feishu conversation, or ask a workspace admin to bind the right Feishu connect.")
     }
     return Err(OWN_FEISHU_REFUSAL)
   }
