@@ -53,10 +53,7 @@ fn ClientCore::choose_bound_pool_choice(
 // station the last choice caused us to show. For a bound preset, resolve the
 // omitted runtime from the same station-first base as the new-chat page.
 fn ClientCore::choose_auto_raw_choice(self : ClientCore, ws : String, pool : Array[base_codec::Json], station : String = "") -> base_codec::Json {
-  match self.choose_bound(ws) {
-    Some((_, Some(pm), _)) => return self.choose_bound_pool_choice(ws, pool, pm, station=station)
-    _ => ()
-  }
+  if self.choose_bound(ws) is Some((_, Some(pm), _)) { return self.choose_bound_pool_choice(ws, pool, pm, station=station) }
   let kept = match self.choose_record(choose_auto_choice_key(ws)) {
     Some(c) => c
     None => match self.choose_pick_best(pool, ws, None, remember=false, sticky=false) {
@@ -66,11 +63,9 @@ fn ClientCore::choose_auto_raw_choice(self : ClientCore, ws : String, pool : Arr
   }
   let clean = auto_clean_choice(kept)
   let mut supported = false
-  for row in pool {
-    if self.choose_model_overview(row_text(row, "station")).is_some() {
-      supported = true
-      break
-    }
+  for i in 0..<pool.length() {
+    if i == 1 && pool.length() > 2 { self.prewarm_auto_model_overviews("", pool, check_ws=false) }
+    if self.choose_model_overview(row_text(pool[i], "station")).is_some() { supported = true; break }
   }
   self.choose_with_tui(ws, clean, supported)
 }
@@ -800,6 +795,7 @@ fn ClientCore::choose_auto_default_target(
   let mut remaining = pool
   let mut usable : Option[(AutoSource, present::Resolved)] = None
   let mut readable : Option[(AutoSource, present::Resolved)] = None
+  let mut warmed = false
   while remaining.length() > 0 {
     guard self.choose_pick_best(remaining, ws, None, remember=false) is Some(row) else { break }
     let addr = row_text(row, "station")
@@ -809,7 +805,13 @@ fn ClientCore::choose_auto_default_target(
         for src in sources { if src.addr == addr { found = Some(src); break } }
         found
       }
-      None => self.choose_auto_source(ws, row, stations, match readable { Some((src, _)) => Some(src); None => None })
+      None => {
+        if !warmed && remaining.length() < pool.length() && remaining.length() > 1 {
+          warmed = true
+          self.prewarm_auto_model_overviews(ws, remaining)
+        }
+        self.choose_auto_source(ws, row, stations, match readable { Some((src, _)) => Some(src); None => None })
+      }
     }
     if source is Some(src) {
       let r = present::resolve_choice(src.options, choice, self.lang)
@@ -823,7 +825,7 @@ fn ClientCore::choose_auto_default_target(
     for other in remaining { if row_text(other, "station") != addr { rest.push(other) } }
     remaining = rest
   }
-  match usable { Some(_) => usable; None => readable }
+  if usable.is_some() { usable } else { readable }
 }
 
 fn ClientCore::choose_auto_single(self : ClientCore, ws : String, pool : Array[base_codec::Json], src : AutoSource, r : present::Resolved, remember : Bool = true) -> (Option[base_codec::Json], AutoOptions) {
