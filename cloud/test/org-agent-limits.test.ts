@@ -141,3 +141,42 @@ test("enterprise stationFrameData optional agent_limits passes through via ...ro
     sqlite.close();
   }
 });
+
+test("recordStationCaps notifies enterprise on org-agent-limits flip while keeping oneway return semantics", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const env = await makeEnv();
+    const st = "c".repeat(64);
+    const notified: string[] = [];
+    const enterprise: DirectoryEnterprise = {
+      ...NO_ENTERPRISE,
+      onStationCapsChanged(station) {
+        notified.push(station);
+      },
+    };
+    const { db } = setupSockets(sqlite, env, enterprise);
+    const host = { enterprise } as unknown as DirectoryHost;
+
+    // Adding org-agent-limits alone notifies enterprise, returns false (oneway unchanged).
+    assert.equal(db.recordStationCaps(st, CAP_ORG_AGENT_LIMITS, host), false);
+    assert.deepEqual(notified, [st]);
+
+    // Unchanged caps do not notify again.
+    assert.equal(db.recordStationCaps(st, CAP_ORG_AGENT_LIMITS, host), false);
+    assert.deepEqual(notified, [st]);
+
+    // Removing org-agent-limits alone notifies enterprise, returns false (oneway unchanged).
+    assert.equal(db.recordStationCaps(st, "", host), false);
+    assert.deepEqual(notified, [st, st]);
+
+    // Adding org-oneway notifies enterprise and returns true (oneway changed).
+    assert.equal(db.recordStationCaps(st, CAP_ORG_ONEWAY, host), true);
+    assert.deepEqual(notified, [st, st, st]);
+
+    // Toggling org-agent-limits while org-oneway stays on notifies enterprise, returns false.
+    assert.equal(db.recordStationCaps(st, `${CAP_ORG_ONEWAY},${CAP_ORG_AGENT_LIMITS}`, host), false);
+    assert.deepEqual(notified, [st, st, st, st]);
+  } finally {
+    sqlite.close();
+  }
+});

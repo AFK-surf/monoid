@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -243,12 +243,13 @@ export class DirectoryDb {
   }
 
   recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
-    const changed = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY) ||
+    const onewayChanged = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY) ||
       this.stationHasOrgOnewayCtrl(station) !== hasCap(caps, CAP_ORG_ONEWAY_CTRL);
+    const notifyEnterprise = onewayChanged ||
+      this.stationHasCap(station, CAP_ORG_AGENT_LIMITS) !== hasCap(caps, CAP_ORG_AGENT_LIMITS);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
-    if (!changed) return false;
-    host.enterprise.onStationCapsChanged(station);
-    return true;
+    if (notifyEnterprise) host.enterprise.onStationCapsChanged(station);
+    return onewayChanged;
   }
 
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */
