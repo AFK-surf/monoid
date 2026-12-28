@@ -300,14 +300,15 @@ fn take_parked_rate_limit_run(owner : TurnOwner, key : String, token : Int64) ->
 }
 
 /// A person's stop of session `key` while its rate-limited turn is held for a handoff: the turn is not taken up again
-/// here, and the handoff's end settles it as stopped (`rate_limit_handoff_failed_settle`).
-fn stop_parked_rate_limit_run(owner : TurnOwner, key : String) -> Unit {
+/// here, and the handoff's end settles it as stopped (`rate_limit_handoff_failed_settle`). False: none is held.
+fn stop_parked_rate_limit_run(owner : TurnOwner, key : String) -> Bool {
   match owner.failover.handoff_rate_limit_runs.get(key) {
     Some(p) => {
       let _ = owner.failover.handoff_rate_limit_runs.remove(key)
       owner.failover.handoff_stopped_tokens.set(key, p.token)
+      true
     }
-    None => ()
+    None => false
   }
 }
 
@@ -341,7 +342,7 @@ fn rate_limit_handoff_failed_settle(
   // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, owner=Some(owner)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
   if retain_in_flight { return false }
@@ -421,7 +422,7 @@ fn auth_handoff_failed_settle(
 ) -> Bool {
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, owner=Some(owner)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
   if !subscription_only || retain_in_flight { return false }

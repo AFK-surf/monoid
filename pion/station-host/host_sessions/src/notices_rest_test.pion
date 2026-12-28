@@ -121,8 +121,8 @@ fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
     _ => (None, TurnFailKind::Other)
   }
   let given = fn(s : Option[Scope]) -> Unit { if let Some(s) = s { sched_must(deliver_pending(self.w, s, self.engine, self.db, owner).is_ok(), "given") } }
-  let _ = actor_handle_ended_with(Some(self.w), Some(s), self.engine, self.db, owner, "chat", turn, why, self.dir, now, self.clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], _ : Running) -> Unit {
-    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=Some(owner)).is_ok(), "stopped")
+  let _ = actor_handle_ended_with(Some(self.w), Some(s), self.engine, self.db, owner, "chat", turn, why, self.dir, now, self.clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
+    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=if run.compact { None } else { Some(owner) }).is_ok(), "stopped")
     given(s)
   }, on_finished=given)
 }
@@ -276,6 +276,55 @@ test "notices rest: what a chat was told before a stop begins nothing by itself,
       }
     })
   }
+}
+
+// No other station has an account for `turn` of it, held (`handoff_subscription.pion`) for `why`.
+fn NrChat::stays(self : NrChat, s : Scope, why : String, turn : String) -> Unit {
+  handle_native_chat_handoff_prepared(self.w, s, self.engine, self.db, self.owner, self.dir, None, NativeChatHandoffOutcome::{
+    deferred: false, resolved_runtime: "", choice: None, token: 1L, key: "chat", ws: "ws1", home_ws: "ws1", reason: why, ok: false, retain_in_flight: false,
+    to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: "no eligible peer station available for handoff",
+    failure_reason: "", turn, error_msg: why, fail_kind: if why == "auth" { TurnFailKind::Auth } else { TurnFailKind::RateLimit }, pending_reply: None, subscription_only: true,
+  })
+}
+
+test "notices rest: one stopped with no turn to end rests from then on, once: what comes before all of that is over begins one" (w : World) {
+  // (as its context is compacted, or its turn is held while another station is asked for an account, its own at its limit
+  // ("rate_limit") or signed out ("auth"). "handed": its station stops before that is over, "left": and has no time to say so.
+  // "refused": the store does not take the stop, who asked is told so, and the held turn is let go of all the same)
+  for c in [("compacted", "here"), ("compacted", "handed"), ("compacted", "left"), ("rate_limit", "here"), ("auth", "here")] { for stop in ["pressed", "done", "from the hub", "refused"] {
+    let (has, ends) = c
+    if stop == "refused" && has != "rate_limit" { continue }
+    let at = has + ", " + ends + ", " + stop
+    nr_run(w, "once " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      let (engine, db, owner) = (chat.engine, chat.db, chat.owner)
+      if has == "compacted" {
+        chat.was_over()
+        sched_must(db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok(), "its context")
+        sched_must(compact_chat(w, s, engine, db, owner, "chat").is_ok() && bpr_launched(chat.launched).length() == 1, at)
+      } else {
+        r2_seed_turn(db, "chat", "t1", "p1", "message", chat.clock.now_wall() - 1000L)
+        owner.failover.handoff_in_flight.set("chat", 1L)
+        owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
+      }
+      chat.told("the build", "c1")
+      if stop == "refused" {
+        let lock = chat.locks(0, 1)
+        lock.step(0)
+        sched_must(stop_session(w, db, owner, "chat", waiting_jobs(chat.dir)).is_err(), at)
+        lock.step(1)
+        let _ = lock.other.close()
+      } else { chat.stops(s, stop) }
+      chat.clock.advance(500L)
+      if stop != "refused" { chat.told("the tests", "c2") }
+      chat.begins(s, "", at + ", yet")
+      match ends {
+        "handed" => chat.restarts(s, true, fn() -> Unit {})
+        "left" => { finish_remaining_active_stopping_at(Some(w), engine, db, owner, Map::new(), chat.clock.now_wall()); chat.next(handed=true) }
+        _ => if has == "compacted" { chat.turn_over(s, "stopped") } else { chat.stays(s, has, "t1") }
+      }
+      chat.begins(s, if stop == "refused" { "" } else { "1: the build, words of c1, the tests, words of c2" }, at)
+    })
+  } }
 }
 
 test "notices rest: a turn that takes them along, stopped before its agent was given them, leaves them all to the next" (w : World) {

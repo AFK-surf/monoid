@@ -61,6 +61,20 @@ test "notices rest: what waits as its chat is stopped rests, and what a turn has
   }
 }
 
+test "notices rest: a process whose store does not say when its chats were stopped has all of them begin a turn, and keeps what it is told since" {
+  let db = notices_store()
+  let first = nk_open(db)
+  nk_push(db, first, "before")
+  first.rest("live", 2000L)
+  jno_must_run(db, "CREATE TEMP VIEW notices_rest AS SELECT * FROM nowhere", [])
+  let n = nk_open(db)
+  jno_must_run(db, "DROP VIEW temp.notices_rest", [])
+  debug_assert(ns_rouse(n) == "before", "not read: " + ns_rouse(n))
+  nk_push(db, n, "since", at=3000L)
+  debug_assert(ns_rouse(nk_open(db)) == "since", "read by the next: " + ns_rouse(nk_open(db)))
+  db.close()
+}
+
 // Turn `turn` of `live` has all that waits, by the clock at `at`: it was "given" it, or had it "written" into it as "u1".
 fn ns_had(db : sql_db::Db, n : InboxNotices, turn : String, at : Int64, how~ : String = "given") -> Unit {
   insert_turn(db, turn, 100L)
@@ -247,6 +261,24 @@ test "notices rest: what a leader is owed and a turn since its stop had and did 
     debug_assert(when(a.db) == (if rouses { was + 3600001L } else { was }), at + ": told at " + when(a.db).to_string())
     a.close()
   } }
+}
+
+test "notices rest: where the store refuses to note that a turn since the stop has what a leader is owed, that begins one as ever, and what that turn has not rests on" (w : World) {
+  station_sys::set_world(w)
+  // (`since`: that turn has but what came after the stop)
+  for since in [false, true] {
+    let a = og_station(w, "st-a").next(w)
+    let n = a.owner.notices
+    n.rest("p", remote_now() + 3600000L)
+    let after = if since { n.serial } else { 0L }
+    if since { a.ends("c", "t2") }
+    r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
+    jno_must_run(a.db, "CREATE TEMP TRIGGER no_note BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    debug_assert(n.written_into(a.db, "p", n.serial, after, "p1", "u1", WID_AT).is_err(), "refused")
+    let old = n.pending["p"][0]
+    debug_assert(n.rouses("p") && n.rests("p", old.told()) == since, since.to_string() + ": " + a.heard("p").join("|"))
+    a.close()
+  }
 }
 
 test "notices rest: what another station owes a stopped leader begins a turn where it comes after the stop, and not as it is said again" (w : World) {

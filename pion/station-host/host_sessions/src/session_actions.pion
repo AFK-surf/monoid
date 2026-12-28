@@ -308,8 +308,8 @@ fn stop_session_at(
     }
     None => {
       // (a rate-limited turn held while another station is asked for a subscription: its handoff's end settles it as
-      // stopped, never taken up again here, handoff_subscription.pion)
-      stop_parked_rate_limit_run(owner, key)
+      // stopped, never taken up again here, whatever the store takes of the rest: handoff_subscription.pion)
+      if stop_parked_rate_limit_run(owner, key) { rest() }
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
       let waiting = owner.waiting.contains(key) || (match waited {
         Some(any) => any
@@ -614,7 +614,7 @@ fn stop_remote_connect_sessions(
               }
             }
             None => {
-              stop_parked_rate_limit_run(owner, key)
+              let _ = stop_parked_rate_limit_run(owner, key)
               let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
               if stopped_wait || tools_cancelled || warming {
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
@@ -674,7 +674,8 @@ fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64) ->
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
 // `owe`: what the store does not take is owed (owed_ends.pion); not where the turn is handed on as one to stop.
 // `owner`: whose notices are the chat's here, which begin nothing there by themselves any more (notices_rest.pion): the store
-// has that before it says that the turn is over.
+// has that before it says that the turn is over. None where that was so from when the stop was asked for (`stop_session_at`):
+// a compaction's, or a turn's held for another station's account.
 fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true, owner~ : Option[TurnOwner] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   if say && owner is Some(o) && !stopped_for_else(o,key,turn) { o.notices.rest(key,now_ms) }

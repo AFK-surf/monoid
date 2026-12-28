@@ -6,10 +6,12 @@
 //   `opener_owed_since`).
 // - What the stopped turn had and did not read rests too, however late it comes back. One that a turn since had and did not
 //   read was told since (`told_unread`), and begins the next one; from a turn that did nothing it comes back as it was.
-// - A stop takes effect as it is done: with a turn under way as that ends, so what came till then is before it, and so is
-//   what was written into that turn and not read; with none at once. A turn that goes on after it, or that a `-clear` ends as
-//   it waits, is stopped by no person (`stopped_for_else`).
-// - It is over as a person asks for what waits.
+// - A stop takes effect once, as it is done: with a turn under way as that ends, so what came till then is before it, and so
+//   is what was written into that turn and not read; else at once, a compaction under way too, and a turn held as another
+//   station is asked for an account. A turn that goes on after it, or that a `-clear` ends as it waits, is stopped by no
+//   person (`stopped_for_else`).
+// - It is over as a person asks for what waits. So it is where nothing can say that a turn since had some of that, the store
+//   refusing to (`written_into`, `stops_to_hand`): it begins one then as ever, rather than none for good.
 // - The store has it as it has the notices (`save_kept`): no stop waits for that, and a hand-over says what it lacks.
 // - A chat that goes to another station leaves it here, as it does its notices (`forget_kept`): there it is told anew.
 import "base_codec"
@@ -17,13 +19,13 @@ import "job_runs"
 import "sql_db"
 
 // (made with the first row: a store locked as it was opened never lacks it then)
-let NOTICES_REST_DDL : String = "CREATE TABLE IF NOT EXISTS notices_rest (session TEXT PRIMARY KEY, at INTEGER NOT NULL, asked INTEGER NOT NULL) WITHOUT ROWID"
+let NOTICES_REST_DDL : String = "CREATE TABLE IF NOT EXISTS notices_rest (session TEXT PRIMARY KEY, at INTEGER NOT NULL, over INTEGER NOT NULL) WITHOUT ROWID"
 
 struct ChatStop {
   // (no earlier than anything told there till then, or given to a turn)
   at : Int64
-  // A person asked for what waited: none of it rests any more.
-  asked : Bool
+  // None of what it was told before rests any more.
+  over : Bool
 }
 
 // When it was told: what a leader is owed, as it came to be owed here, however often it is said since.
@@ -36,7 +38,7 @@ fn owed_given_at(owed : base_codec::Json) -> Int64 { owed_at(prop(owed, if prop(
 
 // Whether what `key` was told at `told` begins no turn there by itself.
 fn InboxNotices::rests(self : InboxNotices, key : String, told : Int64) -> Bool {
-  self.stops.get(key) is Some(s) && !s.asked && told <= s.at
+  self.stops.get(key) is Some(s) && !s.over && told <= s.at
 }
 
 // Whether any that waits for `key` begins one.
@@ -66,12 +68,12 @@ fn InboxNotices::rest(self : InboxNotices, key : String, now : Int64) -> Unit {
     if db.first("SELECT MAX(MAX(at,COALESCE(given_at,0))) AS at FROM station_notices WHERE session=?1", [base_codec::json_str(key)]) is Ok(Some(r)) { till(int_column(r, "at")) }
     if job_runs::opener_owed_to(job_runs::RunsDb::of(db), key) is Ok(rows) { for r in rows { till(owed_at(r.1)); till(owed_given_at(r.1)) } }
   }
-  self.stop_stands(key, ChatStop::{ at, asked: false })
+  self.stop_stands(key, ChatStop::{ at, over: false })
 }
 
-// A person asks for what waits: none of it rests any more.
+// None of what waits rests any more, nor what a turn has.
 fn InboxNotices::rest_over(self : InboxNotices, key : String) -> Unit {
-  if self.stops.get(key) is Some(s) { self.stop_stands(key, ChatStop::{ ..s, asked: true }) }
+  if self.stops.get(key) is Some(s) { self.stop_stands(key, ChatStop::{ ..s, over: true }) }
 }
 
 fn InboxNotices::stop_stands(self : InboxNotices, key : String, stop : ChatStop) -> Unit {
@@ -87,7 +89,7 @@ fn InboxNotices::stops_put(self : InboxNotices, t : sql_db::Db) -> Result[Unit, 
   for key in self.unsaved_stops.keys() {
     let k = base_codec::json_str(key)
     let _ = match self.stops.get(key) {
-      Some(s) => t.run("INSERT OR REPLACE INTO notices_rest(session,at,asked) VALUES(?1,?2,?3)", [k, sql_db::int64_to_json(s.at), base_codec::json_int(if s.asked { 1 } else { 0 })])?
+      Some(s) => t.run("INSERT OR REPLACE INTO notices_rest(session,at,over) VALUES(?1,?2,?3)", [k, sql_db::int64_to_json(s.at), base_codec::json_int(if s.over { 1 } else { 0 })])?
       None => t.run("DELETE FROM notices_rest WHERE session=?1", [k])?
     }
   }
@@ -97,15 +99,19 @@ fn InboxNotices::stops_put(self : InboxNotices, t : sql_db::Db) -> Result[Unit, 
 fn stops_kept(db : sql_db::Db) -> Result[Map[String, ChatStop], sql_db::SqlError] {
   let out : Map[String, ChatStop] = Map::new()
   if !db.has_schema("table", "notices_rest")? { return Ok(out) }
-  for r in db.all("SELECT session,at,asked FROM notices_rest", [])? { out.set(text_column(r, "session"), ChatStop::{ at: int_column(r, "at"), asked: int_column(r, "asked") != 0L }) }
+  for r in db.all("SELECT session,at,over FROM notices_rest", [])? { out.set(text_column(r, "session"), ChatStop::{ at: int_column(r, "at"), over: int_column(r, "over") != 0L }) }
   Ok(out)
 }
 
-// What a hand-over says of them: how each stands that the store lacks.
+// What a hand-over says of them: how each stands that the store lacks. (That a turn since has one from before it neither
+// says, where the store lacks that)
 fn InboxNotices::stops_to_hand(self : InboxNotices) -> Array[base_codec::Json] {
+  let since : Array[String] = []
+  for u in self.unsaved { if u.1.kept is Some(k) && self.told_unread(u.0, u.1.at, k.given_at) != u.1.at { since.push(u.0) } }
+  for key in since { self.rest_over(key) }
   let out : Array[base_codec::Json] = []
   for key in self.unsaved_stops.keys() {
-    if self.stops.get(key) is Some(s) { out.push(base_codec::json_obj([("session", base_codec::json_str(key)), ("at", sql_db::int64_to_json(s.at)), ("asked", base_codec::json_bool(s.asked))])) }
+    if self.stops.get(key) is Some(s) { out.push(base_codec::json_obj([("session", base_codec::json_str(key)), ("at", sql_db::int64_to_json(s.at)), ("over", base_codec::json_bool(s.over))])) }
   }
   out
 }
@@ -115,6 +121,6 @@ fn InboxNotices::stops_to_hand(self : InboxNotices) -> Array[base_codec::Json] {
 fn InboxNotices::stops_handed(self : InboxNotices, stops : Array[base_codec::Json]) -> Unit {
   for s in stops {
     let (key, at) = (field(s, "session"), owed_at(s))
-    if !(self.stops.get(key) is Some(had) && had.at > at) { self.stop_stands(key, ChatStop::{ at, asked: prop(s, "asked") is Bool(true) }) }
+    if !(self.stops.get(key) is Some(had) && had.at > at) { self.stop_stands(key, ChatStop::{ at, over: prop(s, "over") is Bool(true) }) }
   }
 }

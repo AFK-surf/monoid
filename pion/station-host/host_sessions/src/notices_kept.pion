@@ -80,7 +80,11 @@ fn InboxNotice::said(self : InboxNotice) -> String {
 fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // (a store locked as it was opened may lack it yet)
   if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
-  self.stops = stops_kept(db)?
+  // (where it does not say when chats were stopped, what they were told before begins a turn as ever)
+  self.stops = match stops_kept(db) {
+    Ok(stops) => stops
+    Err(e) => { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: when chats were stopped is not read: " + e.message); None => () }; Map::new() }
+  }
   let gone : Array[Int64] = []
   let cut : Array[(String, InboxNotice)] = []
   let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()

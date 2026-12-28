@@ -60,7 +60,7 @@ test "retry_wait_r10 1: a notice from before cancel_retry rests across notices_k
       let (dir, engine, db, owner) = rq_make_station(w, "r10-notice-" + mode, r10_cfg(), clock, launches)
       let key = "chat:r10-notice"
       let ended = r10_setup_rl_cancel(w, s, engine, db, owner, dir, clock, told, key)
-      debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS n FROM notices_rest WHERE session='" + key + "' AND asked=0"), "n") == 1L, mode + ": when it was called off must be persisted")
+      debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS n FROM notices_rest WHERE session='" + key + "' AND over=0"), "n") == 1L, mode + ": when it was called off must be persisted")
       let snap = handed_notices([handed_snapshot_for_test(key, owner)])
       let next_base = wt_test_owner(dir)
       let next = TurnOwner::{ ..next_base, port: 39997, hooks: owner.hooks }
