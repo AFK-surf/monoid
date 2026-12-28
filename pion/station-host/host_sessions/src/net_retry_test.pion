@@ -317,3 +317,88 @@ test "net retry: a person's 重试 goes though another chat's wait was over firs
     debug_assert(mine == 1, "the pressed one started: " + got.join("|"))
   })
 }
+
+test "net retry: restart without handover restores consecutive network retry count and enforces NET_RETRY_MOST" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("restart-count")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let lost = "API Error: Can't reach the API server (EAI_AGAIN)"
+  fo_seed_session(db, "s1", "codex", "cc1", 0, "NULL", "gpt-6.3-astra")
+
+  // Three consecutive network failures before restart -> NetRetries == 3 (30 s, 60 s, 120 s).
+  for i in 0..<3 {
+    let at = now + i.to_int64() * 200_000L
+    let mat = mono + i.to_int64() * 200_000L
+    let _ = owner.waiting.remove("s1")
+    debug_assert(nr_end(dir, db, owner, engine, "s1", "t" + i.to_string(), Some(lost), at, mat), "fail " + i.to_string())
+  }
+  debug_assert(net_failures_of(owner, "s1") == 3, "3 consecutive failures before restart")
+
+  // Cold restart without handover: restore_waiting_timers must restore NetRetries == 3 (not reset to 1).
+  let next = TurnOwner::{ ..wt_test_owner(dir), events: owner.events }
+  let at_restart = now + 450_000L
+  let mat_restart = mono + 450_000L
+  restore_waiting_timers(db, next, Map::new(), at_restart, mat_restart)
+  debug_assert(net_failures_of(next, "s1") == 3, "restored exact count 3, got " + net_failures_of(next, "s1").to_string())
+
+  // Next failure continues backoff at 240 s (tries=3) instead of resetting to 60 s (tries=1).
+  let _ = next.waiting.remove("s1")
+  debug_assert(nr_end(dir, db, next, engine, "s1", "t3", Some(lost), at_restart + 100_000L, mat_restart + 100_000L), "4th fail")
+  let w4 = match next.waiting.get("s1") { Some(t) => t; None => panic("missing 4th wait") }
+  debug_assert(w4.seconds == 240L && net_failures_of(next, "s1") == 4, "backoff continues at 240 s, got " + w4.seconds.to_string())
+
+  // Seed NET_RETRY_MOST consecutive network waiting turns for s2 -> restart restores NET_RETRY_MOST -> next fail leaves for a person.
+  fo_seed_session(db, "s2", "codex", "cc1", 0, "NULL", "gpt-6.3-astra")
+  for i in 0..<sessions_actors::NET_RETRY_MOST {
+    let tid = "cap-" + i.to_string()
+    let ts = now + i.to_int64() * 1000L
+    r2_seed_turn(db, "s2", tid, "cc1", "resume", ts)
+    debug_assert(db.run("UPDATE turns SET ended_at=?1,outcome='failed',declared='waiting',wait_seconds=600,detail='network: Reconnecting... 4/5' WHERE id=?2", [base_codec::json_num(ts.to_double()), base_codec::json_str(tid)]).is_ok(), "seed cap turn")
+  }
+  let next2 = TurnOwner::{ ..wt_test_owner(dir), events: owner.events }
+  let after_cap = now + sessions_actors::NET_RETRY_MOST.to_int64() * 1000L + 10_000L
+  restore_waiting_timers(db, next2, Map::new(), after_cap, mono + 900_000L)
+  debug_assert(net_failures_of(next2, "s2") == sessions_actors::NET_RETRY_MOST, "restored NET_RETRY_MOST, got " + net_failures_of(next2, "s2").to_string())
+  let _ = next2.waiting.remove("s2")
+  debug_assert(!nr_end(dir, db, next2, engine, "s2", "cap-final", Some(lost), after_cap + 600_000L, mono + 1_500_000L), "exhausted after restart: left for a person")
+  debug_assert(next2.waiting.get("s2").is_none(), "no further wait armed")
+
+  engine.close()
+  db.close()
+}
+
+test "net retry: a chat that still fails after another chat woke it keeps its own backoff" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("woken-once")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let lost = "API Error: Can't reach the API server (EAI_AGAIN)"
+  for k in ["heavy", "small"] { fo_seed_session(db, k, "codex", "cc1", 0, "NULL", "gpt-6.3-astra") }
+  owner.retries.set_count(RetryCountKind::NetRetries, "heavy", 5)
+
+  // 1. heavy fails -> waits 600 s on codex.
+  debug_assert(nr_end(dir, db, owner, engine, "heavy", "h1", Some(lost), now, mono), "heavy waits")
+  debug_assert(owner.waiting["heavy"].seconds == 600L, "600 s backoff")
+  // 2. small succeeds -> brings heavy forward once.
+  let _ = nr_end(dir, db, owner, engine, "small", "s1", None, now + 40_000L, mono + 40_000L)
+  debug_assert(owner.waiting["heavy"].due_mono_ms == mono + 40_000L, "heavy woken forward once")
+  // 3. heavy runs and fails again despite codex being reachable -> stays on its own 600 s backoff.
+  let _ = owner.waiting.remove("heavy")
+  debug_assert(nr_end(dir, db, owner, engine, "heavy", "h2", Some(lost), now + 100_000L, mono + 100_000L), "heavy waits again")
+  let due2 = owner.waiting["heavy"].due_mono_ms
+  debug_assert(due2 == mono + 700_000L, "full 600 s backoff armed")
+  // 4. Another reply on small does NOT yank heavy out of backoff early a second time.
+  let _ = nr_end(dir, db, owner, engine, "small", "s2", None, now + 140_000L, mono + 140_000L)
+  debug_assert(owner.waiting["heavy"].due_mono_ms == due2, "heavy keeps its 600 s backoff")
+  // 5. Once heavy succeeds, net_woken resets so a future outage can wake it again.
+  let _ = owner.waiting.remove("heavy")
+  let _ = nr_end(dir, db, owner, engine, "heavy", "h3", None, now + 700_000L, mono + 700_000L)
+  owner.retries.set_count(RetryCountKind::NetRetries, "heavy", 5)
+  debug_assert(nr_end(dir, db, owner, engine, "heavy", "h4", Some(lost), now + 800_000L, mono + 800_000L), "heavy fails in later outage")
+  let _ = nr_end(dir, db, owner, engine, "small", "s3", None, now + 840_000L, mono + 840_000L)
+  debug_assert(owner.waiting["heavy"].due_mono_ms == mono + 840_000L, "woken again after prior recovery")
+
+  engine.close()
+  db.close()
+}
