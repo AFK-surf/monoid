@@ -127,6 +127,7 @@ pub struct LocalOutbox {
   /// Each station's transport, and whether it is the core's traced one (`attach_station_transport`, through
   /// `with_client_trace`): only such a transport carries a send's head (`send_post_headers`), read with it in one go.
   station_transports : Map[String, (StationTransport, Bool)]
+  transport_gens : Map[String, Int64]
   /// Whether each station advertised `stillfail-inline-agy: 1`.
   inline_agy_stations : Map[String, Bool]
   mut inline_agy_epoch : Int64
@@ -265,6 +266,7 @@ pub fn LocalOutbox::new(
     outbox: frame_outbox,
     transport: transport,
     station_transports: Map::new(),
+    transport_gens: Map::new(),
     inline_agy_stations: Map::new(),
     inline_agy_epoch: 1L,
     inline_texts_pending: OutboxByStation::new(),
@@ -387,6 +389,8 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.inline_agy_stations.clear()
   self.inline_agy_epoch += 1L
   self.inline_texts_pending.clear()
+  let tks = self.transport_gens.keys()
+  for i in 0..<tks.length() { self.transport_gens.set(tks[i], self.transport_gen(tks[i]) + 1L) }
   self.db = new_db
   self.unlisted_made_pending.clear()
   self.made_here.clear()
@@ -427,6 +431,14 @@ pub fn LocalOutbox::has_unreached_for_station(self : LocalOutbox, station : Stri
   self.awaiting.contains(station)
 }
 
+fn LocalOutbox::transport_gen(self : LocalOutbox, station : String) -> Int64 {
+  self.transport_gens.get(station).unwrap_or(1L)
+}
+
+fn LocalOutbox::bump_transport_gen(self : LocalOutbox, station : String) -> Unit {
+  self.transport_gens.set(station, self.transport_gen(station) + 1L)
+}
+
 /// Register a station-specific `StationTransport` so multi-station operations route to the exact target station.
 pub fn LocalOutbox::register_station_transport(
   self : LocalOutbox,
@@ -434,6 +446,7 @@ pub fn LocalOutbox::register_station_transport(
   transport : StationTransport,
 ) -> Unit {
   if station.length() > 0 {
+    self.bump_transport_gen(station)
     self.station_transports.set(station, (transport, false))
   }
 }
@@ -441,6 +454,7 @@ pub fn LocalOutbox::register_station_transport(
 /// The core's own registration (`attach_station_transport`) of a transport it wrapped with `with_client_trace`.
 fn LocalOutbox::register_traced_station_transport(self : LocalOutbox, station : String, transport : StationTransport) -> Unit {
   if station.length() > 0 {
+    self.bump_transport_gen(station)
     self.station_transports.set(station, (transport, true))
   }
 }
@@ -448,6 +462,7 @@ fn LocalOutbox::register_traced_station_transport(self : LocalOutbox, station : 
 /// Remove a station-specific `StationTransport` when that station disconnects or goes offline.
 pub fn LocalOutbox::unregister_station_transport(self : LocalOutbox, station : String) -> Unit {
   if station.length() > 0 {
+    self.bump_transport_gen(station)
     self.station_transports.remove(station)
   }
 }
@@ -467,6 +482,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
     return
   }
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
+  self.bump_transport_gen(station)
   self.station_transports.remove(station)
   self.inline_agy_stations.remove(station)
   self.inline_texts_pending.forget(station)
@@ -1180,6 +1196,8 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   let req_fn = self.sending(transport.request_k)
   let send = self.send_trace_id(msg.station, Some(msg.thread), None, msg.client_key)
   let send_epoch = self.station_epoch(msg.station)
+  let send_inline_epoch = self.inline_agy_epoch
+  let send_tr_gen = self.transport_gen(msg.station)
   let body = build_send_http_body(msg, inline_name=inline_send)
   let path = "/threads/" + msg.thread.to_string() + "/messages"
   let headers = [
@@ -1219,8 +1237,11 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       // (a Hub that could not wake the station answers for it below as a 403, but nothing reached the station)
       let unanswered = ex is effect::Exit::Failed(_)
       let ex = station_http_outcome(ex)
-      if let effect::Exit::Succeeded(reply) = ex { note_inline_agy_headers(self.inline_agy_stations, msg.station, reply.headers) }
-      if self.retry_inline_as_upload(rt, msg, inline_send, ex) {
+      let same_tr = self.transport_gen(msg.station) == send_tr_gen && self.inline_agy_epoch == send_inline_epoch
+      if !traced && same_tr {
+        if let effect::Exit::Succeeded(reply) = ex { note_inline_agy_headers(self.inline_agy_stations, msg.station, reply.headers) }
+      }
+      if self.retry_inline_as_upload(rt, msg, inline_send, ex, same_transport=same_tr) {
         k(effect::Exit::Succeeded(()))
         return
       }

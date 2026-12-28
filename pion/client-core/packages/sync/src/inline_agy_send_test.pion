@@ -632,3 +632,154 @@ test "inline agy: formal inlineFile path replaces staged path and stale contact 
   let _ = rt.run_ready()
   ag_must(core.local_outbox.inline_agy_stations.get(ch_st("st1")).is_none(), "stale reply after switch_db must not write capability")
 }
+
+test "inline agy: replaced transport ignores late 200 enable and late 400 clear" {
+  let cap_hdrs = [(BUILD_HEADER, "0.1.20000"), (INLINE_AGY_HEADER, "1")]
+  let old_hdrs = [(BUILD_HEADER, "0.1.19999")]
+  let empty_400 = "{\"error\":\"Message is empty\",\"errorCode\":{\"key\":\"station.admin.emptyMessage\"}}"
+
+  // 1) Wrapped transport: late 200 with inline header on old transport must not enable downgraded new transport.
+  let rt_a = effect::Runtime::new()
+  let sim_a = SimAccountDb::new(rt_a)
+  let st_a1 = InlineStation::new(cap_hdrs)
+  let core_a = ia_core(rt_a, sim_a, st_a1)
+  note_inline_agy_headers(core_a.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  ag_send(core_a, 1, "late 200 wrapped")
+  let _ = rt_a.run_ready()
+  let _ = st_a1.waiting("POST", "/threads/4/messages")
+  let st_a2 = InlineStation::new(old_hdrs)
+  core_a.attach_station_transport(ch_st("st1"), st_a2.transport())
+  core_a.local_outbox.inline_agy_stations.remove(ch_st("st1"))
+  st_a1.answer("POST", "/threads/4/messages", 200, "{\"n\":71}", headers=Some(cap_hdrs))
+  let _ = rt_a.run_ready()
+  ag_must(core_a.local_outbox.inline_agy_stations.get(ch_st("st1")).is_none(), "wrapped late 200 must not enable replaced transport")
+
+  // 2) Untraced transport: late 200 with inline header on old raw transport must not enable replaced transport.
+  let rt_r = effect::Runtime::new()
+  let sim_r = SimAccountDb::new(rt_r)
+  let st_r1 = InlineStation::new(cap_hdrs)
+  let core_r = ag_core(rt_r, sim_r, AgStation::new(), "agy", true, online=false)
+  core_r.local_outbox.register_station_transport(ch_st("st1"), st_r1.transport())
+  core_r.set_online(true)
+  note_inline_agy_headers(core_r.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  ag_send(core_r, 1, "late 200 raw")
+  let _ = rt_r.run_ready()
+  let _ = st_r1.waiting("POST", "/threads/4/messages")
+  let st_r2 = InlineStation::new(old_hdrs)
+  core_r.local_outbox.register_station_transport(ch_st("st1"), st_r2.transport())
+  core_r.local_outbox.inline_agy_stations.remove(ch_st("st1"))
+  st_r1.answer("POST", "/threads/4/messages", 200, "{\"n\":72}", headers=Some(cap_hdrs))
+  let _ = rt_r.run_ready()
+  ag_must(core_r.local_outbox.inline_agy_stations.get(ch_st("st1")).is_none(), "raw late 200 must not enable replaced transport")
+
+  // 3) Wrapped transport: late 400 emptyMessage on old transport must not clear upgraded new transport, while fallback still retries.
+  let rt_b = effect::Runtime::new()
+  let sim_b = SimAccountDb::new(rt_b)
+  let st_b1 = InlineStation::new(cap_hdrs)
+  let core_b = ia_core(rt_b, sim_b, st_b1)
+  note_inline_agy_headers(core_b.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  ag_send(core_b, 1, "late 400 wrapped")
+  let _ = rt_b.run_ready()
+  let _ = st_b1.waiting("POST", "/threads/4/messages")
+  let st_b2 = InlineStation::new(cap_hdrs)
+  core_b.attach_station_transport(ch_st("st1"), st_b2.transport())
+  note_inline_agy_headers(core_b.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  st_b1.answer("POST", "/threads/4/messages", 400, empty_400, headers=Some(old_hdrs))
+  let _ = rt_b.run_ready()
+  ag_must(core_b.local_outbox.inline_agy_stations.get(ch_st("st1")) == Some(true), "wrapped late 400 must not clear upgraded transport")
+  ag_must(j_str(ia_outbox_item(core_b, ch_st("st1"), 4), "inlineFallbackKey").starts_with("ifb-"), "fallback key persisted on late 400")
+  ag_must(st_b2.count("POST", "/uploads/parts?id=") == 1, "fallback upload dispatched on replacement transport")
+
+  // 4) Untraced transport: late 400 emptyMessage on old raw transport must not clear upgraded new transport.
+  let rt_rb = effect::Runtime::new()
+  let sim_rb = SimAccountDb::new(rt_rb)
+  let st_rb1 = InlineStation::new(cap_hdrs)
+  let core_rb = ag_core(rt_rb, sim_rb, AgStation::new(), "agy", true, online=false)
+  core_rb.local_outbox.register_station_transport(ch_st("st1"), st_rb1.transport())
+  core_rb.set_online(true)
+  note_inline_agy_headers(core_rb.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  ag_send(core_rb, 1, "late 400 raw")
+  let _ = rt_rb.run_ready()
+  let _ = st_rb1.waiting("POST", "/threads/4/messages")
+  let st_rb2 = InlineStation::new(cap_hdrs)
+  core_rb.local_outbox.register_station_transport(ch_st("st1"), st_rb2.transport())
+  note_inline_agy_headers(core_rb.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  st_rb1.answer("POST", "/threads/4/messages", 400, empty_400, headers=Some(old_hdrs))
+  let _ = rt_rb.run_ready()
+  ag_must(core_rb.local_outbox.inline_agy_stations.get(ch_st("st1")) == Some(true), "raw late 400 must not clear upgraded transport")
+  ag_must(j_str(ia_outbox_item(core_rb, ch_st("st1"), 4), "inlineFallbackKey").starts_with("ifb-"), "raw fallback key persisted on late 400")
+  ag_must(st_rb2.count("POST", "/uploads/parts?id=") == 1, "raw fallback upload dispatched on replacement transport")
+}
+
+test "inline agy: SSE settle whose DELETE failed retries cleanly on next redraw" {
+  let rt = effect::Runtime::new()
+  let failing : Array[String] = []
+  let (db, sh) = oe_db(rt, failing=Some(failing))
+  let cap_hdrs = [(BUILD_HEADER, "0.1.20000"), (INLINE_AGY_HEADER, "1")]
+  let st_net = InlineStation::new(cap_hdrs)
+  let st = ch_st("st1")
+  let core = ClientCore::new(CH_WS, st, rt, db, st_net.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ag_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let ws_raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.attach_station_transport(st, st_net.transport(), workspace=CH_WS)
+  core.note_station_link(st, ConnectionState::Connected)
+  core.set_online(true)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-1")),
+        ("session", base_codec::json_str("s-1")),
+        ("thread", base_codec::json_int(7)),
+        ("title", base_codec::json_str("Agy chat")),
+        ("lastActiveAt", base_codec::json_int64(2000L)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-1")), ("runtime", base_codec::json_str("agy")), ("workspace", base_codec::json_str("/srv/w"))])])),
+      ]),
+    ])),
+  ]))
+  let _ = store::put_workspace_pref(core.db, CH_WS, "workspaceSettings", "{\"sub\":\"u-alice\",\"settings\":{\"agyFileInput\":true,\"rev\":3,\"at\":3},\"owed\":[],\"met\":[\"st1\"]}")
+  note_inline_agy_headers(core.local_outbox.inline_agy_stations, st, cap_hdrs)
+
+  oe_seed(core, 10, [oe_said(10, "claude", "done")])
+  let _ = oe_view(core, 1)
+  let words = "delete fail words"
+  let _ = ch_ok(core, 2, "chat.send", "{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"" + words + "\",\"clientKey\":\"ck-del\"}")
+  let _ = rt.run_ready()
+  ag_must(st_net.count("POST", "/uploads") == 0, "inline send skips upload")
+  let (_, _, sent) = st_net.waiting("POST", "/threads/7/messages")
+  let iname = match base_codec::json_get(shape_parse(sent), "inlineFile") { Some(v) => j_str(v, "name"); None => panic("missing inlineFile: " + sent) }
+  let path = "/srv/w/.stillfail/uploads/" + iname
+  let att_json = "{\"name\":\"" + iname + "\",\"path\":\"" + path + "\",\"size\":" + words.length().to_string() + "}"
+  let echo_entry = "{\"n\":11,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"ts\":\"t11\",\"text\":\"\",\"attachments\":[" + att_json + "],\"at\":9000}"
+
+  let check_view = fn(view : base_codec::Json, label : String) -> Unit {
+    let raw = base_codec::json_stringify(view)
+    let msgs = match base_codec::json_get(view, "messages") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    let out = match base_codec::json_get(view, "outbox") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    ag_must(msgs.length() == 2 && out.length() == 0, label + ": expected 2 messages (1 prior + 1 inline) & 0 outbox, got: " + raw)
+    ag_must(raw.contains("\"text\":\"" + words + "\"") && !raw.contains("pasted-text-"), label + ": rendered words without filename: " + raw)
+  }
+
+  failing.push(sql_outbox_delete())
+  oe_echo(core, [echo_entry])
+  check_view(oe_view(core, 3), "DELETE failed draw")
+  ag_must(oe_disk(db).contains("ck-del"), "SQLite outbox row kept when DELETE fails: " + oe_disk(db))
+  ag_must(core.local_outbox.total_outbox_count() == 1, "memory outbox kept when DELETE fails")
+  ag_must(core.local_outbox.inline_text_for_name(st, iname) == Some(words), "pending inline index kept when DELETE fails")
+
+  // Clear DELETE fault and redraw the same page with NO HTTP reply.
+  failing.clear()
+  check_view(oe_view(core, 4), "retry draw without HTTP reply")
+  ag_must(oe_disk(db) == "", "SQLite outbox row deleted on retry draw: " + oe_disk(db))
+  ag_must(core.local_outbox.total_outbox_count() == 0, "memory outbox cleared on retry draw")
+  ag_must(core.local_outbox.inline_text_for_name(st, iname).is_none(), "pending inline index cleared on retry draw")
+  ag_must(core.agy_text_of(st, path) == Some(words), "words cached under formal server path after retry draw")
+  check_view(oe_view(core, 5), "settled redraw")
+  sh.dispose()
+}

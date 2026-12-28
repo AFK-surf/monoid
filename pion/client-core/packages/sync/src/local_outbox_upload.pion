@@ -346,6 +346,7 @@ fn LocalOutbox::retry_inline_as_upload(
   msg : OutboxMessage,
   inline_send : Option[String],
   ex : effect::Exit[HttpReply],
+  same_transport~ : Bool = true,
 ) -> Bool {
   match ex {
     effect::Exit::Succeeded(reply) if reply.status == 400 && is_empty_message_refusal(reply.body) => {
@@ -359,7 +360,7 @@ fn LocalOutbox::retry_inline_as_upload(
         _ => false
       }
       if inline_send.is_none() && !had_uploaded_inline { return false }
-      if inline_send.is_some() { let _ = self.inline_agy_stations.remove(cur.station) }
+      if inline_send.is_some() && same_transport { let _ = self.inline_agy_stations.remove(cur.station) }
       let fk_key = self.new_inline_fallback_key(cur)
       let next = OutboxMessage::{
         ..cur,

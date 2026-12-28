@@ -714,10 +714,13 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     if settled.changed {
       match self.settle { Some(f) => match f(self.station, self.thread, settled) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => () }
       let ids : Map[Int, String] = Map::new()
-      for entry in settled.arrived {
-        let (ck, seq) = entry
+      for i in 0..<settled.arrived.length() {
+        let (ck, seq) = settled.arrived[i]
         ids.set(seq, ck)
-        match self.message_memo { Some(m) => m.remember(seq, ck); None => () }
+        let is_inline = i < settled.arrived_inline_paths.length() && settled.arrived_inline_paths[i].is_some()
+        if !is_inline {
+          match self.message_memo { Some(m) => m.remember(seq, ck); None => () }
+        }
       }
       for i in 0..<messages.length() {
         match ids.get(messages[i].seq.to_int()) {
