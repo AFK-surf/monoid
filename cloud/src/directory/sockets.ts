@@ -273,7 +273,11 @@ export class DirectorySockets {
             ...(bodies.some((b) => b.capsChanged) ? { capsChanged: true as const } : {}),
             ...(bodies.some((b) => b.state) || (kind === "station" && previous > 0) ? { state: true as const, frame: this.frame(key) } : {}),
           };
-          if (kind === "station" && bodies.some((b) => b.clearScheduleDue) && !this.#db.memberships(key).length) body.clearScheduleDue = true;
+          for (const item of bodies) {
+            if (item.clearScheduleDueBefore !== undefined) {
+              body.clearScheduleDueBefore = Math.max(body.clearScheduleDueBefore ?? 0, item.clearScheduleDueBefore);
+            }
+          }
           gen = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined;
           said = await this.#host.send(kind, key, body);
           this.#outbox.sent(target, ids);

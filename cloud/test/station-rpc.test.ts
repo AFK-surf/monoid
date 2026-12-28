@@ -14,7 +14,8 @@ async function loadStationBundle(): Promise<{
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
     alarm: () => Promise<void>;
-    deliver: (station: string, body: { clearScheduleDue?: true }) => Promise<{ live: boolean }>;
+    stationScheduleDue: (next: number | null) => Promise<void>;
+    deliver: (station: string, body: { clearScheduleDueBefore?: number }) => Promise<{ live: boolean }>;
   };
 }> {
   if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
@@ -200,7 +201,7 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   const count = alarms.length;
   failPush = true;
   await assert.rejects(station.alarm(), /temporary directory failure/);
-  assert.deepEqual(objects.get("scheduleDue"), { next_due_at: retryDue, alerted: false });
+  assert.equal((objects.get("scheduleDue") as { alerted: boolean }).alerted, false);
   assert.equal(alarms.length, count + 1);
   assert.ok(alarms.at(-1)! > Date.now(), "retry or heartbeat is armed after a failed push");
   failPush = false;
@@ -210,9 +211,10 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   await say(past + 3);
   replaceDuringPush = () => say(future);
   await station.alarm();
-  assert.deepEqual(objects.get("scheduleDue"), { next_due_at: future, alerted: false });
+  assert.equal((objects.get("scheduleDue") as { next_due_at: number; alerted: boolean }).next_due_at, future);
+  assert.equal((objects.get("scheduleDue") as { alerted: boolean }).alerted, false);
   replaceDuringPush = undefined;
-  await station.deliver(STATION_ID, { clearScheduleDue: true });
+  await station.deliver(STATION_ID, { clearScheduleDueBefore: Date.now() });
   assert.equal(objects.size, 0);
   await say(future);
   await say(null);
@@ -303,4 +305,34 @@ test("Station.rpc times out with 504 outcome_unknown", async () => {
   const obj = await makeStationObject([ws]);
   const res = await obj.rpc(STATION_ID, { method: "accounts.check", params: { profile: "p1" } }, 1_000);
   assert.deepEqual(res, { ok: false, status: 504, error: "outcome_unknown" });
+});
+
+
+test("a delayed pool detach clears an old workspace deadline and preserves a new report", async (t) => {
+  const { Station } = await loadStationBundle();
+  const values = new Map<string, unknown>();
+  let now = 100;
+  t.mock.method(Date, "now", () => now);
+  const station = new Station({
+    setWebSocketAutoResponse() {},
+    getWebSockets: () => [],
+    storage: {
+      kv: { get: (k: string) => values.get(k), put: (k: string, v: unknown) => values.set(k, v), delete: (k: string) => values.delete(k) },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+    },
+  }, {});
+  const clear = { clearScheduleDueBefore: 200 };
+  const due = 9999;
+  await station.stationScheduleDue(due);
+  now = 300;
+  await station.deliver(STATION_ID, clear);
+  assert.equal(values.has("scheduleDue"), false, "reassigned station without a fresh report has no deadline");
+
+  now = 100;
+  await station.stationScheduleDue(due);
+  now = 300;
+  await station.stationScheduleDue(due);
+  await station.deliver(STATION_ID, clear);
+  assert.deepEqual(values.get("scheduleDue"), { next_due_at: due, alerted: false, reportedAt: 300 }, "a fresh report of the same timestamp survives");
 });

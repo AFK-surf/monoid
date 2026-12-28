@@ -88,7 +88,7 @@ export const sockets = { where: (env: Env): "objects" | "primary" => (env.DIRECT
  * as it is as this is sent, null in no workspace now (it lets its socket go). It answers whether it holds a socket
  * (`live`).
  */
-export type Delivery = { frames?: string[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDue?: true; frame?: string | null; audit?: OrgAuditEvent[] };
+export type Delivery = { frames?: string[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueBefore?: number; frame?: string | null; audit?: OrgAuditEvent[] };
 /** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */

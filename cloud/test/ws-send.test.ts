@@ -119,7 +119,7 @@ function withUpgradeGlobals(serverSocket: FakeSocket, run: () => Promise<void>):
   });
 }
 
-function makeStationHarness(Station: new (ctx: unknown, env: unknown) => any, sockets: FakeSocket[], env: Record<string, unknown>, answeredAt: number) {
+function makeStationHarness(Station: new (ctx: unknown, env: unknown) => any, sockets: FakeSocket[], env: Record<string, unknown>, answeredAt: number, storage?: unknown) {
   const g = globalThis as Record<string, unknown>;
   if (!g.WebSocketRequestResponsePair) {
     g.WebSocketRequestResponsePair = class {
@@ -133,7 +133,7 @@ function makeStationHarness(Station: new (ctx: unknown, env: unknown) => any, so
     acceptWebSocket(ws: WebSocket) {
       sockets.push(ws as unknown as FakeSocket);
     },
-    storage: {
+    storage: storage ?? {
       kv: { get: () => true, put() {}, delete() {} },
       getAlarm: async () => 1,
       setAlarm: async () => {},
@@ -629,5 +629,47 @@ test("DirectorySockets.fetch fails closed with 503 on initial send failure and e
     assert.deepEqual(droppedBeforeRelay.closed, [], "already-dropped socket exits quietly without closing again");
   } finally {
     sqlite.close();
+  }
+});
+
+test("Station reconnect advances a distant schedule alarm to the heartbeat", async (t) => {
+  const Station = await loadStationClass();
+  const station = "1".repeat(64);
+  const jwk = await makeGrantJwk();
+  const stateFrame = JSON.stringify({ type: "state", workspace: "w1", origin: "https://cloud.example.test", workspaces: [] });
+  for (const mode of ["keep", "clear", "old station"]) {
+    await t.test(mode, async (sub) => {
+      const now = 1_800_000_000_000;
+      sub.mock.method(Date, "now", () => now);
+      const distantDue = now + 8 * 60 * 60 * 1000;
+      const kv = new Map<string, unknown>();
+      let alarm: number | null = null;
+      const storage = {
+        kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value), delete: (key: string) => kv.delete(key) },
+        getAlarm: async () => alarm,
+        setAlarm: async (at: number) => { alarm = at; },
+      };
+      const obj = makeStationHarness(Station, [], {
+        PUBLIC_ORIGIN: "https://cloud.example.test",
+        RELAY_URL: "https://relay.example.test",
+        GRANT_SIGNING_JWK: jwk,
+        DIRECTORY: { getByName: () => ({ stationConnected: async () => ({ frame: stateFrame, gen: 7 }) }) },
+      }, now, storage);
+      obj.signMembership = async () => JSON.stringify({ type: "membership", ws: ["w1"] });
+      await obj.stationScheduleDue(distantDue);
+      assert.equal(alarm, distantDue + 120_000, "offline alarm is far in the future");
+      await withUpgradeGlobals(new FakeSocket(), async () => {
+        const headers = { "x-stillfail-station": station, "x-stillfail-version": "1.0.0",
+          ...(mode === "old station" ? {} : { "x-stillfail-caps": "schedule-due" }) };
+        assert.equal((await obj.fetch(new Request("https://station/connect", { headers }))).status, 101);
+      });
+      assert.equal(alarm, now + 90_000, "all reconnects arm heartbeat");
+      if (mode === "clear") {
+        alarm = distantDue + 120_000;
+        await obj.stationScheduleDue(null);
+        assert.equal(alarm, now + 90_000, "clearing a deadline keeps heartbeat armed");
+      }
+      assert.equal(kv.has("scheduleDue"), mode === "keep");
+    });
   }
 });

@@ -440,3 +440,13 @@ test("pushTargets records sameToken peer IDs strictly by (token, kind, sandbox) 
   assert.equal(apps.get("u3"), null, "sandbox row must not be updated by prod receipt");
   assert.equal(apps.get("u4"), null, "fcm row must not be updated by apns receipt");
 });
+
+test("pool detach queued for retry suppresses an old schedule push after reassignment", (t) => {
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+  f.addWorkspaceWithStation("ws_new", "st_1");
+  f.db.run("INSERT INTO outbox (kind,key,body,tries,next_at) VALUES ('station','st_1',?,1,300)",
+    JSON.stringify({ clearScheduleDueBefore: 200 }));
+  assert.equal(f.stations.pushTargets("st_1", [], null, true, 100), null);
+  assert.equal(f.stations.pushTargets("st_1", [], null, true, 300)?.workspace, "ws_new");
+});

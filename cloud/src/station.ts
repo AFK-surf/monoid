@@ -25,7 +25,7 @@ import { isSocketOpen, sendIfOpen } from "./ws-send";
 import { pushStationMissedSchedule } from "./push";
 import { stationDueFrom, STATION_DUE_GRACE_MS } from "./station-due";
 
-type StationDue = { next_due_at: number; alerted: boolean };
+type StationDue = { next_due_at: number; alerted: boolean; reportedAt?: number };
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
 const STATION_SEEN_WINDOW_SEC = 300;
@@ -361,7 +361,7 @@ export class Station extends DurableObject<Env> {
         for (const frame of frames!) this.#send(frame);
         if (told!) await this.#sendState(station);
       }
-      if (isSocketOpen(server!) && (await this.ctx.storage.getAlarm()) === null) {
+      if (isSocketOpen(server!)) {
         await this.#armPresenceAlarm(Date.now() + SILENT_MS);
       }
     } catch (error) {
@@ -430,7 +430,7 @@ export class Station extends DurableObject<Env> {
   /** What the Directory tells it (directory.ts #deliver): sent on its socket; whether it holds one. */
   async deliver(station: string, body: Delivery): Promise<{ live: boolean }> {
     if (body.capsChanged) this.#lastConnectedAt = null;
-    if (body.clearScheduleDue) this.ctx.storage.kv.delete("scheduleDue");
+    if (body.clearScheduleDueBefore !== undefined) await this.#clearScheduleDue(body.clearScheduleDueBefore);
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
     if (this.#opening > 0) {
       if (body.state) this.#toldMeanwhile = true;
@@ -613,17 +613,22 @@ export class Station extends DurableObject<Env> {
 
   // Called only by the authenticated presence socket, or by the Directory when it holds that socket.
   async stationScheduleDue(next: number | null): Promise<void> {
-    if (next === null) {
-      this.ctx.storage.kv.delete("scheduleDue");
-      return;
-    }
+    if (next === null) return this.#clearScheduleDue();
     const prior = this.ctx.storage.kv.get<StationDue>("scheduleDue");
-    if (prior?.next_due_at === next) {
-      if (prior.alerted) return;
-    } else {
-      this.ctx.storage.kv.put("scheduleDue", { next_due_at: next, alerted: false } satisfies StationDue);
-    }
-    await this.#armPresenceAlarm(next + STATION_DUE_GRACE_MS);
+    const alerted = prior?.next_due_at === next && prior.alerted;
+    this.ctx.storage.kv.put("scheduleDue", { next_due_at: next, alerted, reportedAt: Date.now() } satisfies StationDue);
+    if (!alerted) await this.#armPresenceAlarm(next + STATION_DUE_GRACE_MS);
+  }
+
+  async #clearScheduleDue(before = Infinity): Promise<void> {
+    const due = this.ctx.storage.kv.get<StationDue>("scheduleDue");
+    if (due && (due.reportedAt ?? 0) <= before) this.ctx.storage.kv.delete("scheduleDue");
+    if (this.#open().length) await this.#armPresenceAlarm(Date.now() + SILENT_MS);
+  }
+
+  #sameScheduleDue(due: StationDue): boolean {
+    const latest = this.ctx.storage.kv.get<StationDue>("scheduleDue");
+    return latest?.next_due_at === due.next_due_at && latest.reportedAt === due.reportedAt;
   }
 
   async #armPresenceAlarm(at: number): Promise<void> {
@@ -737,15 +742,15 @@ export class Station extends DurableObject<Env> {
         } else {
           const station = this.ctx.id.name;
           if (station) {
-            await pushStationMissedSchedule(this.env, station);
-            if (this.ctx.storage.kv.get<StationDue>("scheduleDue")?.next_due_at === due.next_due_at) {
+            await pushStationMissedSchedule(this.env, station, due.reportedAt ?? 0, () => this.#sameScheduleDue(due));
+            if (this.#sameScheduleDue(due)) {
               this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
             }
           }
         }
       }
     } catch (error) {
-      if (this.ctx.storage.kv.get<StationDue>("scheduleDue")?.next_due_at === due?.next_due_at) {
+      if (due && this.#sameScheduleDue(due)) {
         next = Math.min(next, now + 60_000);
       }
       throw error;

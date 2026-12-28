@@ -605,7 +605,7 @@ export class DirectoryStations {
 
   #detachUnattached(station: string): void {
     if (this.#db.enterprise.deleteUnattachedStation(station, this.#db)) {
-      this.#host.deliver("station", station, { clearScheduleDue: true }, { urgent: true, always: true });
+      this.#host.deliver("station", station, { clearScheduleDueBefore: Date.now() }, { urgent: true, always: true });
     } else {
       this.#host.disconnect(station);
     }
@@ -847,10 +847,15 @@ export class DirectoryStations {
    * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
    * returns push registrations of workspace owners and admins. Null for a station not in it.
    */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false, scheduleReportedAt?: number): { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
+    // An overdue alarm can run before the station receives a retried pool detach.
+    if (scheduleReportedAt !== undefined && this.#db.one(
+      "SELECT 1 AS pending FROM outbox WHERE kind = 'station' AND key = ? AND json_extract(body, '$.clearScheduleDueBefore') >= ? LIMIT 1",
+      station, scheduleReportedAt,
+    )) return null;
     const registration = pushRegistration;
     const devices: Record<string, PushRegistration[]> = {};
     if (emails.length > 0) this.#db.lowerEmails();

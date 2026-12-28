@@ -644,10 +644,10 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
 }
 
 /** The earliest schedule on a station went past its deadline. Use the station's registered workspace managers. */
-export async function pushStationMissedSchedule(env: Env, station: string): Promise<void> {
+export async function pushStationMissedSchedule(env: Env, station: string, reportedAt: number, stillCurrent: () => boolean): Promise<void> {
   const dir = env.DIRECTORY.getByName("primary");
-  const targets = await dir.pushTargets(station, [], null, true);
-  if (!targets) return;
+  const targets = await dir.pushTargets(station, [], null, true, reportedAt);
+  if (!targets || !stillCurrent()) return;
   const { workspace } = targets;
   const now = clock.now();
   const at = String(now);
