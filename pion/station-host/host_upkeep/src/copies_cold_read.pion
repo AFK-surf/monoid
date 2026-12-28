@@ -1,0 +1,202 @@
+// Cold-archive fallback reader for `<data>/sessions/<surface>/<chat>/workspace.tar.zst`.
+// Reuses `session_room`, `archive.lock` (`flock_try_nofollow`), and `tar.file` so S3 backup
+// and replica transfer read archived attachments without restoring the workspace directory.
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+let COLD_ARCHIVE_LOCK_MS : Int64 = 30000L
+let COLD_ARCHIVE_WAIT_MS : Int64 = 25L
+
+struct ColdArchiveTarget {
+  root : String
+  surface : String
+  chat : String
+  wanted : Array[String]
+}
+
+fn cold_seg_ok(seg : String) -> Bool {
+  seg != "" && seg != "." && seg != ".." && !seg.contains("\x00")
+}
+
+fn cold_is_stopped(stop : Option[host_runtime::CancelToken], stopped : Option[() -> Bool]) -> Bool {
+  match stop {
+    Some(t) if host_runtime::cancelled(t) => return true
+    _ => ()
+  }
+  match stopped {
+    Some(f) => f()
+    None => false
+  }
+}
+
+fn cold_match_sessions_rel(norm_path : String, base_dir : String, win : Bool) -> Option[String] {
+  let clean_base = slashed_on(base_dir, win)
+  let trimmed = if clean_base.length() > 1 && clean_base.ends_with("/") {
+    clean_base.slice(0, clean_base.length() - 1)
+  } else {
+    clean_base
+  }
+  let prefix = if trimmed == "/" { "/sessions/" } else { trimmed + "/sessions/" }
+  let hit = if win {
+    station_common::ascii_lower(norm_path).starts_with(station_common::ascii_lower(prefix))
+  } else {
+    norm_path.starts_with(prefix)
+  }
+  if hit { Some(norm_path.slice(prefix.length(), norm_path.length())) } else { None }
+}
+
+fn cold_archive_target(data : String, path : String) -> Option[ColdArchiveTarget] {
+  if data == "" || path == "" || data.contains("\x00") || path.contains("\x00") { return None }
+  let win = station_sys::os_name() == "win32"
+  let clean_data = station_ops::platform_path_clean(win, data)
+  let clean_path = station_ops::platform_path_clean(win, path)
+  let norm_data = slashed_on(clean_data, win)
+  let norm_path = slashed_on(clean_path, win)
+  let candidates : Array[String] = [norm_data]
+  match real_path(clean_data) {
+    Some(r) => {
+      let nr = slashed_on(station_ops::platform_path_clean(win, r), win)
+      if nr != norm_data { candidates.push(nr) }
+    }
+    None => ()
+  }
+  for base in candidates {
+    let rel = match cold_match_sessions_rel(norm_path, base, win) {
+      Some(r) => r
+      None => continue
+    }
+    let parts = rel.split("/")
+    if parts.length() < 4 || parts[2] != "workspace" { continue }
+    let surface = parts[0]
+    let chat = parts[1]
+    if !cold_seg_ok(surface) || !cold_seg_ok(chat) { return None }
+    let wanted : Array[String] = []
+    for i in 3..<parts.length() {
+      if !cold_seg_ok(parts[i]) { return None }
+      wanted.push(parts[i])
+    }
+    if wanted.length() == 0 { return None }
+    return Some(ColdArchiveTarget::{ root: base, surface: surface, chat: chat, wanted: wanted })
+  }
+  None
+}
+
+// Verify `sessions -> <surface> -> <chat>` are real directories (never symlinks) and
+// `workspace.tar.zst` is a regular non-symlink file. Returns `Ok(false)` only on ENOENT.
+fn cold_check_archive_path(target : ColdArchiveTarget, orig_path : String) -> Result[Bool, String] {
+  let sessions = target.root + "/sessions"
+  let surface = sessions + "/" + target.surface
+  let room = surface + "/" + target.chat
+  for d in [sessions, surface, room] {
+    match station_sys::lstat_raw_err(d) {
+      Ok(raw) if raw.starts_with("dir|") => ()
+      Ok(raw) if raw.starts_with("link|") => return Err("a link in a copy's path")
+      Ok(_) => return Err("not a file: " + orig_path)
+      Err(-2) => return Ok(false)
+      Err(_) => return Err("unreadable: " + orig_path)
+    }
+  }
+  let archive = room + "/workspace.tar.zst"
+  match station_sys::lstat_raw_err(archive) {
+    Ok(raw) if raw.starts_with("file|") => Ok(true)
+    Ok(raw) if raw.starts_with("link|") => Err("a link in a copy's path")
+    Ok(_) => Err("not a file: " + orig_path)
+    Err(-2) => Ok(false)
+    Err(_) => Err("unreadable: " + orig_path)
+  }
+}
+
+fn cold_acquire_archive_lock(
+  lock_path : String,
+  orig_path : String,
+  stop : Option[host_runtime::CancelToken],
+  stopped : Option[() -> Bool],
+) -> Result[station_sys::FlockHandle, String] {
+  let started = clock_monotonic_us()
+  let wait_ch : Channel[Int] = Channel::new(1)
+  while true {
+    if cold_is_stopped(stop, stopped) { return Err(S3_STOPPED) }
+    match station_sys::flock_try_nofollow(lock_path, true) {
+      Acquired(h) => return Ok(h)
+      Missing | Error => return Err("unreadable: " + orig_path)
+      Busy => {
+        if cold_is_stopped(stop, stopped) { return Err(S3_STOPPED) }
+        if clock_monotonic_us() - started >= COLD_ARCHIVE_LOCK_MS * 1000L {
+          return Err("unreadable: " + orig_path)
+        }
+        // timer: retry flock on archive.lock until free, 30s deadline, or stop cancellation
+        let _ = wait_ch.recv_timeout(COLD_ARCHIVE_WAIT_MS)
+      }
+    }
+  }
+  Err("unreadable: " + orig_path)
+}
+
+fn cold_parse_tar_file_found(said : String) -> Option[Bool] {
+  match base_codec::json_parse(said) {
+    Ok(j) => station_common::json_bool_field(j, "found")
+    Err(_) => None
+  }
+}
+
+fn read_own_cold_archive(
+  data : String,
+  path : String,
+  most : Int,
+  stop : Option[host_runtime::CancelToken] = None,
+  stopped : Option[() -> Bool] = None,
+) -> Result[Option[Bytes], String] {
+  if data == "" { return Ok(None) }
+  let target = match cold_archive_target(data, path) {
+    Some(t) => t
+    None => return Ok(None)
+  }
+  if !cold_check_archive_path(target, path)? { return Ok(None) }
+  let workspace = target.root + "/sessions/" + target.surface + "/" + target.chat + "/workspace"
+  let room = match session_room(data, workspace) {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let lock_handle = cold_acquire_archive_lock(room + "/archive.lock", path, stop, stopped)?
+  let result = fn() -> Result[Option[Bytes], String] {
+    // Re-check hot file first in case the room was thawed while waiting for archive.lock.
+    match read_own(path, most)? {
+      Some(b) => return Ok(Some(b))
+      None => ()
+    }
+    if !cold_check_archive_path(target, path)? { return Ok(None) }
+    if most < 0 { return Err("too large") }
+    let out = "workspace.tar.zst.reading-" + station_sys::random_hex(8)?
+    let out_path = room + "/" + out
+    let wanted_json : Array[base_codec::Json] = []
+    for seg in target.wanted { wanted_json.push(base_codec::json_str(seg)) }
+    let archive = room + "/workspace.tar.zst"
+    let args = base_codec::json_obj([
+      ("path", base_codec::json_str(archive)),
+      ("wanted", base_codec::json_arr(wanted_json)),
+      ("out", base_codec::json_str(out_path)),
+    ])
+    let got = match host_native::shell_run("tar.file", base_codec::json_stringify(args), None, -1, 0) {
+      Ok((said, _)) => match cold_parse_tar_file_found(said) {
+        Some(true) => match station_sys::read_file_under_nofollow_capped(room, out, most.to_int64()) {
+          Ok(b) => Ok(Some(b))
+          Err(-6) => Err("too large")
+          Err(-2) => Ok(None)
+          Err(-5) => Err("a link in a copy's path")
+          Err(_) => Err("unreadable: " + path)
+        }
+        Some(false) => Ok(None)
+        None => Err("unreadable: " + path)
+      }
+      Err(_) => Err("unreadable: " + path)
+    }
+    let _ = station_sys::unlink(out_path)
+    got
+  }()
+  let _ = lock_handle.unlock()
+  result
+}

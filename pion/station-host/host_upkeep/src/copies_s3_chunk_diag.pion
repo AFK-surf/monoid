@@ -166,10 +166,16 @@ fn s3_note_hard_evicts(state : S3Keeping, log_err : (String) -> Unit, target_id 
   log_err(s3_hard_evicts_line(target_id, delta))
 }
 
-fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
-  match read_verified_own(path, hash, PLACE_MOST) {
+fn s3_try_read_chunk(
+  path : String,
+  hash : String,
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+) -> Result[(Option[Bytes], String), S3Failure] {
+  match read_verified_own(path, hash, PLACE_MOST, data=data, stop=stop) {
     Ok(Some(bytes)) => Ok((Some(bytes), ""))
     Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e == S3_STOPPED => Err(s3_failed(S3_STOPPED))
     Err(e) if e == "too large" => Ok((None, "oversized"))
     Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
     Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))

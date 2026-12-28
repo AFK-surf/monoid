@@ -53,6 +53,8 @@ struct LiveStagedPass {
   key : Bytes
   client : station_replica::S3Client
   sink : station_replica::ReplicaSink
+  data : String
+  stop : Option[host_runtime::CancelToken]
   cas_order : Array[LiveStagedCas]
   cas_by_stored : Map[String, LiveStagedCas]
   bundles : Array[LiveStagedBundle]
@@ -77,10 +79,10 @@ struct LiveStagedPass {
   mut logs_left : Bool
 }
 
-fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
+fn LiveStagedPass::new(view : LiveView, data : String = "", stop : Option[host_runtime::CancelToken] = None) -> Result[LiveStagedPass, String] {
   Ok(LiveStagedPass::{
     seed: crypto::bytes_to_hex(ca_nonce()?), seq: 0, base: view.cat.base, ws: view.ws, origin: view.origin, key: view.key,
-    client: view.client, sink: view.cat.sink, cas_order: [], cas_by_stored: Map::new(), bundles: [], bundles_seen: Map::new(),
+    client: view.client, sink: view.cat.sink, data: data, stop: stop, cas_order: [], cas_by_stored: Map::new(), bundles: [], bundles_seen: Map::new(),
     bundle_items: [], bundle_item_set: Map::new(), logs_by_batch: Map::new(), resolved_logs: Map::new(), verified_logs: Map::new(),
     verified_sweep_paths: Map::new(), uploaded_paths: [], present: Map::new(), absent: Map::new(), newly_written: Map::new(), meta: Map::new(),
     attachment_budget: 8388608, staged_bytes: 0L, sent: 0, missing: 0, stepped: false, files_left: false, logs_left: false,
@@ -126,7 +128,7 @@ fn LiveStagedPass::attachment_loader(self : LiveStagedPass, path : String, meta 
     self.attachment_budget -= copy.length()
     Some(copy)
   } else { None }
-  cas_attachment_load(path, meta, kept, fn() { Ok(()) })
+  cas_attachment_load(path, meta, kept, fn() { Ok(()) }, data=self.data, stop=self.stop)
 }
 
 fn LiveStagedPass::send_file(self : LiveStagedPass, carry : LiveCarry, path : String, hash : String,
@@ -158,22 +160,8 @@ fn LiveStagedPass::send_file(self : LiveStagedPass, carry : LiveCarry, path : St
   }
   if (attachment || pack_chunks) && station_replica::bundle_eligible(bytes.length()) {
     let load = match resolve {
-      Some(again) if !attachment => live_chunk_loader(path, stored, bytes.length(), again, on_chunk_miss=on_chunk_miss)
-      Some(again) => {
-        let first = self.attachment_loader(path, meta, body)
-        fn() -> Result[Bytes, String] {
-          match first() {
-            Ok(b) => Ok(b)
-            Err(_) => match again()? {
-              Some(p) => match cas_attachment_load(p, meta, None, fn() { Ok(()) })() {
-                Ok(b) => Ok(b)
-                Err(_) => s3_missing_chunk_bytes(on_chunk_miss, "reload_err", hash, "read_err", p)
-              }
-              None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", hash, "", path)
-            }
-          }
-        }
-      }
+      Some(again) if !attachment => live_chunk_loader(path, stored, bytes.length(), again, on_chunk_miss=on_chunk_miss, data=self.data, stop=self.stop)
+      Some(again) => live_attachment_reload_loader(self.attachment_loader(path, meta, body), meta, path, hash, again, on_chunk_miss, data=self.data, stop=self.stop)
       None => self.attachment_loader(path, meta, body)
     }
     if !self.bundle_item_set.contains(stored) {
@@ -355,7 +343,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   step_stats : Option[S3StepStats] = None,
   on_oversized : (String) -> Unit = fn(_) {},
   on_log_step : () -> Result[Bool, String] = fn() { Ok(true) }) -> Result[LiveStagedPass, String] {
-  let stager = LiveStagedPass::new(plan.view)?
+  let stager = LiveStagedPass::new(plan.view, data=data, stop=Some(level.stop))?
   if let Some(ss) = step_stats { ss.skip_missing = 0; ss.skip_oversized = 0; ss.skip_read_err = 0 }
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
   for h in plan.inv_absent { stager.absent.set(h, true) }
@@ -430,11 +418,11 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
     let mut used = path
     let mut miss_r = ""
     let mut reloaded = false
-    let mut found = if path == "" { None } else { match s3_step("files", fn() { s3_try_read_chunk(path, hash) }) { Ok((v, r)) => { miss_r = r; v }; Err(e) => return Err(e.why) } }
+    let mut found = if path == "" { None } else { match s3_step("files", fn() { s3_try_read_chunk(path, hash, data=data, stop=Some(level.stop)) }) { Ok((v, r)) => { miss_r = r; v }; Err(e) => return Err(e.why) } }
     if found is None && chunk && path != "" {
       reloaded = true
       match sources([hash])?.get(hash) {
-        Some(again) => { used = again; found = match s3_step("files", fn() { s3_try_read_chunk(again, hash) }) { Ok((v, r)) => { miss_r = r; v }; Err(e) => return Err(e.why) } }
+        Some(again) => { used = again; found = match s3_step("files", fn() { s3_try_read_chunk(again, hash, data=data, stop=Some(level.stop)) }) { Ok((v, r)) => { miss_r = r; v }; Err(e) => return Err(e.why) } }
         None => miss_r = ""
       }
     }

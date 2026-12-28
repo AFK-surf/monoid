@@ -697,7 +697,7 @@ fn level_place_with(
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
     // the cache evicted since is asked for again, made again; one still gone was folded into a newer head, which is gone
     // on with, places.ts `isSkippableSendFileError`)
-    let read = fn(p : String) -> Result[Option[Bytes], String] { read_verified_own(p, hash, PLACE_MOST) }
+    let read = fn(p : String) -> Result[Option[Bytes], String] { read_verified_own(p, hash, PLACE_MOST, data=data, stopped=Some(stopped)) }
     let first = match read(path) {
       Ok(None) if chunk => match sources([hash]) {
         Ok(m) => match m.get(hash) { Some(again) => read(again); None => Ok(None) }
