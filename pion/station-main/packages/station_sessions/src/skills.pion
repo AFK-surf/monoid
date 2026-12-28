@@ -10,6 +10,7 @@ pub let MAX_SKILLS : Int = 250
 pub let MAX_COMMAND_DEPTH : Int = 4
 pub let MAX_DESCRIPTION_CHARS : Int = 200
 pub let MAX_INVOCATIONS : Int = 5
+pub let SKILL_HEAD_MAX_BYTES : Int = 8192
 pub let PROJECT_MEMORY_PREFIX : String = "项目记忆："
 
 /// Normalize a runtime string to one of the 15 known runtime kinds, else `None` (`#9028`).
@@ -208,6 +209,100 @@ pub struct ParsedFrontmatter {
   pub description : Option[String]
   pub disable_slash_command : Option[Bool]
   pub user_invocable : Option[Bool]
+  pub exclude_runtimes : Array[String]
+  pub unclosed : Bool
+  pub invalid_exclude : Bool
+}
+
+fn slice_head_bytes(text : String, max_bytes : Int) -> String {
+  let b = text.to_bytes()
+  if b.length() <= max_bytes {
+    return text
+  }
+  let mut cut = max_bytes
+  while cut > 0 && (b[cut].to_int() & 0xC0) == 0x80 {
+    cut = cut - 1
+  }
+  b.slice(0, cut).to_string()
+}
+
+fn strip_yaml_inline_comment(raw : String) -> String {
+  let b = raw.to_bytes()
+  let n = b.length()
+  let mut in_single = false
+  let mut in_double = false
+  let mut escaped = false
+  let mut i = 0
+  while i < n {
+    let c = b[i].to_int() & 0xFF
+    if in_double {
+      if escaped {
+        escaped = false
+      } else if c == 92 {
+        escaped = true
+      } else if c == 34 {
+        in_double = false
+      }
+    } else if in_single {
+      if c == 39 {
+        if i + 1 < n && (b[i + 1].to_int() & 0xFF) == 39 {
+          i = i + 2
+          continue
+        }
+        in_single = false
+      }
+    } else if c == 34 {
+      in_double = true
+    } else if c == 39 {
+      in_single = true
+    } else if c == 35 {
+      return station_common::trim_ascii(b.slice(0, i).to_string())
+    }
+    i = i + 1
+  }
+  station_common::trim_ascii(raw)
+}
+
+fn push_unique_runtime(out : Array[String], raw : String) -> Unit {
+  let item = jscase::lower(station_common::trim_ascii(unquote_yaml(station_common::trim_ascii(raw))))
+  if item.length() > 0 && !str_arr_has(out, item) {
+    out.push(item)
+  }
+}
+
+fn parse_inline_runtime_list(raw : String, out : Array[String]) -> Bool {
+  let t = strip_yaml_inline_comment(raw)
+  if t.length() == 0 {
+    return true
+  }
+  let starts_b = t.starts_with("[")
+  let ends_b = t.ends_with("]")
+  if starts_b != ends_b {
+    return false
+  }
+  let body = if starts_b && ends_b {
+    t.slice(1, t.length() - 1)
+  } else {
+    t
+  }
+  let parts = body.split(",")
+  for i in 0..<parts.length() {
+    push_unique_runtime(out, parts[i])
+  }
+  true
+}
+
+pub fn frontmatter_excludes_runtime(fm : ParsedFrontmatter, runtime : String) -> Bool {
+  let rt = jscase::lower(station_common::trim_ascii(runtime))
+  if rt.length() == 0 {
+    return false
+  }
+  fm.unclosed || fm.invalid_exclude || str_arr_has(fm.exclude_runtimes, rt)
+}
+
+pub fn skill_text_excludes_runtime(text : String, runtime : String) -> Bool {
+  let (fm, _) = parse_skill_frontmatter(slice_head_bytes(text, SKILL_HEAD_MAX_BYTES))
+  frontmatter_excludes_runtime(fm, runtime)
 }
 
 fn leading_spaces(s : String) -> Int {
@@ -301,9 +396,12 @@ pub fn parse_skill_frontmatter(text : String) -> (ParsedFrontmatter, String) {
     description: None,
     disable_slash_command: None,
     user_invocable: None,
+    exclude_runtimes: [],
+    unclosed: false,
+    invalid_exclude: false,
   }
   let lines = split_lines_crlf(clean)
-  if lines.length() < 2 || lines[0] != "---" {
+  if lines.length() == 0 || lines[0] != "---" {
     return (empty, clean)
   }
   let mut close_idx = -1
@@ -315,14 +413,27 @@ pub fn parse_skill_frontmatter(text : String) -> (ParsedFrontmatter, String) {
     }
     li = li + 1
   }
-  if close_idx < 0 {
-    return (empty, clean)
+  if close_idx < 0 || (text.to_bytes().length() >= SKILL_HEAD_MAX_BYTES && close_idx == lines.length() - 1 && !clean.ends_with("\n")) {
+    return (
+      ParsedFrontmatter::{
+        name: None,
+        description: None,
+        disable_slash_command: None,
+        user_invocable: None,
+        exclude_runtimes: [],
+        unclosed: true,
+        invalid_exclude: false,
+      },
+      clean,
+    )
   }
 
   let mut name : Option[String] = None
   let mut description : Option[String] = None
   let mut disable_slash : Option[Bool] = None
   let mut user_invocable : Option[Bool] = None
+  let exclude_runtimes : Array[String] = []
+  let mut invalid_exclude = false
 
   let mut i = 1
   while i < close_idx {
@@ -356,7 +467,42 @@ pub fn parse_skill_frontmatter(text : String) -> (ParsedFrontmatter, String) {
       continue
     }
     let key = jscase::lower(raw_key)
-    let mut fval = station_common::trim_ascii(line.slice(colon + 1, line.length()))
+    let raw_fval = station_common::trim_ascii(line.slice(colon + 1, line.length()))
+    if key == "exclude-runtimes" || key == "exclude_runtimes" {
+      let stripped_fval = strip_yaml_inline_comment(raw_fval)
+      if stripped_fval.length() > 0 {
+        if !parse_inline_runtime_list(stripped_fval, exclude_runtimes) {
+          invalid_exclude = true
+        }
+      } else {
+        while i + 1 < close_idx {
+          let next = lines[i + 1]
+          let next_trimmed = station_common::trim_ascii(next)
+          if next_trimmed.length() == 0 || next_trimmed.starts_with("#") {
+            i = i + 1
+            continue
+          }
+          if leading_spaces(next) == 0 && !next_trimmed.starts_with("-") {
+            break
+          }
+          if next_trimmed == "-" {
+            i = i + 1
+            continue
+          }
+          if next_trimmed.starts_with("- ") || next_trimmed.starts_with("-\t") {
+            if !parse_inline_runtime_list(next_trimmed.slice(1, next_trimmed.length()), exclude_runtimes) {
+              invalid_exclude = true
+            }
+            i = i + 1
+            continue
+          }
+          break
+        }
+      }
+      i = i + 1
+      continue
+    }
+    let mut fval = raw_fval
     if fval == ">" || fval == ">-" || fval == ">+" || fval == "|" || fval == "|-" || fval == "|+" {
       let folded = fval.starts_with(">")
       let block : Array[String] = []
@@ -450,6 +596,9 @@ pub fn parse_skill_frontmatter(text : String) -> (ParsedFrontmatter, String) {
       description: description,
       disable_slash_command: disable_slash,
       user_invocable: user_invocable,
+      exclude_runtimes: exclude_runtimes,
+      unclosed: false,
+      invalid_exclude: invalid_exclude,
     },
     body_sb.to_string(),
   )
@@ -638,6 +787,7 @@ fn scan_skill_dir(
   skip_inside : Array[Option[String]],
   classify : Option[(String, String, String) -> SkillSource],
   override_names : Option[Map[String, String]],
+  rt : String,
 ) -> Unit {
   let entries = sort_str_arr((fs.list_dir)(dir))
   for i in 0..<entries.length() {
@@ -664,11 +814,14 @@ fn scan_skill_dir(
     if skip {
       continue
     }
-    let head = match (fs.read_head)(skill_md, 4096) {
+    let head = match (fs.read_head)(skill_md, SKILL_HEAD_MAX_BYTES) {
       Some(h) => h
       None => continue
     }
     let (fm, body) = parse_skill_frontmatter(head)
+    if rt.length() > 0 && frontmatter_excludes_runtime(fm, rt) {
+      continue
+    }
     match fm.disable_slash_command {
       Some(true) => continue
       _ => ()
@@ -706,6 +859,7 @@ fn scan_claude_commands_walk(
   depth : Int,
   source : SkillSource,
   visited : Map[String, Bool],
+  rt : String,
 ) -> Unit {
   if depth > MAX_COMMAND_DEPTH || c.keys.length() >= MAX_SKILLS {
     return ()
@@ -727,7 +881,7 @@ fn scan_claude_commands_walk(
     let full = nodepath::join("/", [dir, entry])
     if (fs.is_dir)(full) {
       let next_prefix = if rel_prefix.length() == 0 { entry } else { rel_prefix + ":" + entry }
-      scan_claude_commands_walk(fs, c, root, full, next_prefix, depth + 1, source, visited)
+      scan_claude_commands_walk(fs, c, root, full, next_prefix, depth + 1, source, visited, rt)
       continue
     }
     if !(fs.is_file)(full) || !jscase::lower(entry).ends_with(".md") {
@@ -738,11 +892,14 @@ fn scan_claude_commands_walk(
     if fallback_name.length() == 0 {
       continue
     }
-    let head = match (fs.read_head)(full, 4096) {
+    let head = match (fs.read_head)(full, SKILL_HEAD_MAX_BYTES) {
       Some(h) => h
       None => continue
     }
     let (fm, body) = parse_skill_frontmatter(head)
+    if rt.length() > 0 && frontmatter_excludes_runtime(fm, rt) {
+      continue
+    }
     match fm.disable_slash_command {
       Some(true) => continue
       _ => ()
@@ -773,6 +930,7 @@ fn scan_agy_plugins(
   c : SkillCollector,
   gemini : String,
   skip_shared : Array[Option[String]],
+  rt : String,
 ) -> Unit {
   let plugins_root = nodepath::join("/", [gemini, "config", "plugins"])
   let plugin_dirs = sort_str_arr((fs.list_dir)(plugins_root))
@@ -821,7 +979,7 @@ fn scan_agy_plugins(
     if meta_disabled {
       continue
     }
-    scan_skill_dir(fs, c, nodepath::join("/", [plugin_path, "skills"]), SkillSource::Agent, skip_shared, None, None)
+    scan_skill_dir(fs, c, nodepath::join("/", [plugin_path, "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
   }
 }
 
@@ -850,33 +1008,33 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
       Some(cwd) => {
         if cwd.length() > 0 {
           if rt == "agy" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agent", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agent", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "claude" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".claude", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".claude", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
             let visited : Map[String, Bool] = Map::new()
-            scan_claude_commands_walk(fs, c, nodepath::join("/", [cwd, ".claude", "commands"]), nodepath::join("/", [cwd, ".claude", "commands"]), "", 0, SkillSource::Session, visited)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_claude_commands_walk(fs, c, nodepath::join("/", [cwd, ".claude", "commands"]), nodepath::join("/", [cwd, ".claude", "commands"]), "", 0, SkillSource::Session, visited, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "copilot" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".github", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".github", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "cursor" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".cursor", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".cursor", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "devin" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".devin", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".devin", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "kiro" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".kiro", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".kiro", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "fx" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".fx", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".fx", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else if rt == "vibe" {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".vibe", "skills"]), SkillSource::Session, skip_shared, None, None)
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".vibe", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           } else {
-            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None)
+            scan_skill_dir(fs, c, nodepath::join("/", [cwd, ".agents", "skills"]), SkillSource::Session, skip_shared, None, None, rt)
           }
         }
       }
@@ -913,7 +1071,7 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
               overrides.set(n, chosen)
             }
           }
-          scan_skill_dir(fs, c, dir, SkillSource::Session, skip_shared, None, Some(overrides))
+          scan_skill_dir(fs, c, dir, SkillSource::Session, skip_shared, None, Some(overrides), rt)
         }
       }
     }
@@ -924,8 +1082,8 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
     match opts.profile_home {
       Some(ph) => {
         let gemini = nodepath::join("/", [ph, "agy", ".gemini"])
-        scan_skill_dir(fs, c, nodepath::join("/", [gemini, "config", "skills"]), SkillSource::Agent, skip_shared, None, None)
-        scan_agy_plugins(fs, c, gemini, skip_shared)
+        scan_skill_dir(fs, c, nodepath::join("/", [gemini, "config", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
+        scan_agy_plugins(fs, c, gemini, skip_shared, rt)
       }
       None => ()
     }
@@ -943,7 +1101,7 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
     for bi in 0..<builtin_dirs.length() {
       let bdir = builtin_dirs[bi]
       if (fs.list_dir)(bdir).length() > 0 {
-        scan_skill_dir(fs, c, bdir, SkillSource::Agent, skip_shared, None, None)
+        scan_skill_dir(fs, c, bdir, SkillSource::Agent, skip_shared, None, None, rt)
         break
       }
     }
@@ -951,64 +1109,64 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
     match opts.profile_home {
       Some(ph) => {
         let chome = if opts.profile_is_machine { nodepath::join("/", [opts.home_dir, ".claude"]) } else { ph }
-        scan_skill_dir(fs, c, nodepath::join("/", [chome, "skills"]), SkillSource::Agent, skip_shared, None, None)
+        scan_skill_dir(fs, c, nodepath::join("/", [chome, "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
         let visited : Map[String, Bool] = Map::new()
         let cmd_root = nodepath::join("/", [chome, "commands"])
-        scan_claude_commands_walk(fs, c, cmd_root, cmd_root, "", 0, SkillSource::Agent, visited)
+        scan_claude_commands_walk(fs, c, cmd_root, cmd_root, "", 0, SkillSource::Agent, visited, rt)
       }
       None => ()
     }
   } else if rt == "codex" {
     match opts.profile_home {
       Some(ph) => {
-        scan_skill_dir(fs, c, nodepath::join("/", [ph, "skills"]), SkillSource::Agent, skip_shared, None, None)
-        scan_skill_dir(fs, c, nodepath::join("/", [ph, "skills", ".system"]), SkillSource::Agent, skip_shared, None, None)
+        scan_skill_dir(fs, c, nodepath::join("/", [ph, "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
+        scan_skill_dir(fs, c, nodepath::join("/", [ph, "skills", ".system"]), SkillSource::Agent, skip_shared, None, None, rt)
       }
       None => ()
     }
   } else if rt == "copilot" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "copilot", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "copilot", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "cursor" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "cursor", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "cursor", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "grok" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "grok", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "grok", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "devin" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "devin", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "devin", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "hermes" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "hermes", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "hermes", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "kiro" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "kiro", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "kiro", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "fx" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "fx", "home", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "fx", "home", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "vibe" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "vibe", "home", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "vibe", "home", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   } else if rt == "dsh" {
     match opts.profile_home {
-      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "agents", "skills"]), SkillSource::Agent, skip_shared, None, None)
+      Some(ph) => scan_skill_dir(fs, c, nodepath::join("/", [ph, "agents", "skills"]), SkillSource::Agent, skip_shared, None, None, rt)
       None => ()
     }
   }
@@ -1034,6 +1192,7 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
             }
           }),
           None,
+          rt,
         )
       }
     }
