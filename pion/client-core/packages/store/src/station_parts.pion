@@ -623,51 +623,6 @@ pub fn preload_station_row_parts(db : sql::Sql, stations : Array[String]) -> Uni
   }
 }
 
-/// Read the move targets' chat parts. A SQL null is a present row without an object.
-/// Only a missing row needs the original overview (including databases awaiting backfill).
-pub fn station_part_chat_for_ws(db : sql::Sql, ws : String, stations : Array[String]) -> sql::SqlResult[Map[String, String]] {
-  let out : Map[String, String] = Map::new()
-  let hits : Map[String, (String, Bool)] = Map::new()
-  let (missing, held) = station_part_missing(db, stations, "chat", false, hits)
-  for st in hits.keys() {
-    match hits.get(st) { Some((text, _)) => out.set(st, text); None => () }
-  }
-  let cold : Map[String, Bool] = Map::new()
-  for st in missing { cold.set(st, true) }
-  if cold.length() == 0 { return sql::SqlResult::Ok(out) }
-  if db.verified_tables.contains("station_part") {
-    let params = [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")]
-    let q = "SELECT address, chat FROM station_part WHERE address >= ?1 AND address < ?2"
-    match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
-      let st = r.col_text(0)
-      if cold.contains(st) {
-        cold.remove(st)
-        let text = r.col_opt_text(1)
-        out.set(st, text.unwrap_or("null"))
-        match (held.get(st), text) {
-          (Some((gen, stamp)), Some(t)) => station_part_val_put(db, false, part_val_key(st, "chat", None), (Some(gen), stamp + "1" + t))
-          _ => ()
-        }
-      }
-      true
-    }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-  }
-  if cold.length() > 0 {
-    match list_workspace_station_docs(db, ws) {
-      sql::SqlResult::Ok(rows) => {
-        for row in rows {
-          if cold.contains(row.address) { out.set(row.address, row.json) }
-        }
-      }
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-  }
-  sql::SqlResult::Ok(out)
-}
-
 fn station_part_val_cache(cold : Bool) -> String {
   if cold { "station_part_cold_val" } else { "station_part_hot_val" }
 }
