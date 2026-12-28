@@ -318,7 +318,8 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
   let up = collections::arr_filter(files, fn(f) { !f.name.ends_with("/") })
   let send = fn() {
     for f in up {
-      let dir = sfbase::dv_join(into.path, sfbase::dv_parent(f.name))
+      let parent = sfbase::dv_parent(f.name)
+      let dir = if parent == "" { into.path } else { sfbase::dv_join(into.path, parent) }
       sfbase::dv_upload_add(src, sfbase::dv_upload_of(into.station, root, dir, sfbase::dv_name(f.name), f))
     }
     sfbase::dv_pump(src)
