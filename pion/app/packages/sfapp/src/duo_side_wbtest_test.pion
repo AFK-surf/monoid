@@ -69,19 +69,21 @@ fn duo_side_column_up(said : String) -> Bool {
 ///|
 /// What on the screen just drawn reaches under the column, as `at` says the screen: a line each; and each box that
 /// scrolls across, clear of the column, that holds something past it (`across` false: nothing held so, each a line).
-fn duo_side_under(t : ui::Tester, w : Double, at : String, across? : Bool) -> (Array[String], Array[(Double, Double, Double, Double)]) {
+fn duo_side_under(t : ui::Tester, w : Double, at : String, across? : Bool) -> (Array[String], Array[(Double, Double, Double, Double)], Option[Array[ui::SemNode]]) {
   let across = match across { Some(v) => v, None => true }
 
-  guard duo_side_column_up(t.nav_said()) else { return ([], []) }
+  guard duo_side_column_up(t.nav_said()) else { return ([], [], Option::None) }
   let edge = w - duo_side_column + 0.5
   let sems = t.semantics()
+  let covers = duo_side_covers_said()
   // (what shows of a panel of the tape beside the one in use, past it: its card, pressed to bring it over, from its
   // left edge on)
   let card = collections::opt_map(collections::arr_search_by(sems, fn(s) {
-    !s.hidden && duo_side_covers_said().contains(s.label) && s.rect.0 > 0.0 && s.rect.0 < w
+    !s.hidden && covers.contains(s.label) && s.rect.0 > 0.0 && s.rect.0 < w
   }), fn(i) { sems[i].rect.0 })
-  // (what scrolls across and shows clear of the column)
-  let boxes = if across { collections::arr_filter(t.across_shown(), fn(a) { a.2 > 0.0 && a.3 > 0.0 && a.0 + a.2 <= edge }) } else { [] }
+  // (what scrolls across and shows clear of the column; computed lazily only if a control reaches past edge)
+  let mut boxes_loaded = false
+  let mut boxes : Array[(Double, Double, Double, Double)] = []
   let held : Array[(Double, Double, Double, Double)] = []
   let out = []
   for s in sems {
@@ -91,6 +93,10 @@ fn duo_side_under(t : ui::Tester, w : Double, at : String, across? : Bool) -> (A
     }
     if card is Some(px) && x >= px - 0.5 {
       continue
+    }
+    if across && !boxes_loaded {
+      boxes = collections::arr_filter(t.across_shown(), fn(a) { a.2 > 0.0 && a.3 > 0.0 && a.0 + a.2 <= edge })
+      boxes_loaded = true
     }
     let mid = y + sh / 2.0
     match collections::arr_search_by(boxes, fn(a) { x >= a.0 - 0.5 && mid >= a.1 && mid <= a.1 + a.3 }) {
@@ -104,23 +110,41 @@ fn duo_side_under(t : ui::Tester, w : Double, at : String, across? : Bool) -> (A
     }
     out.push("\{at}: \{(s.role).to_string()} \"\{s.label}\" at \{ui::rect_text(s.rect)}, under the column past \{dmath::format_double_shortest(w - duo_side_column)}")
   }
-  (out, held)
+  (out, held, Some(sems))
 }
 
 ///|
 /// What on the screen just drawn reaches under the column (duo_side_under), and what each box that scrolls across
 /// holds past it once that box is scrolled to its end: all of it come in by then, clear of the column as the box is.
-fn duo_side_held(t : ui::Tester, w : Double, at : String) -> Array[String] {
-  let (out, held) = duo_side_under(t, w, at)
+/// Also returns the semantics snapshot of the final screen state so callers avoid re-querying unchanged semantics.
+fn duo_side_held(t : ui::Tester, w : Double, at : String) -> (Array[String], Option[Array[ui::SemNode]]) {
+  let (out, held, sems) = duo_side_under(t, w, at)
   if held.length() > 0 {
     for a in held {
       t.wheel_with(a.0 + a.2 / 2.0, a.1 + a.3 / 2.0, 100000.0, 0.0, 0)
     }
     t.run_for(ui::move_most_ms)
-    out.extend(duo_side_under(t, w, at + " (scrolled across to its end)", across=false).0)
-
+    let (scrolled, _, sems2) = duo_side_under(t, w, at + " (scrolled across to its end)", across=false)
+    out.extend(scrolled)
+    return (out, sems2)
   }
-  out
+  (out, sems)
+}
+
+///|
+/// Finds `label` in the cached semantics snapshot when available, falling back to `said_at(t, label)`.
+fn duo_side_said_in(sems : Option[Array[ui::SemNode]], t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  match sems {
+    Some(list) => {
+      for s in list {
+        if s.label == label && !s.hidden {
+          return Some(s.rect)
+        }
+      }
+      Option::None
+    }
+    Option::None => said_at(t, label)
+  }
 }
 
 ///|
@@ -137,23 +161,30 @@ fn duo_side_open(mode : String, w : Double, h : Double) -> ui::Tester {
 }
 
 ///|
-/// Every screen in window `w` × `h` on its side (see the file's head): what of each reaches under the column.
-fn duo_side_check(w : Double, h : Double) -> Unit {
+/// Shard `part` of `parts` of every screen in window `w` × `h` on its side (see the file's head): what of each reaches under the column.
+fn duo_side_check(w : Double, h : Double, part : Int, parts : Int) -> Unit {
   let wrong : Array[String] = []
-  for mode in corner_modes {
+  let covers = duo_side_covers_said()
+  for i, mode in corner_modes {
+    if i % parts != part {
+      continue
+    }
     let at = "\{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)} \{mode}"
     let t = duo_side_open(mode, w, h)
-    wrong.extend(duo_side_held(t, w, at))
+    let (h0, s0) = duo_side_held(t, w, at)
+    wrong.extend(h0)
+    let mut cur_sems = s0
 
     // the page beside the sidebar in use brought over by a press on it, then the chat's panel beside the page (nothing
     // over the frame: a card is said only then), and each held as any
-    for step in duo_side_covers_said() {
-      match said_at(t, step) {
+    for step in covers {
+      match duo_side_said_in(cur_sems, t, step) {
         Some((x, y, cw, ch)) if x > 0.0 && x < w => {
           t.tap(x + sf::dmin(cw, w - x) / 2.0, y + ch / 2.0)
           t.run_for(ui::move_most_ms)
-          wrong.extend(duo_side_held(t, w, at + " (" + step + " pressed)"))
-
+          let (hs, ss) = duo_side_held(t, w, at + " (" + step + " pressed)")
+          wrong.extend(hs)
+          cur_sems = ss
         }
         _ => ()
       }
@@ -165,11 +196,41 @@ fn duo_side_check(w : Double, h : Double) -> Unit {
 }
 
 ///|
-test "an iPhone Duo folded on its side (466x678, side 84): every screen keeps its controls clear of the system column" {
-  duo_side_check(duo_side_windows[0].0, duo_side_windows[0].1)
+test "an iPhone Duo folded on its side (466x678, side 84): every screen keeps its controls clear of the system column (1/4)" {
+  duo_side_check(duo_side_windows[0].0, duo_side_windows[0].1, 0, 4)
 }
 
 ///|
-test "an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column" {
-  duo_side_check(duo_side_windows[1].0, duo_side_windows[1].1)
+test "an iPhone Duo folded on its side (466x678, side 84): every screen keeps its controls clear of the system column (2/4)" {
+  duo_side_check(duo_side_windows[0].0, duo_side_windows[0].1, 1, 4)
+}
+
+///|
+test "an iPhone Duo folded on its side (466x678, side 84): every screen keeps its controls clear of the system column (3/4)" {
+  duo_side_check(duo_side_windows[0].0, duo_side_windows[0].1, 2, 4)
+}
+
+///|
+test "an iPhone Duo folded on its side (466x678, side 84): every screen keeps its controls clear of the system column (4/4)" {
+  duo_side_check(duo_side_windows[0].0, duo_side_windows[0].1, 3, 4)
+}
+
+///|
+test "an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column (1/4)" {
+  duo_side_check(duo_side_windows[1].0, duo_side_windows[1].1, 0, 4)
+}
+
+///|
+test "an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column (2/4)" {
+  duo_side_check(duo_side_windows[1].0, duo_side_windows[1].1, 1, 4)
+}
+
+///|
+test "an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column (3/4)" {
+  duo_side_check(duo_side_windows[1].0, duo_side_windows[1].1, 2, 4)
+}
+
+///|
+test "an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column (4/4)" {
+  duo_side_check(duo_side_windows[1].0, duo_side_windows[1].1, 3, 4)
 }

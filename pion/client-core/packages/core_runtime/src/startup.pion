@@ -175,7 +175,7 @@ fn start_runtime_on_shell(
       bound_sub=active_sub,
       bound_session=active_session,
       shared_delete_failed=Some(cred_disk_delete_failed),
-      mono_ms=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } / 1000L }),
+      mono_ms=Some(fn() -> Int64 { unsafe { pion_core_continuous_us() } / 1000L }),
     ))
   } else {
     None

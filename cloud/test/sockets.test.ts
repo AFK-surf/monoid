@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { ulid } from "ulid";
-import { harness } from "./harness.ts";
+import { harness, type OutboundRequest, type PushAnswer } from "./harness.ts";
+import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
+import { FROM_BEFORE_LATE, LATE_NAMES } from "./late-indexes-fixture.ts";
 import type { Tokens } from "../src/auth.ts";
+import { generateHubSigningSeed } from "../src/grants.ts";
 
 // Where devices' events sockets and stations' presence sockets are held (directory.ts `sockets`): on their own objects
 // (account.ts, station.ts), told by the Directory after each change; the Directory's from before handed over to them at
@@ -112,6 +116,157 @@ test("sockets are held on their objects, which a change in the Directory reaches
     // A revocation reaches the station before the change answers: no barrier, a pong right after the answer.
     assert.equal((await alice("PATCH", `/v1/workspaces/${w}/members/${bob}`, { role: "admin" })).status, 200);
     assert.ok((await presence.now()).some((f) => f.type === "revoke" && f.id === bob));
+  } finally {
+    await h.close();
+  }
+});
+
+/** The Directory as from before its late indexes (src/directory/indexes.ts), started again by the release that brings them. */
+async function fromBeforeLate(h: Harness) {
+  await (await directory(h)).sqlBatch(FROM_BEFORE_LATE.map((sql) => [sql]));
+  await (await directory(h)).evict().catch(() => {});
+  const dir = await directory(h);
+  /** Those there, in the order they were made. */
+  const made = async () => ((await dir.sqlRows("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY rowid")) as { name: string }[]).map((r) => r.name).filter((name) => LATE_NAMES.includes(name));
+  return {
+    dir,
+    made,
+    /** The alarm gone off: what failed, when the next is set for, and those there then (`unset`: test/worker.ts `ring`). */
+    async ring(unset?: string) {
+      const { failed, next } = await dir.ring(unset);
+      return [failed, next, await made()];
+    },
+    /** A minute on for them, each begun a minute earlier; and when the alarm for the next is due then. */
+    minuteOn: () => dir.sqlRun("UPDATE migrations SET at = at - 60 WHERE name LIKE 'index:%'"),
+    inAMinute: (h.now() + 60) * 1000,
+  };
+}
+
+test("a member removed while a Directory from before is given its late indexes is out before the removal answers, at each of them", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station, bob } = await setUp(h);
+    const presence = await connect(h, station);
+    await presence.take();
+    const { dir, made, minuteOn, inAMinute } = await fromBeforeLate(h);
+    assert.deepEqual([await made(), await dir.alarmAt()], [[], inAMinute], "none as it starts");
+    for (const n of LATE_NAMES.keys()) {
+      await minuteOn();
+      const [told, { failed, next }] = await Promise.all([
+        alice("DELETE", `/v1/workspaces/${w}/members/${bob}`).then(async (answer) => {
+          assert.equal(answer.status, 200);
+          return presence.now();
+        }),
+        dir.ring(),
+      ]);
+      assert.ok(told.some((f) => f.type === "revoke" && f.id === bob), `the ${n + 1}th`);
+      assert.deepEqual([await made(), failed, next], [LATE_NAMES.slice(0, n + 1), null, n + 1 < LATE_NAMES.length ? inAMinute : null]);
+      assert.equal((await alice("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("a revocation that waits to be sent again goes before the next late index", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station, bob } = await setUp(h);
+    const presence = await connect(h, station);
+    await presence.take();
+    const { dir, made, minuteOn } = await fromBeforeLate(h);
+    await dir.failTo(`station ${station.id}`);
+    assert.equal((await alice("DELETE", `/v1/workspaces/${w}/members/${bob}`)).status, 200);
+    await dir.failTo();
+    await dir.sqlRun("UPDATE outbox SET next_at = 0");
+    await minuteOn();
+    await dir.holdSend(`station ${station.id}`);
+    const ringing = dir.ring();
+    await dir.sendHeld();
+    assert.deepEqual(await made(), []);
+    await dir.letSend();
+    await ringing;
+    assert.deepEqual(await made(), LATE_NAMES.slice(0, 1));
+    assert.ok((await presence.now()).some((f) => f.type === "revoke" && f.id === bob));
+  } finally {
+    await h.close();
+  }
+});
+
+const HUB = "https://hub.example.test";
+/** A Hub that hears what it is asked at once and answers all of it only as the test says. */
+function slowHub(answer: PushAnswer) {
+  const asked: string[] = [];
+  let hears!: () => void, answers!: () => void;
+  const heard = new Promise<void>((resolve) => (hears = resolve));
+  const said = new Promise<void>((resolve) => (answers = resolve));
+  const push = async ({ url }: OutboundRequest) => {
+    asked.push(url);
+    hears();
+    await said;
+    return answer;
+  };
+  return { asked, heard, answers, push, config: ["INSERT INTO hub_config (id, url, mode, signing_seed, key_id, updated_at) VALUES (1, ?, 'allowlist', ?, 'k', 1)", `${HUB}/v1/hub/ws`, generateHubSigningSeed()] };
+}
+
+test("no late index is made while the Hub has yet to answer what it was told: each is told once, and the alarm waits for none", async () => {
+  const hub = slowHub({ status: 200 });
+  const h = await harness({ push: hub.push });
+  try {
+    const { dir, ring, minuteOn, inAMinute } = await fromBeforeLate(h);
+    // (the last put off already, for five minutes: that one holds nothing up)
+    const kicks: [string, number][] = [["ann", 0], ["bob", 0], ["cat", h.now() + 300]];
+    await dir.sqlBatch([hub.config, ...kicks.map(([sub, next]) => ["INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, next_at, created_at, updated_at) VALUES (?, ?, 'before', '*', ?, 'pending', ?, 1, 1)", `${HUB}/v1/hub/kick`, sub, h.now(), next])]);
+    await minuteOn();
+    assert.deepEqual(await ring(), [null, inAMinute, []]);
+    await hub.heard;
+    assert.equal(hub.asked.length, 1, "told one, and yet to answer");
+    hub.answers();
+    await h.settled();
+    assert.deepEqual([hub.asked, await dir.sqlRows("SELECT sub, tries FROM hub_kick_outbox WHERE state = 'pending'"), await dir.alarmAt()], [[`${HUB}/v1/hub/kick`, `${HUB}/v1/hub/kick`], [{ sub: "cat", tries: 0 }], inAMinute]);
+    await minuteOn();
+    assert.deepEqual(await ring(), [null, inAMinute, LATE_NAMES.slice(0, 1)]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("no late index is made while the Hub has yet to say its keys, which one of its requests waits for", async () => {
+  const key = makeHubIdentityKey();
+  const hub = slowHub({ status: 200, body: hubIdentityPayload([key]) });
+  const h = await harness({ push: hub.push });
+  try {
+    const { dir, ring, minuteOn, inAMinute } = await fromBeforeLate(h);
+    await dir.sqlBatch([hub.config]);
+    await minuteOn();
+    const body = "{}";
+    const woken = dir.hubWakeTarget(signHubServiceJwt(key, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body, now: h.now() }), createHash("sha256").update(body).digest("base64url"), "before", "before");
+    await hub.heard;
+    assert.deepEqual(await ring(), [null, inAMinute, []]);
+    hub.answers();
+    assert.deepEqual([(await woken).error, hub.asked], ["station_not_member", [`${HUB}/.well-known/monoid-hub-identity`]], "its keys known, it is heard");
+    await minuteOn();
+    assert.deepEqual(await ring(), [null, inAMinute, LATE_NAMES.slice(0, 1)]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("an alarm that fails at what it does for others says so, makes no late index, and goes off again soon, each time later", async () => {
+  const h = await harness();
+  try {
+    const { dir, ring, minuteOn, inAMinute } = await fromBeforeLate(h);
+    await minuteOn();
+    await dir.sqlRun("ALTER TABLE activity_push RENAME TO away");
+    const failure = "Error: no such table: activity_push: SQLITE_ERROR";
+    for (const seconds of [2, 4, 8, 16, 32, 60, 60]) assert.deepEqual(await ring(), [failure, (h.now() + seconds) * 1000, []]);
+    // Not even the alarm can be set: what failed first is still what it says (and the platform, told so, tries again).
+    assert.deepEqual(await ring("no alarm set (test)"), [failure, null, []]);
+    // Put right, it goes on; and failing again, it is soon at first again.
+    await dir.sqlRun("ALTER TABLE away RENAME TO activity_push");
+    assert.deepEqual(await ring(), [null, inAMinute, LATE_NAMES.slice(0, 1)]);
+    await dir.sqlRun("ALTER TABLE activity_push RENAME TO away");
+    assert.deepEqual(await ring(), [failure, (h.now() + 2) * 1000, LATE_NAMES.slice(0, 1)]);
   } finally {
     await h.close();
   }

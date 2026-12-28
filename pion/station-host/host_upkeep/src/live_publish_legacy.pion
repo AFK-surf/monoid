@@ -117,6 +117,73 @@ fn live_recover_attachment_unlocked(
   Ok(None)
 }
 
+// True when `hash` lives only in an un-meta'd native chunk of `current` and is absent from `tf`.
+fn live_at_risk_native_chunk(current : Option[LiveHead], tf : Map[String, Int64], hash : String) -> Bool {
+  match current {
+    Some(cur) => !cur.legacy && cur.chunks.contains(hash) && cur.meta.get(hash).is_none() && !tf.contains(hash)
+    None => false
+  }
+}
+
+// Recover a missing local attachment from an existing verified native head before releasing its last S3 copy.
+fn live_recover_native_attachment_unlocked(
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  carry : LiveCarry,
+  hash : String,
+  size : Int64,
+) -> Result[Option[station_replica::FileMeta], String] {
+  if size < 0L || size > PLACE_MOST.to_int64() { return Ok(None) }
+  let candidates : Array[LiveHead] = []
+  let seen_gen : Map[String, Bool] = Map::new()
+  if let Some(cur) = plan.current {
+    if !cur.legacy {
+      candidates.push(cur)
+      seen_gen.set(cur.head.gen, true)
+    }
+  }
+  for gen in plan.heads.keys() {
+    if seen_gen.contains(gen) { continue }
+    let h = plan.heads[gen]
+    if !h.legacy { candidates.push(h) }
+  }
+  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  let tried : Map[String, Bool] = Map::new()
+  for h in candidates {
+    let in_files = h.head.files.get(hash) == Some(size)
+    let in_tf = match h.head.transcript_files {
+      Some(tf) => tf.get(hash) == Some(size)
+      None => false
+    }
+    if !in_files && !in_tf { continue }
+    let (stored, source) = match h.meta.get(hash) {
+      Some(m) => {
+        if !in_files { continue }
+        (m.stored_sha256, "cas:" + m.stored_sha256)
+      }
+      None => {
+        if !in_tf || !h.chunks.contains(hash) || h.manifests.contains(hash) { continue }
+        (hash, "chunk:" + hash)
+      }
+    }
+    if stager.absent.contains(stored) { continue }
+    if tried.contains(source) { continue }
+    tried.set(source, true)
+    let bytes = match plan.view.read(h, "", hash) {
+      Ok(Some(b)) => b
+      Ok(None) => continue
+      Err(e) if e == not_found || e == "Missing S3 copy reference" => continue
+      Err(e) => return Err(e)
+    }
+    if bytes.length().to_int64() != size || crypto::sha256_hex(bytes) != hash {
+      return Err("Invalid S3 attachment")
+    }
+    let meta = s3_step("pack", fn() { stager.send_file(carry, "", hash, bytes, false, false, None) })?
+    return Ok(Some(meta))
+  }
+  Ok(None)
+}
+
 fn live_stage_missing_attachment(
   plan : LivePlan,
   stager : LiveStagedPass,
@@ -126,10 +193,13 @@ fn live_stage_missing_attachment(
   step_stats : Option[S3StepStats] = None,
   reason : String = "missing",
 ) -> Result[Unit, String] {
-  let recovered = if plan.legacy.length() > 0 {
+  let mut recovered = if plan.legacy.length() > 0 {
     live_recover_attachment_unlocked(plan, stager, carry, hash, size)?
   } else {
     None
+  }
+  if recovered is None {
+    recovered = live_recover_native_attachment_unlocked(plan, stager, carry, hash, size)?
   }
   match recovered {
     Some(m) => stager.meta.set(hash, m)
@@ -212,6 +282,15 @@ fn live_step_landed_chunks(
   for h in tf.keys() {
     if present.contains(h) || newly.contains(h) { out.push(h) }
   }
+  out
+}
+
+fn live_released_chunks(cat : Catalog, inv : LiveInventory) -> Array[String] {
+  let out : Array[String] = []
+  for r in cat.released.keys() {
+    if r.starts_with("c:") { out.push(r.slice(2, r.length())) }
+  }
+  for h in inv.broken.keys() { out.push(h) }
   out
 }
 

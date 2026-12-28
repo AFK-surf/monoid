@@ -6,8 +6,7 @@ import "crypto"
 import "host_runtime"
 import "station_replica"
 
-// Half of `Catalog::sweep`'s 24h (86400000 ms) grace window: an object uploaded more recently
-// than this with no concurrent sweep in the same process cannot have been retired by GC.
+// Half of `Catalog::sweep`'s 24h grace window: newer objects with no local sweep stay live.
 let LIVE_SWEEP_VERIFY_MS : Int64 = 43200000L
 
 struct LiveStagedCas {
@@ -66,6 +65,7 @@ struct LiveStagedPass {
   verified_sweep_paths : Map[String, Int64]
   uploaded_paths : Array[String]
   present : Map[String, Bool]
+  absent : Map[String, Bool]
   newly_written : Map[String, Bool]
   meta : Map[String, station_replica::FileMeta]
   mut attachment_budget : Int
@@ -82,7 +82,7 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     seed: crypto::bytes_to_hex(ca_nonce()?), seq: 0, base: view.cat.base, ws: view.ws, origin: view.origin, key: view.key,
     client: view.client, sink: view.cat.sink, cas_order: [], cas_by_stored: Map::new(), bundles: [], bundles_seen: Map::new(),
     bundle_items: [], bundle_item_set: Map::new(), logs_by_batch: Map::new(), resolved_logs: Map::new(), verified_logs: Map::new(),
-    verified_sweep_paths: Map::new(), uploaded_paths: [], present: Map::new(), newly_written: Map::new(), meta: Map::new(),
+    verified_sweep_paths: Map::new(), uploaded_paths: [], present: Map::new(), absent: Map::new(), newly_written: Map::new(), meta: Map::new(),
     attachment_budget: 8388608, staged_bytes: 0L, sent: 0, missing: 0, stepped: false, files_left: false, logs_left: false,
   })
 }
@@ -358,6 +358,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   let stager = LiveStagedPass::new(plan.view)?
   if let Some(ss) = step_stats { ss.skip_missing = 0; ss.skip_oversized = 0; ss.skip_read_err = 0 }
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
+  for h in plan.inv_absent { stager.absent.set(h, true) }
   let paths : Map[String, String] = Map::new()
   let ask = fn(batch : Array[String]) -> Result[Unit, String] {
     if batch.length() == 0 { return Ok(()) }
@@ -389,7 +390,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if small == 2 { break }
       }
     }
-    if plan.steps && stager.sent > 0 && (stager.staged_bytes >= step_staged || clock_monotonic_us() >= step_at) {
+    if plan.steps && stager.sent > 0 && (stager.staged_bytes >= step_staged || clock_monotonic_us() >= step_at) && !(i < plan.attachments && live_at_risk_native_chunk(plan.current, tf, plan.need[i])) {
       stager.stepped = true
       stager.files_left = i < plan.attachments
       break
@@ -471,6 +472,7 @@ enum LiveCommitOutcome {
   Committed(LivePass)
   Stepped
   Retry(Bool)
+  RetryKeepPacks
 }
 
 fn live_commit_pass(
@@ -485,7 +487,7 @@ fn live_commit_pass(
   prewrite : Option[LivePrewrite] = None,
   allow_contended_retry : Bool = false,
   legacy_reuse_check : Option[LegacyReuseCheck] = None, step_stats : Option[S3StepStats] = None,
-  on_landed : (Array[String]) -> Unit = fn(_) {}, verified_packs : Option[LiveVerifiedPacks] = None,
+  on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {}, verified_packs : Option[LiveVerifiedPacks] = None,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
   rollback_paths : Option[Array[String]] = None,
 ) -> Result[LiveCommitOutcome, String] {
@@ -520,7 +522,7 @@ fn live_commit_pass(
       let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1
       let reopened = rr?
-      match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(Retry(true)) }
+      match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(if round_swept { Retry(true) } else { RetryKeepPacks }) }
       if plan.cat.drained_previous_pin != "" { cat.drained_previous_pin = plan.cat.drained_previous_pin }
       prev_set = Map::new()
       for p in plan.cat.previous { prev_set.set(p, true) }
@@ -658,6 +660,7 @@ fn live_commit_pass(
         }
         for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
         on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
+        on_released(live_released_chunks(cat, inv))
         carry.cas.clear()
         carry.bundle_entries.clear()
         carry.bundles.clear()
@@ -783,6 +786,7 @@ fn live_commit_pass(
     if stager.files_left || plan.partial || stager.stepped || wire_partial {
       on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
     }
+    on_released(live_released_chunks(cat, inv))
     if stager.files_left {
       carry.clear()
       return Ok(Stepped)
@@ -790,6 +794,6 @@ fn live_commit_pass(
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
-  if match res { Ok(Retry(true)) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
+  if match res { Ok(Retry(true)) | Ok(RetryKeepPacks) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
   res
 }

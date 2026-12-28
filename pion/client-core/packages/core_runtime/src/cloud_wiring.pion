@@ -718,7 +718,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
           bound_sub=me.sub,
           bound_session=sess_sid,
           shared_delete_failed=Some(sess.cred_disk_delete_failed),
-          mono_ms=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } / 1000L }),
+          mono_ms=Some(fn() -> Int64 { unsafe { pion_core_continuous_us() } / 1000L }),
         )
         wire_live_cloud_sync(sess, created, me.sub, sess_sid)
         sess.cloud = Some(created)
@@ -1023,7 +1023,7 @@ fn rebind_cloud_for_account(
         bound_sub=sub,
         bound_session=session_id,
         shared_delete_failed=Some(sess.cred_disk_delete_failed),
-        mono_ms=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } / 1000L }),
+        mono_ms=Some(fn() -> Int64 { unsafe { pion_core_continuous_us() } / 1000L }),
       )
       wire_live_cloud_sync(sess, created, sub, session_id)
       sess.cloud = Some(created)

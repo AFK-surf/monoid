@@ -636,11 +636,16 @@ fn s3_run_live_sync_pinned(
     }
     s3_unpin_chunk_hashes(exports, closed, ticket, release)
   }
+  let on_released = fn(hashes : Array[String]) -> Unit {
+    if let Some(seen) = landed_chunks {
+      for h in hashes { let _ = seen.remove(h) }
+    }
+  }
   // Cold close sets `closed = 1` before the final publish while `stop` remains uncancelled; only `stop` aborts here.
   let r = if host_runtime::cancelled(level.stop) {
     Err(s3_failed(S3_STOPPED))
   } else {
-    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
+    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_released=on_released, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
   }
   let keep = match r {
     Err(e) => e.reason == "stepped" && !host_runtime::cancelled(level.stop) && closed.load() == 0

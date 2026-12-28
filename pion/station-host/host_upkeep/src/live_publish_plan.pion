@@ -336,20 +336,23 @@ fn live_build_plan(
       _ => need.push(hash)
     }
   }
+  let need_ordered : Array[String] = []
+  for hash in need { if live_at_risk_native_chunk(current, tf, hash) { need_ordered.push(hash) } }
+  for hash in need { if !live_at_risk_native_chunk(current, tf, hash) { need_ordered.push(hash) } }
   let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
-  let attachments = need.length()
+  let attachments = need_ordered.length()
   let local : Array[String] = []
   let shared : Array[String] = []
-  for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
-  if !partial { for hash in pending { need.push(hash) } }
+  for hash in need_ordered { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
+  if !partial { for hash in pending { need_ordered.push(hash) } }
   let hot = base.is_some()
   let steps = match current { Some(h) => !h.legacy && h.head.transcript_manifest.is_none(); None => true }
   let retire_planned = retire && !head.partial && !partial
   let (old_logs, log_prefix, log_check, log_required, prior_objects) = live_plan_logs(head, heads, base, retire_planned)?
   Ok(Planned(LivePlan::{
     cat: snap.cat, view: snap.view, base: base, heads: heads, legacy: legacy, current: current, single: single, inv: inv,
-    meta: meta, need: need, pending: pending, partial: partial, attachments: attachments, local: local,
+    meta: meta, need: need_ordered, pending: pending, partial: partial, attachments: attachments, local: local,
     shared: shared, hot: hot, steps: steps, retire_planned: retire_planned, prior_objects: prior_objects,
     old_logs: old_logs, log_prefix: log_prefix, log_check: log_check, log_required: log_required,
     verified_cas: inv_state.verified_cas, verified_small: inv_state.verified_small,

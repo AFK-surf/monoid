@@ -294,6 +294,7 @@ test "s3_wave10h2: step_present contention and sweep fail closed with 0 locked S
   match del_commit {
     Retry(true) => debug_assert(vp_del.step.pin == "", "deleted c:<cas_h> Retry(true) cleared vp.step")
     Retry(false) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Retry(false)")
+    RetryKeepPacks => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got RetryKeepPacks")
     Committed(_) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Committed")
     Stepped => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Stepped")
   }

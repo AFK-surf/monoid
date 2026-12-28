@@ -458,6 +458,7 @@ fn Catalog::prewrite_dirty_leaves(
   stopped_err : String = "Archive cancelled",
   before_put : () -> Unit = fn() {},
   on_abort : () -> Unit = fn() {},
+  on_abort_err : (String) -> Unit = fn(_) {},
 ) -> Result[Map[String, PrewrittenLeaf], String] {
   let out : Map[String, PrewrittenLeaf] = Map::new()
   let dirty_prefixes = self.dirty.keys()
@@ -493,8 +494,9 @@ fn Catalog::prewrite_dirty_leaves(
         }
       }
       Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => return Err(e)
-      Err(_) => {
+      Err(e) => {
         on_abort()
+        on_abort_err(e)
         return Ok(out)
       }
     }
@@ -538,6 +540,7 @@ fn Catalog::prewrite_root(
   stopped_err : String = "Archive cancelled",
   before_put : () -> Unit = fn() {},
   on_abort : () -> Unit = fn() {},
+  on_abort_err : (String) -> Unit = fn(_) {},
 ) -> Result[Option[PrewrittenRoot], String] {
   if !(self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0) {
     return Ok(None)
@@ -592,8 +595,9 @@ fn Catalog::prewrite_root(
       uploaded_at_ms: uploaded_at_ms,
     }))
     Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => Err(e)
-    Err(_) => {
+    Err(e) => {
       on_abort()
+      on_abort_err(e)
       Ok(None)
     }
   }

@@ -201,7 +201,8 @@ fn dcu_delete_plan_matches_prewritten(
   valid_pw : Map[String, PrewrittenLeaf],
   valid_pw_root : Option[PrewrittenRoot],
 ) -> Bool {
-  if valid_pw_root.is_none() { return false }
+  let needs_root = plan.root_dirty || plan.dirty_pages.length() > 0 || plan.retired.length() > 0
+  if needs_root && valid_pw_root.is_none() { return false }
   if catalog_stale_prewritten_count(cat, valid_pw) != 0 { return false }
   for p in plan.dirty_pages.keys() {
     if plan.dirty_pages[p].length() > 0 && !valid_pw.contains(p) { return false }

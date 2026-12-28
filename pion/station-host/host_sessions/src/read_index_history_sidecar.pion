@@ -710,7 +710,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     zstd_unpack=unpack,
     now_ms=now,
     world=w_opt,
-    trust_append_only=false,
+    trust_append_only=true,
     wall_ms=wall,
     force_rebuild=eff_force,
     is_cancelled=cancel_cb,

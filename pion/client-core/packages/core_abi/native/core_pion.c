@@ -156,7 +156,7 @@ typedef struct core_msg_node {
     size_t blen;
     // bytes came beside it, none of them included (`bytes` NULL when none): passed on as bytes, never as none
     int has_bytes;
-    // when `mb_core_send` queued it (`mono_now_ns`): how long it waited is told to the driver (`mb_core_taken_wait_ms`)
+    // when `mb_core_send` queued it (`uptime_now_ns`): how long it waited is told to the driver (`mb_core_taken_wait_ms`)
     int64_t queued_ns;
     // what it is to the queue's order (`classify_core_msg`, `queue_locked`)
     uint8_t prio;
@@ -848,6 +848,22 @@ static int64_t mono_now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
+// Awake-only monotonic clock in nanoseconds for queue-wait attribution (`queued_ms`), aligned with
+// `pion_core_mono_us()` and `core_steps.pion`. Condition-variable deadlines remain on `mono_now_ns()`.
+static int64_t uptime_now_ns(void) {
+    struct timespec ts;
+#if defined(__APPLE__) && defined(CLOCK_UPTIME_RAW)
+    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0) {
+        return 0;
+    }
+#else
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+#endif
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
 // Waits on `g_cond` (holding `g_lock`) until the monotonic `deadline_ns`, `now_ns` being earlier.
 // Callers re-check every condition afterwards, so spurious wakeups only cause one more loop round.
 static void timed_wait_locked(int64_t deadline_ns, int64_t now_ns) {
@@ -1101,7 +1117,9 @@ static void *core_worker_main(void *arg) {
             if (node->prio == CORE_MSG_PRIO_CHAT_SUB) {
                 __atomic_sub_fetch(&g_open_waiting, 1, __ATOMIC_RELEASE);
             }
-            g_taken_wait_ms = (mono_now_ns() - node->queued_ns) / 1000000;
+            int64_t taken_ns = uptime_now_ns();
+            int64_t wait_ns = (taken_ns > 0 && node->queued_ns > 0) ? (taken_ns - node->queued_ns) : 0;
+            g_taken_wait_ms = wait_ns > 0 ? wait_ns / 1000000 : 0;
             watch_work(1);
             mb_core_driver_t cur_drv = g_driver;
             pthread_mutex_unlock(&g_lock);
@@ -1386,7 +1404,7 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
         free_msg_node(node);
         return;
     }
-    node->queued_ns = mono_now_ns();
+    node->queued_ns = uptime_now_ns();
     queue_locked(node);
     watch_work(0);
     __atomic_add_fetch(&g_queued, 1, __ATOMIC_RELEASE);

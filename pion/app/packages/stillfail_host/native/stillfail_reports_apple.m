@@ -987,25 +987,110 @@ static NSDictionary *sf_native_mem_props(NSDictionary *before, NSDictionary *aft
   return n;
 }
 
-/// The Pion runtime's allocator as `pion_rt_allocator_stats` says it (`st[0..6]`: mapped slab pages, a page's bytes,
-/// partly free pages, lists other threads freed into, TLS medium caches' bytes, threads with caches, trims asked), as a
-/// snapshot keeps it (`pion_slab`); nil where the runtime has none of it (no Pion slab, or no Pion runtime at all).
-__attribute__((unused)) static NSDictionary *sf_pion_slab_from_stats(const int64_t st[7]) {
-  if (!(st[0] > 0 || st[4] > 0 || st[5] > 0 || st[6] > 0)) return nil;
+/// The Pion runtime's allocator as `pion_rt_allocator_stats` (and optional `pion_rt_allocator_slab_classes`) says it.
+/// Slots `0..6` match legacy runtimes: mapped slab pages, a page's bytes, partly free pages (always 0 under
+/// `PION_SLAB_VM`), lists other threads freed into, TLS medium caches' bytes, live threads, trims asked.
+/// Slots `7..14` (`count >= 15`) add `PION_SLAB_VM` diagnostics: advised bytes, slab live bytes, slab live objects,
+/// medium live bytes, large VM live bytes, large VM cached bytes, threads with a trim flush pending, medium live objects.
+/// `clsRows` holds `clsCount` (clamped to `0..16`) rows of 5 `int64_t`: `[class_bytes, mapped_pages, advised_bytes,
+/// live_objects, live_bytes]`. Returns nil where the runtime reports no slab, medium, or large VM usage.
+typedef struct {
+  int64_t class_bytes;
+  int64_t mapped_bytes;
+  int64_t res_bytes;
+  int64_t live_bytes;
+} sf_slab_class_item;
+
+__attribute__((unused)) static NSDictionary *sf_pion_slab_from_stats_v2(
+    const int64_t *st, int32_t count, const int64_t *clsRows, int32_t clsCount) {
+  if (!st || count < 7) return nil;
+  BOOL hasExt = (count >= 15);
+  BOOL nonEmpty = (st[0] > 0 || st[4] > 0 || st[5] > 0 || st[6] > 0);
+  if (hasExt) nonEmpty = nonEmpty || st[8] > 0 || st[10] > 0 || st[11] > 0 || st[12] > 0;
+  if (!nonEmpty) return nil;
   int64_t pageBytes = st[1] > 0 ? st[1] : 0;
   int64_t mapped = st[0] > 0 && pageBytes > 0 && st[0] <= INT64_MAX / pageBytes ? st[0] * pageBytes : 0;
-  return @{
+  NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:@{
     @"mapped_bytes" : @(mapped),
     @"partial_pages" : @(st[2] > 0 ? st[2] : 0),
     @"remote_lists" : @(st[3] > 0 ? st[3] : 0),
     @"med_bytes" : @(st[4] > 0 ? st[4] : 0),
     @"tls_threads" : @(st[5] > 0 ? st[5] : 0),
     @"trim_epoch" : @(st[6] > 0 ? st[6] : 0),
-  };
+  }];
+  if (hasExt) {
+    d[@"advised_bytes"] = @(st[7] > 0 ? st[7] : 0);
+    d[@"live_bytes"] = @(st[8] > 0 ? st[8] : 0);
+    d[@"live_objects"] = @(st[9] > 0 ? st[9] : 0);
+    d[@"med_live_bytes"] = @(st[10] > 0 ? st[10] : 0);
+    d[@"lvm_live_bytes"] = @(st[11] > 0 ? st[11] : 0);
+    d[@"lvm_cached_bytes"] = @(st[12] > 0 ? st[12] : 0);
+    d[@"trim_pending"] = @(st[13] > 0 ? st[13] : 0);
+    d[@"med_objects"] = @(st[14] > 0 ? st[14] : 0);
+  }
+  if (clsRows && clsCount > 0 && pageBytes > 0) {
+    int32_t lim = clsCount > 16 ? 16 : clsCount;
+    sf_slab_class_item items[16];
+    int nItems = 0;
+    BOOL anyRes = NO;
+    for (int32_t i = 0; i < lim; i++) {
+      const int64_t *r = clsRows + (size_t)i * 5u;
+      int64_t cb = r[0] > 0 ? r[0] : 0;
+      int64_t pages = r[1] > 0 ? r[1] : 0;
+      int64_t adv = r[2] > 0 ? r[2] : 0;
+      int64_t live = r[4] > 0 ? r[4] : 0;
+      if (cb <= 0 || pages <= 0 || pages > INT64_MAX / pageBytes) continue;
+      int64_t cmapped = pages * pageBytes;
+      int64_t res = cmapped > adv ? cmapped - adv : 0;
+      if (res >= SF_MIB) anyRes = YES;
+      items[nItems++] = (sf_slab_class_item){cb, cmapped, res, live};
+    }
+    sf_slab_class_item kept[16];
+    int nKept = 0;
+    for (int i = 0; i < nItems; i++) {
+      if (anyRes ? (items[i].res_bytes >= SF_MIB) : (items[i].mapped_bytes >= SF_MIB)) {
+        kept[nKept++] = items[i];
+      }
+    }
+    for (int i = 1; i < nKept; i++) {
+      sf_slab_class_item cur = kept[i];
+      int j = i - 1;
+      while (j >= 0) {
+        sf_slab_class_item prev = kept[j];
+        BOOL before = (cur.res_bytes > prev.res_bytes) ||
+                      (cur.res_bytes == prev.res_bytes && cur.mapped_bytes > prev.mapped_bytes) ||
+                      (cur.res_bytes == prev.res_bytes && cur.mapped_bytes == prev.mapped_bytes &&
+                       cur.class_bytes < prev.class_bytes);
+        if (!before) break;
+        kept[j + 1] = prev;
+        j--;
+      }
+      kept[j + 1] = cur;
+    }
+    if (nKept > 0) {
+      int topN = nKept > 3 ? 3 : nKept;
+      NSMutableArray<NSDictionary *> *top = [NSMutableArray arrayWithCapacity:(NSUInteger)topN];
+      for (int i = 0; i < topN; i++) {
+        [top addObject:@{
+          @"class_bytes" : @(kept[i].class_bytes),
+          @"res_bytes" : @(kept[i].res_bytes),
+          @"live_bytes" : @(kept[i].live_bytes),
+        }];
+      }
+      d[@"top_classes"] = top;
+    }
+  }
+  return d;
 }
 
-/// What a summary says of the Pion slab (`sf_pion_slab_from_stats`): `pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)`, with
-/// what its mapped pages grew since the window began (`+24`) where both ends have it and it moved; nil with none.
+__attribute__((unused)) static NSDictionary *sf_pion_slab_from_stats(const int64_t st[7]) {
+  return sf_pion_slab_from_stats_v2(st, 7, NULL, 0);
+}
+
+/// What a summary says of the Pion slab (`sf_pion_slab_from_stats_v2`):
+/// legacy 7-slot: `pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)`
+/// 15-slot VM: `pion_slab=180MB(live=90MB,adv=40MB,med=12/4MB,lvm=8/2MB,thr=3,pend=1,ep=9,cls=64:80/50)`
+/// with what its mapped pages grew since the window began (`+24`) where both ends have it and it moved; nil with none.
 static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after) {
   uint64_t mapped = 0;
   if (!after || !sf_snap_u64(after, @"mapped_bytes", &mapped)) return nil;
@@ -1015,13 +1100,48 @@ static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after)
   sf_snap_u64(after, @"tls_threads", &threads);
   sf_snap_u64(after, @"trim_epoch", &epoch);
   int64_t mappedMb = (int64_t)(mapped / SF_MIB);
+  int64_t medMb = (int64_t)(med / SF_MIB);
   NSString *grew = @"";
   if (before && sf_snap_u64(before, @"mapped_bytes", &mappedBefore)) {
     int64_t d = mappedMb - (int64_t)(mappedBefore / SF_MIB);
     if (d != 0) grew = [NSString stringWithFormat:@"%+lld,", d];
   }
-  return [NSString stringWithFormat:@"pion_slab=%lldMB(%@p=%llu,med=%lldMB,thr=%llu,ep=%llu)", mappedMb, grew,
-                                    partial, (int64_t)(med / SF_MIB), threads, epoch];
+  uint64_t advised = 0, live = 0, medLive = 0, lvmLive = 0, lvmCached = 0, trimPending = 0;
+  BOOL hasExt = sf_snap_u64(after, @"live_bytes", &live);
+  hasExt = sf_snap_u64(after, @"advised_bytes", &advised) || hasExt;
+  hasExt = sf_snap_u64(after, @"trim_pending", &trimPending) || hasExt;
+  hasExt = sf_snap_u64(after, @"med_live_bytes", &medLive) || hasExt;
+  hasExt = sf_snap_u64(after, @"lvm_live_bytes", &lvmLive) || hasExt;
+  hasExt = sf_snap_u64(after, @"lvm_cached_bytes", &lvmCached) || hasExt;
+  NSArray *topClasses = sf_array(after[@"top_classes"]);
+  hasExt = (topClasses != nil) || hasExt;
+  if (!hasExt) {
+    return [NSString stringWithFormat:@"pion_slab=%lldMB(%@p=%llu,med=%lldMB,thr=%llu,ep=%llu)",
+                                      mappedMb, grew, partial, medMb, threads, epoch];
+  }
+  int64_t medLiveMb = (int64_t)(medLive / SF_MIB);
+  NSString *medStr = medLiveMb > 0 ? [NSString stringWithFormat:@"%lld/%lldMB", medMb, medLiveMb]
+                                   : [NSString stringWithFormat:@"%lldMB", medMb];
+  int64_t lvmLiveMb = (int64_t)(lvmLive / SF_MIB);
+  int64_t lvmCachedMb = (int64_t)(lvmCached / SF_MIB);
+  NSString *lvmStr = (lvmLiveMb > 0 || lvmCachedMb > 0)
+                         ? [NSString stringWithFormat:@",lvm=%lld/%lldMB", lvmLiveMb, lvmCachedMb]
+                         : @"";
+  NSMutableArray<NSString *> *clsItems = [NSMutableArray array];
+  for (id item in topClasses) {
+    if (clsItems.count >= 3) break;
+    NSDictionary *row = sf_dict(item);
+    uint64_t cb = 0, res = 0, clsLive = 0;
+    if (!row || !sf_snap_u64(row, @"class_bytes", &cb) || cb == 0) continue;
+    sf_snap_u64(row, @"res_bytes", &res);
+    sf_snap_u64(row, @"live_bytes", &clsLive);
+    [clsItems addObject:[NSString stringWithFormat:@"%llu:%lld/%lld", cb, (int64_t)(res / SF_MIB),
+                                                   (int64_t)(clsLive / SF_MIB)]];
+  }
+  NSString *clsStr = clsItems.count ? [@",cls=" stringByAppendingString:[clsItems componentsJoinedByString:@","]] : @"";
+  return [NSString stringWithFormat:@"pion_slab=%lldMB(%@live=%lldMB,adv=%lldMB,med=%@%@,thr=%llu,pend=%llu,ep=%llu%@)",
+                                    mappedMb, grew, (int64_t)(live / SF_MIB), (int64_t)(advised / SF_MIB), medStr,
+                                    lvmStr, threads, trimPending, epoch, clsStr];
 }
 
 #if !TARGET_OS_IPHONE
@@ -1034,6 +1154,7 @@ static NSString *sf_pion_slab_summary(NSDictionary *before, NSDictionary *after)
 /// The Pion runtime's allocator counts (`pion_rt.c`, linked into every program that builds this file but the test).
 /// Called by name, never looked up: the app is linked with `-dead_strip`, which drops a symbol nothing references.
 extern void pion_rt_allocator_stats(int64_t *out, int32_t count);
+extern int32_t pion_rt_allocator_slab_classes(int64_t *out, int32_t max_classes);
 #endif
 
 /// What Metal has allocated on the app's drawing device, set by the app's host (sf_mem_watch_start) where it has one:
@@ -1154,10 +1275,14 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
   uint64_t metal = 0;
   if (sf_metal_allocated && sf_metal_allocated(&metal)) snap[@"metal_allocated"] = @(metal);
 #ifndef SF_REPORTS_PURE
-  // the Pion runtime's own allocator, what of `anon_0` is its slab pages and caches
-  int64_t pionSt[7] = {0};
-  pion_rt_allocator_stats(pionSt, 7);
-  NSDictionary *slab = sf_pion_slab_from_stats(pionSt);
+  // the Pion runtime's own allocator, what of `anon_0` is its slab pages, size classes, and caches
+  int64_t pionSt[15] = {0};
+  pion_rt_allocator_stats(pionSt, 15);
+  int64_t clsRows[16 * 5] = {0};
+  int32_t clsN = pion_rt_allocator_slab_classes(clsRows, 16);
+  if (clsN < 0) clsN = 0;
+  if (clsN > 16) clsN = 16;
+  NSDictionary *slab = sf_pion_slab_from_stats_v2(pionSt, 15, clsRows, clsN);
   if (slab) snap[@"pion_slab"] = slab;
 #endif
 

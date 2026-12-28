@@ -60,18 +60,12 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     }
   }
   take(t.rows)
-  for a in t.addresses {
-    match store::pc_profiles_of_station(self.db, a) {
-      sql::SqlResult::Ok(rs) => take(rs)
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-  }
-  for h in t.hosts {
-    match store::pc_profiles_hosted_by(self.db, ws, h) {
-      sql::SqlResult::Ok(rs) => take(rs)
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-  }
+  let by_st = store::pc_profiles_of_stations(self.db, t.addresses)
+  if by_st is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if by_st is sql::SqlResult::Ok(rs) { take(rs) }
+  let by_host = store::pc_profiles_hosted_by(self.db, ws, t.hosts)
+  if by_host is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if by_host is sql::SqlResult::Ok(rs) { take(rs) }
   // (a profile of a share is placed with its share's, which are read as it is: here those of none alone)
   let shares = t.shares.copy()
   let shares_seen : Map[String, Bool] = Map::new()
@@ -112,18 +106,12 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     pc_push_new(left.keys, left.keys_seen, key)
     drop_gone.push((m.address, m.pid))
   }
-  match store::pc_drop_members_batch(b, drop_gone) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if store::pc_drop_members_batch(b, drop_gone) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   if slice_plain {
     return sql::SqlResult::Ok(left)
   }
   // A profile can return through a station or share. Read its old place only after the removals.
-  match self.pc_place(b, ws, roster, plain, Map::new(), left) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if self.pc_place(b, ws, roster, plain, Map::new(), left) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match self.pc_regroup_step(b, ws, roster, left, fresh=t.sums) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(left)
@@ -150,10 +138,7 @@ fn ClientCore::pc_regroup_step(
       batch.push(left.plain[left.plain_at])
       left.plain_at = left.plain_at + 1
     }
-    match self.pc_place(b, ws, roster, batch, Map::new(), left) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if self.pc_place(b, ws, roster, batch, Map::new(), left) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     let said : Array[String] = []
     for i in from..<left.keys.length() {
       said.push(left.keys[i])
@@ -166,10 +151,7 @@ fn ClientCore::pc_regroup_step(
     left.shares_at = left.shares_at + 1
   }
   if shares.length() > 0 {
-    match self.pc_place_shares(b, ws, roster, shares, left) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if self.pc_place_shares(b, ws, roster, shares, left) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   if left.shares_at >= left.shares.length() {
     let keys : Array[String] = []
@@ -177,10 +159,7 @@ fn ClientCore::pc_regroup_step(
       keys.push(left.keys[left.keys_at])
       left.keys_at = left.keys_at + 1
     }
-    match self.pc_count_again(b, ws, roster, keys, left.heads, left.allowed, fresh) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if self.pc_count_again(b, ws, roster, keys, left.heads, left.allowed, fresh) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   let said : Array[String] = []
   for i in counted_from..<left.keys_at {
@@ -205,10 +184,7 @@ fn ClientCore::pc_place_shares(self : ClientCore, b : sql::Burst, ws : String, r
       ahead.push((r.address, r.pid, r.sum))
     }
   }
-  match self.pc_parse_ahead(ws, ahead) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if self.pc_parse_ahead(ws, ahead) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let all : Array[store::PcProfileRow] = []
   let identities : Map[String, present::AccountShare] = Map::new()
   for sh in shares {
@@ -250,10 +226,7 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
     if r.raw.is_none() { ahead.push((r.address, r.pid, r.sum)) }
     pairs.push((r.address, r.pid))
   }
-  match self.pc_parse_ahead(ws, ahead) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if self.pc_parse_ahead(ws, ahead) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let previous : Map[String, (String, store::PcMember)] = Map::new()
   match store::pc_members_by_pairs(self.db, pairs) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -299,10 +272,7 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
           None => false
         }
         if !kept {
-          match store::pc_put_member(b, ws, k, m, batch=Some(member_batch)) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            _ => ()
-          }
+          if store::pc_put_member(b, ws, k, m, batch=Some(member_batch)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         }
       }
       None => if was.is_some() {
@@ -310,10 +280,7 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
       }
     }
   }
-  match store::pc_drop_members_batch(b, drop_members) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if store::pc_drop_members_batch(b, drop_members) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match member_batch.flush(b) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
@@ -374,14 +341,8 @@ fn ClientCore::pc_count_again(
       None => ()
     }
   }
-  match self.pc_parse_ahead(ws, members_ahead) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  match self.pc_heads_ahead(roster, stations, heads) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if self.pc_parse_ahead(ws, members_ahead) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if self.pc_heads_ahead(roster, stations, heads) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let account_batch = store::PcBatch::new()
   // (an account whose representative's list this making did not write: its list read after with the others', a batch
   // at a time, never one an account)
@@ -411,10 +372,7 @@ fn ClientCore::pc_count_again(
   }
   // (no account reads another's members or ranks: theirs written once all are counted)
   for x in [member_batch, rank_batch] {
-    match x.flush(b) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if x.flush(b) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   if misses.length() > 0 {
     let pairs : Array[(String, String)] = []
@@ -426,10 +384,7 @@ fn ClientCore::pc_count_again(
       sql::SqlResult::Ok(x) => x
     }
     for m in misses {
-      match pc_account_put(b, ws, roster, m, names.get(pc_row_key(m.account.rep_address, m.account.rep_pid)).unwrap_or([]), Some(account_batch)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      if pc_account_put(b, ws, roster, m, names.get(pc_row_key(m.account.rep_address, m.account.rep_pid)).unwrap_or([]), Some(account_batch)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
   }
   match account_batch.flush(b) {

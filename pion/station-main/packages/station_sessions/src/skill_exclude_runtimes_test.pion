@@ -1,0 +1,297 @@
+// Unit tests for per-runtime skill filtering via `SKILL.md` frontmatter
+// (`exclude_runtimes` / `exclude-runtimes`).
+
+fn expect_rt_list(actual : Array[String], expected : Array[String], msg : String) -> Unit {
+  if actual.length() != expected.length() {
+    panic(msg + ": length mismatch")
+  }
+  for i in 0..<expected.length() {
+    if actual[i] != expected[i] {
+      panic(msg + ": element mismatch at " + i.to_string())
+    }
+  }
+}
+
+test "skill_exclude_runtimes_frontmatter_parsing" {
+  // Inline flow list: single item, mixed quotes, empty list, deduplication, case-insensitivity.
+  let (fm1, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: [claude]\n---\n")
+  expect_rt_list(fm1.exclude_runtimes, ["claude"], "inline single")
+  if !frontmatter_excludes_runtime(fm1, "claude") || !frontmatter_excludes_runtime(fm1, "CLAUDE") {
+    panic("frontmatter_excludes_runtime should match case-insensitively")
+  }
+  if frontmatter_excludes_runtime(fm1, "codex") || frontmatter_excludes_runtime(fm1, "") {
+    panic("frontmatter_excludes_runtime should not match other or empty runtime")
+  }
+
+  let (fm2, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude-runtimes: [Claude, \"codex\", 'AGY', claude]\n---\n")
+  expect_rt_list(fm2.exclude_runtimes, ["claude", "codex", "agy"], "inline quoted + dedup")
+
+  let (fm3, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: []\n---\n")
+  expect_rt_list(fm3.exclude_runtimes, [], "inline empty list")
+
+  // Single value and comma-separated values.
+  let (fm4, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: claude\n---\n")
+  expect_rt_list(fm4.exclude_runtimes, ["claude"], "single value")
+
+  let (fm5, _) = parse_skill_frontmatter("---\nname: demo-skill\nExclude-Runtimes: claude, agy\n---\n")
+  expect_rt_list(fm5.exclude_runtimes, ["claude", "agy"], "comma-separated + mixed-case key")
+
+  // Indented YAML block list with comments and blank lines, followed by another top-level key.
+  let block_indented = "---\nname: internal-tool\nexclude_runtimes:\n  # skip these runtimes\n  - Claude\n\n  - \"codex\"\ndescription: preserved after block\n---\n# Body"
+  let (fm6, _) = parse_skill_frontmatter(block_indented)
+  expect_rt_list(fm6.exclude_runtimes, ["claude", "codex"], "indented block list")
+  if fm6.description != Some("preserved after block") {
+    panic("subsequent top-level key must not be swallowed after indented block list")
+  }
+
+  // Zero-indent YAML block list followed by another top-level key.
+  let block_zero = "---\nname: internal-tool\nexclude-runtimes:\n- claude\n# comment\n- 'agy'\ndescription: kept after zero-indent\n---\n"
+  let (fm7, _) = parse_skill_frontmatter(block_zero)
+  expect_rt_list(fm7.exclude_runtimes, ["claude", "agy"], "zero-indent block list")
+  if fm7.description != Some("kept after zero-indent") {
+    panic("subsequent top-level key must not be swallowed after zero-indent block list")
+  }
+
+  // Inline `#` comments on flow list, single value, and block list items.
+  let (fm_c1, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: [claude] # inline note\n---\n")
+  expect_rt_list(fm_c1.exclude_runtimes, ["claude"], "inline comment on flow list")
+
+  let (fm_c2, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: claude # single note\n---\n")
+  expect_rt_list(fm_c2.exclude_runtimes, ["claude"], "inline comment on single value")
+
+  let (fm_c3, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: # header note\n  - claude # item note\n  - \"codex\" # quoted note\ndescription: still here\n---\n")
+  expect_rt_list(fm_c3.exclude_runtimes, ["claude", "codex"], "inline comment on block list")
+  if fm_c3.description != Some("still here") {
+    panic("subsequent top-level key must be preserved after commented block list")
+  }
+
+  // Unclosed / truncated frontmatter fails closed for any non-empty runtime.
+  let unclosed_text = "---\nname: truncated-skill\nexclude_runtimes: [claude]\n"
+  let (fm_u, _) = parse_skill_frontmatter(unclosed_text)
+  if !fm_u.unclosed {
+    panic("unclosed frontmatter must set unclosed = true")
+  }
+  if !frontmatter_excludes_runtime(fm_u, "claude") || !frontmatter_excludes_runtime(fm_u, "codex") {
+    panic("unclosed frontmatter must fail closed for any non-empty runtime")
+  }
+  if frontmatter_excludes_runtime(fm_u, "") {
+    panic("empty runtime must not be excluded even when unclosed")
+  }
+  if !skill_text_excludes_runtime(unclosed_text, "agy") {
+    panic("skill_text_excludes_runtime must fail closed on unclosed frontmatter")
+  }
+
+  // Unclosed / unmatched brackets in inline flow list fail closed.
+  let (fm_ub1, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: [claude\n---\n")
+  if !fm_ub1.invalid_exclude || !frontmatter_excludes_runtime(fm_ub1, "codex") || frontmatter_excludes_runtime(fm_ub1, "") {
+    panic("unclosed '[' must set invalid_exclude and fail closed for non-empty runtimes")
+  }
+  let (fm_ub2, _) = parse_skill_frontmatter("---\nname: demo-skill\nexclude_runtimes: claude]\n---\n")
+  if !fm_ub2.invalid_exclude || !frontmatter_excludes_runtime(fm_ub2, "agy") {
+    panic("unmatched ']' must set invalid_exclude and fail closed")
+  }
+
+  // Frontmatter exceeding 8192 bytes fails closed in skill_text_excludes_runtime even with full text input.
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<8300 {
+    pad_sb.write_string("a")
+  }
+  let huge_fm = "---\nname: huge-fm\ndescription: " + pad_sb.to_string() + "\nexclude_runtimes: []\n---\n# Body\n"
+  if !skill_text_excludes_runtime(huge_fm, "claude") || !skill_text_excludes_runtime(huge_fm, "codex") {
+    panic("frontmatter exceeding 8192 bytes must fail closed in skill_text_excludes_runtime")
+  }
+  if skill_text_excludes_runtime(huge_fm, "") {
+    panic("empty runtime must not be excluded on huge frontmatter")
+  }
+
+  // Exact 8192-byte boundary for closing `---`: without trailing newline fails closed, with trailing newline succeeds.
+  let prefix = "---\nname: exact\ndescription: "
+  let pad_no_nl = StringBuilder::new()
+  for _ in 0..<(SKILL_HEAD_MAX_BYTES - prefix.length() - 4) {
+    pad_no_nl.write_string("a")
+  }
+  let exact_no_nl = prefix + pad_no_nl.to_string() + "\n---"
+  if exact_no_nl.to_bytes().length() != SKILL_HEAD_MAX_BYTES {
+    panic("exact_no_nl length setup mismatch")
+  }
+  let (fm_exact_no_nl, _) = parse_skill_frontmatter(exact_no_nl)
+  if !fm_exact_no_nl.unclosed || !skill_text_excludes_runtime(exact_no_nl, "claude") {
+    panic("closing --- ending exactly at byte 8192 without trailing newline must fail closed")
+  }
+
+  let pad_with_nl = StringBuilder::new()
+  for _ in 0..<(SKILL_HEAD_MAX_BYTES - prefix.length() - 5) {
+    pad_with_nl.write_string("a")
+  }
+  let exact_with_nl = prefix + pad_with_nl.to_string() + "\n---\n"
+  if exact_with_nl.to_bytes().length() != SKILL_HEAD_MAX_BYTES {
+    panic("exact_with_nl length setup mismatch")
+  }
+  let (fm_exact_with_nl, _) = parse_skill_frontmatter(exact_with_nl)
+  if fm_exact_with_nl.unclosed || skill_text_excludes_runtime(exact_with_nl, "claude") {
+    panic("closing --- ending at byte 8192 with trailing newline must be accepted as closed")
+  }
+
+  // Alias without separator (`excluderuntimes`) is not accepted.
+  let (fm_no_alias, _) = parse_skill_frontmatter("---\nname: demo-skill\nexcluderuntimes: [claude]\n---\n")
+  expect_rt_list(fm_no_alias.exclude_runtimes, [], "excluderuntimes is not an alias")
+
+  // No frontmatter (plain markdown) is not unclosed and does not exclude any runtime.
+  let (fm8, _) = parse_skill_frontmatter("# Plain markdown without frontmatter\n")
+  if fm8.unclosed {
+    panic("plain markdown must have unclosed = false")
+  }
+  expect_rt_list(fm8.exclude_runtimes, [], "no frontmatter")
+  if skill_text_excludes_runtime("# Plain markdown\n", "claude") {
+    panic("plain markdown must not exclude any runtime")
+  }
+  if !skill_text_excludes_runtime(block_indented, "codex") || skill_text_excludes_runtime(block_indented, "agy") {
+    panic("skill_text_excludes_runtime mismatch")
+  }
+}
+
+test "skill_exclude_runtimes_collect_skills" {
+  let files : Map[String, String] = Map::new()
+  let dirs : Map[String, Array[String]] = Map::new()
+
+  // Session-local skill under cwd/.agents/skills (excluded for claude).
+  dirs.set("/ws/.agents/skills", ["session-tool"])
+  dirs.set("/ws/.agents/skills/session-tool", ["SKILL.md"])
+  files.set(
+    "/ws/.agents/skills/session-tool/SKILL.md",
+    "---\nname: session-tool\ndescription: session skill\nexclude_runtimes: [claude]\n---\n",
+  )
+
+  // Session-local Claude command under cwd/.claude/commands (excluded for claude).
+  dirs.set("/ws/.claude/commands", ["cmd-skip.md", "cmd-keep.md"])
+  files.set(
+    "/ws/.claude/commands/cmd-skip.md",
+    "---\ndescription: excluded cmd\nexclude-runtimes: [claude]\n---\n",
+  )
+  files.set(
+    "/ws/.claude/commands/cmd-keep.md",
+    "---\ndescription: kept cmd\n---\n",
+  )
+
+  // Agent-home skills (claude profile and codex profile).
+  dirs.set("/ph/skills", ["agent-tool", "agent-open"])
+  dirs.set("/ph/skills/agent-tool", ["SKILL.md"])
+  files.set(
+    "/ph/skills/agent-tool/SKILL.md",
+    "---\nname: agent-tool\ndescription: agent skill\nexclude_runtimes:\n  - claude\n---\n",
+  )
+  dirs.set("/ph/skills/agent-open", ["SKILL.md"])
+  files.set(
+    "/ph/skills/agent-open/SKILL.md",
+    "---\nname: agent-open\ndescription: open agent skill\n---\n",
+  )
+
+  // Workspace skills dir (including >8192B frontmatter skill).
+  let huge_pad = StringBuilder::new()
+  for _ in 0..<8300 {
+    huge_pad.write_string("b")
+  }
+  dirs.set("/shared/skills", ["internal-tool", "demo-skill", "huge-fm-skill"])
+  dirs.set("/shared/skills/internal-tool", ["SKILL.md"])
+  files.set(
+    "/shared/skills/internal-tool/SKILL.md",
+    "---\nname: internal-tool\ndescription: workspace filtered\nexclude_runtimes: [claude]\n---\n",
+  )
+  dirs.set("/shared/skills/demo-skill", ["SKILL.md"])
+  files.set(
+    "/shared/skills/demo-skill/SKILL.md",
+    "---\nname: demo-skill\ndescription: workspace open\n---\n",
+  )
+  dirs.set("/shared/skills/huge-fm-skill", ["SKILL.md"])
+  files.set(
+    "/shared/skills/huge-fm-skill/SKILL.md",
+    "---\nname: huge-fm-skill\ndescription: " + huge_pad.to_string() + "\n---\n",
+  )
+
+  let sfs = SkillFs::{
+    list_dir: fn(d : String) -> Array[String] { match dirs.get(d) { Some(a) => a, None => [] } },
+    is_file: fn(p : String) -> Bool { files.contains(p) },
+    is_dir: fn(p : String) -> Bool { dirs.contains(p) },
+    read_head: fn(p : String, lim : Int) -> Option[String] {
+      match files.get(p) {
+        Some(content) => Some(slice_head_bytes(content, lim))
+        None => None
+      }
+    },
+    canonical: fn(p : String) -> String { p },
+  }
+
+  let has_name = fn(xs : Array[ResolvedSkill], target : String) -> Bool {
+    for i in 0..<xs.length() {
+      if xs[i].name == target { return true }
+    }
+    false
+  }
+
+  // Claude runtime filters out session-tool, cmd-skip, agent-tool, and internal-tool.
+  let claude_res = collect_skills(sfs, CollectSkillsOptions::{
+    runtime: Some("claude"),
+    profile_home: Some("/ph"),
+    profile_is_machine: false,
+    fallback_agy_homes: [],
+    cwd: Some("/ws"),
+    workspace_skills_dir: Some("/shared/skills"),
+    preset_dirs: [],
+    site_skills_dir: None,
+    home_dir: "/home",
+  })
+  if has_name(claude_res, "session-tool") || has_name(claude_res, "cmd-skip") || has_name(claude_res, "agent-tool") || has_name(claude_res, "internal-tool") || has_name(claude_res, "huge-fm-skill") {
+    panic("claude should exclude marked and >8192B unclosed skills across session, command, agent, and workspace paths")
+  }
+  if !has_name(claude_res, "cmd-keep") || !has_name(claude_res, "agent-open") || !has_name(claude_res, "demo-skill") {
+    panic("claude should keep non-excluded skills")
+  }
+
+  // Codex runtime retains claude-excluded skills.
+  let codex_res = collect_skills(sfs, CollectSkillsOptions::{
+    runtime: Some("codex"),
+    profile_home: Some("/ph"),
+    profile_is_machine: false,
+    fallback_agy_homes: [],
+    cwd: Some("/ws"),
+    workspace_skills_dir: Some("/shared/skills"),
+    preset_dirs: [],
+    site_skills_dir: None,
+    home_dir: "/home",
+  })
+  if !has_name(codex_res, "session-tool") || !has_name(codex_res, "agent-tool") || !has_name(codex_res, "internal-tool") || !has_name(codex_res, "demo-skill") || has_name(codex_res, "huge-fm-skill") {
+    panic("codex should retain skills excluded only for claude and fail closed on >8192B unclosed frontmatter")
+  }
+
+  // Agy runtime retains claude-excluded skills.
+  let agy_res = collect_skills(sfs, CollectSkillsOptions::{
+    runtime: Some("agy"),
+    profile_home: Some("/ph"),
+    profile_is_machine: false,
+    fallback_agy_homes: [],
+    cwd: Some("/ws"),
+    workspace_skills_dir: Some("/shared/skills"),
+    preset_dirs: [],
+    site_skills_dir: None,
+    home_dir: "/home",
+  })
+  if !has_name(agy_res, "session-tool") || !has_name(agy_res, "internal-tool") || !has_name(agy_res, "demo-skill") {
+    panic("agy should retain skills excluded only for claude")
+  }
+
+  // None runtime keeps all skills without runtime filtering.
+  let none_res = collect_skills(sfs, CollectSkillsOptions::{
+    runtime: None,
+    profile_home: Some("/ph"),
+    profile_is_machine: false,
+    fallback_agy_homes: [],
+    cwd: Some("/ws"),
+    workspace_skills_dir: Some("/shared/skills"),
+    preset_dirs: [],
+    site_skills_dir: None,
+    home_dir: "/home",
+  })
+  if !has_name(none_res, "session-tool") || !has_name(none_res, "internal-tool") || !has_name(none_res, "demo-skill") {
+    panic("None runtime should not filter by exclude_runtimes")
+  }
+}

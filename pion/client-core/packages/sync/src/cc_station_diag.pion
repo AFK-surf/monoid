@@ -357,6 +357,9 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     self.clear_host_silent(st)
   }
   self.note_station_down(st, was, seen, state)
+  if now_down {
+    self.composer_uploads.abort_queued_for_station(self.upload_slot_key(st))
+  }
   // (the cloud's socket down, the first station reached or the last let go: whether the device is on the network moved,
   // so why the others are down too)
   if self.cloud_down() && had_up != self.any_station_link_up() {

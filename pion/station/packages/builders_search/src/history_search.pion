@@ -1708,7 +1708,7 @@ pub fn hist_step_prod(
             fb_file,
             zstd_unpack=zstd_unpack,
             precomputed_lookup=Some(hits),
-            trust_append_only=false,
+            trust_append_only=true,
             wall_ms=wall_val,
             now_ms=Some(now_fn),
             deadline_ms=deadline_ms,

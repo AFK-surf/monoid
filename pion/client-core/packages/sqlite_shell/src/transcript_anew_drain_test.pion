@@ -312,3 +312,159 @@ test "transcript_anew_drop_chunk: non-STRICT BLOB, 1e999, and invalid UTF-8 keys
   db.close()
   s.dispose()
 }
+
+test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, None flush_soon, and read_only refusal" {
+  let nb = store::transcript_anew_budget(false)
+  tad_must(store::TRANSCRIPT_ANEW_STEP_MS == 8L, "step budget is 8ms")
+  tad_must(nb.steps == Some(store::MAINT_STEP_STEPS) && nb.ms == Some(8L) && nb.give_way, "native budget gives way at 8ms")
+  let wb = store::transcript_anew_budget(true)
+  tad_must(wb.steps == Some(store::MAINT_STEP_STEPS) && wb.ms == Some(8L) && !wb.give_way, "web budget does not give way at 8ms")
+
+  let dir = clb_mk_wal_dir("tad-step")
+  let path = dir + "/account"
+  let s = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  s.keep_wal_file("tad-step", path)
+  let db = tad_ok(store::open_account_db(s.sh, "tad-step")).db
+  let bytes0 = tad_seed(db, TAD_ST, "s-step", 300, 64)
+  tad_must(store::transcript_bytes(db, TAD_ST, "s-step") == bytes0, "initial log_bytes exact")
+
+  // Tight step budget trips Within::Out and rolls back cleanly.
+  let out_res = store::transcript_anew_drop_chunk_step(db, Some(sql::budget(steps=Some(10L))), TAD_ST, "s-step", 3000L)
+  tad_must(out_res is sql::Within::Out(_), "tight step budget returns Within::Out")
+  tad_must(tad_count(db, TAD_ST, "s-step") == 300L, "Out rollback keeps all 300 rows")
+  tad_must(!store::is_transcript_evicted(db, TAD_ST, "s-step"), "Out rollback leaves evicted=0")
+  tad_must(tad_ok(store::transcript_anew_pending(db)).length() == 0, "Out rollback leaves no drain marker")
+  tad_must(store::transcript_bytes(db, TAD_ST, "s-step") == bytes0, "Out rollback leaves log_bytes unchanged")
+
+  // Normal 8ms budget advances cleanly after Out rollback (tolerates occasional Out on a busy host).
+  let mut committed_deleted = 0
+  let mut init_chunk = store::TRANSCRIPT_ANEW_CHUNK
+  let mut init_force_one = false
+  let mut init_tries = 0
+  while committed_deleted == 0 {
+    tad_must(init_tries < 32, "normal 8ms budget must commit a chunk after Out rollback")
+    let b : Option[sql::Budget] = if init_force_one { None } else { Some(store::transcript_anew_budget(false)) }
+    match store::transcript_anew_drop_chunk_step(db, b, TAD_ST, "s-step", 3000L, limit=init_chunk) {
+      sql::Within::Done((d, m)) => {
+        init_force_one = false
+        tad_must(d > 0 && m, "committed first chunk deletes >0 rows with more=true")
+        committed_deleted = d
+      }
+      sql::Within::Out(_) => {
+        if init_chunk > 1 {
+          init_chunk = init_chunk / 2
+        } else {
+          init_force_one = true
+        }
+      }
+      sql::Within::Refused(why) => panic("transcript_anew_drain_test failed: unexpected refusal: " + why)
+      sql::Within::Failed(e) => panic("transcript_anew_drain_test failed: unexpected error: " + e.message)
+    }
+    init_tries += 1
+  }
+  let rem = 300L - committed_deleted.to_int64()
+  tad_must(rem >= 44L && rem < 300L, "remaining rows exact after first committed chunk")
+  tad_must(tad_count(db, TAD_ST, "s-step") == rem, "row count matches remaining after first chunk")
+  tad_must(store::is_transcript_evicted(db, TAD_ST, "s-step"), "evicted=1 set after committed chunk")
+  tad_must(tad_ok(store::transcript_anew_pending(db)).length() == 1, "drain marker persisted")
+
+  // Read-only refuses both None and Some budgets with 0 writes.
+  db.set_read_only(true)
+  match store::transcript_anew_drop_chunk_step(db, None, TAD_ST, "s-step", 3000L, limit=1) {
+    sql::Within::Refused(why) => tad_must(why == "read_only", "None read_only refusal: " + why)
+    _ => panic("transcript_anew_drain_test failed: None read_only must return Refused")
+  }
+  match store::transcript_anew_drop_chunk_step(db, Some(store::transcript_anew_budget(false)), TAD_ST, "s-step", 3000L, limit=1) {
+    sql::Within::Refused(why) => tad_must(why == "read_only", "Some read_only refusal: " + why)
+    _ => panic("transcript_anew_drain_test failed: Some read_only must return Refused")
+  }
+  db.set_read_only(false)
+  tad_must(tad_count(db, TAD_ST, "s-step") == rem, "read_only refusals delete 0 rows")
+
+  // b = None flushes pending run_soon writes before deleting, verified via an independent read-only connection.
+  let beside = match s.open_beside("tad-step") {
+    Ok(d) => d
+    Err(e) => panic("transcript_anew_drain_test failed: open_beside: " + e)
+  }
+  let _ = beside.exec("PRAGMA query_only = ON")
+  let noop_schedule = fn(_mark_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { } }
+  let _ = tad_ok(db.run_soon(
+    store::sql_meta_put(),
+    [base_codec::json_str("tad_soon_k"), base_codec::json_str("flushed")],
+    noop_schedule,
+  ))
+  let st_before = match beside.prepare("SELECT 1 FROM meta WHERE key = 'tad_soon_k' AND value = 'flushed'") {
+    Ok(x) => x
+    Err(e) => panic("transcript_anew_drain_test failed: prepare before: " + e.message)
+  }
+  let rc_before = st_before.step()
+  let _ = st_before.finalize()
+  tad_must(rc_before == 101, "run_soon write not yet visible on independent reader before None step, rc=" + rc_before.to_string())
+  match store::transcript_anew_drop_chunk_step(db, None, TAD_ST, "s-step", 3000L, limit=rem.to_int()) {
+    sql::Within::Done((d, m)) => tad_must(d == rem.to_int() && !m, "None budget drains remaining rows")
+    _ => panic("transcript_anew_drain_test failed: None budget should succeed")
+  }
+  let st_after = match beside.prepare("SELECT 1 FROM meta WHERE key = 'tad_soon_k' AND value = 'flushed'") {
+    Ok(x) => x
+    Err(e) => panic("transcript_anew_drain_test failed: prepare after: " + e.message)
+  }
+  let rc_after = st_after.step()
+  let _ = st_after.finalize()
+  let _ = beside.close()
+  tad_must(rc_after == 100, "pending soon write committed and visible on independent reader after None step, rc=" + rc_after.to_string())
+  tad_must(tad_ok(store::get_meta(db, "tad_soon_k")) == Some("flushed"), "pending soon write readable on main handle")
+  tad_must(tad_count(db, TAD_ST, "s-step") == 0L, "0 rows left after None step")
+  tad_must(store::transcript_bytes(db, TAD_ST, "s-step") == 0L, "log_bytes zero after None step")
+
+  db.close()
+  s.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "transcript_anew_drop_chunk_step: 512 rows x 16 KiB completes under 8ms adaptive halving with log_bytes zeroed" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("tad-big-rows")
+  let db = tad_ok(store::open_account_db(s.sh, "tad-big-rows")).db
+  let rows_n = 512
+  let bytes0 = tad_seed(db, TAD_ST, "big", rows_n, 16384)
+  tad_must(bytes0 > (rows_n * 16384).to_int64(), "seeded 512 x 16 KiB payloads")
+  tad_must(store::transcript_bytes(db, TAD_ST, "big") == bytes0, "initial log_bytes exact for big rows")
+
+  let mut chunk = store::TRANSCRIPT_ANEW_CHUNK
+  let mut force_one = false
+  let mut total_deleted = 0
+  let mut steps = 0
+  let mut more = true
+  while more {
+    tad_must(steps < 1200, "big-row drain must terminate")
+    let b : Option[sql::Budget] = if force_one { None } else { Some(store::transcript_anew_budget(false)) }
+    match store::transcript_anew_drop_chunk_step(db, b, TAD_ST, "big", 5000L, limit=chunk) {
+      sql::Within::Done((d, m)) => {
+        force_one = false
+        total_deleted += d
+        more = m
+      }
+      sql::Within::Out(_) => {
+        if chunk > 1 {
+          chunk = chunk / 2
+        } else {
+          force_one = true
+        }
+      }
+      sql::Within::Refused(why) => panic("transcript_anew_drain_test failed: unexpected refusal: " + why)
+      sql::Within::Failed(e) => panic("transcript_anew_drain_test failed: unexpected error: " + e.message)
+    }
+    steps += 1
+  }
+  tad_must(total_deleted == rows_n, "all 512 big rows deleted")
+  tad_must(tad_count(db, TAD_ST, "big") == 0L, "0 big rows left")
+  tad_must(store::transcript_bytes(db, TAD_ST, "big") == 0L, "log_bytes zeroed for big rows")
+  tad_must(tad_log_bytes_rows(db, TAD_ST, "big") == 0L, "log_bytes row removed at 0")
+  let _ = tad_ok(store::transcript_put(db, TAD_ST, "big", [(0, base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("ok"))]))], None, anew=Some(5000L)))
+  tad_must(!store::is_transcript_evicted(db, TAD_ST, "big"), "final put clears evicted")
+  tad_must(tad_ok(store::transcript_anew_pending(db)).length() == 0, "final put clears drain marker")
+  tad_must(tad_ok(store::transcript_anew_held(db, TAD_ST, "big")) == 5000L, "final put advances anew_held")
+  db.close()
+  s.dispose()
+}

@@ -484,19 +484,21 @@ test "read_index_sidecar: isolated close drops FILE_STAMPS cleanly and preserves
   // Closing writer while isolated reader remains open keeps entry and preserves external_unchanged.
   w0.close()
   debug_assert(r0.external_unchanged(fk0, eg0), "open isolated reader keeps entry valid after writer close")
-  // Closing the last isolated connection drops FILE_STAMPS so the old token fails closed.
+  // Closing the last isolated connection drops FILE_STAMPS.
+  // First verify reopen with attach_isolated + set_journal_wal() + write commit gives zero forget/mismatch/wave/dms/trunc.
   r0.close()
-  let r1 = match sql_db::Db::attach_isolated(p, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(!r1.external_unchanged(fk0, eg0), "old token invalid after last isolated close")
-  r1.close()
-
-  // Reopen with attach_isolated + set_journal_wal() + write commit gives zero forget/mismatch/wave/dms/trunc.
   let c0 = sql_db::ext_gen_bump_counts()
   let w1 = match sql_db::Db::attach_isolated(p, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(w1.set_journal_wal().is_ok(), "reopen wal")
   debug_assert(w1.run("INSERT OR REPLACE INTO t VALUES('a','2')", []).is_ok(), "write 2")
+  debug_assert(!w1.external_unchanged(fk0, eg0), "old token invalid after last isolated close and reopen")
+  let (fk1, eg1) = match w1.external_write_token() { Some(t) => t; None => panic("iso token after reopen") }
   w1.close()
   risi_assert_ext_gen_clean(c0, sql_db::ext_gen_bump_counts(), "iso-reopen")
+  // Also verify fail-closed against a fresh token after last isolated close (no reopen write in between).
+  let r1 = match sql_db::Db::attach_isolated(p, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!r1.external_unchanged(fk1, eg1), "fresh token invalid after last isolated close")
+  r1.close()
   risi_cleanup(dir)
 }
 
@@ -569,9 +571,12 @@ test "read_index_sidecar: zero-observer 2-round jobs/search/history and search m
 
   rhs_write(hdir + "/prof/projects/-w-s/h2.jsonl", rhsext_asst("zero_obs_h2", 2))
   rhsv6_seed_session(hdb, "h2", 2L, 20L, "h2")
+  builders_search::enqueue_history_sidecar_path(hdir + "/prof/projects/-w-s/h2.jsonl", runtime="claude")
   hb.enqueue_keys([KEY_HISTORY_SIDECAR])
+  let hw0 = hst.open_writer_count
   let ch0 = sql_db::ext_gen_bump_counts()
   rhs_run_builder_to_idle(hb, hdb, hst, w, wall, hlogs)
+  debug_assert(hst.open_writer_count == hw0 + 1, "history round 2 opened writer: " + hw0.to_string() + " -> " + hst.open_writer_count.to_string())
   risi_assert_ext_gen_clean(ch0, sql_db::ext_gen_bump_counts(), "history-2round")
 
   hb.stop()

@@ -227,3 +227,125 @@ test "pc scale: a making whose deferred commit is lost lets go of what it held a
   pcs_same_as_whole(core, rt, "made again after its deferred commit was lost")
   core.stop()
 }
+
+fn pss_core_n(rt : effect::Runtime, stations_n : Int, profiles : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(stations_n + 1) {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<(stations_n + 1) {
+    let a = pcs_address(i)
+    if a != DL_ST {
+      core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+    }
+    core.note_station_link(a, ConnectionState::Connected)
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a), base_codec::json_str(pss_overview(profiles, 0, 1, 0))]) {
+      sql::SqlResult::Err(e) => panic("pc settle scale: overview: " + e.message)
+      _ => ()
+    }
+  }
+  (core, s)
+}
+
+test "pc scale: 8 stations whole_again batches pc_dirty and pc_profiles_of_stations" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pss_core_n(rt, 8, 3)
+  let (from, to) = pss_made(core, s, rt)
+  let dirty_batch = pss_count(s, from, to, "INSERT OR IGNORE INTO pc_dirty", "json_each")
+  let dirty_one = pss_count(s, from, to, "INSERT OR IGNORE INTO pc_dirty", "VALUES (?)")
+  let st_batch = pss_count(s, from, to, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address IN", "json_each")
+  let st_one = pss_count(s, from, to, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address = ?", "")
+  pcs_must(dirty_batch == 1 && dirty_one == 0, "pc_dirty batched: batch=" + dirty_batch.to_string() + " one=" + dirty_one.to_string())
+  pcs_must(st_batch == 1 && st_one == 0, "pc_profiles_of_stations batched: batch=" + st_batch.to_string() + " one=" + st_one.to_string())
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "all 8 stations settled")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 8") == 3, "3 accounts with 8 members")
+  pcs_same_as_whole(core, rt, "8 stations whole_again")
+  core.stop()
+}
+
+test "pc scale: multi-host regroup batches pc_profiles_hosted_by in one query" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pss_core_n(rt, 4, 2)
+  let _ = pss_made(core, s, rt)
+  let _ = core.db.flush_soon()
+  for h in ["h1", "h2", "h3"] {
+    let raw = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("sh-" + h)), ("kind", base_codec::json_str("claude")),
+      ("name", base_codec::json_str("Shared " + h)), ("enabled", base_codec::json_bool(true)),
+      ("share", base_codec::json_obj([("id", base_codec::json_str("sid-" + h)), ("host", base_codec::json_str(h)), ("role", base_codec::json_str("guest"))])),
+    ]))
+    match core.db.run("INSERT OR REPLACE INTO pc_profile (address, pid, ws, at, raw, sum, share_id, share_host) VALUES (?, ?, ?, 9, ?, ?, ?, ?)",
+      params=[base_codec::json_str(pcs_address(1)), base_codec::json_str("sh-" + h), base_codec::json_str(OPS_WS), base_codec::json_str(raw), base_codec::json_str("sum-" + h), base_codec::json_str("sid-" + h), base_codec::json_str(h)]) {
+      sql::SqlResult::Err(e) => panic("pc settle scale: seed host profile: " + e.message)
+      _ => ()
+    }
+  }
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("pc settle scale: no roster") }
+  let t = PcTouched::new(false)
+  t.hosts.push("h1")
+  t.hosts.push("h2")
+  t.hosts.push("h3")
+  let from = s.ran.length()
+  let b = sql::Burst::new(core.db)
+  let left = match b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[PcRegroupLeft] { core.pc_regroup(b, OPS_WS, roster, t, true) }) {
+    sql::SqlResult::Err(e) => panic("pc settle scale: regroup: " + e.message)
+    sql::SqlResult::Ok(x) => x
+  }
+  let to = s.ran.length()
+  let h_batch = pss_count(s, from, to, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host IN", "json_each")
+  let h_one = pss_count(s, from, to, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", "")
+  pcs_must(h_batch == 1 && h_one == 0, "hosted_by batched: batch=" + h_batch.to_string() + " one=" + h_one.to_string())
+  pcs_must(
+    left.shares.length() == 3 && left.shares.contains("sid-h1") && left.shares.contains("sid-h2") && left.shares.contains("sid-h3"),
+    "hosted_by collected all 3 shares: " + left.shares.join(","),
+  )
+  core.stop()
+}
+
+test "pc scale: batch helpers handle empty, single-key, and duplicate keys" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pss_core_n(rt, 2, 2)
+  let _ = pss_made(core, s, rt)
+  let _ = core.db.flush_soon()
+  let a1 = pcs_address(1)
+  let a2 = pcs_address(2)
+  let from_empty = s.ran.length()
+  pcs_must(match store::pc_profiles_of_stations(core.db, []) { sql::SqlResult::Ok(rs) => rs.length() == 0; _ => false }, "empty stations")
+  pcs_must(match store::pc_profiles_hosted_by(core.db, OPS_WS, []) { sql::SqlResult::Ok(rs) => rs.length() == 0; _ => false }, "empty hosts")
+  let b0 = sql::Burst::new(core.db)
+  pcs_must(match store::pc_mark_dirty(b0, []) { sql::SqlResult::Ok(n) => n == 0; _ => false }, "empty dirty")
+  pcs_must(s.ran.length() == from_empty, "empty arrays issue 0 SQL")
+
+  let from_one = s.ran.length()
+  pcs_must(match store::pc_profiles_of_stations(core.db, [a1]) { sql::SqlResult::Ok(rs) => rs.length() == 2; _ => false }, "single station")
+  pcs_must(match store::pc_profiles_hosted_by(core.db, OPS_WS, ["h1"]) { sql::SqlResult::Ok(rs) => rs.length() == 0; _ => false }, "single host")
+  let b1 = sql::Burst::new(core.db)
+  let _ = b1.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::pc_mark_dirty(b, [a1]) })
+  let to_one = s.ran.length()
+  pcs_must(pss_count(s, from_one, to_one, "", "json_each") == 0, "single-key avoids json_each")
+  pcs_must(pss_count(s, from_one, to_one, "INSERT OR IGNORE INTO pc_dirty", "VALUES (?)") == 1, "single dirty uses VALUES (?)")
+
+  let _ = core.db.run("DELETE FROM pc_dirty")
+  let from_dup = s.ran.length()
+  let dup_st = match store::pc_profiles_of_stations(core.db, [a1, a1, a2, a2]) { sql::SqlResult::Ok(rs) => rs; _ => panic("dup stations") }
+  pcs_must(dup_st.length() == 4, "dup stations deduped: " + dup_st.length().to_string())
+  let _ = store::pc_profiles_hosted_by(core.db, OPS_WS, ["h1", "h1", "h2", "h2"])
+  let b2 = sql::Burst::new(core.db)
+  let n_dup = match b2.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::pc_mark_dirty(b, [a1, a1, a2, a2]) }) { sql::SqlResult::Ok(n) => n; _ => -1 }
+  let to_dup = s.ran.length()
+  pcs_must(n_dup == 2 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "dup dirty no double count: " + n_dup.to_string())
+  pcs_must(pss_count(s, from_dup, to_dup, "INSERT OR IGNORE INTO pc_dirty", "json_each") == 1, "dup dirty single batch")
+  pcs_must(pss_count(s, from_dup, to_dup, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address IN", "json_each") == 1, "dup stations single batch")
+  core.stop()
+}

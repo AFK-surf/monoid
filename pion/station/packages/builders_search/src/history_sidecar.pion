@@ -17,17 +17,25 @@
 // - Plain `.jsonl` files are indexed strictly up to the last complete `\n` byte boundary
 //   (`indexed_size`); `head_crc` and `tail_crc` hold IEEE CRC32 over the leading and trailing
 //   `HISTORY_ANCHOR_BYTES` windows and `prefix_crc` holds IEEE CRC32 over `[0, indexed_size)`.
-//   Exact matches require a non-zero `ino` and a stable 2-second timestamp window. On append-only
-//   growth, strict default mode (`trust_append_only = false`) streams full `prefix_crc` verification
-//   on the write path (`index_plain_file`) across arbitrary file sizes with cancellation/deadline
-//   polling, and the read path (`classify_file_against_sidecar_counted`) uses an 8 KiB anchor
-//   fast-reject followed by streaming full `prefix_crc` verification for `>4 MiB` appends;
-//   `trust_append_only = true` verifies the 4 KiB
-//   head/tail anchors and indexes only `[indexed_size, live_size)`. On Linux btrfs reboots where
-//   `st_dev` drifts with unchanged `ino`, `index_plain_file` verifies full `prefix_crc` (plus 4 KiB
-//   anchors when `>4 MiB`) and `index_zst_file` verifies the seek table before refreshing
-//   `files.dev` in place with zero dead blocks; `.seal` treats a matching POSIX `ino` with a
-//   different `dev` as `SameFidCorrupt` so it can be replaced and old generations cleaned up.
+//   Exact matches require a non-zero `ino` and a stable 2-second timestamp window; under
+//   `trust_append_only = true`, an unstable (`< 2s`) plain `.jsonl` exact metadata match still
+//   succeeds as `Exact` after verifying the 8 KiB head/tail anchors and confirming the file only
+//   stayed the same or grew (strict mode and `.zst` return `Stale`). On append-only growth, strict
+//   default mode (`trust_append_only = false`) streams full `prefix_crc` verification on the write
+//   path (`index_plain_file`) across arbitrary file sizes with cancellation/deadline polling, and
+//   the read path (`classify_file_against_sidecar_counted`) uses an 8 KiB anchor fast-reject
+//   followed by streaming full `prefix_crc` verification for `>4 MiB` appends;
+//   `trust_append_only = true` verifies the 4 KiB head/tail anchors, allows entering indexing for
+//   unstable active plain files `>= 4 MiB` (or delta `>= 4 MiB`), commits already-built blocks on
+//   concurrent append-only growth with `observed_size = live_meta.size` and `trust_level = 1`
+//   after re-verifying source path identity and 8 KiB anchors (plus the previous boundary anchors
+//   on delta updates), and tolerates append-only growth in read Phase 1/2 snapshot checks. On Linux
+//   btrfs reboots where `st_dev` drifts with unchanged `ino`, `index_plain_file` verifies full
+//   `prefix_crc` (plus 4 KiB anchors when `>4 MiB`) and `index_zst_file` verifies the seek table
+//   before refreshing `files.dev` in place with zero dead blocks (exact-ignore-dev refresh stays
+//   strict on metadata snapshots; append-on-drift accepts append-only growth when
+//   `trust_append_only = true`); `.seal` treats a matching POSIX `ino` with a different `dev` as
+//   `SameFidCorrupt` so it can be replaced and old generations cleaned up.
 //   Truncation, rewrite, `ino`
 //   change, runtime change, or integrity mismatch allocates a new `fid`, rebuilds from byte 0,
 //   and removes the old `files`/`blocks` rows while updating `files_*`/`blocks_*` counts and XOR
@@ -3491,6 +3499,23 @@ fn meta_to_stamp(m : fs::Metadata, is_zst : Bool) -> HistFileStamp {
   }
 }
 
+fn meta_mtime_not_before_meta(a : fs::Metadata, b : fs::Metadata) -> Bool {
+  a.mtime_ms > b.mtime_ms || (a.mtime_ms == b.mtime_ms && a.mtime_nsec >= b.mtime_nsec)
+}
+
+fn meta_appended_snapshot(post : fs::Metadata, base : fs::Metadata) -> Bool {
+  post.kind == fs::FileKind::File &&
+  post.ino != 0L &&
+  post.dev == base.dev &&
+  post.ino == base.ino &&
+  post.size > base.size &&
+  meta_mtime_not_before_meta(post, base)
+}
+
+fn meta_same_or_appended(post : fs::Metadata, base : fs::Metadata) -> Bool {
+  meta_same_snapshot(post, base) || meta_appended_snapshot(post, base)
+}
+
 fn meta_same_snapshot(a : fs::Metadata, b : fs::Metadata) -> Bool {
   a.kind == b.kind &&
   a.size == b.size &&
@@ -3621,11 +3646,21 @@ fn classify_file_against_sidecar_counted(
   }
   let live_stamp = meta_to_stamp(live_meta, file_rec.is_zst)
   if meta_matches_exact_file(live_meta, file_rec) {
-    return if hist_stamp_is_stable(live_stamp, eff_wall) {
-      Ok((HistoryFileMatch::Exact, 0L))
-    } else {
-      Ok((HistoryFileMatch::Stale, 0L))
+    if hist_stamp_is_stable(live_stamp, eff_wall) {
+      return Ok((HistoryFileMatch::Exact, 0L))
     }
+    if trust_append_only && !file_rec.is_zst && file_rec.indexed_size > 0L {
+      return match verify_plain_anchors(w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc) {
+        Ok((_, _, rb)) => {
+          match fs::file_metadata(w, f) {
+            Ok(post) if meta_same_or_appended(post, live_meta) => Ok((HistoryFileMatch::Exact, rb))
+            _ => Ok((HistoryFileMatch::Stale, rb))
+          }
+        }
+        Err(_) => Ok((HistoryFileMatch::Stale, 0L))
+      }
+    }
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   if file_rec.is_zst {
     return Ok((HistoryFileMatch::Stale, 0L))
@@ -3658,7 +3693,7 @@ fn classify_file_against_sidecar_counted(
     match read_res {
       Ok(rb) => {
         match fs::file_metadata(w, f) {
-          Ok(post) if meta_same_snapshot(post, live_meta) => {
+          Ok(post) if (if trust_append_only { meta_same_or_appended(post, live_meta) } else { meta_same_snapshot(post, live_meta) }) => {
             Ok((HistoryFileMatch::Appended(file_rec.indexed_size, file_rec.total_entries, file_rec.end_read_state), rb))
           }
           _ => Ok((HistoryFileMatch::Stale, rb))
@@ -3672,7 +3707,9 @@ fn classify_file_against_sidecar_counted(
 }
 
 /// Validates a live open file handle against an indexed `HistorySidecarFileRec`.
-/// Exact matches require a stable 2-second timestamp window and non-zero `ino`.
+/// Exact matches require a stable 2-second timestamp window and non-zero `ino`, except that
+/// `trust_append_only = true` also accepts unstable (`< 2s`) plain `.jsonl` exact matches after
+/// verifying 8 KiB head/tail anchors and confirming the file stayed the same or grew.
 /// Appended plain `.jsonl` growth verifies the full `[0..indexed_size)` prefix CRC32 (with an
 /// 8 KiB head/tail anchor fast-reject when `indexed_size > 4 MiB`) unless `trust_append_only = true`.
 fn classify_file_against_sidecar(
@@ -5443,8 +5480,22 @@ fn HistorySidecarWriter::index_plain_file(
   if live_meta.ino == 0L || live_meta.mtime_ms <= 0L {
     return Err("invalid_file_stamp")
   }
+  let mut was_unstable_entry = false
   if !time_stable {
-    return Ok(HistoryIndexFileOutcome::SkippedRacy)
+    let allow_unstable_large = if trust_append_only && live_meta.size >= HISTORY_MAX_PREFIX_VERIFY_BYTES {
+      match existing_opt {
+        Some(rec) if rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 => {
+          live_meta.size - rec.indexed_size >= HISTORY_MAX_PREFIX_VERIFY_BYTES
+        }
+        _ => true
+      }
+    } else {
+      false
+    }
+    if !allow_unstable_large {
+      return Ok(HistoryIndexFileOutcome::SkippedRacy)
+    }
+    was_unstable_entry = true
   }
   if live_meta.size == 0L {
     verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false)?;
@@ -5453,7 +5504,7 @@ fn HistorySidecarWriter::index_plain_file(
     }
     return Ok(HistoryIndexFileOutcome::SkippedEmpty)
   }
-  if !hist_stamp_is_stable(live_stamp, eff_wall) {
+  if !was_unstable_entry && !hist_stamp_is_stable(live_stamp, eff_wall) {
     return Ok(HistoryIndexFileOutcome::SkippedRacy)
   }
 
@@ -5482,7 +5533,7 @@ fn HistorySidecarWriter::index_plain_file(
                 match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
                   Ok((hb, tb, _)) => {
                     match fs::file_metadata(w, f) {
-                      Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
+                      Ok(post_a) if meta_same_or_appended(post_a, live_meta) => {
                         match decode_read_state(rec.end_read_state) {
                           Ok(st) => {
                             is_delta = true
@@ -5575,7 +5626,7 @@ fn HistorySidecarWriter::index_plain_file(
               ) {
                 Ok((ra, _)) => {
                   match fs::file_metadata(w, f) {
-                    Ok(post_p) if meta_same_snapshot(post_p, live_meta) => {
+                    Ok(post_p) if (if trust_append_only { meta_same_or_appended(post_p, live_meta) } else { meta_same_snapshot(post_p, live_meta) }) => {
                       match decode_read_state(rec.end_read_state) {
                         Ok(st) => {
                           is_delta = true
@@ -5814,55 +5865,138 @@ fn HistorySidecarWriter::index_plain_file(
       return Err("file_stat_failed")
     }
   }
-  if !meta_same_snapshot(post_meta, live_meta) {
-    if !first_batch && cur_fid > 0L {
-      cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-    }
-    return Err("file_changed_during_index")
-  }
-  match verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false) {
-    Ok(()) => ()
-    Err(e) => {
+  let post_same = meta_same_snapshot(post_meta, live_meta)
+  let committed_while_growing = if !post_same {
+    if trust_append_only && meta_appended_snapshot(post_meta, live_meta) && saw_complete_line && indexed_size > start_off {
+      true
+    } else {
       if !first_batch && cur_fid > 0L {
         cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
       }
-      return Err(e)
+      return Err("file_changed_during_index")
     }
+  } else {
+    false
   }
 
-  if !saw_complete_line {
+  let mut head_crc = 0L
+  let mut tail_crc = 0L
+  let mut prefix_crc = 0L
+  if committed_while_growing {
+    packer.flush_open()
+    let crcs = anchor.crcs()
+    head_crc = crcs.0
+    tail_crc = crcs.1
+    prefix_crc = crcs.2
+    match verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false) {
+      Ok(()) => ()
+      Err(_) => {
+        if !first_batch && cur_fid > 0L {
+          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        }
+        return Err("file_changed_during_index")
+      }
+    }
+    match verify_plain_anchors(w, f, indexed_size, head_crc, tail_crc) {
+      Ok(_) => ()
+      Err(_) => {
+        if !first_batch && cur_fid > 0L {
+          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        }
+        return Err("file_changed_during_index")
+      }
+    }
     if is_delta {
       match existing_opt {
-        Some(rec) if live_meta.size > rec.observed_size || live_meta.dev != rec.dev => {
-          let dev_changed = live_meta.dev != rec.dev
-          let obs_rec = HistorySidecarFileRec::{
-            ..rec,
-            dev: live_meta.dev,
-            observed_size: live_meta.size,
-            mtime_ms: live_meta.mtime_ms,
-            mtime_nsec: live_meta.mtime_nsec,
-            ctime_ms: live_meta.ctime_ms,
-            ctime_nsec: live_meta.ctime_nsec,
-            trust_level: if trust_append_only { 1 } else { rec.trust_level },
-            updated_at: now_ms,
-          }
-          let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
-          if dev_changed {
-            return Ok(HistoryIndexFileOutcome::IndexedDelta(rec.fid, 0, rec.indexed_size))
+        Some(rec) => {
+          match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+            Ok(_) => ()
+            Err(_) => {
+              if !first_batch && cur_fid > 0L {
+                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+              }
+              return Err("file_changed_during_index")
+            }
           }
         }
-        _ => ()
+        None => ()
       }
-      return Ok(HistoryIndexFileOutcome::UpToDate)
     }
-    if existing_opt.is_some() && first_batch {
-      delete_stale_file_tx(self.core, path, existing_opt)?
+  } else {
+    match verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false) {
+      Ok(()) => ()
+      Err(e) => {
+        if !first_batch && cur_fid > 0L {
+          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        }
+        return Err(e)
+      }
     }
-    return Ok(HistoryIndexFileOutcome::SkippedEmpty)
-  }
 
-  packer.flush_open()
-  let (head_crc, tail_crc, prefix_crc) = anchor.crcs()
+    if !saw_complete_line {
+      if is_delta {
+        match existing_opt {
+          Some(rec) if live_meta.size > rec.observed_size || live_meta.dev != rec.dev => {
+            let dev_changed = live_meta.dev != rec.dev
+            let obs_rec = HistorySidecarFileRec::{
+              ..rec,
+              dev: live_meta.dev,
+              observed_size: live_meta.size,
+              mtime_ms: live_meta.mtime_ms,
+              mtime_nsec: live_meta.mtime_nsec,
+              ctime_ms: live_meta.ctime_ms,
+              ctime_nsec: live_meta.ctime_nsec,
+              trust_level: if trust_append_only { 1 } else { rec.trust_level },
+              updated_at: now_ms,
+            }
+            let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+            if dev_changed {
+              return Ok(HistoryIndexFileOutcome::IndexedDelta(rec.fid, 0, rec.indexed_size))
+            }
+          }
+          _ => ()
+        }
+        return Ok(HistoryIndexFileOutcome::UpToDate)
+      }
+      if existing_opt.is_some() && first_batch {
+        delete_stale_file_tx(self.core, path, existing_opt)?
+      }
+      return Ok(HistoryIndexFileOutcome::SkippedEmpty)
+    }
+
+    packer.flush_open()
+    let crcs = anchor.crcs()
+    head_crc = crcs.0
+    tail_crc = crcs.1
+    prefix_crc = crcs.2
+    if was_unstable_entry {
+      match verify_plain_anchors(w, f, indexed_size, head_crc, tail_crc) {
+        Ok(_) => ()
+        Err(_) => {
+          if !first_batch && cur_fid > 0L {
+            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+          }
+          return Err("file_changed_during_index")
+        }
+      }
+      if is_delta {
+        match existing_opt {
+          Some(rec) => {
+            match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+              Ok(_) => ()
+              Err(_) => {
+                if !first_batch && cur_fid > 0L {
+                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                }
+                return Err("file_changed_during_index")
+              }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
   let end_rs = match encode_read_state_bounded(packer.state) {
     Ok(s) => s
     Err(e) => {
@@ -5872,7 +6006,7 @@ fn HistorySidecarWriter::index_plain_file(
       return Err(e)
     }
   }
-  let new_trust = if is_delta && trust_append_only { 1 } else { 0 }
+  let new_trust = if trust_append_only && (is_delta || committed_while_growing || was_unstable_entry) { 1 } else { 0 }
   let final_rec = HistorySidecarFileRec::{
     fid: cur_fid,
     path,
@@ -7203,6 +7337,7 @@ fn scan_plain_tail_hits(
   now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   is_cancelled : Option[() -> Bool],
+  trust_append_only~ : Bool = false,
 ) -> Result[(Array[HistStep], Int64, Int64), String] {
   if start_state.inner.length() > HISTORY_MAX_READ_STATE_KEYS {
     return Err("read_state_too_large")
@@ -7311,7 +7446,7 @@ fn scan_plain_tail_hits(
   // Drop any trailing bytes without `\n` at EOF to match production `lines=true` semantics.
   pending.clear()
   match fs::file_metadata(w, f) {
-    Ok(post) if meta_same_snapshot(post, live_meta) => {
+    Ok(post) if (if trust_append_only { meta_same_or_appended(post, live_meta) } else { meta_same_snapshot(post, live_meta) }) => {
       let rev : Array[HistStep] = []
       let n = latest.length()
       for k in 0..<n {
@@ -7710,7 +7845,7 @@ fn HistorySidecarCore::collect_session_inner(
           Err(e) => return HistorySidecarCollectResult::Fallback("open_error:" + e.message)
         }
         match fs::file_metadata(w, f) {
-          Ok(reopened) if meta_same_snapshot(reopened, saved_meta) => ()
+          Ok(reopened) if (if trust_append_only && !is_zst { meta_same_or_appended(reopened, saved_meta) } else { meta_same_snapshot(reopened, saved_meta) }) => ()
           _ => {
             let _ = fs::close(w, f)
             return HistorySidecarCollectResult::Fallback("file_changed")
@@ -7736,6 +7871,7 @@ fn HistorySidecarCore::collect_session_inner(
             match scan_plain_tail_hits(
               w, f, saved_meta, idx_sz, base_idx + total_ent.to_int(), tail_st, rt, room,
               stepper, driver, eligible_pats, eligible_flags, fast_stack, out, now_ms, deadline_ms, is_cancelled,
+              trust_append_only=trust_append_only,
             ) {
               Ok((tail_hits, tb, complete_tb)) => {
                 tail_bytes_read = tail_bytes_read + tb
@@ -7904,7 +8040,7 @@ fn HistorySidecarCore::collect_session_inner(
                     }
                     source_bytes_read = source_bytes_read + blk.byte_len
                     match fs::file_metadata(w, f) {
-                      Ok(post) if meta_same_snapshot(post, saved_meta) => ()
+                      Ok(post) if (if trust_append_only { meta_same_or_appended(post, saved_meta) } else { meta_same_snapshot(post, saved_meta) }) => ()
                       _ => {
                         let _ = fs::close(w, f)
                         return HistorySidecarCollectResult::Fallback("file_changed")

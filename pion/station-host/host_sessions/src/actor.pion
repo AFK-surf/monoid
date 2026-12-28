@@ -226,6 +226,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let (handed, said) = claim_handover_file(data + "/run")
   match said { Some(x) => io_eprintln(w, x); None => () }
   let notices = InboxNotices::new()
+  notices.defer_optional_ddl = true
   match notices.keep_in(db, stops=handed.chat_stops) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
   engine.owed.notices = Some(notices)
   schedule.notices = Some(notices)
@@ -506,6 +507,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let account_emails = AccountEmails::new()
     if !host_runtime::cancelled(stop) { account_emails.take_seen(db, data) }
     let _ = db.stop_off()
+    notices.defer_optional_ddl = false
+    if !host_runtime::cancelled(stop) { notices.ensure_meta_index(db, wait_ms=0) }
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       let link_starts : Array[host_link::RoomLine] = []

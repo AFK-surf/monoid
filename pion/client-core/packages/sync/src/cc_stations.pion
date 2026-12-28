@@ -1134,6 +1134,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.preview_places_let_go()
   // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
   self.relays_close()
+  // Drop active outbox ownership before clearing uploads so cancelling active bulk fibers never deletes
+  // persisted queued messages or kept outbox bytes on shutdown.
+  self.local_outbox.in_flight_threads.clear()
   // (every file the composers hold let go of on its host, while its channel still answers: what is going up goes no
   // further, and nothing held keeps this core alive through a host's file)
   self.composer_uploads.clear()

@@ -1230,11 +1230,38 @@ int64_t pion_core_wall_now_ms(void) {
 
 // A monotonic clock in microseconds, for what the core times of its own work (`sync` `timed_part`: a chat's opening
 // told by its parts, `stillfail.ms.*`); the wall clock above jumps and counts whole milliseconds.
+// Apple's `CLOCK_MONOTONIC` keeps ticking while the device sleeps; `CLOCK_UPTIME_RAW` pauses, matching Linux/Android
+// `CLOCK_MONOTONIC`.
 int64_t pion_core_mono_us(void) {
     struct timespec ts;
+#if defined(__APPLE__) && defined(CLOCK_UPTIME_RAW)
+    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0) {
+        return 0;
+    }
+#else
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
         return 0;
     }
+#endif
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+}
+
+// A continuous monotonic clock in microseconds that keeps ticking while the device sleeps, for credential age and
+// renewal intervals that must not pause during suspend.
+// Linux/Android use `CLOCK_BOOTTIME` (falling back to `CLOCK_MONOTONIC`); Apple and other platforms use `CLOCK_MONOTONIC`.
+int64_t pion_core_continuous_us(void) {
+    struct timespec ts;
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) {
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+            return 0;
+        }
+    }
+#else
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+#endif
     return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
 }
 

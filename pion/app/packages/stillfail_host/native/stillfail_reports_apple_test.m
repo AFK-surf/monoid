@@ -649,6 +649,215 @@ static void test_trace_summary_pion_slab(void) {
   check([plain rangeOfString:@"pion_slab"].location == NSNotFound, "pion_slab: none said without it");
 }
 
+static void test_trace_summary_pion_slab_v2(void) {
+  const int64_t MiB = 1024LL * 1024LL;
+  const int64_t page = 65536LL;
+
+  // Null, short count, all-zero, and negative-only inputs return nil.
+  int64_t zeros[15] = {0};
+  zeros[1] = page;
+  check(sf_pion_slab_from_stats_v2(NULL, 15, NULL, 0) == nil, "pion_slab_v2: null stats");
+  check(sf_pion_slab_from_stats_v2(zeros, 6, NULL, 0) == nil, "pion_slab_v2: count < 7");
+  check(sf_pion_slab_from_stats_v2(zeros, 15, NULL, 0) == nil, "pion_slab_v2: all zeros");
+  int64_t negs[15] = {-1, -65536, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14};
+  check(sf_pion_slab_from_stats_v2(negs, 15, NULL, 0) == nil, "pion_slab_v2: all negatives");
+
+  // Extended non-empty checks: st[8], st[10], st[11], st[12] alone each yield a snapshot.
+  const int extIdx[] = {8, 10, 11, 12};
+  NSString *const extKeys[] = {@"live_bytes", @"med_live_bytes", @"lvm_live_bytes", @"lvm_cached_bytes"};
+  for (int i = 0; i < 4; i++) {
+    int64_t only[15] = {0};
+    only[extIdx[i]] = 3 * MiB;
+    NSDictionary *snap = sf_pion_slab_from_stats_v2(only, 15, NULL, 0);
+    check(snap != nil, "pion_slab_v2: extended-only slot yields snapshot");
+    check([snap[@"mapped_bytes"] longLongValue] == 0, "pion_slab_v2: extended-only has zero mapped");
+    check([snap[extKeys[i]] longLongValue] == 3 * MiB, "pion_slab_v2: extended-only keeps value");
+  }
+
+  // Overflow in mapped_pages * pageBytes and negative extended slots are clamped safely.
+  int64_t overflowSt[15] = {INT64_MAX, page, 0, 1, 0, 2, 3, -10, 2 * MiB, -5, -1, 0, -2, -3, -4};
+  NSDictionary *ov = sf_pion_slab_from_stats_v2(overflowSt, 15, NULL, 0);
+  check(ov != nil && [ov[@"mapped_bytes"] longLongValue] == 0, "pion_slab_v2: mapped overflow yields 0");
+  check([ov[@"advised_bytes"] longLongValue] == 0 && [ov[@"live_objects"] longLongValue] == 0 &&
+            [ov[@"med_live_bytes"] longLongValue] == 0 && [ov[@"lvm_cached_bytes"] longLongValue] == 0 &&
+            [ov[@"trim_pending"] longLongValue] == 0 && [ov[@"med_objects"] longLongValue] == 0,
+        "pion_slab_v2: negative extended slots clamped to 0");
+
+  // Full 15-slot snapshot + size classes: sorting (res desc, mapped desc, class_bytes asc), top-3 cap,
+  // threshold filtering, negative/zero/overflow row rejection, and clsCount clamping to 16.
+  int64_t stBefore[15] = {16000, page, 0, 4, 12 * MiB, 2, 2950, 100 * MiB, 500 * MiB, 10000,
+                          0, 0, 0, 0, 0};  // 1000 MB mapped
+  int64_t stAfter[15] = {18736, page, 0, 7, 12 * MiB + 4096, 2, 2953, 200 * MiB, 640 * MiB, 20480,
+                         34 * MiB, 48 * MiB, 16 * MiB, 1, 17};  // 1171 MB mapped
+  // class, pages, advised, live_objs, live_bytes
+  int64_t clsRows[16 * 5] = {0};
+  // Use 16 rows (explicitly pass clsCount=20 to verify clamping avoids reading past row 15 under ASan).
+  // Row 0: res=10MB, mapped=10MB, class=512 (loses tie to class=128)
+  clsRows[0 * 5 + 0] = 512;  clsRows[0 * 5 + 1] = 160;       clsRows[0 * 5 + 2] = 0;         clsRows[0 * 5 + 4] = 4 * MiB;
+  // Row 1: res=10MB, mapped=10MB, class=128 (beats class=512 by class_bytes asc)
+  clsRows[1 * 5 + 0] = 128;  clsRows[1 * 5 + 1] = 160;       clsRows[1 * 5 + 2] = 0;         clsRows[1 * 5 + 4] = 6 * MiB;
+  // Row 2: res=10MB, mapped=20MB, class=256 (beats res=10MB/mapped=10MB by mapped desc)
+  clsRows[2 * 5 + 0] = 256;  clsRows[2 * 5 + 1] = 320;       clsRows[2 * 5 + 2] = 10 * MiB;  clsRows[2 * 5 + 4] = 8 * MiB;
+  // Row 3: res=320MB, mapped=400MB, class=64 (1st overall)
+  clsRows[3 * 5 + 0] = 64;   clsRows[3 * 5 + 1] = 6400;      clsRows[3 * 5 + 2] = 80 * MiB;  clsRows[3 * 5 + 4] = 280 * MiB;
+  // Row 4: below threshold (res=512KB)
+  clsRows[4 * 5 + 0] = 32;   clsRows[4 * 5 + 1] = 16;        clsRows[4 * 5 + 2] = 512 * 1024; clsRows[4 * 5 + 4] = 1024;
+  // Row 5: overflow mapped_pages
+  clsRows[5 * 5 + 0] = 1024; clsRows[5 * 5 + 1] = INT64_MAX; clsRows[5 * 5 + 2] = 0;         clsRows[5 * 5 + 4] = 10 * MiB;
+  // Row 6: negative class_bytes
+  clsRows[6 * 5 + 0] = -64;  clsRows[6 * 5 + 1] = 1000;      clsRows[6 * 5 + 2] = 0;         clsRows[6 * 5 + 4] = 10 * MiB;
+  // Row 7: negative mapped_pages
+  clsRows[7 * 5 + 0] = 2048; clsRows[7 * 5 + 1] = -1000;     clsRows[7 * 5 + 2] = 0;         clsRows[7 * 5 + 4] = 10 * MiB;
+  // Row 8: advised > mapped -> res=0 (filtered out because other rows have res >= 1MB)
+  clsRows[8 * 5 + 0] = 4096; clsRows[8 * 5 + 1] = 100;       clsRows[8 * 5 + 2] = 20 * MiB;  clsRows[8 * 5 + 4] = 1 * MiB;
+
+  NSDictionary *slabBefore = sf_pion_slab_from_stats_v2(stBefore, 15, NULL, -1);
+  NSDictionary *slabAfter = sf_pion_slab_from_stats_v2(stAfter, 15, clsRows, 20);
+  check([slabAfter[@"mapped_bytes"] longLongValue] == 18736LL * page, "pion_slab_v2: mapped_bytes");
+  check([slabAfter[@"advised_bytes"] longLongValue] == 200 * MiB, "pion_slab_v2: advised_bytes");
+  check([slabAfter[@"live_bytes"] longLongValue] == 640 * MiB, "pion_slab_v2: live_bytes");
+  check([slabAfter[@"live_objects"] longLongValue] == 20480, "pion_slab_v2: live_objects");
+  check([slabAfter[@"med_live_bytes"] longLongValue] == 34 * MiB, "pion_slab_v2: med_live_bytes");
+  check([slabAfter[@"lvm_live_bytes"] longLongValue] == 48 * MiB, "pion_slab_v2: lvm_live_bytes");
+  check([slabAfter[@"lvm_cached_bytes"] longLongValue] == 16 * MiB, "pion_slab_v2: lvm_cached_bytes");
+  check([slabAfter[@"trim_pending"] longLongValue] == 1, "pion_slab_v2: trim_pending");
+  check([slabAfter[@"med_objects"] longLongValue] == 17, "pion_slab_v2: med_objects");
+  NSArray *top = slabAfter[@"top_classes"];
+  check(top.count == 3, "pion_slab_v2: top_classes capped at 3");
+  check([top[0][@"class_bytes"] longLongValue] == 64 && [top[0][@"res_bytes"] longLongValue] == 320 * MiB &&
+            [top[0][@"live_bytes"] longLongValue] == 280 * MiB,
+        "pion_slab_v2: top_classes[0] highest res");
+  check([top[1][@"class_bytes"] longLongValue] == 256 && [top[1][@"res_bytes"] longLongValue] == 10 * MiB,
+        "pion_slab_v2: top_classes[1] tie-broken by mapped desc");
+  check([top[2][@"class_bytes"] longLongValue] == 128 && [top[2][@"res_bytes"] longLongValue] == 10 * MiB,
+        "pion_slab_v2: top_classes[2] tie-broken by class_bytes asc");
+
+  // Trigger and full window summaries.
+  NSString *trig = sf_pion_slab_summary(nil, slabAfter);
+  check_eq(trig,
+           @"pion_slab=1171MB(live=640MB,adv=200MB,med=12/34MB,lvm=48/16MB,thr=2,pend=1,ep=2953,"
+           @"cls=64:320/280,256:10/8,128:10/6)",
+           "pion_slab_v2: trigger format");
+  NSString *full = sf_pion_slab_summary(slabBefore, slabAfter);
+  check_eq(full,
+           @"pion_slab=1171MB(+171,live=640MB,adv=200MB,med=12/34MB,lvm=48/16MB,thr=2,pend=1,ep=2953,"
+           @"cls=64:320/280,256:10/8,128:10/6)",
+           "pion_slab_v2: window format with growth");
+  // Omits med live (when < 1MB), omits lvm (when both < 1MB), omits cls (when empty).
+  NSString *compact = sf_pion_slab_summary(slabAfter, slabBefore);
+  check_eq(compact, @"pion_slab=1000MB(-171,live=500MB,adv=100MB,med=12MB,thr=2,pend=0,ep=2950)",
+           "pion_slab_v2: omits zero med_live, lvm, and cls with negative growth");
+  // Sub-MiB med_live and lvm stay omitted.
+  int64_t subMib[15] = {1600, page, 0, 0, 2 * MiB, 1, 5, 0, 10 * MiB, 10, 512 * 1024, 512 * 1024, 256 * 1024, 0, 1};
+  check_eq(sf_pion_slab_summary(nil, sf_pion_slab_from_stats_v2(subMib, 15, NULL, 0)),
+           @"pion_slab=100MB(live=10MB,adv=0MB,med=2MB,thr=1,pend=0,ep=5)",
+           "pion_slab_v2: sub-MiB med_live and lvm omitted");
+  // Non-zero lvm_cached alone still prints lvm=0/XMB.
+  int64_t lvmCachedOnly[15] = {1600, page, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 9 * MiB, 2, 0};
+  check_eq(sf_pion_slab_summary(nil, sf_pion_slab_from_stats_v2(lvmCachedOnly, 15, NULL, 0)),
+           @"pion_slab=100MB(live=0MB,adv=0MB,med=0MB,lvm=0/9MB,thr=1,pend=2,ep=5)",
+           "pion_slab_v2: lvm cached alone prints lvm=0/9MB");
+
+  // All-zero res falls back to mapped >= SF_MIB; negative advised clamps to 0; negative live clamps to 0.
+  int64_t allAdvisedRows[4 * 5] = {
+    128, 32, 2 * MiB, 0, -99,      // res=0, mapped=2MB -> kept (2nd)
+    64,  64, 4 * MiB, 0, 1 * MiB,  // res=0, mapped=4MB -> kept (1st)
+    256, 8,  1 * MiB, 0, 0,        // res=0, mapped=512KB -> skipped
+    512, 16, 1 * MiB, 0, 0,        // res=0, mapped=1MB -> kept (3rd)
+  };
+  NSDictionary *fb = sf_pion_slab_from_stats_v2(stBefore, 15, allAdvisedRows, 4);
+  NSArray *fbTop = fb[@"top_classes"];
+  check(fbTop.count == 3, "pion_slab_v2: fallback keeps 3 mapped >= 1MB classes");
+  check([fbTop[0][@"class_bytes"] longLongValue] == 64 && [fbTop[0][@"res_bytes"] longLongValue] == 0,
+        "pion_slab_v2: fallback ordered by mapped desc [0]");
+  check([fbTop[1][@"class_bytes"] longLongValue] == 128 && [fbTop[1][@"live_bytes"] longLongValue] == 0,
+        "pion_slab_v2: fallback clamps negative live_bytes to 0 [1]");
+  check([fbTop[2][@"class_bytes"] longLongValue] == 512, "pion_slab_v2: fallback [2]");
+
+  int64_t negAdvRows[1 * 5] = {64, 32, -5 * MiB, 0, 1 * MiB};  // mapped=2MB, neg advised -> res=2MB
+  NSDictionary *negAdv = sf_pion_slab_from_stats_v2(stBefore, 15, negAdvRows, 1);
+  check([negAdv[@"top_classes"][0][@"res_bytes"] longLongValue] == 2 * MiB,
+        "pion_slab_v2: negative advised clamped to 0");
+
+  // pageBytes <= 0 produces no top_classes without crashing or dividing by zero.
+  int64_t zeroPage[15] = {10, 0, 0, 0, 2 * MiB, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+  NSDictionary *zp = sf_pion_slab_from_stats_v2(zeroPage, 15, allAdvisedRows, 4);
+  check(zp != nil && zp[@"top_classes"] == nil, "pion_slab_v2: zero pageBytes skips top_classes");
+
+  // Legacy 7-slot after paired with 15-slot before still emits legacy format byte-for-byte.
+  int64_t legacyAfter[7] = {18736, page, 42, 0, 12 * MiB, 2, 2953};
+  check_eq(sf_pion_slab_summary(slabBefore, sf_pion_slab_from_stats(legacyAfter)),
+           @"pion_slab=1171MB(+171,p=42,med=12MB,thr=2,ep=2953)",
+           "pion_slab_v2: legacy after keeps exact legacy format");
+
+  // Synthetic top_classes with > 3 entries is capped to 3 by sf_pion_slab_summary.
+  NSMutableDictionary *manyCls = [slabBefore mutableCopy];
+  manyCls[@"top_classes"] = @[
+    @{@"class_bytes" : @64, @"res_bytes" : @(10 * MiB), @"live_bytes" : @(5 * MiB)},
+    @{@"class_bytes" : @128, @"res_bytes" : @(9 * MiB), @"live_bytes" : @(4 * MiB)},
+    @{@"class_bytes" : @256, @"res_bytes" : @(8 * MiB), @"live_bytes" : @(3 * MiB)},
+    @{@"class_bytes" : @512, @"res_bytes" : @(7 * MiB), @"live_bytes" : @(2 * MiB)},
+  ];
+  check_contains(sf_pion_slab_summary(nil, manyCls), @"cls=64:10/5,128:9/4,256:8/3)",
+                 "pion_slab_v2: summary caps synthetic top_classes at 3");
+
+  // End-to-end sf_memory_runaway_trace_summary worst-case stays <= 900 chars with intact pion_slab segment.
+  NSDictionary *maxTags = @{
+    @"malloc_large_reusable" : @(500ULL * (uint64_t)MiB),
+    @"coregraphics_backingstores" : @(400ULL * (uint64_t)MiB),
+    @"coregraphics_framebuffers" : @(300ULL * (uint64_t)MiB),
+    @"coreui_image_data" : @(200ULL * (uint64_t)MiB),
+    @"malloc_prob_guard" : @(100ULL * (uint64_t)MiB),
+    @"anon_0" : @(1200ULL * (uint64_t)MiB),
+  };
+  NSDictionary *maxTagsBefore = @{@"anon_0" : @(1000ULL * (uint64_t)MiB)};
+  NSDictionary *maxNativeBefore = @{
+    @"phys_footprint" : @(2000ULL * (uint64_t)MiB),
+    @"metal_allocated" : @(300ULL * (uint64_t)MiB),
+    @"malloc_in_use" : @(400ULL * (uint64_t)MiB),
+    @"vm_tags_bytes" : maxTagsBefore,
+    @"pion_slab" : slabBefore,
+  };
+  NSDictionary *maxNativeAfter = @{
+    @"phys_footprint" : @(2400ULL * (uint64_t)MiB),
+    @"internal" : @(1500ULL * (uint64_t)MiB),
+    @"compressed" : @(300ULL * (uint64_t)MiB),
+    @"external" : @(200ULL * (uint64_t)MiB),
+    @"metal_allocated" : @(450ULL * (uint64_t)MiB),
+    @"malloc_in_use" : @(490ULL * (uint64_t)MiB),
+    @"vm_tags_bytes" : maxTags,
+    @"pion_slab" : slabAfter,
+  };
+  NSMutableDictionary *callsBefore = [NSMutableDictionary dictionary];
+  NSMutableDictionary *callsAfter = [NSMutableDictionary dictionary];
+  for (int i = 0; i < 5; i++) {
+    NSString *op = [NSString stringWithFormat:@"shell_op_%d", i];
+    callsBefore[op] = @[ @0 ];
+    callsAfter[op] = @[ @(1000 + i) ];
+  }
+  NSMutableString *fn1 = [NSMutableString string];
+  NSMutableString *fn2 = [NSMutableString string];
+  for (int i = 0; i < 80; i++) {
+    [fn1 appendString:@"a"];
+    [fn2 appendString:@"b"];
+  }
+  NSDictionary *jsHot = @{
+    @"busy_percent" : @99,
+    @"functions" : @{
+      [fn1 stringByAppendingString:@"@120:4"] : @60,
+      [fn2 stringByAppendingString:@"@240:8"] : @30,
+    },
+  };
+  NSString *e2e = sf_memory_runaway_trace_summary(
+      @"deadbeef12345678", 2000ULL * (uint64_t)MiB, 2400ULL * (uint64_t)MiB, 15000,
+      @{@"calls" : callsBefore}, @{@"calls" : callsAfter}, jsHot, maxNativeBefore, maxNativeAfter);
+  check(e2e.length <= 900, "pion_slab_v2: e2e summary <= 900 chars");
+  check_contains(e2e,
+                 @"pion_slab=1171MB(+171,live=640MB,adv=200MB,med=12/34MB,lvm=48/16MB,thr=2,pend=1,ep=2953,"
+                 @"cls=64:320/280,256:10/8,128:10/6)",
+                 "pion_slab_v2: e2e summary keeps full pion_slab intact");
+}
+
 // What a hang summary says of the system: the major version alone, Low Power Mode as 2 on, 1 off, 0 not known.
 static void test_os_major_and_low_power(void) {
   check(sf_os_major((NSOperatingSystemVersion){15, 7, 3}) == 15, "os_major: the major alone");
@@ -780,6 +989,7 @@ int main(void) {
     test_mirrored_bounded();
     test_os_major_and_low_power();
     test_trace_summary_pion_slab();
+    test_trace_summary_pion_slab_v2();
     if (!bad) printf("stillfail_reports_apple_test: ok\n");
     return bad ? 1 : 0;
   }
