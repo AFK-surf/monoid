@@ -246,3 +246,149 @@ test "the download by hand is this app's own channel's: the test channel is neve
     if got != "https://app.monoid.zone/releases/latest/" + file { panic(feed + (if beta { " beta" } else { "" }) + ": " + got) }
   }
 }
+
+///|
+test "cloud_updates only allows https update URLs and rejects plaintext http and other schemes" {
+  let _t = ui::Tester::new(fn(_) { }, platform=0)
+  update_reset()
+  let src = made_source()
+  let updates = cloud_updates(src, "mac", "https://app.still.fail")
+  let ok_abs = (updates.url)("https://example.com/stillfail-2.zip")
+  if ok_abs != "https://example.com/stillfail-2.zip" {
+    panic("expected https URL accepted, got " + ok_abs)
+  }
+  let ok_rel = (updates.url)("mac/stillfail-2.zip")
+  if ok_rel != "https://app.still.fail/releases/mac/stillfail-2.zip" {
+    panic("expected relative path under https origin accepted, got " + ok_rel)
+  }
+  for bad in [
+    "",
+    "   ",
+    "//evil.com/x.zip",
+    "http://example.com/stillfail-2.zip",
+    "HTTP://example.com/stillfail-2.zip",
+    "ftp://example.com/stillfail-2.zip",
+    "file:///tmp/stillfail-2.zip",
+  ] {
+    let got = (updates.url)(bad)
+    if got != "" {
+      panic("expected " + bad + " rejected, got " + got)
+    }
+  }
+  let http_origin = cloud_updates(src, "mac", "http://example.com")
+  let got_http_origin = (http_origin.url)("mac/stillfail-2.zip")
+  if got_http_origin != "" {
+    panic("expected http origin rejected, got " + got_http_origin)
+  }
+
+  let h = hostapi::host()
+  let orig_fetch = h.update_fetch
+  let fetched : Array[String] = []
+  let deltas : Array[String] = []
+  h.update_fetch = fn(url, _sha256, _size, _name, _now, delta) {
+    fetched.push(url)
+    deltas.push(delta)
+  }
+  update_version.v = 1
+  set_update_source(Some(updates))
+  let bad_release = codec::Json::Object(collections::ordered_map_from_array([
+    ("versionCode", codec::Json::Number(2.0, Option::None)),
+    ("versionName", codec::Json::String("0.1.2")),
+    ("file", codec::Json::String("http://example.com/stillfail-2.zip")),
+  ]))
+  update_fetch_found(bad_release, true)
+  if !fetched.is_empty() {
+    h.update_fetch = orig_fetch
+    update_reset()
+    panic("expected http release not fetched, got " + fetched.join(","))
+  }
+
+  // Legal https full release with illegal http delta: full package downloads, delta dropped, size is full size.
+  let bad_delta = codec::Json::Object(collections::ordered_map_from_array([
+    ("file", codec::Json::String("http://example.com/stillfail-2.delta")),
+    ("sha256", codec::Json::String("cd")),
+    ("size", codec::Json::Number(2048.0, Option::None)),
+    ("makesSha256", codec::Json::String("ab")),
+    ("makesSize", codec::Json::Number(100000.0, Option::None)),
+  ]))
+  let good_with_bad_delta = codec::Json::Object(collections::ordered_map_from_array([
+    ("versionCode", codec::Json::Number(2.0, Option::None)),
+    ("versionName", codec::Json::String("0.1.2")),
+    ("file", codec::Json::String("https://example.com/stillfail-2.zip")),
+    ("sha256", codec::Json::String("ab")),
+    ("size", codec::Json::Number(100000.0, Option::None)),
+    ("delta", bad_delta),
+  ]))
+  if update_size(good_with_bad_delta) != 100000.0 {
+    h.update_fetch = orig_fetch
+    update_reset()
+    panic("expected full package size when delta URL is rejected, got \{update_size(good_with_bad_delta)}")
+  }
+  update_fetch_found(good_with_bad_delta, true)
+  if fetched != ["https://example.com/stillfail-2.zip"] || deltas != [""] {
+    h.update_fetch = orig_fetch
+    update_reset()
+    panic("expected https full fetch with empty delta, got " + fetched.join(",") + " delta=" + deltas.join(","))
+  }
+  h.update_fetch = orig_fetch
+  update_reset()
+}
+
+///|
+test "update_check rejects invalid http update URL before writing available or pending" {
+  let t = ui::Tester::new(fn(_) { }, platform=0)
+  sf::set_words(fill)
+  update_reset()
+  update_version.v = 1
+  let src = made_source()
+  let bad_release = codec::Json::Object(collections::ordered_map_from_array([
+    ("versionCode", codec::Json::Number(3.0, Option::None)),
+    ("versionName", codec::Json::String("0.1.3")),
+    ("file", codec::Json::String("http://example.com/stillfail-3.zip")),
+    ("size", codec::Json::Number(100000.0, Option::None)),
+  ]))
+  let valid_release = codec::Json::Object(collections::ordered_map_from_array([
+    ("versionCode", codec::Json::Number(2.0, Option::None)),
+    ("versionName", codec::Json::String("0.1.2")),
+    ("file", codec::Json::String("https://example.com/stillfail-2.zip")),
+    ("size", codec::Json::Number(90000.0, Option::None)),
+  ]))
+  let cloud = cloud_updates(src, "mac", "https://app.still.fail")
+  let check_source = UpdateSource::{
+    check: fn(_version, _now, done) { done(Ok(bad_release)) },
+    url: cloud.url,
+  }
+  set_update_source(Some(check_source))
+
+  // Empty state + background check: stays Quiet (never Offered), done gets "".
+  let bg_done : Array[String] = []
+  update_check(src, false, done=fn(s) { bg_done.push(s) })
+  if bg_done != [""] || !(update_now() is UpdateNow::Quiet) || update.available.get() is Some(_) || update_pending.get() is Some(_) {
+    update_reset()
+    panic("expected bg check to stay Quiet with empty available/pending, done=" + bg_done.join("|"))
+  }
+
+  // Empty state + manual check: sets CouldNot, done gets failure text, never Offered.
+  let manual_done : Array[String] = []
+  update_check(src, true, done=fn(s) { manual_done.push(s) })
+  if manual_done.length() != 1 || manual_done[0] == "" || !(update.said.get() is UpdateSaid::CouldNot(_)) || !(update_now() is UpdateNow::CouldNot(_)) {
+    update_reset()
+    panic("expected manual check to report CouldNot, done=" + manual_done.join("|"))
+  }
+
+  // Existing valid available/pending are preserved when a later check returns an http release.
+  // Keep host phase in "downloading" so set_update_source's effect leaves update_pending queued.
+  update.said.set(UpdateSaid::Unsaid)
+  t.tells_update("{\"phase\":\"downloading\",\"percent\":10,\"error\":\"\",\"file\":\"stillfail-2.zip\"}")
+  update.available.set(Some(valid_release))
+  update_pending.set(Some(valid_release))
+  let manual_done2 : Array[String] = []
+  update_check(src, true, done=fn(s) { manual_done2.push(s) })
+  let kept_avail = match update.available.get() { Some(v) => settings::text(Some(v), "file"), None => "" }
+  let kept_pending = match update_pending.get() { Some(v) => settings::text(Some(v), "file"), None => "" }
+  let said_ok = update.said.get() is UpdateSaid::CouldNot(_)
+  update_reset()
+  if kept_avail != "https://example.com/stillfail-2.zip" || kept_pending != "https://example.com/stillfail-2.zip" || !said_ok || manual_done2.length() != 1 || manual_done2[0] == "" {
+    panic("expected existing valid available/pending preserved, got avail=" + kept_avail + " pending=" + kept_pending)
+  }
+}
