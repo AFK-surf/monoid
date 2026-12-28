@@ -408,7 +408,10 @@ fn md_image_node(d : view::View, read : MdImageRead) -> Unit {
         if k == "" || k == "!" { Option::None } else { Some((k, "", 0)) }
       }), loc="src/sfbase/viewer_md_images.pion@stillfail")
       // (its box already its own proportions once its size is known: fitted only in a band of no size to be had)
-      .image_contains(.By(fn() { read.size is None }), loc="src/sfbase/viewer_md_images.pion@stillfail")
+      .image_contains(.By(fn() {
+        let _ = read.shown.get()
+        read.size is None
+      }), loc="src/sfbase/viewer_md_images.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viewer_md_images.pion@stillfail")
     |> ignore
