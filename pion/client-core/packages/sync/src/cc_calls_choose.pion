@@ -122,14 +122,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
       }
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
-        let parsed = if reply.body.length() == 0 {
-          base_codec::Json::Null
-        } else {
-          match base_codec::json_parse(bytes_to_str(reply.body)) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
-          }
-        }
+        let parsed = if reply.body.length() == 0 { base_codec::Json::Null } else { search_decode(bytes_to_str(reply.body)) }
         // (what it changed read again, as `stations.perform`'s `afterWrite` does: `login` steps shown at once, and an
         // inline `overview` in `{id, overview}` or full overview response committed before answering)
         match req.effect {
@@ -255,10 +248,9 @@ fn ClientCore::choose_others_found(self : ClientCore, ws : String, id : String) 
       fields.push(("stations", present::ch_str_arr(r.stations)))
     }
     match r.model {
-      Some(m) =>
-      match base_codec::json_parse(m) {
-        base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { fields.push(("model", j)) } else { fields.push(("model", base_codec::json_str(m))) }
-        base_codec::JsonParseResult::Err(_) => fields.push(("model", base_codec::json_str(m)))
+      Some(m) => {
+        let j = search_decode(m)
+        fields.push(("model", if present::cj_is_obj(j) { j } else { base_codec::json_str(m) }))
       }
       None => ()
     }
@@ -549,18 +541,15 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         }
       }
     } else if cj_string(nj, "speed") == Some("ultrafast") && !ch_given(params, "speed") {
-      let ov = self.choose_overview_or_null(addr)
-      let accounts = match present::option_of(options, present::cj_text(nj, "model"), lang) {
-        Some(o) => present::cj_arr(present::cj_at(o, "accounts"), "codex")
-        None => []
-      }
+      let ov = self.choose_model_overview_or_null(addr)
+      let accounts = if present::option_of(options, present::cj_text(nj, "model"), lang) is Some(o) {
+        present::cj_arr(present::cj_at(o, "accounts"), "codex")
+      } else { [] }
       let allowed = match present::norm_profiles(present::cj_get(nj, "profiles")) {
         Some(ps) => Some(ps)
-        None => match present::cj_text(nj, "profile") { Some(p) => Some([p]); None => None }
+        None => if present::cj_text(nj, "profile") is Some(p) { Some([p]) } else { None }
       }
-      if cj_string(nj, "runtime") != Some("codex") || !present::offers_ultrafast(ov, cj_string(nj, "model"), accounts, allowed=allowed) {
-        drop("speed")
-      }
+      if cj_string(nj, "runtime") != Some("codex") || !present::offers_ultrafast(ov, cj_string(nj, "model"), accounts, allowed=allowed) { drop("speed") }
     }
     let final_next = base_codec::json_obj(next)
     if cj_string(final_next, "runtime") == Some("claude") {

@@ -109,7 +109,8 @@ test "marks counts keep waits apart, refresh sparse keys, and discard stale snap
   mt_run(db, "INSERT INTO entry(station,thread,n,json) VALUES (?,2001,6,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(other)])
   let settled_at = s.ran.length()
   mt_must(cms_fill(db) != waiting && cms_count(db) == 2, "entry settles the wait each read, the counts kept")
-  mt_must(pcs_asked(s, settled_at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, settled_at, s.ran.length(), views::MARKS_POINTS) == 1, "read by key")
+  mt_must(pcs_asked(s, settled_at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, settled_at, s.ran.length(), views::MARKS_POINTS_ROW) == 1 &&
+    pcs_asked(s, settled_at, s.ran.length(), views::MARKS_POINTS_MISS) == 0 && pcs_asked(s, settled_at, s.ran.length(), views::MARKS_POINTS) == 0, "read by key")
   mt_run(db, "DELETE FROM entry")
   mt_must(cms_fill(db) == waiting, "wait returns")
   mt_run(db, "UPDATE chat SET json=json_set(json,'$.card.card.type','login','$.card.card.login','id') WHERE asks=1")
@@ -125,7 +126,8 @@ test "marks counts keep waits apart, refresh sparse keys, and discard stale snap
     let _ = cms_project(db, memo)
     let at = s.ran.length()
     mt_must(cms_project(db, memo, keys=[key]) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0 &&
-      pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == points, key)
+      pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_ROW) == 0 &&
+      pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_MISS) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == points, key)
     let whole = views::MarksMemo::new()
     let _ = mbb_marks(db, whole, true)
     let found = memo.summary_inbox_items(OPS_WS, None, [key], [])

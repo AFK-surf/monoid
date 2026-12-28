@@ -726,7 +726,7 @@ fn file_open_conns_begin_close(key : String, no_ckpt_on_close~ : Bool = false) -
 
 /// Completes closing a live raw connection for `key` (called AFTER `raw.close()`, never while holding `BRIEF`).
 /// Releases `FILE_OPEN_CONNS` before touching `FILE_STAMPS` so lock order stays strictly flat.
-fn file_open_conns_end_close(key : String, lost_dms : Bool) -> Unit {
+fn file_open_conns_end_close(key : String, lost_dms : Bool, drop_isolated~ : Bool = false) -> Unit {
   let mut still_zero = false
   FILE_OPEN_CONNS.with_lock(fn(m : Map[String, Int]) -> Unit {
     still_zero = m.get(key).unwrap_or(0) <= 0
@@ -737,12 +737,19 @@ fn file_open_conns_end_close(key : String, lost_dms : Bool) -> Unit {
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     match m.get(key) {
       Some(st) => {
+        let next_closing = if lost_dms && st.closing_conns > 0 { st.closing_conns - 1 } else { st.closing_conns }
+        if drop_isolated && still_zero && st.in_flight == 0 && next_closing == 0 {
+          let _ = FILE_STAMPS_COMMIT_SEQ.fetch_add(1)
+          let _ = m.remove(key)
+          FILE_STAMPS_ACTIVE.store(m.length())
+          return
+        }
         let risk = lost_dms || still_zero
         m.set(
           schema_own_str(key),
           FileStampState::{
             ..st,
-            closing_conns: if lost_dms && st.closing_conns > 0 { st.closing_conns - 1 } else { st.closing_conns },
+            closing_conns: next_closing,
             post_truncate_salt_fresh: if risk || st.wal_dms_lost || st.closing_conns > 0 || st.in_flight > 0 { false } else { st.post_truncate_salt_fresh },
             verify_pre_on_next_wave: true,
             wal_dms_lost: st.wal_dms_lost || risk,

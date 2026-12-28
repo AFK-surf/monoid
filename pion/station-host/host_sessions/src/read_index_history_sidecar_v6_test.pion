@@ -625,7 +625,6 @@ test "read_index_history_sidecar_v6: seal st_dev drift refreshes in place withou
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
   let wall = host_shim::wall_ms() + 3600000L
-  let wall_fn = Some(fn() -> Int64 { wall })
 
   // Part A: full worker e2e across simulated btrfs reboot where both files.dev and .seal file_id dev drift.
   let d1 = rhs_tmp("v6-seal-drift-e2e")
@@ -708,4 +707,53 @@ test "read_index_history_sidecar_v6: seal st_dev drift refreshes in place withou
   debug_assert(sql_db::file_stat_of(cg1).is_none() && sql_db::file_stat_of(builders_search::history_sidecar_seal_path(d2, 1L)).is_none(), "gen 1 with drifted seal deleted")
   debug_assert(sql_db::file_stat_of(cg2).is_some(), "gen 2 preserved")
   db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+}
+
+test "read_index_history_sidecar_v6: cold build open BUSY keeps gen 1 and resumes without creating gen 2" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let d = rhs_tmp("v6-cold-busy")
+  debug_assert(host_native::acquire_shell(d + "/shell"), "shell d")
+  debug_assert(station_sys::mkdir_p(d + "/prof/projects/-w-s"), "mkdir p")
+  rhs_write(d + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d + "/prof/projects/-w-s/b1.jsonl", rhsext_asst("v6_cold_busy_b1", 1))
+  rhs_write(d + "/prof/projects/-w-s/b2.jsonl", rhsext_asst("v6_cold_busy_b2", 2))
+  let db = rhsext_seed_store(d, "b1", "b1")
+  rhsv6_seed_session(db, "b2", 2L, 20L, "b2")
+  let b = ReadIndexBuilder::new(d + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let _ = b.step_history_sidecar(Some(db), st1, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
+  let g1 = builders_search::history_sidecar_db_path(d, 1L)
+  let g2 = builders_search::history_sidecar_db_path(d, 2L)
+  debug_assert(st1.active_gen == 1L && st1.active_is_new && st1.cnt_indexed == 1 && !st1.scan_done, "cold gen 1 indexed 1 file")
+  st1.flush_and_close(d + "/stillfail.db", wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }), reason="stop")
+  debug_assert(builders_search::read_history_sidecar_current(d) is None, "gen 1 not yet published")
+  let locker = match sql_db::Db::attach_isolated(g1, wait_ms=200) { Ok(x) => x; Err(e) => panic(e.message) }
+  debug_assert(locker.exec("PRAGMA locking_mode = EXCLUSIVE").is_ok(), "locker exclusive")
+  let lock_w = locker.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      match tx.run_args("UPDATE meta SET value = value WHERE key = 'ready'", []) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  debug_assert(lock_w.is_ok(), "locker holds exclusive lock on g1")
+  let st2 = HistorySidecarWorkerState::new()
+  let busy_step = b.step_history_sidecar(Some(db), st2, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
+  debug_assert(busy_step is Err(builders_core::StepError::Sql(_)) && st2.active_gen == 0L, "BUSY returns Sql error and clears active_gen")
+  let _ = locker.exec("PRAGMA locking_mode = NORMAL")
+  locker.close()
+  let _ = b.step_history_sidecar(Some(db), st2, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
+  debug_assert(st2.active_gen == 1L && st2.opened_resumed && st2.cnt_indexed == 0, "resumed gen 1 with 0 re-indexed")
+  debug_assert(sql_db::file_stat_of(g2).is_none(), "gen 2 never created")
+  rhs_run_builder_to_idle(b, db, st2, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(d) == Some(1L), "published V2(1)")
+  debug_assert(sql_db::file_stat_of(g2).is_none(), "gen 2 still never created")
+  db.close(); host_native::release_shell(); rhs_cleanup(d)
 }

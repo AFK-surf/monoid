@@ -721,26 +721,25 @@ fn ClientCore::search_literal_chats(
   sql::SqlResult::Ok(out)
 }
 
-fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json, chat : base_codec::Json, station : String, local : Bool) -> String {
+fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json, chat : base_codec::Json, station : String, local : Bool, cache : Option[Map[String, Array[String]]] = None) -> String {
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-  let slack_users : Array[String] = []
+  let mut slack_users : Array[String] = []
   if local {
-    for user in present::cj_arr(self.choose_overview_or_null(station), "slackUsers") {
-      match user {
-        base_codec::Json::Str(id) => slack_users.push(id)
-        _ => ()
+    if cache is Some(m) && m.get(station) is Some(ids) {
+      slack_users = ids
+    } else {
+      if self.chat_overview_warm(station) is Some(ov) {
+        for u in present::cj_arr(ov, "slackUsers") {
+          if u is base_codec::Json::Str(id) { slack_users.push(id) }
+        }
       }
+      if cache is Some(m) { m.set(station, slack_users) }
     }
   }
   let viewer : Array[(String, base_codec::Json)] = []
-  if self.viewer_sub.length() > 0 {
-    viewer.push(("id", base_codec::json_str(self.viewer_sub)))
-  }
-  if self.viewer_marks.me.length() > 0 {
-    viewer.push(("email", base_codec::json_str(self.viewer_marks.me)))
-  }
-  let me = base_codec::json_obj(viewer)
-  present::search_author_name(entry, chat, me, slack_users, self.live_members_index(ws), self.lang, self.brand_name_now())
+  if self.viewer_sub.length() > 0 { viewer.push(("id", base_codec::json_str(self.viewer_sub))) }
+  if self.viewer_marks.me.length() > 0 { viewer.push(("email", base_codec::json_str(self.viewer_marks.me))) }
+  present::search_author_name(entry, chat, base_codec::json_obj(viewer), slack_users, self.live_members_index(ws), self.lang, self.brand_name_now())
 }
 
 // Keep SQL's exact terms and the Unicode/CJK check. Reject phrases and
@@ -854,13 +853,14 @@ fn ClientCore::local_search_messages(
   // (the chats of the messages shown: their drafts and the unread marks they do not say, read together)
   let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
   let accepted : Array[(store::ListedMessage, views::StationBrief, String)] = []
+  let slack_users : Map[String, Array[String]] = Map::new()
   let mut more = hits.length() > walk_limit
   for hit in hits {
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
     if !operators && shown.length() >= limit { break }
     let doc = views::with_search_thread(search_decode(hit.chat_json), hit.thread)
     let entry = search_decode(hit.entry_json)
-    let by = self.search_message_author(entry, doc, hit.station, true)
+    let by = self.search_message_author(entry, doc, hit.station, true, cache=Some(slack_users))
     if filters is Some(filter) && operators {
       let parent = base_codec::json_obj([
         ("title", base_codec::json_str(views::chat_row_title_opt(doc, self.lang).unwrap_or(""))),

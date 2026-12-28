@@ -1,0 +1,329 @@
+// State-matrix tests for the 0-DDL `workspaceMarks` two-pillar optimization:
+// 1) `MARKS_POINTS_ROW` / `MARKS_POINTS_MISS` / `MARKS_POINTS` split reads and silent-station `want.ids` skipping (`zero_nonwait`);
+// 2) `sum_wants_for_workspace` single-pass `O(S + K)` key bucketing with lossless fallback to `sum_want`.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn wmp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("wmp: " + what) }
+}
+
+fn wmp_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("wmp sql err: " + e.message)
+  }
+}
+
+fn wmp_items(memo : MarksMemo, keys : Array[String]) -> String {
+  let parts : Array[String] = []
+  for it in memo.summary_inbox_items(W200_WS, None, keys, []) {
+    parts.push(it.kind + "|" + it.dismiss_key + "|" + it.failure + "|" + (match it.seq { Some(n) => n.to_string(); None => "-" }))
+  }
+  parts.join("\n")
+}
+
+fn wmp_ran_params_of(sh : sqlite_shell::SqliteShell, from : Int, stmt : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<sh.ran.length() {
+    if sh.ran[i] == stmt && i < sh.ran_params.length() && sh.ran_params[i].length() > 0 {
+      match sh.ran_params[i][0] {
+        base_codec::Json::Str(raw) => out.push(raw)
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+fn wmp_want_sig(w : Option[MarksSumWant]) -> String {
+  match w {
+    None => "NONE"
+    Some(x) => (if x.fails { "F" } else { "-" }) + "|" + x.ids.join(",")
+  }
+}
+
+fn wmp_build_matrix_db(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
+  let (db, sh, dir, path) = w200_wal_open(tag)
+  w200_roster(db, 4)
+  let big = w200_opened_blob(512)
+  // st1: active (alert + wait + done + muted alert)
+  let st1 = w200_st(1)
+  w200_put_chat(db, st1, "a1", 101, 0, "Alert1", big)
+  w200_put_chat(db, st1, "w1", 102, 1, "Wait1", big)
+  w200_put_chat(db, st1, "d1", 103, 2, "Done1", big)
+  w200_put_chat(db, st1, "m1", 104, 0, "MutedAlert", big, extra=",\"muted\":true")
+  // st2: silent without waits (only muted alert + muted done + read done)
+  let st2 = w200_st(2)
+  w200_put_chat(db, st2, "sm1", 201, 0, "SilentMutedAlert", big, extra=",\"muted\":true")
+  w200_put_chat(db, st2, "sd1", 202, 2, "SilentMutedDone", big, extra=",\"muted\":true")
+  w200_put_chat(db, st2, "sr1", 203, 5, "SilentRead", big)
+  // st3: silent with one waiting chat + muted alert + read done
+  let st3 = w200_st(3)
+  w200_put_chat(db, st3, "sw1", 301, 1, "SilentWait", big)
+  w200_put_chat(db, st3, "sm2", 302, 0, "SilentMuted2", big, extra=",\"muted\":true")
+  w200_put_chat(db, st3, "sr2", 303, 5, "SilentRead2", big)
+  // st4: completely empty silent station
+  let _ = w200_ok(store::derive_chat_step_in(db, 1024))
+  let warm = MarksMemo::new()
+  let _ = w200_project(db, warm, true)
+  let _ = w200_ok(warm.flush_marks_rows(db))
+  (db, sh, dir, path)
+}
+
+test "wmp split routing: waits use MARKS_POINTS_ROW/MISS while non-wait keys use MARKS_POINTS with backfill and missing-index fallback" {
+  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-two-stage")
+  let st1 = w200_st(1)
+  let keys = ["chat:" + st1 + "/a1", "chat:" + st1 + "/d1", "chat:" + st1 + "/w1", "chat:" + st1 + "/m1"]
+  let oracle_memo = MarksMemo::new()
+  let oracle_marks = w200_cold_oracle(db, keys~)
+  let _ = w200_project(db, oracle_memo, false)
+  let oracle_items = wmp_items(oracle_memo, keys)
+
+  // 1) All-hit: wait (`w1`) uses MARKS_POINTS_ROW only; non-wait (`a1`,`d1`,`m1`) use MARKS_POINTS; zero MARKS_POINTS_MISS.
+  let m1 = MarksMemo::new()
+  let f1 = sh.ran.length()
+  let g1 = w200_project(db, m1, true, keys~)
+  wmp_must(w200_count_sql(sh, f1, MARKS_POINTS_ROW) == 1, "all-hit runs MARKS_POINTS_ROW once for wait")
+  wmp_must(w200_count_sql(sh, f1, MARKS_POINTS_MISS) == 0, "all-hit skips MARKS_POINTS_MISS")
+  wmp_must(w200_count_sql(sh, f1, MARKS_POINTS) == 1, "all-hit runs MARKS_POINTS once for non-wait")
+  let wait_args = wmp_ran_params_of(sh, f1, MARKS_POINTS_ROW)
+  wmp_must(wait_args.length() == 1 && wait_args[0].contains("\"w1\"") && !wait_args[0].contains("\"a1\"") && !wait_args[0].contains("\"d1\"") && !wait_args[0].contains("\"m1\""),
+    "MARKS_POINTS_ROW carries wait keys only: " + wait_args.join(";"))
+  let other_args = wmp_ran_params_of(sh, f1, MARKS_POINTS)
+  wmp_must(other_args.length() == 1 && other_args[0].contains("\"a1\"") && other_args[0].contains("\"d1\"") && other_args[0].contains("\"m1\"") && !other_args[0].contains("\"w1\""),
+    "MARKS_POINTS carries non-wait keys only: " + other_args.join(";"))
+  wmp_must(g1 == oracle_marks && wmp_items(m1, keys) == oracle_items, "all-hit marks/items parity")
+
+  // 2) Partial miss: delete one non-wait row (`d1`) and one wait row (`w1`) from `chat_marks_row`.
+  // Only missing wait row (`w1`) triggers Stage 2 (`MARKS_POINTS_MISS`); `d1` is read and backfilled via `MARKS_POINTS`.
+  let _ = w200_ok(db.run("DELETE FROM chat_marks_row WHERE station = ? AND id IN ('d1', 'w1')", params=[base_codec::json_str(st1)]))
+  let m2 = MarksMemo::new()
+  let f2 = sh.ran.length()
+  let g2 = w200_project(db, m2, true, keys~)
+  wmp_must(w200_count_sql(sh, f2, MARKS_POINTS_ROW) == 1, "partial-miss runs Stage 1")
+  wmp_must(w200_count_sql(sh, f2, MARKS_POINTS_MISS) == 1, "partial-miss runs Stage 2 for wait")
+  wmp_must(w200_count_sql(sh, f2, MARKS_POINTS) == 1, "partial-miss runs MARKS_POINTS for non-wait")
+  let miss_args = wmp_ran_params_of(sh, f2, MARKS_POINTS_MISS)
+  wmp_must(miss_args.length() == 1 && miss_args[0].contains("\"w1\"") && !miss_args[0].contains("\"d1\"") && !miss_args[0].contains("\"a1\""),
+    "partial-miss Stage 2 queries only missing wait keys: " + miss_args.join(";"))
+  wmp_must(g2 == oracle_marks && wmp_items(m2, keys) == oracle_items, "partial-miss parity")
+  let _ = w200_ok(m2.flush_marks_rows(db))
+  wmp_must(w200_row_exists(db, st1, "d1").is_some() && w200_row_exists(db, st1, "w1").is_some(), "partial-miss backfilled both wait and non-wait")
+
+  // 3) All miss: wipe `chat_marks_row`; both channels recover and flush restores all; reopen hits zero MARKS_POINTS_MISS.
+  let _ = w200_ok(db.run("DELETE FROM chat_marks_row"))
+  let m3 = MarksMemo::new()
+  let f3 = sh.ran.length()
+  let g3 = w200_project(db, m3, true, keys~)
+  wmp_must(w200_count_sql(sh, f3, MARKS_POINTS_ROW) == 1 && w200_count_sql(sh, f3, MARKS_POINTS_MISS) == 1 && w200_count_sql(sh, f3, MARKS_POINTS) == 1,
+    "all-miss runs Stage 1, Stage 2, and MARKS_POINTS")
+  wmp_must(g3 == oracle_marks && wmp_items(m3, keys) == oracle_items, "all-miss parity")
+  let _ = w200_ok(m3.flush_marks_rows(db))
+  let f3b = sh.ran.length()
+  let g3b = w200_project(db, MarksMemo::new(), true, keys~)
+  wmp_must(w200_count_sql(sh, f3b, MARKS_POINTS_ROW) == 1 && w200_count_sql(sh, f3b, MARKS_POINTS_MISS) == 0 && w200_count_sql(sh, f3b, MARKS_POINTS) == 1,
+    "post-backfill skips MARKS_POINTS_MISS")
+  wmp_must(g3b == oracle_marks, "post-backfill parity")
+
+  // 4) Non-wait missing-index fallback on `MARKS_POINTS` evicts `chat_marks` and falls back to full scan.
+  let _ = w200_ok(db.exec("DROP INDEX chat_marks"))
+  let m4 = MarksMemo::new()
+  let f4 = sh.ran.length()
+  let g4 = w200_project(db, m4, true, keys~)
+  wmp_must(!db.verified_tables.contains("chat_marks"), "chat_marks evicted on MARKS_POINTS missing index")
+  wmp_must(w200_count_sql(sh, f4, MARKS_POINTS) == 1, "MARKS_POINTS attempted before fallback")
+  wmp_must(g4 == oracle_marks && wmp_items(m4, keys) == oracle_items, "missing-index fallback parity")
+
+  // 5) Stage 2 missing-index fallback on `MARKS_POINTS_MISS` (wait missing from chat_marks_row) also evicts `chat_marks`.
+  let _ = w200_ok(db.run("DELETE FROM chat_marks_row WHERE station = ? AND id = 'w1'", params=[base_codec::json_str(st1)]))
+  db.verified_tables.set("chat_marks", true)
+  let m5 = MarksMemo::new()
+  let f5 = sh.ran.length()
+  let g5 = w200_project(db, m5, true, keys~)
+  wmp_must(!db.verified_tables.contains("chat_marks"), "chat_marks evicted on Stage 2 missing index")
+  wmp_must(w200_count_sql(sh, f5, MARKS_POINTS_MISS) == 1, "Stage 2 attempted before fallback")
+  wmp_must(g5 == oracle_marks && wmp_items(m5, keys) == oracle_items, "Stage 2 missing-index fallback parity")
+
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "wmp concurrent chat write during read_sums fails open without holding stale backfill" {
+  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-concurrent-gen")
+  let st1 = w200_st(1)
+  let keys = ["chat:" + st1 + "/a1", "chat:" + st1 + "/d1", "chat:" + st1 + "/w1"]
+  // Delete `d1` (non-wait) and `w1` (wait) so both channels would hold backfill rows if trailing gen check failed.
+  let _ = w200_ok(db.run("DELETE FROM chat_marks_row WHERE station = ? AND id IN ('d1', 'w1')", params=[base_codec::json_str(st1)]))
+  db.close()
+  let fired = [false]
+  let db_slot : Array[Option[sql::Sql]] = [None]
+  let rt = effect::Runtime::new()
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  sh2.keep_wal_file("wmp-concurrent-gen-2", path)
+  let wrapped_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh2.sh.ask(op, args)
+      if !fired[0] && j_str(args, "sql") == MARKS_POINTS {
+        fired[0] = true
+        match db_slot[0] {
+          Some(d) => {
+            let _ = w200_ok(d.run("UPDATE chat SET unread = 0, tone = NULL WHERE station = ? AND id = 'd1'", params=[base_codec::json_str(st1)]))
+          }
+          None => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { sh2.sh.random(n) },
+  )
+  let db2 = w200_ok(store::open_account_db(wrapped_sh, "wmp-concurrent-gen-2")).db
+  w200_ok(store::ensure_chat_indexes_later(db2, fn(_ : String) -> Bool { true }))
+  db_slot[0] = Some(db2)
+  let memo = MarksMemo::new()
+  let f = sh2.ran.length()
+  let got = w200_project(db2, memo, true, keys~)
+  db_slot[0] = None
+  wmp_must(fired[0], "hook fired right after MARKS_POINTS")
+  // Trailing gen check must discard both channels and fall back to `MARKS_MANY`, reading the post-write state.
+  // Flush the fallback's fresh rows and confirm `d1` (cleared to unmarked mid-read) was never backfilled from stale data.
+  wmp_must(w200_count_sql(sh2, f, MARKS_POINTS_ROW) == 1 && w200_count_sql(sh2, f, MARKS_POINTS_MISS) == 1 &&
+    w200_count_sql(sh2, f, MARKS_POINTS) == 1 && w200_count_sql(sh2, f, MARKS_MANY) == 1, "fell back to full read after gen mismatch")
+  let _ = w200_ok(memo.flush_marks_rows(db2))
+  wmp_must(w200_row_exists(db2, st1, "d1").is_none(), "cleared d1 never backfilled from stale MARKS_POINTS")
+  let oracle = w200_cold_oracle(db2, keys~)
+  wmp_must(got == oracle, "concurrent write fallback parity")
+  db2.close()
+  sh2.dispose()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "wmp silent stations skip want.ids, reuse snapshot, invalidate on alert or outbox" {
+  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-silent")
+  let st2 = w200_st(2)
+  let st3 = w200_st(3)
+  let st4 = w200_st(4)
+  let st2_keys = ["chat:" + st2 + "/sm1", "chat:" + st2 + "/sd1", "chat:" + st2 + "/sr1", "chat:" + st2 + "/ghost"]
+  let st3_keys = ["chat:" + st3 + "/sw1", "chat:" + st3 + "/sm2", "chat:" + st3 + "/sr2", "chat:" + st3 + "/ghost"]
+  let st4_keys = ["chat:" + st4 + "/ghost"]
+  let all_keys : Array[String] = []
+  for k in st2_keys { all_keys.push(k) }
+  for k in st3_keys { all_keys.push(k) }
+  for k in st4_keys { all_keys.push(k) }
+
+  let oracle_memo = MarksMemo::new()
+  let oracle_marks = w200_cold_oracle(db, keys=all_keys)
+  let _ = w200_project(db, oracle_memo, false)
+  let oracle_items = wmp_items(oracle_memo, all_keys)
+
+  // Only st3's waiting row `sw1` should be fetched from `chat_marks_row`; none of st2/st3/st4 non-wait `want.ids`.
+  let memo = MarksMemo::new()
+  let f1 = sh.ran.length()
+  let got1 = w200_project(db, memo, true, keys=all_keys)
+  let row_args = wmp_ran_params_of(sh, f1, MARKS_POINTS_ROW)
+  wmp_must(row_args.length() == 1, "single MARKS_POINTS_ROW batch: " + row_args.length().to_string())
+  wmp_must(row_args[0].contains("\"sw1\""), "waiting row fetched: " + row_args[0])
+  for skipped in ["sm1", "sd1", "sr1", "sm2", "sr2", "ghost"] {
+    wmp_must(!row_args[0].contains("\"" + skipped + "\""), "silent non-wait key must be skipped (" + skipped + "): " + row_args[0])
+  }
+  wmp_must(got1 == oracle_marks && wmp_items(memo, all_keys) == oracle_items, "silent marks/items parity")
+
+  // Secondary hit with brand-new non-wait keys on silent stations hits `zero_nonwait` cache: 0 SQL.
+  let more_keys = all_keys.copy()
+  more_keys.push("chat:" + st2 + "/new-dismissed")
+  more_keys.push("chat:" + st3 + "/new-dismissed")
+  more_keys.push("chat:" + st4 + "/new-dismissed")
+  let f2 = sh.ran.length()
+  let got2 = w200_project(db, memo, true, keys=more_keys)
+  wmp_must(w200_count_sql(sh, f2, MARKS_POINTS_ROW) == 0 && w200_count_sql(sh, f2, MARKS_MANY) == 0 &&
+    w200_count_sql(sh, f2, MARKS_ONE) == 0 && w200_count_sql(sh, f2, MARKS_SUMS) == 0, "zero_nonwait holds with 0 SQL")
+  wmp_must(got2 == oracle_marks && wmp_items(memo, more_keys) == oracle_items, "zero_nonwait reused parity")
+
+  // Only silent stations without waits (allow st2 and st4 alone): 0 MARKS_POINTS_ROW at all.
+  let only_silent = MarksMemo::new()
+  let f3 = sh.ran.length()
+  let _ = w200_ok(project_workspace_marks(db, W200_EMAIL, viewer_id=W200_VIEWER, memo=Some(only_silent), summary=true,
+    allow_station=Some(fn(s : String) -> Bool { s == st2 || s == st4 }),
+    summary_keys=Some(fn(_ : String) -> Array[String] { st2_keys })))
+  wmp_must(w200_count_sql(sh, f3, MARKS_POINTS_ROW) == 0 && w200_count_sql(sh, f3, MARKS_POINTS_MISS) == 0, "no-wait silent stations run 0 point queries")
+
+  // Unmute st2's muted alert -> invalidates silent snapshot and surfaces the alert immediately.
+  let big = w200_opened_blob(128)
+  w200_put_chat(db, st2, "sm1", 201, 0, "UnmutedAlert", big)
+  let got3 = w200_project(db, memo, true, keys=st2_keys)
+  wmp_must(got3 != oracle_marks, "unmuted alert changes marks")
+  let fresh_oracle = MarksMemo::new()
+  let want3 = w200_cold_oracle(db, keys=st2_keys)
+  let _ = w200_project(db, fresh_oracle, false)
+  wmp_must(got3 == want3 && wmp_items(memo, st2_keys) == wmp_items(fresh_oracle, st2_keys), "silent->non-silent parity")
+
+  // Adding an outbox row to silent st4 forces `sum_want` -> `None`, evicting its silent snapshot and reading whole.
+  let _ = w200_ok(db.run("INSERT INTO outbox(station, thread, json) VALUES (?, 401, '[{\"text\":\"hi\",\"error\":\"net\"}]')", params=[base_codec::json_str(st4)]))
+  let f4 = sh.ran.length()
+  let got4 = w200_project(db, memo, true, keys=st4_keys)
+  wmp_must(w200_count_sql(sh, f4, MARKS_ONE) == 1, "outbox on silent station evicts snapshot and reads whole")
+  wmp_must(got4 == w200_cold_oracle(db, keys=st4_keys), "outbox on silent station parity")
+
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "wmp sum_wants_for_workspace matches sum_want across slashless, single-slash, mixed-slash, prefix and blocked cases" {
+  let check_case = fn(label : String, addrs : Array[String], keys : Array[String], blocked : Array[String]) -> Unit {
+    let memo = MarksMemo::new()
+    for st in blocked {
+      let ob : Map[Int, base_codec::Json] = Map::new()
+      ob.set(1, base_codec::json_str("x"))
+      memo.outbox_by_station.set(st, ob)
+    }
+    let infos : Array[MarksStationInfo] = []
+    for a in addrs { infos.push(MarksStationInfo::{ address: a, name: a }) }
+    let got = memo.sum_wants_for_workspace(infos, keys, None)
+    for a in addrs {
+      let want = memo.sum_want(a, keys)
+      let g = match got.get(a) { Some(v) => v; None => panic(label + ": missing " + a) }
+      wmp_must(wmp_want_sig(g) == wmp_want_sig(want), label + " st=" + a + " got=" + wmp_want_sig(g) + " want=" + wmp_want_sig(want))
+    }
+  }
+  // 0-slash bare IDs
+  check_case("slashless", ["st1", "st2", "st3"],
+    ["chat:st1/c1", "chat:st1/c1", "chat:st1/c2", "chat:st1/", "chat:st2/thread:9", "fail:st2/c1@1", "fail:st3/c9@2", "st1/legacy@3", "chat:other/x"],
+    [])
+  // 1-slash real `<ws>/<st>` addresses
+  check_case("single-slash", ["ws1/st1", "ws1/st2", "ws1/st3"],
+    ["chat:ws1/st1/c1", "chat:ws1/st1/sub/x", "chat:ws1/st1/c1", "chat:ws1/st2/thread:4", "fail:ws1/st2/c1@1", "ws1/st3/old@1", "chat:ws2/st1/c9", "fail:ws1/st1@bad"],
+    ["ws1/st3"])
+  // Mixed slash counts with overlapping prefix (must fall back losslessly to `sum_want`)
+  check_case("mixed-slash", ["ws/a", "ws/a/b", "ws/c"],
+    ["chat:ws/a/b/c1", "chat:ws/a/thread:2", "fail:ws/a/b/c2@1", "ws/a/b/legacy@2", "chat:ws/c/x"],
+    [])
+  // Station names starting with `chat:` or `fail:` (must fall back losslessly)
+  check_case("special-prefix", ["chat:ws/st1", "fail:ws/st2", "ws/st3"],
+    ["chat:chat:ws/st1/c1", "chat:ws/st1/c2", "fail:fail:ws/st2/c1@1", "fail:ws/st2/c2@1", "chat:ws/st3/c3"],
+    [])
+}
+
+test "wmp read-only handle matches writable output without crashing" {
+  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-ro")
+  let keys = ["chat:" + w200_st(1) + "/a1", "chat:" + w200_st(2) + "/sm1", "chat:" + w200_st(3) + "/sw1"]
+  let rw_out = w200_project(db, MarksMemo::new(), true, keys~)
+  let _ = w200_ok(db.exec("PRAGMA query_only=ON"))
+  db.set_read_only(true)
+  let ro_out = w200_project(db, MarksMemo::new(), true, keys~)
+  wmp_must(ro_out == rw_out, "read-only parity")
+  db.set_read_only(false)
+  let _ = w200_ok(db.exec("PRAGMA query_only=OFF"))
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}

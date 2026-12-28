@@ -162,6 +162,7 @@ fn MarksMemo::preload_cold(
     merged.push(wr)
     let whole = !marks_ws_summary(summary, summary_need_items, wr.id)
     let mut keys : Option[Array[String]] = None
+    let mut ws_wants : Option[Map[String, Option[MarksSumWant]]] = None
     for sr in wr.stations {
       match allow_station {
         Some(pred) => if !pred(sr.address) { continue }
@@ -177,9 +178,16 @@ fn MarksMemo::preload_cold(
           let ks = parse_fails_gone(prefs, wr.id).keys()
           for k in find(wr.id) { ks.push(k) }
           keys = Some(ks)
+          ws_wants = Some(self.sum_wants_for_workspace(wr.stations, ks, allow_station))
         }
       }
-      let want = match keys { Some(ks) => self.sum_want(st, ks); None => None }
+      let want = match ws_wants {
+        Some(m) => match m.get(st) {
+          Some(w) => w
+          None => match keys { Some(ks) => self.sum_want(st, ks); None => None }
+        }
+        None => match keys { Some(ks) => self.sum_want(st, ks); None => None }
+      }
       match want {
         Some(w) => wants.set(st, w)
         None => rows_needed.set(st, true)
@@ -304,15 +312,143 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   sql::SqlResult::Ok(())
 }
 
+/// Per-station accumulator used by `sum_wants_for_workspace` to classify all keys in one `O(K)` pass.
+struct MarksSumWantBucket {
+  ids : Array[String]
+  seen : Map[String, Bool]
+  mut fails : Bool
+  mut has_thread : Bool
+}
+
+fn MarksSumWantBucket::new() -> MarksSumWantBucket {
+  MarksSumWantBucket::{ ids: [], seen: Map::new(), fails: false, has_thread: false }
+}
+
+fn marks_slash_count(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 47 { n += 1 }
+  }
+  n
+}
+
+fn marks_nth_slash(s : String, target : Int) -> Int {
+  let mut seen = 0
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 47 {
+      seen += 1
+      if seen == target { return i }
+    }
+  }
+  -1
+}
+
+fn MarksMemo::station_sum_blocked(self : MarksMemo, st : String) -> Bool {
+  self.outbox_by_station.get(st).unwrap_or(self.empty_unsent).length() > 0 ||
+  self.active_outbox_by_station.get(st).unwrap_or(self.empty_active_outbox).length() > 0 ||
+  self.sent_in_by_station.get(st).unwrap_or(self.empty_sent_in).length() > 0 ||
+  self.changing_by_station.get(st).unwrap_or(self.empty_changing).rows_by_op.length() > 0
+}
+
+/// Build `MarksSumWant` for eligible stations of one workspace in a single `O(S + K)` pass when every unblocked
+/// eligible address shares the same slash count (e.g. `0` for bare IDs or `1` for real `<ws>/<st>` addresses) and
+/// none starts with `chat:` or `fail:`. Otherwise falls back losslessly to `sum_want` per station.
+fn MarksMemo::sum_wants_for_workspace(
+  self : MarksMemo,
+  stations : Array[MarksStationInfo],
+  keys : Array[String],
+  allow_station : Option[(String) -> Bool],
+) -> Map[String, Option[MarksSumWant]] {
+  let out : Map[String, Option[MarksSumWant]] = Map::new()
+  let unblocked : Array[String] = []
+  let added : Map[String, Bool] = Map::new()
+  let mut slash_count = -1
+  let mut fast = true
+  for sr in stations {
+    match allow_station {
+      Some(pred) => if !pred(sr.address) { continue }
+      None => ()
+    }
+    let st = sr.address
+    if added.contains(st) { continue }
+    added.set(st, true)
+    let prior = self.stations.get(st)
+    let snapshot = match prior { Some(old) => old.sum_snapshot; None => None }
+    if prior.is_some() && snapshot.is_none() { continue }
+    if self.station_sum_blocked(st) {
+      out.set(st, None)
+      continue
+    }
+    if fast {
+      if st.starts_with("chat:") || st.starts_with("fail:") {
+        fast = false
+      } else {
+        let sc = marks_slash_count(st)
+        if slash_count < 0 { slash_count = sc } else if slash_count != sc { fast = false }
+      }
+    }
+    unblocked.push(st)
+  }
+  if unblocked.length() == 0 { return out }
+  if !fast || unblocked.length() == 1 {
+    for st in unblocked { out.set(st, self.sum_want(st, keys)) }
+    return out
+  }
+  let need_slashes = slash_count + 1
+  let buckets : Map[String, MarksSumWantBucket] = Map::new()
+  for st in unblocked { buckets.set(st, MarksSumWantBucket::new()) }
+  for k in keys {
+    if k.starts_with("chat:") {
+      let rest = k.slice(5, k.length())
+      let pos = marks_nth_slash(rest, need_slashes)
+      if pos >= 0 {
+        match buckets.get(rest.slice(0, pos)) {
+          Some(b) if !b.has_thread => {
+            let tail = rest.slice(pos + 1, rest.length())
+            if tail.starts_with("thread:") {
+              b.has_thread = true
+            } else if !b.seen.contains(tail) {
+              b.seen.set(tail, true)
+              b.ids.push(tail)
+            }
+          }
+          _ => ()
+        }
+      }
+    } else if k.starts_with("fail:") {
+      let rest = k.slice(5, k.length())
+      let pos = marks_nth_slash(rest, need_slashes)
+      if pos >= 0 {
+        match buckets.get(rest.slice(0, pos)) {
+          Some(b) => b.fails = true
+          None => ()
+        }
+      }
+    } else {
+      let pos = marks_nth_slash(k, need_slashes)
+      if pos >= 0 {
+        match buckets.get(k.slice(0, pos)) {
+          Some(b) => b.fails = true
+          None => ()
+        }
+      }
+    }
+  }
+  for st in unblocked {
+    match buckets.get(st) {
+      Some(b) if !b.has_thread => out.set(st, Some(MarksSumWant::{ ids: b.ids, fails: b.fails }))
+      _ => out.set(st, None)
+    }
+  }
+  out
+}
+
 /// What a summary of station `st` kept as counts must read besides, given the inbox's `keys` (`MarksSumWant`); none where
 /// it must be read whole: words on their way or taken, changes asked from here, or a chat the inbox names by its thread.
 /// A station address can itself contain slashes: every complete prefix matches, failures saved by clients before the
 /// `fail:` prefix too (a chat named of another station so is read and found of none).
 fn MarksMemo::sum_want(self : MarksMemo, st : String, keys : Array[String]) -> Option[MarksSumWant] {
-  if self.outbox_by_station.get(st).unwrap_or(self.empty_unsent).length() > 0 ||
-  self.active_outbox_by_station.get(st).unwrap_or(self.empty_active_outbox).length() > 0 ||
-  self.sent_in_by_station.get(st).unwrap_or(self.empty_sent_in).length() > 0 ||
-  self.changing_by_station.get(st).unwrap_or(self.empty_changing).rows_by_op.length() > 0 { return None }
+  if self.station_sum_blocked(st) { return None }
   let prefix = st + "/"
   let chat = "chat:" + prefix
   let ids : Array[String] = []

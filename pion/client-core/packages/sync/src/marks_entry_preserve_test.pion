@@ -27,7 +27,7 @@ fn mep_warm(core : ClientCore, s : sqlite_shell::SqliteShell, want : String, che
   let got = cms_project(core.db, core.workspace_marks)
   if check_answer { msc_must(!views::answered_after(core.db, core.workspace_marks, DL_ST, 1001, 4, false), "still waiting") }
   let end = s.ran.length()
-  for prefix in ["SELECT m.station,m.ver,m.base", views::MARKS_POINTS, "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span", "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS"] {
+  for prefix in ["SELECT m.station,m.ver,m.base", views::MARKS_POINTS, views::MARKS_POINTS_ROW, views::MARKS_POINTS_MISS, "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span", "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS"] {
     msc_must(pcs_asked(s, at, end, prefix) == 0, "reread " + prefix)
   }
   msc_must(got == want && got == cv2_project(core.db, views::MarksMemo::new(), None), "warm/cold parity: " + got)
@@ -57,7 +57,8 @@ test "marks entry: unrelated streams, water and rows keep counts, a reply and su
   mep_sse(core, DL_ST, 1001, 7, "person")
   let at = s.ran.length()
   let now = cms_project(db, m)
-  msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 1 && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0, "only the first station")
+  msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_ROW) == 1 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_MISS) == 0 &&
+    pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0, "only the first station")
   msc_must(now != was && now == cv2_project(db, views::MarksMemo::new(), None) && views::answered_after(db, m, DL_ST, 1001, 4, false), "reply settles: " + now)
   mep_row(core, DL_ST, 1001, "slack")
   msc_must(cms_project(db, m) == was && !views::answered_after(db, m, DL_ST, 1001, 4, false), "surface changed")
