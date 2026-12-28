@@ -440,6 +440,7 @@ fn client_sanitize_route_endpoint(path : String, official : Map[String, Bool]) -
 }
 
 /// Normalize a relay URL or `host[:port]` to lower-case `host[:port]` with default `:443` stripped.
+/// Rejects authorities containing userinfo (`@`).
 fn client_normalize_relay_host(raw : String) -> String {
   let trimmed = ascii_lower(raw.trim())
   if trimmed.length() == 0 { return "" }
@@ -454,6 +455,7 @@ fn client_normalize_relay_host(raw : String) -> String {
     }
   }
   host = host.slice(0, end)
+  if host.contains("@") { return "" }
   if host.ends_with(":443") {
     host = host.slice(0, host.length() - 4)
   }
