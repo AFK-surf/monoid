@@ -1,32 +1,65 @@
-// A chat that a move with its files brings back to a station which one without them (host_sessions) brought it to before.
+// A chat that a move without its files (host_sessions) brings to a station, or brought it to before, where a move with them is about.
 import "base_codec"
 import "sql_db"
 import "station_store"
 import "station_sys"
 
+let HHI_CHAT : String = ",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\""
+
+// Hand-over h-0, without the files, stands as `state` here, and chat c1, which it brought, is at `at`. Chat c9 is another one.
+fn hhi_brought(dir : String, state : String, at : String) -> Unit {
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','chat:c1','claude','cc','/r','t',1,1,?1)", [base_codec::json_str(at)])?
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for of in [("h-0", "chat:c1"), ("h-9", "chat:c9")] { station_store::handed_in_keep(t, of.0, of.1, state, record=base_codec::json_str("said"))? }
+      Ok(())
+    })
+  })
+}
+
+// How `handoff` stands here, and what is kept of it.
+fn hhi_stands(dir : String, handoff : String) -> String {
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    Ok(match station_store::handed_in(db, handoff)? { Some(h) => h.state + ", " + base_codec::json_stringify(h.record); None => "nothing" })
+  })
+}
+
+test "a move with the files takes nothing of a chat that one without them has staged here" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("brought-staged")
+  let ins = hsa_ins(dir, [])
+  // (that one came once this one had begun, and before any of its rows)
+  hsa_ask(w, ins, "handover.begin", more=HHI_CHAT)
+  hhi_brought(dir, station_store::HANDED_STAGED, "coming:w1")
+  hsa_refused(ins, hsa_reply(w, ins, "handover.rows", more=HSA_PAGE), key="chatHandingAlready")
+  let row = hsa_one(dir, "SELECT ws || ' ' || workspace AS v FROM sessions WHERE key='chat:c1'")
+  hsa_check(row == "\"coming:w1 /r\"" && hhi_stands(dir, "h-0") == "staged, \"said\"", "as it was: " + row + ", " + hhi_stands(dir, "h-0"))
+  // (it is called off: the chat is handed over again)
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("DELETE FROM sessions WHERE key='chat:c1'", [])?
+      station_store::handed_in_keep(t, "h-0", "chat:c1", station_store::HANDED_OVER)
+    })
+  })
+  hsa_ask(w, ins, "handover.begin", more=HHI_CHAT, id="h-2")
+  hsa_rows(w, ins, id="h-2")
+  hsa_ask(w, ins, "handover.show", id="h-2")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null" && hhi_stands(dir, "h-0") == "over, null", "brought by this one: " + hhi_stands(dir, "h-0"))
+  hsa_cleanup(dir)
+}
+
 test "a chat that a move with its files brings back is none of the one without them that brought it before" (w : World) {
   station_sys::set_world(w)
   let dir = hsa_station("brought-back")
   let ins = hsa_ins(dir, [])
-  // (chat c1 went on from here before its last station had said all of it. Chat c9 is another one)
-  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','chat:c1','claude','cc','/r','t',1,1,'handed:w1')", [])?
-    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for of in [("h-0", "chat:c1"), ("h-9", "chat:c9")] { station_store::handed_in_keep(t, of.0, of.1, station_store::HANDED_BEGAN, record=base_codec::json_str("more"))? }
-      Ok(())
-    })
-  })
-  // (how `handoff` stands here, and whether more of it may come)
-  let stands = fn(handoff : String) -> String {
-    hsa_db(dir, fn(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
-      Ok(match station_store::handed_in(db, handoff)? { Some(h) => h.state + (if h.record is Null { "" } else { ", more" }); None => "nothing" })
-    })
-  }
-  hsa_ask(w, ins, "handover.begin", more=",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\"")
+  // (it went on from here before its last station had said all of it)
+  hhi_brought(dir, station_store::HANDED_BEGAN, "handed:w1")
+  hsa_ask(w, ins, "handover.begin", more=HHI_CHAT)
   hsa_rows(w, ins)
-  hsa_check(stands("h-0") == "began, more", "not here yet: " + stands("h-0"))
+  hsa_check(hhi_stands(dir, "h-0") == "began, \"said\"", "not here yet: " + hhi_stands(dir, "h-0"))
   hsa_ask(w, ins, "handover.show")
-  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null" && stands("h-0") == "whole", "in sight: " + stands("h-0"))
-  hsa_check(stands("h-9") == "began, more", "another chat's: " + stands("h-9"))
+  // (no more of it is taken. It says still where the chat came from)
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null" && hhi_stands(dir, "h-0") == "whole, \"said\"", "in sight: " + hhi_stands(dir, "h-0"))
+  hsa_check(hhi_stands(dir, "h-9") == "began, \"said\"", "another chat's: " + hhi_stands(dir, "h-9"))
   hsa_cleanup(dir)
 }

@@ -1134,7 +1134,7 @@ fn deliver_pending_with(
     let prof_id = text_column(row, "profile")
     let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
     if running.is_none() {
-      refused_asked_anew(owner, key, batch.human_at)
+      refused_asked_anew(db, owner, key, batch.human_at)
       let human_trigger_thread : Option[Int64] = if batch.person.is_some() {
         match batch.trigger {
           Num(n, _) if n > 0.0 => Some(n.to_int64())

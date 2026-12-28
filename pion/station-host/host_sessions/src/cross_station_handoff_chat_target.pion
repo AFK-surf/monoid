@@ -459,8 +459,9 @@ fn handoff_handle_chat_prepare(
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
     ])
     let record = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
-    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record~))?
-    if handoff_can_keep(data, record) { Ok(()) } else { Err("the handoff could not be kept on the target station") }
+    // (in place of what an earlier one here told of it: `refused_keep`)
+    ix(station_store::handed_in_forget(t, session_key, "refused"))?
+    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record~))
   }, fn(e : sql_db::SqlError) -> String { e.message })
   write_res?
   enqueue_usage_maintenance()
@@ -568,13 +569,7 @@ fn handoff_chat_activate_db(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    ix(station_store::handed_in_begins(t, session_key))?
-    let whole = !(prop(said, HANDOFF_DELTAS[0]) is Null)
-    ix(station_store::handed_in_keep(
-      t, handoff_id, session_key,
-      if whole { station_store::HANDED_WHOLE } else { station_store::HANDED_BEGAN },
-      record=if whole { base_codec::json_null() } else { meta },
-    ))?
+    ix(station_store::handed_in_brings(t, handoff_id, session_key, !(prop(said, HANDOFF_DELTAS[0]) is Null), meta))?
     if note != "" {
       match t.run(
         "INSERT INTO moved_notes(session, text, told_at) VALUES(?1,?2,NULL) ON CONFLICT(session) DO UPDATE SET text=?2, told_at=NULL",
@@ -693,9 +688,8 @@ fn handoff_handle_chat_activate(
   let mut added_deliveries = 0
   let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     // (a move with its files writes on a thread of its own: it may have brought the chat again since that was read)
-    let owed = match ix(station_store::handed_in(t, handoff_id))? { Some(h) => h.state == station_store::HANDED_BEGAN; None => false }
-    let live = match handoff_ws_of(t, session_key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
-    if owed && live {
+    let now = match ix(station_store::handed_in(t, handoff_id))? { Some(h) if h.state == station_store::HANDED_BEGAN => h; _ => return Ok(()) }
+    if !handoff_is_gone(t, session_key)? {
       for kv in [("entries", 0), ("letters", 2)] {
         for r in values(prop(request, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
       }
@@ -712,7 +706,7 @@ fn handoff_handle_chat_activate(
         }
       }
     }
-    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_WHOLE))
+    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_WHOLE, record=now.record))
   }, fn(e : sql_db::SqlError) -> String { e.message })
   tx_res?
   Ok(ok_reply(tid, added_deliveries > 0, false))

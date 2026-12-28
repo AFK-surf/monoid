@@ -10,7 +10,8 @@ import "station_sys"
 
 /// What station `at` has of the chat: whose it is there, which move has it staged or brought it last, and whether it is held.
 fn hn_has(at : LrStation) -> String {
-  let rec = match handoff_staged_record(at.db, at.dir, LR_KEY) { Ok(Some(m)) => field(m, "state") + " " + field(m, "handoffId"); _ => "no record" }
+  let said = match handoff_staged_chat(at.db, LR_KEY) { Ok(None) => handoff_came_by(at.db, at.dir, LR_KEY); staged => staged }
+  let rec = match said { Ok(Some(m)) => field(m, "state") + " " + field(m, "handoffId"); _ => "no record" }
   let held = if at.owner.failover.handoff_prepared.contains(LR_KEY) { ", held" } else { "" }
   lr_one(at, "SELECT ws AS v FROM sessions WHERE key=?1") + ", " + rec + held
 }

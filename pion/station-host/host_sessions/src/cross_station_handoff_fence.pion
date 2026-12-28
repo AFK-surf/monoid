@@ -146,8 +146,8 @@ fn check_thread_owner_ro(
           for r in rows {
             let sk = text_column(r, "session")
             if sk == "" { continue }
-            match handoff_read_json(handoff_in_path(data, sk)) {
-              Some(doc) if field(doc, "state") == "active" => return Err("thread routed to another station (" + here + ")")
+            match handoff_came_by(db, data, sk) {
+              Ok(Some(doc)) if field(doc, "state") == "active" => return Err("thread routed to another station (" + here + ")")
               _ => ()
             }
           }

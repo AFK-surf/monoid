@@ -47,6 +47,13 @@ fn handoff_staged_record(db : sql_db::Db, data : String, key : String) -> Result
   match handoff_staged_chat(db, key)? { Some(m) => Ok(Some(m)); None => handoff_record(handoff_in_path(data, key)) }
 }
 
+/// What the last hand-over without the files that brought session `key` here said of it: where it came from, and where its agent
+/// ran last. A chat's as the store says it. A platform thread's, and that of a chat that began here at a station from before and
+/// was not taken in yet (`handoff_take_in_record`), as its file does.
+fn handoff_came_by(db : sql_db::Db, data : String, key : String) -> Result[Option[base_codec::Json], String] {
+  match ix(station_store::handed_in_last(db, key))? { Some(h) => Ok(Some(h.record)); None => handoff_record(handoff_in_path(data, key)) }
+}
+
 /// Refuses what is not chat `key` staged here by hand-over `handoff_id`, in the transaction that goes on from there.
 fn handoff_chat_must_be_staged(t : sql_db::Db, key : String, handoff_id : String, ws : String) -> Result[Unit, String] {
   match handoff_staged_chat(t, key)? {
@@ -74,38 +81,30 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     let row = handoff_ws_of(t, key)?
     let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
-    let state = if field(meta, "state") == "active" || live {
-      if prop(meta, "activatedByOrigin") is Bool(true) { station_store::HANDED_WHOLE } else { station_store::HANDED_BEGAN }
-    } else if row != Some("coming:" + field(meta, "workspace")) || handoff_staged_chat(t, key)?.is_some() {
-      // (it was let go of, and only its file could not go)
-      station_store::HANDED_OVER
-    } else if coming_here(owner, key) {
-      return Err("the chat comes here with its files")
-    } else {
-      station_store::HANDED_STAGED
+    if field(meta, "state") == "active" || live {
+      // (of one deleted since, only that it began)
+      if row.is_none() { return ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_WHOLE)) }
+      let whole = prop(meta, "activatedByOrigin") is Bool(true)
+      return ix(station_store::handed_in_brings(t, handoff_id, key, whole, with_key(meta, "state", base_codec::json_str("active"))))
     }
-    ix(station_store::handed_in_keep(t, handoff_id, key, state, record=if state == station_store::HANDED_STAGED || state == station_store::HANDED_BEGAN { meta } else { base_codec::json_null() }))
+    if row != Some("coming:" + field(meta, "workspace")) || handoff_staged_chat(t, key)?.is_some() {
+      // (it was let go of, and only its file could not go)
+      return ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_OVER))
+    }
+    if coming_here(owner, key) { return Err("the chat comes here with its files") }
+    ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_STAGED, record=meta))
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }
 
-/// Whether a file about a chat, of what `meta` says, can be written here now: a chat of which none can is not taken, as it would not
-/// begin (`handoff_chat_begin`). Nothing is left of it: that file is there for a chat that began alone.
-fn handoff_can_keep(data : String, meta : base_codec::Json) -> Bool {
-  let path = handoff_dir(data) + "/try.json"
-  handoff_write_json(path, meta) && station_sys::unlink(path)
-}
-
-/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says. No move goes by the file about it, but whoever asks
-/// where a chat here came from, and where its agent ran last, does: so it begins only once that is written.
+/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says.
 fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : base_codec::Json, said : base_codec::Json) -> Result[Bool, String] {
   let key = field(meta, "session")
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
-  if !handoff_write_json(handoff_in_path(data, key), came) { return Err("the handoff could not be kept on the target station") }
-  let begun = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), meta, said)
-  // (a station from before, gone back to, would take that file's word for it)
-  if begun is Err(_) { let _ = station_sys::unlink(handoff_in_path(data, key)) }
-  let cleared_moved = begun?
+  let cleared_moved = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said)?
+  // (for a station from before alone, should this one go back to it: that takes the file's word that the chat began here, so none
+  // says so before it did)
+  let _ = handoff_write_json(handoff_in_path(data, key), came)
   handoff_settle_prepared(owner, key)
   // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)
   if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key) }

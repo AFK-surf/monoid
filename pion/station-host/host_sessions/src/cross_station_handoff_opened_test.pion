@@ -256,8 +256,9 @@ test "handoff opened: L -> A -> B and L -> A -> B -> C, the opener's station hea
     Some((ps, link, _)) => debug_assert(ps == "station-l" && link == cso_link("station-c", key), "C keeps L as its leader at C's link")
     None => panic("C lost the opener's row")
   }
-  // With no chain kept (its file gone, or a move's), C still says A (began on) and B (came from).
+  // With no chain kept (its record gone, or a move's), C still says A (began on) and B (came from).
   let _ = station_sys::unlink(handoff_in_path(dir_c, key))
+  jno_must_run(db_c, "DELETE FROM handed_in", [])
   debug_assert(opener_came_from(db_c, dir_c, "station-c", key) == ["station-a", "station-b"], "C began on A and came from B")
   let cloud_l = cso_cloud("station-l")
   // Another row of the same chat (one handed elsewhere before) does not hide the one naming A.

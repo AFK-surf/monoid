@@ -738,7 +738,7 @@ fn execute_native_chat_handoff_with(
       subscription_only: job.subscription_only,
     }
   }
-  let prev_meta = match handoff_record(handoff_in_path(job.data, job.key)) { Ok(m) => m; Err(e) => return fail(e) }
+  let (prev_meta, last_ran) = match handoff_came_ro(job.data, job.key, job.here) { Ok(v) => v; Err(e) => return fail(e) }
   let cooldown_origin = match prev_meta {
     Some(m) => {
       let rec_at = match base_codec::json_get(m, "receivedAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
@@ -903,7 +903,6 @@ fn execute_native_chat_handoff_with(
   }
   let thread_j = match base_codec::json_parse(job.thread_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let out_path = handoff_out_path(job.data, job.key)
-  let last_ran = handoff_last_ran_ro(job.data, job.key, job.here, prev_meta)
   let mut last_err = "all candidate stations refused native chat handoff"
   let mut last_to = ""
   let mut last_to_name = ""

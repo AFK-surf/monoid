@@ -143,7 +143,7 @@ test "refused accounts: a chat handed on is never given the same Team account ag
   handoff_load_prepared_on_start(c.store.db, c.dir, again)
   debug_assert(c.next(again, key, ["mei"], later) == "", "kept across a restart")
   debug_assert(c.next(again, key, ["mei"], HR_NOW + REFUSED_MOST_MS + 1L) == "mine", "no longer than that")
-  refused_over(again, key)
+  refused_over(c.store.db, again, key)
   let third = wt_test_owner(c.dir)
   handoff_load_prepared_on_start(c.store.db, c.dir, third)
   debug_assert(c.next(again, key, ["mei"], later) == "mine" && third.failover.handoff_refused.length() == 0, "over with the chain")
@@ -259,4 +259,42 @@ test "refused accounts: a policy's view of this station keeps an account whose o
   debug_assert(circuit("gemini-4-neon") == "open", "out for the refused group, got " + circuit("gemini-4-neon"))
   debug_assert(circuit("claude-sonnet-4-6") != "open", "in for the other group")
   a.end()
+}
+
+test "refused accounts: who refused a chat before it came is in the store till that is over, whatever becomes of the file of it" (w : World) {
+  station_sys::set_world(w)
+  let told = base_codec::json_stringify(refused_json([RefusedAccount::{ ids: ["one"], group: "gemini", until: 1000L + REFUSED_MOST_MS, told: 1000L }], 1000L))
+  // (what a station that starts now takes up of it)
+  let by = fn(at : LrStation) -> String {
+    let owner = csh_chat_owner(at.dir)
+    handoff_load_prepared_on_start(at.db, at.dir, owner)
+    let names : Array[String] = []
+    for r in refused_for(owner, LR_KEY, 10000L) { names.push(r.ids.join("+")) }
+    names.join(" ")
+  }
+  // (its file, once it began: gone; or "from before", all that the version before kept, which that station had as it came; or not
+  // to be written any more. "again": it went on from there, and a person has it brought back)
+  for how in ["as it was", "gone", "not written", "from before", "again", "again, from before"] {
+    let a = lr_first("refused-kept")
+    let b = lr_station("refused-kept", "station-b")
+    let out = lr_ask(w, a, [b], 1000L, reason="rate_limit", refused=told)
+    debug_assert(out.ok && by(b) == "one", how + ": staged there: " + by(b) + out.error)
+    let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok(), how + ": begun")
+    if how == "gone" { hn_files_gone(b) }
+    if how.ends_with("from before") { hn_from_before(b, record=handoff_read_json(handoff_in_path(b.dir, LR_KEY)).unwrap_or(base_codec::json_null())) }
+    debug_assert(by(b) == "one", how + ": begun: " + by(b))
+    if how.starts_with("again") {
+      let c = lr_station("refused-kept", "station-c")
+      lr_move(w, b, c, 20000L)
+      let _ = lr_stage(w, c, b, 30000L)
+      c.db.close()
+    } else {
+      if how == "not written" { debug_assert(station_sys::chmod(handoff_dir(b.dir), 320), "its directory") }
+      refused_over(b.db, b.owner, LR_KEY)
+      debug_assert(how == "gone" || station_sys::chmod(handoff_dir(b.dir), 448), "its directory")
+    }
+    debug_assert(by(b) == "" && refused_for(b.owner, LR_KEY, 10000L).length() == 0, how + ": over: " + by(b))
+    for s in [a, b] { s.db.close() }
+  }
 }

@@ -626,7 +626,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     if shown {
       if saved is None && node is None { return Err(why_in(self.lang,"shownAlready",[])) }
       for p in pages { if !AFTER_SHOWN.contains(p.0) { return Err(why_in(self.lang,"shownAlready",[])) } }
-    }
+    } else { none_staged(self.lang,t,keys)? }
     // (a page asked again, its answer lost: not taken twice)
     if page != "" && jstr(note,"page") == page { return Ok(()) }
     let mut state = match (saved,node) {
