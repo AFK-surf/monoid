@@ -232,12 +232,14 @@ fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
 
 /// The notices of `session` not taken yet that `is_wake` names, let go of and given back.
 fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool) -> Array[String] {
-  let left : Array[InboxNotice] = []
-  let dropped : Array[String] = []
-  for note in owner.notices.pending.get(session).unwrap_or([]) { if is_wake(note.text) { dropped.push(note.text) } else { left.push(note) } }
-  if dropped.length() == 0 { return dropped }
-  if left.length() == 0 { owner.notices.clear(session) } else { owner.notices.pending.set(session, left) }
-  dropped
+  let dropped : Array[InboxNotice] = []
+  let texts : Array[String] = []
+  for note in owner.notices.pending.get(session).unwrap_or([]) { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
+  if dropped.length() == 0 { return texts }
+  notes_less(owner.notices.pending, session, dropped)
+  // (one a station before handed on is in the store too)
+  owner.notices.drop_notes(dropped)
+  texts
 }
 
 /// What `GET /link/rooms` says of `room` changed: its person's apps are told to read it again, no other member's.

@@ -254,6 +254,28 @@ test "plugin chats: a sentence from before a person stopped the chat does not st
   s.over(w)
 }
 
+test "plugin chats: a sentence the station before handed on goes from the store too, and what waits beside it stays" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-handed")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  dh_check(s.owner.notices.keep_in(s.db).is_ok(), "kept here")
+  let handed = fn(text : String) -> Unit { dh_check(s.owner.notices.push(s.db, key, text, LK_NOW) is Ok(true), "taken up: " + text) }
+  let kept = fn() -> Array[String] {
+    let out : Array[String] = []
+    match s.db.all("SELECT text FROM station_notices ORDER BY id", []) { Ok(rows) => { for r in rows { out.push(text_column(r, "text")) } }; Err(e) => panic(e.message) }
+    out
+  }
+  for text in [PC_WAKE, "a job ended"] { handed(text) }
+  dh_check(kept() == [PC_WAKE, "a job ended"], "both in the store")
+  s.owner.notices.rest(key, LK_NOW)
+  dh_check(plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW), "rung since a person stopped the chat")
+  dh_check(s.waits(key) == ["a job ended", PC_WAKE] && kept() == ["a job ended"], "in its place")
+  handed(PC_WAKE)
+  dh_check(s.plugin_ask("/plugins/chats/unbind", pc_body(key)) is Some((200, _)), "unbound")
+  dh_check(s.waits(key) == ["a job ended"] && kept() == ["a job ended"], "none of it is left for the next station to tell")
+  s.over(w)
+}
+
 test "plugin chats: a turn only a plugin woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
   let (s, tools) = pc_station(w, "plugin-turn")
   let key = s.chat(w)
