@@ -50,8 +50,117 @@ fn reading(key : String, on : Bool) -> (String, proto::Json) {
   (key, proto::Json::Bool(on))
 }
 
-/// The list asked for; what is shown stays till it comes.
-fn read_list(st : St, now : Int64) -> proto::InvokeResult {
+/// One in-flight page request of the list, carried across `fx.then` (not in view state).
+struct ListStep {
+  turn : String
+  /// Whether at least one batch of this turn was already written to `st.prs`.
+  more : Bool
+  /// Pull requests asked per page (shrunk on `http_too_large`).
+  batch : Int
+  /// Remaining continuations allowed in this chain after this response arrives.
+  left : Int
+  /// Ids already stored in `st.prs` for this turn (`owner/repo#number`).
+  seen : Array[String]
+  /// GraphQL cursor for this request ("": the first page).
+  after : String
+}
+
+fn find_char(s : String, from : Int, ch : Int) -> Int {
+  let mut i = from
+  while i < s.length() {
+    if (s.code_unit_at(i) & 0xFF) == ch {
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
+fn parse_nonneg_int(s : String) -> Option[Int] {
+  if s.length() == 0 {
+    return None
+  }
+  let mut n = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 || n > 100000 {
+      return None
+    }
+    n = n * 10 + c - 48
+  }
+  Some(n)
+}
+
+fn split_seen(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut from = 0
+  while from < s.length() {
+    let at = find_char(s, from, 124)
+    let end = if at < 0 { s.length() } else { at }
+    if end > from {
+      out.push(s.slice(from, end))
+    }
+    if at < 0 {
+      break
+    }
+    from = at + 1
+  }
+  out
+}
+
+fn list_step_text(step : ListStep) -> String {
+  "list/" + step.turn + "\n" + (if step.more { "1" } else { "0" }) + "\n" + step.batch.to_string() + "\n" + step.left.to_string() + "\n" + step.seen.join("|") + "\n" + step.after
+}
+
+fn list_step_of(state : String) -> Option[ListStep] {
+  if !state.starts_with("list/") {
+    return None
+  }
+  let n1 = find_char(state, 5, 10)
+  if n1 < 0 {
+    return None
+  }
+  let n2 = find_char(state, n1 + 1, 10)
+  if n2 < 0 {
+    return None
+  }
+  let n3 = find_char(state, n2 + 1, 10)
+  if n3 < 0 {
+    return None
+  }
+  let n4 = find_char(state, n3 + 1, 10)
+  if n4 < 0 {
+    return None
+  }
+  let n5 = find_char(state, n4 + 1, 10)
+  if n5 < 0 {
+    return None
+  }
+  let turn = state.slice(5, n1)
+  let more_s = state.slice(n1 + 1, n2)
+  let batch = match parse_nonneg_int(state.slice(n2 + 1, n3)) {
+    Some(v) if v >= 1 && v <= PRS_MOST => v
+    _ => return None
+  }
+  let left = match parse_nonneg_int(state.slice(n3 + 1, n4)) {
+    Some(v) => v
+    None => return None
+  }
+  let seen = split_seen(state.slice(n4 + 1, n5))
+  let after = state.slice(n5 + 1, state.length())
+  if turn == "" || (more_s != "0" && more_s != "1") {
+    return None
+  }
+  Some(ListStep::{ turn, more: more_s == "1", batch, left, seen, after })
+}
+
+fn ask_list(fx : sdk::Effects, step : ListStep) -> proto::InvokeResult {
+  fx.post_json(API + "/graphql", list_ask(step.batch, step.after), ACCOUNT) |> ignore
+  fx.then(list_step_text(step))
+}
+
+/// The list asked for; what is shown stays till it comes. `steps_used`: async steps already spent in this chain.
+fn read_list(st : St, now : Int64, steps_used : Int) -> proto::InvokeResult {
   let fx = sdk::effects()
   st.list_turn = st_next(st)
   if st.at == 0L || st.why == "stays" {
@@ -63,8 +172,8 @@ fn read_list(st : St, now : Int64) -> proto::InvokeResult {
   } else {
     keep(fx, st, [reading(LIST_READING, true)])
   }
-  fx.post_json(API + "/graphql", list_ask(), ACCOUNT) |> ignore
-  fx.then("list/" + st.list_turn.to_string())
+  let left = if LIST_STEPS_MAX > steps_used { LIST_STEPS_MAX - steps_used } else { 0 }
+  ask_list(fx, ListStep::{ turn: st.list_turn.to_string(), more: false, batch: LIST_PAGE_FIRST, left, seen: [], after: "" })
 }
 
 /// The pull request open asked for: first it and its files (`read_on` says what then).
@@ -131,7 +240,7 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
       (if id == "signin" { fx.signin_begin(ACCOUNT) } else { fx.signin_out(ACCOUNT) }) |> ignore
       return fx.then((if id == "signin" { "begin/" } else { "out/" }) + st.sign_turn.to_string())
     }
-    "refresh" => return read_list(st, now)
+    "refresh" => return read_list(st, now, 1)
     "back" => {
       st.opens(None)
       return shown(st, now)
@@ -235,72 +344,123 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
   }
   // (whether someone is signed in, a sign-in, a sign-out: what was asked before the last of them says nothing any more,
   // and the page as that one left it, or leaves it, stands)
-  let (asked, turn) = split_last(state)
-  let asked = if asked == "status" || asked == "begin" || asked == "out" { asked } else { state }
-  if asked != state && turn != st.sign_turn.to_string() {
-    return nothing()
-  }
-  match asked {
-    "done" => return nothing()
-    "out" => {
-      if why != "" || sdk::signin_result(results, 1L) is Some((true, _)) {
-        st.why = "stays"
+  if !state.starts_with("list/") {
+    let (asked, turn) = split_last(state)
+    let asked = if asked == "status" || asked == "begin" || asked == "out" { asked } else { state }
+    if asked != state && turn != st.sign_turn.to_string() {
+      return nothing()
+    }
+    match asked {
+      "done" => return nothing()
+      "out" => {
+        if why != "" || sdk::signin_result(results, 1L) is Some((true, _)) {
+          st.why = "stays"
+          return shown(st, now)
+        }
+        st_forget(st, "left")
         return shown(st, now)
       }
-      st_forget(st, "left")
-      return shown(st, now)
-    }
-    "status" | "begin" => {
-      match sdk::signin_result(results, 1L) {
-        Some((true, _)) => {
-          st.sign = SIGN_IN
-          st.why = ""
-          return read_list(st, now)
-        }
-        Some((false, can)) => {
-          // (signed out elsewhere, or never in: what was shown was theirs alone)
-          st_forget(st, st.why)
-          if !can {
-            st.sign = SIGN_NOWHERE
+      "status" | "begin" => {
+        match sdk::signin_result(results, 1L) {
+          Some((true, _)) => {
+            st.sign = SIGN_IN
+            st.why = ""
+            return read_list(st, now, 2)
+          }
+          Some((false, can)) => {
+            // (signed out elsewhere, or never in: what was shown was theirs alone)
+            st_forget(st, st.why)
+            if !can {
+              st.sign = SIGN_NOWHERE
+            }
+          }
+          None => {
+            st_forget(st, if asked == "begin" { why } else { st.why })
+            if why == "signin_unavailable" {
+              st.sign = SIGN_NOWHERE
+            }
           }
         }
-        None => {
-          st_forget(st, if asked == "begin" { why } else { st.why })
-          if why == "signin_unavailable" {
-            st.sign = SIGN_NOWHERE
-          }
-        }
+        return shown(st, now)
       }
-      return shown(st, now)
+      _ => ()
     }
-    _ => ()
   }
   if st.sign != SIGN_IN {
     return nothing()
   }
-  if state == "list/" + st.list_turn.to_string() {
-    let r = match answered(results) {
-      Ok(body) => list_read(st, body, now)
-      Err(e) => Err(e)
-    }
-    match r {
-      Err("signin_required") => return lost(st, now)
-      Err(e) => {
-        st.err = e
-        st.list(retimed(st, now))
-      }
-      Ok(_) => {
-        st.err = ""
-        st.at = now
-        if st.prs.n == 0 {
-          let fx = sdk::effects()
-          keep(fx, st, [])
-          fx.get(API + "/user/installations?per_page=30", ACCOUNT) |> ignore
-          return fx.then("scopes/" + st.list_turn.to_string())
+  match list_step_of(state) {
+    Some(step) if step.turn == st.list_turn.to_string() => {
+      let ans = answered(results)
+      match ans {
+        Err("signin_required") => return lost(st, now)
+        Err("http_too_large") => {
+          let next_batch = smaller_list_batch(step.batch)
+          if next_batch > 0 && step.left > 0 {
+            let fx = sdk::effects()
+            keep(fx, st, [reading(LIST_READING, true)])
+            return ask_list(fx, ListStep::{ ..step, batch: next_batch, left: step.left - 1 })
+          }
+          if step.more && st.prs.n > 0 {
+            st.err = "http_partial"
+            st.at = now
+          } else {
+            st.err = "http_too_large"
+            st.list(retimed(st, now))
+          }
+          return list_shown(st, now)
+        }
+        Err(e) => {
+          st.err = e
+          if step.more && st.prs.n > 0 {
+            st.at = now
+          } else {
+            st.list(retimed(st, now))
+          }
+          return list_shown(st, now)
+        }
+        Ok(body) => {
+          match list_read(st, body, step.more, step.after, step.seen, now) {
+            Err("signin_required") => return lost(st, now)
+            Err(e) => {
+              st.err = e
+              if step.more && st.prs.n > 0 {
+                st.at = now
+              } else {
+                st.list(retimed(st, now))
+              }
+              return list_shown(st, now)
+            }
+            Ok((next, next_seen)) => {
+              st.err = ""
+              st.at = now
+              if next != "" {
+                if step.left > 0 {
+                  let fx = sdk::effects()
+                  if st.open is None {
+                    show(fx, st, now, Shown::Coming, [reading(LIST_READING, true)])
+                  } else {
+                    keep(fx, st, [reading(LIST_READING, true)])
+                  }
+                  return ask_list(fx, ListStep::{ ..step, more: step.more || st.prs.n > 0, left: step.left - 1, seen: next_seen, after: next })
+                }
+                if st.prs.n > 0 {
+                  st.err = "http_partial"
+                }
+              } else if st.prs.n == 0 && step.left > 0 {
+                let fx = sdk::effects()
+                keep(fx, st, [])
+                fx.get(API + "/user/installations?per_page=30", ACCOUNT) |> ignore
+                return fx.then("scopes/" + st.list_turn.to_string())
+              }
+              return list_shown(st, now)
+            }
+          }
         }
       }
     }
-    return list_shown(st, now)
+    Some(_) => return nothing()
+    None => ()
   }
   if state == "scopes/" + st.list_turn.to_string() {
     // (not told: only the person's own account is said, as not allowed)

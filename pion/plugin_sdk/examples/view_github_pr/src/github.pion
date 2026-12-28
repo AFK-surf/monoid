@@ -1,14 +1,21 @@
 import "plugin_proto" as proto
 
-// What is asked of GitHub, and what is made of its answers. A list is one GraphQL question, a pull request up to four
-// (its files, then its checks, fifty at a time: each answer is read on fuel of its own), and a file's changes are GitHub's own list of files, one file
-// a page, in the same order GraphQL says them. The questions name what they ask in a letter or two: an answer is read
-// several times over, and its names are most of it.
+// What is asked of GitHub, and what is made of its answers. A list is read ten pull requests at a time (shrinking if an
+// answer takes more fuel than there is for it), a pull request up to four requests (its files, then its checks, fifty at
+// a time: each answer is read on fuel of its own), and a file's changes are GitHub's own list of files, one file a page,
+// in the same order GraphQL says them. The questions name what they ask in a letter or two: an answer is read several
+// times over, and its names are most of it.
 
 let API : String = "https://api.github.com"
 
 /// The pull requests listed.
 let PRS_MOST : Int = 30
+
+/// Pull requests asked for in each page of the list (shrunk on `http_too_large`).
+let LIST_PAGE_FIRST : Int = 10
+
+/// The most async steps one chain may take (`manifest.json` `limits.maxAsyncSteps`).
+let LIST_STEPS_MAX : Int = 8
 
 /// Where the person says which private repositories the app may read.
 let INSTALL_URL : String = "https://github.com/apps/monoid-gh/installations/new"
@@ -22,7 +29,7 @@ let ALL_PRS_URL : String = "https://github.com/pulls"
 /// lines, `r.n` its repository, `c` its last commit's checks together.
 let HEAD : String = "i:number t:title f:isDraft s:state u:updatedAt a:additions d:deletions r:repository{n:nameWithOwner} c:commits(last:1){n:nodes{c:commit{r:statusCheckRollup{s:state x:contexts(first:1){a:checkRunCountsByState{s:state n:count} b:statusContextCountsByState{s:state n:count}}}}}}"
 
-let LIST_QUERY : String = "query{v:viewer{l:login p:pullRequests(first:30,orderBy:{field:UPDATED_AT,direction:DESC}){c:totalCount n:nodes{" + HEAD + "}}}}"
+let LIST_QUERY : String = "query($f:Int!,$c:String){v:viewer{l:login p:pullRequests(first:$f,after:$c,orderBy:{field:UPDATED_AT,direction:DESC}){c:totalCount e:pageInfo{c:endCursor m:hasNextPage} n:nodes{" + HEAD + "}}}}"
 
 let ONE : String = "query($o:String!,$r:String!,$n:Int!,$c:String){r:repository(owner:$o,name:$r){p:pullRequest(number:$n){"
 
@@ -50,8 +57,17 @@ fn first(xs : Array[proto::Json]) -> proto::Json {
   if xs.length() > 0 { xs[0] } else { proto::Json::Null }
 }
 
-fn list_ask() -> proto::Json {
-  proto::obj([("query", proto::js(LIST_QUERY))])
+/// `first` pull requests after `after` ("": the first page).
+fn list_ask(first : Int, after : String) -> proto::Json {
+  proto::obj([
+    ("query", proto::js(LIST_QUERY)),
+    ("variables", proto::obj([("f", proto::ji(first.to_int64())), ("c", if after == "" { proto::Json::Null } else { proto::js(after) })])),
+  ])
+}
+
+/// The smaller batch size to try after `http_too_large` (0: already at 1).
+fn smaller_list_batch(size : Int) -> Int {
+  if size > 5 { 5 } else if size > 2 { 2 } else if size > 1 { 1 } else { 0 }
 }
 
 /// `after`: where the page before it ended ("": the first).
@@ -199,26 +215,58 @@ fn head_of(n : proto::Json) -> Option[Head] {
   })
 }
 
-/// The list read into `st`. Err: why it could not be.
-fn list_read(st : St, body : String, now : Int64) -> Result[Unit, String] {
+/// One page of the list read into `st` (appending when `more`, skipping ids already in `seen`). Ok: where the next page
+/// begins ("": done) and the ids kept so far. Err: why it could not be read.
+fn list_read(st : St, body : String, more : Bool, after : String, seen : Array[String], now : Int64) -> Result[(String, Array[String]), String] {
   let viewer = at(graph_data(body)?, ["v"])
   let login = proto::jstr_or(viewer, "l", "")
   if login == "" {
     return Err("odd")
   }
-  let prs = rows_text(PRS_BYTES_MOST)
-  for n in proto::jarr(at(viewer, ["p"]), "n") {
-    match head_of(n) {
-      Some(h) => pr_text(prs, st, h, now)
-      None => ()
+  let conn = at(viewer, ["p"])
+  let nodes = proto::jarr(conn, "n")
+  let had = if more { proto::json_len(st.prs.text) } else { 0 }
+  let base_n = if more { st.prs.n } else { 0 }
+  let room = PRS_BYTES_MOST - had
+  let next_seen = if more { seen.copy() } else { [] }
+  let mut full = room <= 2
+  let added = if !full {
+    let prs = rows_text(room)
+    for n in nodes {
+      if prs.full || base_n + prs.n >= PRS_MOST {
+        break
+      }
+      match head_of(n) {
+        Some(h) => {
+          let key = h.repo + "#" + h.number.to_string()
+          if !next_seen.contains(key) {
+            let before = prs.n
+            pr_text(prs, st, h, now)
+            if prs.n > before {
+              next_seen.push(key)
+            }
+          }
+        }
+        None => ()
+      }
     }
+    full = prs.full
+    prs.rows()
+  } else {
+    no_rows()
   }
   st.me = login
-  st.list(prs.rows())
+  if more {
+    st.list(Rows::{ text: joined(st.prs.text, added), n: st.prs.n + added.n })
+  } else {
+    st.list(added)
+  }
   // (told only where there is none)
   st.scopes = []
-  st.total = proto::jint_or(at(viewer, ["p"]), "c", 0L)
-  Ok(())
+  st.total = proto::jint_or(conn, "c", if more { st.total } else { 0L })
+  let raw_next = if full || st.prs.n >= PRS_MOST || nodes.length() == 0 { "" } else { next_of(conn) }
+  let next = if raw_next == after { "" } else { raw_next }
+  Ok((next, next_seen))
 }
 
 /// Pull request `p` and its files read, and its checks as one. Err: why they could not be.

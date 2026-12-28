@@ -377,8 +377,17 @@ fn list_page(st : St, now : Int64) -> Array[proto::Json] {
   let out = stays(st)
   out.push(holds("row", [heading("{me}"), rereads(st.say("刷新", "Refresh"), "refresh", "secondary", LIST_READING), leave(st)], [("align", s("center"))]))
   if st.err != "" {
-    let (t, more) = if st.err == "denied" { list_denied(st) } else { trouble(st, st.err) }
-    out.push(part("callout", [("tone", s("amber")), ("title", s(t)), ("text", s(st.say("下面是" + ago(st, st.at, now) + "的内容。", "Below is what was here " + ago(st, st.at, now) + ". ") + more))]))
+    if st.err == "http_partial" {
+      let n = st.prs.n.to_string()
+      out.push(part("callout", [
+        ("tone", s("amber")),
+        ("title", s(st.say("部分 PR 太大，这里放不下", "Some pull requests were too large to show here"))),
+        ("text", s(st.say("已显示加载到的 " + n + " 个，其余可以去 GitHub 上看。", "Showing the " + n + " loaded. The rest can be read on GitHub."))),
+      ]))
+    } else {
+      let (t, more) = if st.err == "denied" { list_denied(st) } else { trouble(st, st.err) }
+      out.push(part("callout", [("tone", s("amber")), ("title", s(t)), ("text", s(st.say("下面是" + ago(st, st.at, now) + "的内容。", "Below is what was here " + ago(st, st.at, now) + ". ") + more))]))
+    }
   }
   if st.prs.n == 0 {
     out.push(group([
@@ -388,7 +397,7 @@ fn list_page(st : St, now : Int64) -> Array[proto::Json] {
     out.push(group([heading(st.say("现在能看到的仓库", "Repositories seen now")), scope_rows(st)]))
   } else {
     out.push(rows([listed("prs", 0, -1)]))
-    if st.total > st.prs.n.to_int64() {
+    if st.total > st.prs.n.to_int64() || st.err == "http_partial" {
       let n = st.prs.n.to_string()
       out.push(keys([way_out(st.say("只列了最近 " + n + " 个，去 GitHub 看全部", "The latest " + n + " only. See all on GitHub"), ALL_PRS_URL)]))
     }
