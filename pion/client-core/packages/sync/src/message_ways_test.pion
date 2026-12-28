@@ -1,5 +1,6 @@
-// A person's message on the P2P link (`message_ways.pion`): on a standby within 3 s however slow its way is known to be,
-// on another way looked for where it has none, told once; any other request, and a long body, hedged as before.
+// A person's message on the P2P link (`message_ways.pion`): on a standby within `late_after` (1 to 3 s) however slow its
+// way is known to be, on another way looked for where it has none, told once; any other request, and a long body,
+// hedged as before.
 
 import "base_codec"
 import "effect"
@@ -82,16 +83,25 @@ test "message ways: with every way known to be slow, a message waits 3 s on its 
   hd_close(net, ctrl)
 }
 
-test "message ways: with no standby after 3 s another way is dialled, and the message goes on it" {
-  let (net, ctrl, _, _) = mw_alone()
+test "message ways: with no standby after late_after another way is dialled, and the message goes on it" {
+  let (net, ctrl, m, link) = mw_alone()
+  let after = m.late_after(link)
+  hd_must(after >= mesh::hedge_floor_ms && after < mesh::late_most_ms, "late_after under 3 s: " + after.to_string())
   let out : Array[effect::Exit[HttpReply]] = []
   let dials = net.count("iroh.connect")
-  mw_send(net, ctrl, out)
-  net.settle(ms=2800)
-  hd_must(net.count("iroh.connect") == dials && mw_asked(net) == 1, "nothing dialled before 3 s")
-  net.settle(ms=1200)
+  let tr = ctrl.transport()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle(ms=after - 100)
+  hd_must(net.count("iroh.connect") == dials && mw_asked(net) == 1, "nothing dialled before late_after")
+  net.settle(ms=100)
+  hd_must(net.count("iroh.connect") > dials, "another way dialled at late_after")
+  net.settle(ms=1100)
   let asks = hd_asked(net, MW_PATH)
-  hd_must(net.count("iroh.connect") > dials, "another way dialled")
   hd_must(asks.length() == 2 && hd_conn(net, asks[0]) != hd_conn(net, asks[1]), "and asked there: " + asks.length().to_string())
   net.answer(asks[1], 200, "{}")
   net.settle()
@@ -99,16 +109,63 @@ test "message ways: with no standby after 3 s another way is dialled, and the me
   hd_close(net, ctrl)
 }
 
-test "message ways: one answered or let go of before 3 s dials nothing, and leaves no watch behind" {
+test "message ways: with no standby and late_after between 1 and 3 s, explore runs at late_after and honors the 30 s limit" {
+  let (net, ctrl, m, link) = mw_alone()
+  for _ in 0..<40 { m.outran(link, 1800) }
+  let after = m.late_after(link)
+  hd_must(after > mesh::hedge_floor_ms && after < mesh::late_most_ms, "mid late_after: " + after.to_string())
+  let out : Array[effect::Exit[HttpReply]] = []
+  let dials = net.count("iroh.connect")
+  let tr = ctrl.transport()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle(ms=after - 100)
+  hd_must(net.count("iroh.connect") == dials && mw_asked(net) == 1, "not before late_after")
+  net.settle(ms=100)
+  let after_first = net.count("iroh.connect")
+  hd_must(after_first > dials, "dialled at late_after before 3 s")
+  net.answer(hd_asked(net, MW_PATH)[0], 200, "{}")
+  net.settle(ms=2000)
+  // Still alone within 30 s: a second message does not start another explore.
+  if m.standby(link) is Some(s) {
+    m.drop_way(LF_B, link=Some(s), link_scope=LF_WS)
+    net.settle(ms=20)
+  }
+  let dials_before_second = net.count("iroh.connect")
+  hd_request(net, ctrl, "POST", "/threads/1/messages", [("idempotency-key", "k-2")], [])
+  net.settle(ms=3500)
+  hd_must(net.count("iroh.connect") == dials_before_second, "30 s rate limit still holds")
+  hd_close(net, ctrl)
+}
+
+test "message ways: with no standby on a slow way, nothing is dialled before 3 s" {
+  let (net, ctrl, m, link) = mw_alone()
+  mw_slow(m, link)
+  hd_must(m.late_after(link) == mesh::late_most_ms, "capped at 3 s")
+  let dials = net.count("iroh.connect")
+  mw_send(net, ctrl, [])
+  net.settle(ms=2800)
+  hd_must(net.count("iroh.connect") == dials && mw_asked(net) == 1, "nothing dialled before 3 s")
+  net.settle(ms=200)
+  hd_must(net.count("iroh.connect") > dials, "dialled at 3 s")
+  hd_close(net, ctrl)
+}
+
+test "message ways: one answered or let go of before late_after dials nothing, and leaves no watch behind" {
   for cancelled in [false, true] {
-    let (net, ctrl, _, link) = mw_alone()
+    let (net, ctrl, m, link) = mw_alone()
+    let after = m.late_after(link)
     let streams = link.streams
     let dials = net.count("iroh.connect")
     let tr = ctrl.transport()
     let fiber = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       (tr.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(_ : effect::Exit[HttpReply]) -> Unit { k(effect::Exit::Succeeded(())) })
     })
-    net.settle(ms=2900)
+    net.settle(ms=after - 100)
     if cancelled { fiber.interrupt() } else { net.answer(hd_asked(net, MW_PATH)[0], 200, "{}") }
     net.settle(ms=20000)
     hd_must(net.count("iroh.connect") == dials, "nothing dialled (cancelled=" + cancelled.to_string() + ")")

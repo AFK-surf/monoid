@@ -1,6 +1,7 @@
 // A person's message on the P2P link, to a station that keeps its answer (`send_kept`): written once however often it
-// comes, so it never waits long on a way gone slow. It is asked on a standby within `mesh::late_most_ms`; where there is
-// none by then another way is looked for, and it is asked there once that is open (`wait_standby_k` looks again). What it
+// comes, so it never waits long on a way gone slow. It is asked on a standby within `m.late_after(link)` (up to
+// `mesh::late_most_ms`); where there is none by then another way is looked for, and it is asked there once that is open
+// (`wait_standby_k` looks again). What it
 // was asked on is said on its request's span (docs/perf-telemetry.md), a relay by the number this run gave it alone,
 // never its name or address.
 
@@ -70,12 +71,12 @@ fn MessageWays::answered_on(self : MessageWays, link : mesh::Link) -> Unit {
 }
 
 /// The standby looked for as the message waits: the mesh's, or another way looked for once it waited
-/// `mesh::late_most_ms` with none.
+/// `m.late_after(link)` with none.
 fn MessageWays::standby_of(self : MessageWays, m : mesh::Mesh, rt : effect::Runtime) -> (mesh::Link) -> Option[mesh::Link] {
   let since = rt.now()
   fn(link : mesh::Link) -> Option[mesh::Link] {
     let standby = m.late_standby(link)
-    if standby.is_none() && rt.now() - since >= mesh::late_most_ms.to_int64() && m.late_explore(link) {
+    if standby.is_none() && rt.now() - since >= m.late_after(link).to_int64() && m.late_explore(link) {
       self.explored = true
     }
     standby
