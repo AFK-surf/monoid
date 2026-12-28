@@ -616,6 +616,12 @@ pub fn replace_chat_index_with(
   name : String,
   stmt : String,
 ) -> sql::SqlResult[Unit] {
+  let mut target_table = "chat"
+  for c in chat_indexes() {
+    if c.0 == name {
+      target_table = c.1
+    }
+  }
   let redundant : Array[String] = match name {
     "chat_session" => ["chat_session_order"]
     "chat_marks" => ["chat_marked"]
@@ -624,9 +630,9 @@ pub fn replace_chat_index_with(
   }
   let mut has_old = false
   let found_redundant : Map[String, Bool] = Map::new()
-  let params = [base_codec::json_str(name)]
+  let params = [base_codec::json_str(target_table), base_codec::json_str(name)]
   for r in redundant { params.push(base_codec::json_str(r)) }
-  match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (" + sql_marks(params.length()) + ")", params~) {
+  match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name IN (" + sql_marks(params.length() - 1) + ")", params~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {

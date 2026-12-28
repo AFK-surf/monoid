@@ -78,16 +78,9 @@ fn resolve_default_station_for_ws(db : sql::Sql, ws : String) -> String {
   if cloud_sts.length() > 0 {
     return ws + "/" + cloud_sts[0].id
   }
-  match store::list_stations(db, kind="overview") {
-    sql::SqlResult::Ok(st_rows) => {
-      let prefix = ws + "/"
-      for i in 0..<st_rows.length() {
-        if st_rows[i].address.starts_with(prefix) {
-          return st_rows[i].address
-        }
-      }
-    }
-    sql::SqlResult::Err(_) => ()
+  match store::first_workspace_station_address(db, ws, kind="overview") {
+    sql::SqlResult::Ok(Some(addr)) => return addr
+    _ => ()
   }
   "st-local"
 }

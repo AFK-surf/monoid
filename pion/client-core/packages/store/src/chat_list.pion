@@ -230,6 +230,10 @@ pub fn sql_station_doc_by_ws_kind() -> String {
   "SELECT address, kind, json, confirmed FROM station WHERE address >= ? AND address < ? AND kind = ? ORDER BY address"
 }
 
+pub fn sql_first_workspace_station_address() -> String {
+  "SELECT address FROM station WHERE kind = ? AND address >= ? AND address < ? ORDER BY address LIMIT 1"
+}
+
 pub fn sql_station_doc_one() -> String {
   "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?"
 }
@@ -814,6 +818,26 @@ pub fn list_workspace_station_docs(
     sql::SqlParam::Text(ws + "0"),
     sql::SqlParam::Text(kind),
   ], station_doc_row_of)
+}
+
+/// Return the lexicographically first (BINARY collation) station address of `kind` for workspace
+/// `ws` (`ws + "/"` prefix). Uses covering index `station_kind_address` (or
+/// `station_kind_addr_confirmed`) with zero table lookups and zero `json` reads, falling back
+/// to the primary key index when neither exists.
+pub fn first_workspace_station_address(
+  db : sql::Sql,
+  ws : String,
+  kind : String = "overview",
+) -> sql::SqlResult[Option[String]] {
+  if ws.length() == 0 {
+    return sql::SqlResult::Ok(None)
+  }
+  row_typed(db, sql_first_workspace_station_address(), [
+    sql::SqlParam::Text(kind),
+    sql::SqlParam::Text(ws + "/"),
+    // BINARY collation. "0" is the next byte after the "/" suffix.
+    sql::SqlParam::Text(ws + "0"),
+  ], fn(r : sql::SqlRow) -> String { r.col_text(0) })
 }
 
 fn station_doc_row_of(r : sql::SqlRow) -> StationDocRow {
