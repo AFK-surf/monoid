@@ -34,7 +34,7 @@ test "a conversation begun anew after its context was cleared is told so, afresh
   context_cleared(owner,"chat:c1",true)
   match cleared_note(db, owner, "chat:c1") {
     Some(note) => {
-      debug_assert(note.starts_with("This is a new conversation: your earlier one in this session is no longer used, and what you had under way there goes on here."), note)
+      debug_assert(note.starts_with("This is a new conversation: your earlier one in this session is no longer used."), note)
       debug_assert(note.contains("\n\nThis chat is long"), "its long chat read back")
     }
     None => panic("afresh: told")

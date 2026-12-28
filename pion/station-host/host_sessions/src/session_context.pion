@@ -71,7 +71,7 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   let threads = told_addresses(told)
   let list = threads.join(", ")
   let note = if read_back {
-    "This is a new conversation: your earlier one in this session is no longer used, and what you had under way there goes on here. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "."
+    "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "." + (if stands_by_ask(db, key, over=true) is Ok(true) { ASKED_YOURSELF } else { "" })
   } else {
     "People cleared your context: this is a new conversation in the same chat, and your earlier one in this session is no longer loaded. Read the chat back before you act on what comes below" + (if threads.length() == 0 { "" } else { ": chat_history for " + list }) + ". Your earlier work (session_history with chat " + key + ") is not to be read back by default: only when you need something from it."
   }
@@ -461,25 +461,27 @@ fn afresh_at_handover(w_opt : Option[World], e : SessionEngine, db : sql_db::Db,
 }
 
 // A person's afresh whose context could not be rotated (its turn's end, a handover): kept to be done before anything
-// starts in it (`ensure_pending_afresh`), never gone on with in the old one. So too where that cannot be read now.
+// starts in it (`ensure_pending_afresh`), never gone on with in the old one.
 fn afresh_pending_set(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(runtime_session_id,'')<>''", [base_codec::json_str(key)]) {
-    Ok(None) => ()
-    _ => owner.afresh_pending.set(key, true)
+    Ok(Some(_)) => owner.afresh_pending.set(key, true)
+    _ => ()
   }
 }
 
-// An afresh kept to be done (`afresh_pending_set`), done now, before a turn starts on `row` (its session's whole row,
-// let go of its conversation as it is rotated): whether it was; an error where it still cannot be, nothing to start.
+// An afresh kept to be done (`afresh_pending_set`), or asked for by the turn its chat stands by (compacted_often.pion), done
+// now, before a turn starts on `row` (its session's whole row, let go of its conversation as it is rotated): whether it was;
+// an error where it still cannot be, nothing to start.
 fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now_ms : Int64) -> Result[Bool,String] {
-  if !owner.afresh_pending.contains(key) { return Ok(false) }
   let left = text_column(row, "runtime_session_id")
   if left == "" { let _ = owner.afresh_pending.remove(key); return Ok(false) }
+  let asked = match stands_by_ask(db, key) { Ok(b) => b; Err(e) => return Err("whether it asked for a new conversation not read: " + e.message) }
+  if !asked && !owner.afresh_pending.contains(key) { return Ok(false) }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w,owner.data)
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
-  let notice = afresh_notice(false)
+  let notice = if asked { "station.notice.afreshCompactions" } else { afresh_notice(false) }
   match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
     Ok(_) => {
       row.set("runtime_session_id", base_codec::json_null())
@@ -555,7 +557,8 @@ fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner :
     }
   }
   let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
-  if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
+  // (an outside person's chat stays in its own: its agent has no tool to read it back with, `compacted_enough`)
+  if limit > 0 && count_number(row,"compactions") >= limit.to_double() && !is_external_plugin_session(db,key) {
     let said = words().tr("station.notice.afreshCompactions",[])
     let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
       recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)

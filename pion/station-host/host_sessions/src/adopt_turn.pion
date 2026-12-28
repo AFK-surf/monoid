@@ -149,6 +149,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     crash_resume~,
     by_stop~,
+    asked=fn(key : String, turn : String) -> Unit { let _ = afresh_at_handover(Some(w), e, db, owner, key, turn, owner.wall_ms(w), now_mono_ms=owner.mono_ms()) },
   )
   register_adopted_served_sessions(w, db, owner)
 }
@@ -232,6 +233,7 @@ fn adopt_cut_off_turns_with(
   log_err : (String) -> Unit,
   crash_resume~ : Bool = false,
   by_stop~ : Bool = false,
+  asked~ : (String, String) -> Unit = fn(_ : String, _ : String) -> Unit {},
 ) -> Unit {
   // (what no process here runs, whatever its runtime, a handover named or not: the store says what was under way, and
   // its runner, if any was left, is gone or ended by now, warm.pion `take_up_left_from`)
@@ -249,6 +251,8 @@ fn adopt_cut_off_turns_with(
     if owner.leaving() { break }
     let left = turn_left_under_way(db, key, handed.get(key))
     match left {
+      // (one that asked for a new conversation ends as it said, and goes on there: compacted_often.pion)
+      Some(turn) if stands_by_ask(db, key) is Ok(true) => asked(key, turn)
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
       Some(turn) if (auto_resume_cut_off || (crash_resume && crash_resumable(db, key, by_stop~))) && session_runtime_of(db, key) != "mar" => {

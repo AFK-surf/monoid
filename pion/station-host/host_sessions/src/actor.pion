@@ -877,13 +877,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
           hub_actions_mark_dirty(owner.data, owner.wall_ms(w))
-          // (one that cannot be rotated now is before anything begins: `ensure_pending_afresh`, never in the old one)
-          let _ = clear_after_stopped(w,db,owner,key,turn)
+          // (gone on with only once its context was rotated: never in the old one)
+          let rotated = clear_after_stopped(w,db,owner,key,turn)
           cmft_turn_ended(w,db,owner,key,turn,usage_gen)
           group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
           remoting.events.end_live(key)
           let _ = lengths.request_refresh(key)
-          if rate_stopped.is_none() {
+          // (an afresh whose context could not be rotated starts nothing in the old one: what waits stays waiting)
+          if rate_stopped.is_none() && (!afreshed || rotated) {
             if let Some(s) = s_opt {
               let _ = try_compact_to_cap(w,s,engine,db,owner,key)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -891,7 +892,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           if let Some(s) = s_opt {
             if switched { switched_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
-            if afreshed { afresh_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
+            if afreshed && rotated { afresh_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
           }
         },on_finished=fn(s_opt : Option[Scope]) -> Unit {
           let usage_gen = counter.changed_seq(key)

@@ -263,7 +263,8 @@ fn mid_turn_wait_left(owner : TurnOwner, key : String, turn : String, now_mono_m
 // declaration sequence (`midWaitingDeclSeq == state_seq`, or persisted wait seconds match for legacy
 // snapshots without `midWaitingDeclSeq`); any adopted active turn whose `declared = 'waiting'`
 // committed or was re-declared after `handover.json` snapshotted `mid_waits` is recovered from
-// its persisted turn row so acknowledged waiting turns never lose wake-up or get cleared early.
+// its persisted turn row so acknowledged waiting turns never lose wake-up or get cleared early. One that asked for a new
+// conversation waits for nothing while it is under way.
 fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[String, (String, Int64, Int64, Int64)], now_mono_ms : Int64) -> Unit {
   let clk = match owner.hooks { Some(h) => h.clock; None => None }
   let restored : Map[String, Bool] = Map::new()
@@ -311,7 +312,7 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
       }
       _ => continue
     }
-    if text_column(row, "declared") != "waiting" { continue }
+    if text_column(row, "declared") != "waiting" || stands_by_ask(db, key) is Ok(true) { continue }
     let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
     let eff_secs = wait_seconds_of(row)
     if eff_secs <= 0L { continue }
@@ -1051,9 +1052,9 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
-  let lost = !refill && !retrying && waited_on_stopped(owner, key)
+  let own = if refill || retrying { None } else { woken_with(owner, key, last) }
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
-  let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || lost { "resume" } else { "nudge" } }
+  let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || own.is_some() { "resume" } else { "nudge" } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
     Err(err) => {
       owner.release_slot(key)
@@ -1066,8 +1067,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
-  // (what it waited on stopped with its process: the wait is not over, whatever else it might be told)
-  let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if own.is_some() { own.unwrap_or("") } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {

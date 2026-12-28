@@ -1,20 +1,34 @@
 // A conversation compacted as often as the station is set to go on afresh after (config.json's `afreshAfterCompactions`): the next turn
 // that a message or a job brings begins a new one (`maybe_clear_cold_context`). One turn of hours would stay in the old one for ever,
 // compacted again and again. So its agent is told so at each compaction from there on, and asks for the new one itself once it has put
-// its work in order (`chat_state` with kind "afresh"). That is done as when a person asks for one while a turn runs. The station changes
-// nothing unasked: it does not know what the agent has in hand, nor whether it read what it was told.
+// its work in order, with the state its turn ends in (`chat_state` with kind "afresh"). The station changes nothing unasked: it does not
+// know what the agent has in hand, nor whether it read what it was told.
+//
+// What was asked is kept as a wait that is over at once, in the turn's own row, before the agent is answered. So it holds over a restart,
+// and is stopped, taken back or overtaken by what people say as every wait is. Whatever begins next in the chat begins the new
+// conversation first (`ensure_pending_afresh`).
 
 import "base_codec"
 import "host_http"
 import "host_runtime"
 import "sql_db"
+import "station_drivers"
+
+// The kind of `chat_state` that asks for it, which the turn's row says it needs (`need`), waiting for nothing (`wait_for`): every wait
+// an agent says is for something.
+let ASKS_AFRESH : String = "afresh"
+
+// What the turn is told that goes on by itself in the new conversation, and what every first turn of it is told with where the old one
+// is (`cleared_note`).
+let GO_ON_AS_ASKED : String = "The station began this turn by itself, because you asked for a new conversation. Go on with the work you had under way, from the record you wrote before you asked: check files and any operations already started, and do not repeat completed actions. Do not announce the new conversation. Post only if people need to know."
+let ASKED_YOURSELF : String = " You asked for it yourself, with work under way: go on with that here, unless people say otherwise below."
 
 /// How often the conversation of `key` was compacted, and after how often this station goes on afresh, once that is reached. None before
 /// it, where that cannot be read, and in outside people's chats (a plugin's), whose agent has no tool to read the old conversation with.
 fn compacted_enough(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[(Int64, Int64)] {
   let limit = match config_strict(owner.data) { Some(cfg) => afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")).to_int64(); None => 0L }
   if limit <= 0L || is_external_plugin_session(db, key) { return None }
-  match db.first("SELECT compactions FROM sessions WHERE key=?1 AND COALESCE(runtime_session_id,'')!=''", [base_codec::json_str(key)]) {
+  match db.first("SELECT compactions FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) if int_column(r, "compactions") >= limit => Some((int_column(r, "compactions"), limit))
     _ => None
   }
@@ -34,29 +48,37 @@ fn ask_note(times : Int64, limit : Int64) -> String {
   "This conversation has been compacted " + times.to_string() + " times, and each time some of what you know is lost. The station is set to go on with you in a new one after " + limit.to_string() + ", as soon as you ask for it. Get your work ready for that now. What people ask meanwhile comes first.\n" +
   "- Finish the step you are on and start no new one. What only this conversation can reach (a background command, a terminal, a subagent) ends with it: let it finish first. Start what has to run longer as a job (job_start), which goes on.\n" +
   "- Then write a short work record here, as your own text and not in the chat: what is done, what comes next, what still runs (jobs, tasks, other chats), and what you found out. You read it back with session_history in the new conversation, and go on from it.\n" +
-  "- Then call chat_state with kind \"afresh\", by itself and as the last thing you do. The station stops this turn and goes on with you in the new conversation at once.\n" +
+  "- Then call chat_state with kind \"afresh\" as the last thing you do, and end the turn. The station goes on with you in the new conversation at once.\n" +
   "- If a job or a task has to end first, a person has to give or decide something, or nothing is left, end the turn with that state as usual."
 }
 
-/// The agent of `key` asks for a new conversation, and is given one as a person who asks for it is (`clear_session_at` with `read_back`):
-/// what it is answered. Refused before it was told to ask, and while something would be lost that nobody would then know of.
-fn asks_afresh(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> base_codec::Json {
-  if !owner.active.contains(key) { return text_result("no active turn", true) }
+/// `chat_state` called by the agent of `key`. Kind "afresh" is said as every state is, but refused before the agent was told to ask, and
+/// while work that runs with its process would be lost, of which nobody would then know.
+fn chat_state_called(w : World, stop : host_runtime::CancelToken, waits : WaitPool, db : sql_db::Db, owner : TurnOwner, key : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+  if field(args, "kind") != ASKS_AFRESH { return post_state_async(w, stop, waits, db, owner, key, id, args, done) }
   if compacted_enough(db, owner, key).is_none() {
-    return text_result("Only when a station notice asked you for it. Go on with your work, or end the turn with all_done, need_human or waiting.", true)
+    return Some(text_result("Only when a station notice asked you for it. Go on with your work, or end the turn with all_done, need_human or waiting.", true))
   }
-  if owner.failover.going_tasks.contains(key) || owner.failover.pending_model_handoff.contains(key) || owner.failover.model_probe.contains(key) {
-    return text_result("Not yet: work that runs in the background of this conversation, or a change of your model that waits for this turn's end, would be lost. Let the work finish or stop it and call this again, or end the turn with all_done, need_human or waiting.", true)
+  if owner.failover.going_tasks.contains(key) {
+    return Some(text_result("Not yet: work that runs in the background of this conversation would be lost. Let it finish or stop it and call this again, or end the turn with all_done, need_human or waiting.", true))
   }
-  let busy = "The station cannot do that at this moment. Go on with your work, and call this again in a while."
-  match clear_session_at(db, owner, key, true, now_ms, busy, busy, "", fn() -> Result[Unit, (Int, String)] { Ok(()) }) {
-    Ok(_) => text_result("Done: you go on in a new conversation.", false)
-    Err((_, why)) => text_result(why, true)
-  }
+  let asked = base_codec::json_obj([("kind", base_codec::json_str(ASKS_AFRESH)), ("done", base_codec::json_str(ASKS_AFRESH)), ("seconds", base_codec::json_int(1)), ("watch", base_codec::json_bool(false))])
+  post_state_async(w, stop, waits, db, owner, key, id, asked, done)
 }
 
-/// `chat_state` called by the agent of `key`: kind "afresh" asks for a new conversation, any other says how the turn ends.
-fn chat_state_called(w : World, stop : host_runtime::CancelToken, waits : WaitPool, db : sql_db::Db, owner : TurnOwner, key : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
-  if field(args, "kind") == "afresh" { return Some(asks_afresh(db, owner, key, owner.wall_ms(w))) }
-  post_state_async(w, stop, waits, db, owner, key, id, args, done)
+/// Whether `row`, the turn a chat stands by, asked for a new conversation and the chat goes on with that by itself: not once it was
+/// stopped, or failed for good.
+fn asked_afresh(row : Map[String, base_codec::Json]) -> Bool {
+  text_column(row, "declared") == "waiting" && text_column(row, "need") == ASKS_AFRESH && text_column(row, "wait_for") == "" && wait_outcome_eligible(row)
+}
+
+/// Whether the turn `key` stands by did. `over`: the last one that is over, where the next has begun.
+fn stands_by_ask(db : sql_db::Db, key : String, over~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  Ok(match before_pause(db, key, over~)? { Some(last) => asked_afresh(last); None => false })
+}
+
+/// What the turn goes on with that the wait `last` of `key` brings, where it is over for another reason than its time: a new conversation
+/// was asked for, or what it waited on stopped with its process, and it goes on waiting.
+fn woken_with(owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Option[String] {
+  if asked_afresh(last) { Some(GO_ON_AS_ASKED) } else if waited_on_stopped(owner, key) { Some(station_drivers::BACKGROUND_STOPPED_WAITING) } else { None }
 }

@@ -66,11 +66,11 @@ fn nte_ended(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir 
     let _ = owner.failover.rate_cap_stops.remove("chat")
     sched_must(finish_stopped(w, engine, db, dir, "chat", turn, say=!switched && !afreshed && hour.is_none()).is_ok(), "stopped")
     if let Some((_, profile, used, most)) = hour { rate_cap_pause_after_stop(w, db, owner, "chat", 1L, profile, used, most, owner.wall_ms(w), turn~) }
-    let _ = clear_after_stopped(w, db, owner, "chat", turn)
+    let rotated = clear_after_stopped(w, db, owner, "chat", turn)
     if let Some(s) = s {
-      if hour.is_none() { given(s) }
+      if hour.is_none() && (!afreshed || rotated) { given(s) }
       if switched { switched_go_on(w, s, engine, db, owner, "chat", 1L, unread=words_unread(owner, "chat", run)) }
-      if afreshed { afresh_go_on(w, s, engine, db, owner, "chat", 1L, unread=words_unread(owner, "chat", run)) }
+      if afreshed && rotated { afresh_go_on(w, s, engine, db, owner, "chat", 1L, unread=words_unread(owner, "chat", run)) }
     }
   }, on_finished=fn(s : Option[Scope]) -> Unit { if let Some(s) = s { given(s) } })
   owner
