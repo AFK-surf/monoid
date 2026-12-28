@@ -37,7 +37,28 @@ test "notices rest: at one moment, or with the clock set back, what was told bef
   debug_assert(ns_rouse(nk_open(db)) == "a job ended", "ahead: " + ns_rouse(nk_open(db)))
   nk_push(db, n, "a job ended", at=8000L)
   ns_rouses(db, n, "a job ended", "ahead, told")
+  // (kept as the station stops, for the process after this one)
+  n.rest("live", 9000L)
+  n.keep("live", "its room", 100L)
+  debug_assert(ns_rouse(n) == "its room", "kept: " + ns_rouse(n))
   db.close()
+}
+
+test "notices rest: what waits as its chat is stopped rests, and what a turn has, though the store says nothing of them and the clock was set back" {
+  // ("given": to a turn of the process before, later than it was told)
+  for had in ["waits", "given"] {
+    let db = notices_store()
+    let mut n = nk_open(db)
+    nk_push(db, n, "before", at=5000L)
+    if had == "given" { ns_had(db, n, "t1", 9000L); n = nk_open(db) }
+    jno_must_run(db, "CREATE TEMP VIEW station_notices AS SELECT * FROM nowhere", [])
+    n.rest("live", 1000L)
+    jno_must_run(db, "DROP VIEW temp.station_notices", [])
+    if had == "given" { ns_unread(db, n, "t1") }
+    debug_assert(n.waits_for("live"), had + ": it waits")
+    ns_rouses(db, n, "", had)
+    db.close()
+  }
 }
 
 // Turn `turn` of `live` has all that waits, by the clock at `at`: it was "given" it, or had it "written" into it as "u1".
@@ -129,51 +150,60 @@ test "notices rest: the answer of a call from before a stop comes after it, and 
     }
     ns_rouses(db, after, if how == "killed" { "not answered" } else { "its answer" }, how)
     debug_assert(nk_rows(db) == 1, how + ", one row")
+    after.rest("live", 2500L)
+    ns_rouses(db, after, "", how + ", stopped again")
     db.close()
   }
 }
 
 test "notices rest: what the store did not take of a stop, or of what came after it, is handed on" (w : World) {
   station_sys::set_world(w)
-  let db = hr_open_db(fo_temp("stops-locked"))
-  dreg_seed_base(db, "live", "t1")
-  let mut n = nk_open(db)
-  nk_push(db, n, "before")
-  let handed : Array[Array[base_codec::Json]] = []
-  for at in ["stopped", "over"] {
-    let (here, stops) = (n, at == "stopped")
-    let _ = nk_locked(db, fn() -> Unit { if stops { here.rest("live", 2000L) } else { here.rest_over("live") } })
-    let (what, lacks) = if stops { ("", "before") } else { ("before", "") }
-    debug_assert(ns_rouse(here) == what && ns_rouse(nk_open(db)) == lacks, at + ", refused: " + ns_rouse(here))
-    let next = nk_open(db)
-    handed.push(here.stops_to_hand())
-    next.stops_handed(here.stops_to_hand())
-    restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: true, notices: pending_notices(here) }, 3000L, 10L)
-    ns_rouses(db, next, what, at)
-    debug_assert(next.stops_to_hand().length() == 0, at + ", taken")
-    n = next
+  // (`had`: the store took it as it was told)
+  for had in [true, false] {
+    let db = hr_open_db(fo_temp("stops-locked"))
+    dreg_seed_base(db, "live", "t1")
+    let mut n = nk_open(db)
+    if had { nk_push(db, n, "before") }
+    let handed : Array[Array[base_codec::Json]] = []
+    for at in ["stopped", "over"] {
+      let (here, stops) = (n, at == "stopped")
+      let _ = nk_locked(db, fn() -> Unit {
+        if stops && !had { nk_push(db, here, "before") }
+        if stops { here.rest("live", 2000L) } else { here.rest_over("live") }
+      })
+      let (what, lacks) = if stops { ("", if had { "before" } else { "" }) } else { ("before", "") }
+      debug_assert(ns_rouse(here) == what && ns_rouse(nk_open(db)) == lacks, at + ", refused: " + ns_rouse(here))
+      let next = nk_open(db)
+      handed.push(here.stops_to_hand())
+      next.stops_handed(here.stops_to_hand())
+      restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: true, notices: pending_notices(here) }, 3000L, 10L)
+      debug_assert(next.waits_for("live"), at + ", it waits")
+      ns_rouses(db, next, what, at)
+      debug_assert(next.stops_to_hand().length() == 0, at + ", taken")
+      n = next
+    }
+    // (handed on again, by a process killed before it was through, to one that came to a later stop, the clock set back)
+    n.rest("live", 1500L)
+    for stops in handed { n.stops_handed(stops); ns_rouses(db, n, "", "handed on again") }
+    // (nor what came of a turn since, which had it and did not read it)
+    insert_turn(db, "t2", 100L)
+    let here = n
+    let _ = nk_locked(db, fn() -> Unit { debug_assert(here.written_into(db, "live", here.serial, 0L, "t2", "u1", 1600L).is_ok(), "written"); ns_unread(db, here, "t2") })
+    n = nk_open(db)
+    ns_rouses(db, n, "", "its row")
+    take_up_notices(db, nk_owner(n), pending_notices(here), 1700L)
+    ns_rouses(db, n, "before", "had and not read, handed on")
+    // (the clock set back since that turn had it, the store saying still that it has)
+    insert_turn(db, "t3", 100L)
+    let last = n
+    debug_assert(last.written_into(db, "live", last.serial, 0L, "t3", "u1", 9000L).is_ok(), "written")
+    let _ = nk_locked(db, fn() -> Unit { ns_unread(db, last, "t3"); last.rest("live", 3000L) })
+    n = nk_open(db)
+    n.stops_handed(last.stops_to_hand())
+    ns_unread(db, n, "t3")
+    ns_rouses(db, n, "", "stopped with the clock set back")
+    db.close()
   }
-  // (handed on again, by a process killed before it was through, to one that came to a later stop, the clock set back)
-  n.rest("live", 1500L)
-  for stops in handed { n.stops_handed(stops); ns_rouses(db, n, "", "handed on again") }
-  // (nor what came of a turn since, which had it and did not read it)
-  insert_turn(db, "t2", 100L)
-  let here = n
-  let _ = nk_locked(db, fn() -> Unit { debug_assert(here.written_into(db, "live", here.serial, 0L, "t2", "u1", 1600L).is_ok(), "written"); ns_unread(db, here, "t2") })
-  n = nk_open(db)
-  ns_rouses(db, n, "", "its row")
-  take_up_notices(db, nk_owner(n), pending_notices(here), 1700L)
-  ns_rouses(db, n, "before", "had and not read, handed on")
-  // (the clock set back since that turn had it, the store saying still that it has)
-  insert_turn(db, "t3", 100L)
-  let last = n
-  debug_assert(last.written_into(db, "live", last.serial, 0L, "t3", "u1", 9000L).is_ok(), "written")
-  let _ = nk_locked(db, fn() -> Unit { ns_unread(db, last, "t3"); last.rest("live", 3000L) })
-  n = nk_open(db)
-  n.stops_handed(last.stops_to_hand())
-  ns_unread(db, n, "t3")
-  ns_rouses(db, n, "", "stopped with the clock set back")
-  db.close()
 }
 
 // The station's next process, as its actor starts it (opener_owed_test.pion's keeps no notice).
@@ -240,6 +270,12 @@ test "notices rest: what another station owes a stopped leader begins a turn whe
   debug_assert(d.heard("p").length() == 2 && leader_owed(d.db, d.owner.notices, "p") is Ok(true), "in the process after that")
   a.close()
   d.close()
+  // (nor does its own station's clock say so of a chat there)
+  let own = og_station(w, "st-c").next(w)
+  own.owner.notices.rest("p", remote_now() + 3600000L)
+  own.ends("c", "t2")
+  debug_assert(own.heard("p").length() == 2 && own.owner.notices.rouses("p"), "its own station's")
+  own.close()
 }
 
 test "notices rest: what a leader is owed is later than its last stop, and else as its station says" {

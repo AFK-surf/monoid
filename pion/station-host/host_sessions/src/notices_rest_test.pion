@@ -363,31 +363,55 @@ test "notices rest: with what was said since gone again as it waits for room on 
   }
 }
 
-test "notices rest: a stop has one moment: its `-stop` done only later says nothing of what was told since, another one said since does" (w : World) {
-  for has in ["at work", "at work, written"] { for then in ["", "another"] { for next in ["here", "killed"] {
-    let at = has + ", " + then + ", " + next
+test "notices rest: a stop takes effect as it is done: what is told till its `-stop` is rests too, though the turn that ended by it was over" (w : World) {
+  for has in ["at work", "at work, written"] { for next in ["here", "killed", "handed"] {
+    let at = has + ", " + next
     nr_run(w, "late " + at, fn(s : Scope, chat : NrChat) -> Unit {
       chat.stopped(s, has, "not taken", at)
       // (its chat was told so as the turn ended, and the store has yet to take the command)
       sched_must(hcr_told(chat.db) == "station.notice.stopped" && has_pending_delivery(chat.db, "chat"), at + ", told: " + hcr_told(chat.db))
       chat.told("the tests", "c2")
-      if then == "another" { chat.says(20L, "-stop") }
       cr_takes(chat.db)
-      if next == "killed" {
-        // (its account has no room as that is done, so nothing began by then)
-        cr_rounds(w, s, chat.engine, chat.db, chat.owner, chat.clock, true, true)
-        cr_commands(w, s, chat.engine, chat.db, chat.owner, chat.dir)
-        chat.next()
-      }
-      chat.begins(s, if then == "another" { "" } else { "1: the build, words of c1, the tests, words of c2" }, at)
+      if next != "here" { chat.next(handed=next == "handed") }
+      chat.begins(s, "", at)
+      sched_must(!has_pending_delivery(chat.db, "chat"), at + ", done")
+      chat.says(20L, "from lin")
+      chat.begins(s, "1: the build, words of c1, the tests, words of c2, from lin", at + ", with the message")
     })
-  } } }
+  } }
+}
+
+test "notices rest: a turn that its account's hour ends is stopped by no person, though its station stops before it is over" (w : World) {
+  for c in [("its hour", "here"), ("its hour", "handed"), ("a person", "handed")] {
+    let (by, next) = c
+    let at = by + ", " + next
+    nr_run(w, "by " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      let db = chat.db
+      let tell = fn() -> Unit { chat.told("the build", "c1") }
+      if next == "here" {
+        let _ = nte_ended(w, s, chat.engine, db, chat.dir, chat.clock, chat.launches, by, "", told=fn(owner : TurnOwner) -> Unit {
+          sched_must(owner.notices.keep_in(db).is_ok(), "kept")
+          chat.goes_by(owner)
+          tell()
+        })
+      } else {
+        chat.has(s, "beside", false, "the build, words of c1", tell)
+        jno_must_run(db, "UPDATE sessions SET running=1 WHERE key='chat'", [])
+        if by == "its hour" { hcr_counted(w, s, chat.engine, db, chat.owner, chat.clock, 10) } else { chat.stops(s, "pressed") }
+        sched_must(chat.owner.stopping.contains("chat"), at + ", stopping")
+        chat.restarts(s, true, fn() -> Unit {})
+      }
+      chat.clock.advance(3600000L)
+      hc_seed_profiles(db, chat.clock.now_wall())
+      chat.begins(s, if by == "its hour" { "1: the build, words of c1" } else { "" }, at + ", that over")
+    })
+  }
 }
 
 test "notices rest: a clear that ends a turn which waits is no stop, but with a person's beside it, whichever came first" (w : World) {
   // (nor is it one "twice", or as its turn was being stopped for a change of its run ("switched"), a new conversation
   // ("afresh") or its account's hour)
-  for how in ["cleared", "cleared twice", "switched, then cleared", "afresh, then cleared", "its hour, then cleared", "cleared, then stopped", "stopped, then cleared", "cleared, a stop said"] { for next in ["here", "killed"] {
+  for how in ["cleared", "cleared, nothing since", "cleared twice", "switched, then cleared", "afresh, then cleared", "its hour, then cleared", "cleared, then stopped", "stopped, then cleared", "cleared, a stop said"] { for next in ["here", "killed"] {
     let goes_on = !how.contains("stop")
     // (where it goes on a turn has begun with them by then)
     if goes_on && next == "killed" { continue }
@@ -407,11 +431,11 @@ test "notices rest: a clear that ends a turn which waits is no stop, but with a 
         for _ in 0..<(if how == "cleared twice" { 2 } else { 1 }) { sched_must(clear_session(w, db, owner, "chat", "", "en", stop).is_ok(), "cleared") }
         if how.ends_with("stopped") { sched_must(stop().is_ok(), "stopped") }
         if how.ends_with("said") { chat.says(20L, "-stop") }
-        chat.told("the tests", "c2")
+        if !how.ends_with("nothing since") { chat.told("the tests", "c2") }
       })
       sched_must(!chat.owner.failover.turn_ends.cleared.contains("chat"), at + ", over")
       if next == "killed" { chat.next() }
-      chat.begins(s, if goes_on { "1: the build, words of c1, the tests, words of c2" } else { "" }, at)
+      chat.begins(s, if goes_on { "1: the build, words of c1" + (if how.ends_with("nothing since") { "" } else { ", the tests, words of c2" }) } else { "" }, at)
     })
   } }
 }

@@ -6,10 +6,9 @@
 //   `opener_owed_since`).
 // - What the stopped turn had and did not read rests too, however late it comes back. One that a turn since had and did not
 //   read was told since (`told_unread`), and begins the next one; from a turn that did nothing it comes back as it was.
-// - A stop takes effect once, as its chat is told so: with a turn under way as that ends, so what came till then is before
-//   it, and so is what was written into that turn and not read; with none at once. A `-stop` done after the turn that ended
-//   by it says nothing anew of what came in between (`TurnEnds::stops_told`), and a `-clear`, which ends a turn that waits
-//   too, is no stop (`TurnEnds::cleared`).
+// - A stop takes effect as it is done: with a turn under way as that ends, so what came till then is before it, and so is
+//   what was written into that turn and not read; with none at once. A turn that goes on after it, or that a `-clear` ends as
+//   it waits, is stopped by no person (`stopped_for_else`).
 // - It is over as a person asks for what waits.
 // - The store has it as it has the notices (`save_kept`): no stop waits for that, and a hand-over says what it lacks.
 // - A chat that goes to another station leaves it here, as it does its notices (`forget_kept`): there it is told anew.

@@ -222,15 +222,19 @@ test "notices rest: what comes after a stop begins a turn though the store has y
 }
 
 test "notices rest: what a turn since the stop had and did not read begins the next, all at once, though the store takes no note of that" (w : World) {
-  // (as that turn ends the store does not take what became of what a leader is owed ("noted"), does not say what it is owed
-  // ("read"), nor takes what became of it once it does ("read or noted"), or takes the end no more than that ("over"))
+  // (told as above. As that turn ends the store does not take what became of what a leader is owed ("noted"), does not say
+  // what it is owed ("read"), nor takes what became of it once it does ("read or noted"), or takes the end no more than that
+  // ("over"))
   let no_note = "CREATE TEMP TRIGGER no_note BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(ABORT,'disk full'); END"
-  for c in [("the build", "noted"), ("", "noted"), ("the build", "read"), ("", "read"), ("", "read or noted"), ("the build", "over"), ("", "over")] {
+  for c in [("both", "noted"), ("ended", "noted"), ("job", "read"), ("both", "read"), ("ended", "read"), ("ended", "read or noted"), ("job", "over"), ("both", "over"), ("ended", "over")] {
     let (told, what) = c
     let at = told + ", not " + what
     nr_run(w, at, fn(s : Scope, chat : NrChat) -> Unit {
-      let words = (if told == "" { "" } else { told + ", " }) + "words of c1, words of c2"
-      chat.has(s, "written", true, words, fn() -> Unit { chat.told(told, "c1"); chat.told("", "c2") })
+      let words = match told { "job" => "the build"; "ended" => "words of c1, words of c2"; _ => "the build, words of c1, words of c2" }
+      chat.has(s, "written", true, words, fn() -> Unit {
+        if told != "ended" { chat.told("the build", "") }
+        if told != "job" { chat.told("", "c1"); chat.told("", "c2") }
+      })
       chat.later(s, 1L)
       jno_must_run(chat.db, "UPDATE turns SET declared='all_done' WHERE id='t1'", [])
       jno_must_run(chat.db, if what == "noted" { no_note } else { "CREATE TEMP VIEW opener_owed AS SELECT * FROM nowhere" }, [])
