@@ -147,14 +147,18 @@ pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::An
 }
 
 ///|
-/// The serverless stations in node `body`: each with its size and whether it joined yet (pressed: deleted, asked
-/// first), then 新建 (its managers').
+/// The serverless stations in node `body`: each with its size and whether it joined yet, a row that says how it stands
+/// and is pressed for nothing (pressed, it deleted the station: one pressed to see it was a step from losing its
+/// sandbox and volume); its managers delete one by the 删除 at its row's end, asked first. Then 新建 (its managers').
 fn serverless_group_node(body : view::View, core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
   sf::dialog_group_node(body, fn(rows) {
     rows.each_of(fn() { managed_of(core, here) }, fn(row, m) {
-      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() {
-        if l4es_manager(core, here) { serverless_delete_ask(core, here, m) }
-      }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, chevron=false, busy=fn() { serverless_deleting(core, here, m) })
+      let deleting = fn() { serverless_deleting(core, here, m) }
+      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m, pressed=false) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
+        c.show(fn() { l4es_manager(core, here) }, fn(btn) {
+          sf::row_end_button_node(btn, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, here, m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
+        }) |> ignore
+      })
     }) |> ignore
     rows.show(fn() { l4es_manager(core, here) }, fn(r) {
       sf::link_row_node(r, fn() { sf::t("web-pages.settings.serverless.add") }, fn() { open_new_serverless(core, here, from) }, adds=true)
@@ -165,10 +169,11 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
 ///|
 /// What a serverless station's row says at its end: its size (after macOS for a macOS one), and 启动中 until it joins
 /// (启动失败 where its create went wrong and what it may have made at L4ES is not deleted yet, or its sandbox ended
-/// before it joined: deleting it is its row's press, and why is under it, serverless_why).
-fn serverless_state(m : codec::Json) -> String {
+/// before it joined: why is under it, serverless_why). `pressed`: deleting it is its row's press (the stations' list's
+/// block), which 启动失败 then says; not where its row has a 删除 of its own (L4ES 算力's).
+fn serverless_state(m : codec::Json, pressed~ : Bool = true) -> String {
   if settings::flag(Some(m), "failed") {
-    return sf::t("web-pages.settings.serverless.failed")
+    return sf::t(if pressed { "web-pages.settings.serverless.failed" } else { "web-pages.settings.serverless.failedTitle" })
   }
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
   let size = if settings::text(Some(m), "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
