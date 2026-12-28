@@ -1,0 +1,306 @@
+// Unlocked cold-inventory scanning for `live_publish_plan`:
+// - Caps `snap.cat.loaded` to `LIVE_INVENTORY_LOADED_LIMIT` (16) during scan without clearing on exit.
+// - Stores verified catalog page IDs at bucket granularity (`"p:" + bucket`), with fail-closed
+//   hash-level overrides on rotation, split/merge, or explicit invalidation.
+// - Reads `b:s:<hash>` in the same Phase A pass as `c:<hash>` (shared 8-hex route prefix) and
+//   deduplicates bundle pack paths before existence checks, releasing maps between phases.
+import "host_runtime"
+import "station_replica"
+
+struct LiveInvState {
+  inv : LiveInventory
+  verified_cas : Map[String, String]
+  verified_small : Map[String, String]
+  verified_c_pages : Map[String, String]
+  verified_b_pages : Map[String, String]
+  confirmed_broken_paths : Map[String, String]
+  confirmed_broken_locators : Map[String, String]
+}
+
+fn LiveInvState::new() -> LiveInvState {
+  LiveInvState::{
+    inv: LiveInventory::{ present: Map::new(), broken: Map::new() },
+    verified_cas: Map::new(), verified_small: Map::new(),
+    verified_c_pages: Map::new(), verified_b_pages: Map::new(),
+    confirmed_broken_paths: Map::new(), confirmed_broken_locators: Map::new(),
+  }
+}
+
+fn live_note_page(pages : Map[String, String], cat : Catalog, key : String, hash : String) -> Unit {
+  let bucket = cat.bucket(key)
+  let bk = "p:" + bucket
+  let pid = cat.pages.get(bucket).unwrap_or("")
+  match pages.get(bk) {
+    None => pages.set(bk, pid)
+    Some(prev) if prev == pid => ()
+    Some(_) => { pages.set(bk, ""); pages.set(hash, pid) }
+  }
+}
+
+fn live_poison_split_buckets(pages : Map[String, String], new_pages : Map[String, String]) -> Unit {
+  let to_poison : Array[String] = []
+  for k in pages.keys() {
+    if !k.starts_with("p:") { continue }
+    let p = k.slice(2, k.length())
+    if !new_pages.contains(p) {
+      to_poison.push(k)
+      for np in new_pages.keys() {
+        if np.starts_with(p) || p.starts_with(np) { to_poison.push("p:" + np) }
+      }
+    }
+  }
+  for k in to_poison { pages.set(k, "") }
+}
+
+fn live_sync_pages(st : LiveInvState, new_pages : Map[String, String]) -> Unit {
+  live_poison_split_buckets(st.verified_c_pages, new_pages)
+  live_poison_split_buckets(st.verified_b_pages, new_pages)
+}
+
+fn live_sync_if_refreshed(snap : LiveSnapshot, st : LiveInvState, last_mod_seq : Int) -> Int {
+  if snap.mod_seq != last_mod_seq {
+    live_sync_pages(st, snap.cat.pages)
+    return snap.mod_seq
+  }
+  last_mod_seq
+}
+
+fn live_clear_verified(st : LiveInvState, hash : String) -> Unit {
+  let _ = st.inv.present.remove(hash)
+  let _ = st.verified_cas.remove(hash)
+  let _ = st.verified_small.remove(hash)
+  st.verified_c_pages.set(hash, "")
+  st.verified_b_pages.set(hash, "")
+}
+
+fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, from_stale_seq : Bool = false) -> Result[Unit, String] {
+  let mut attempts = 0
+  let mut first = from_stale_seq
+  while true {
+    if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
+    if first && snap.has_changed() { first = false; attempts = live_refresh_next(snap, attempts)?; continue }
+    first = false
+    let seq_before = snap.mod_seq
+    match snap.read_cat_get("c:" + hash)? {
+      Some(k) if k == "b:s:" + hash => {
+        let c_pid = live_page_id(snap.cat, "c:" + hash)
+        match snap.read_cat_get("b:s:" + hash)? {
+          Some(new_loc) => {
+            let b_pid = live_page_id(snap.cat, "b:s:" + hash)
+            let new_path = live_bundle_path(snap.cat, new_loc)?
+            if !live_exists_sink(snap.cat.sink, new_path)? {
+              if snap.has_changed() || snap.mod_seq != seq_before { attempts = live_refresh_next(snap, attempts)?; continue }
+              live_clear_verified(st, hash)
+              st.verified_c_pages.set(hash, c_pid); st.confirmed_broken_locators.set(hash, new_loc); st.inv.broken.set(hash, true)
+              return Ok(())
+            }
+            match snap.cat.open_pack(new_loc) {
+              Ok(pack) => {
+                let mut found = false
+                for e in pack.dir.entries { if catalog_logical(e.hash, e.stored) == "b:s:" + hash { found = true; break } }
+                if !found { return Err(catalog_bad) }
+                let _ = st.verified_cas.remove(hash); let _ = st.confirmed_broken_paths.remove(hash)
+                let _ = st.confirmed_broken_locators.remove(hash); let _ = st.inv.broken.remove(hash)
+                st.verified_small.set(hash, new_loc); st.verified_c_pages.set(hash, c_pid); st.verified_b_pages.set(hash, b_pid); st.inv.present.set(hash, true)
+                return Ok(())
+              }
+              Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && (snap.has_changed() || snap.mod_seq != seq_before) => {
+                attempts = live_refresh_next(snap, attempts)?; continue
+              }
+              Err(e) => return Err(e)
+            }
+          }
+          None => {
+            if snap.has_changed() || snap.mod_seq != seq_before { attempts = live_refresh_next(snap, attempts)?; continue }
+            return Err("Invalid S3 bundle reference")
+          }
+        }
+      }
+      Some(k) => {
+        let c_pid = live_page_id(snap.cat, "c:" + hash)
+        let cas_path = live_key(snap.cat, "cas", k)?
+        if live_exists_sink(snap.cat.sink, cas_path)? {
+          let _ = st.verified_small.remove(hash); st.verified_b_pages.set(hash, "")
+          let _ = st.confirmed_broken_paths.remove(hash); let _ = st.confirmed_broken_locators.remove(hash); let _ = st.inv.broken.remove(hash)
+          st.verified_cas.set(hash, cas_path); st.verified_c_pages.set(hash, c_pid); st.inv.present.set(hash, true)
+          return Ok(())
+        }
+        if snap.has_changed() || snap.mod_seq != seq_before { attempts = live_refresh_next(snap, attempts)?; continue }
+        live_clear_verified(st, hash)
+        st.verified_c_pages.set(hash, c_pid); st.confirmed_broken_paths.set(hash, cas_path); st.inv.broken.set(hash, true)
+        return Ok(())
+      }
+      None => {
+        if snap.has_changed() || snap.mod_seq != seq_before { attempts = live_refresh_next(snap, attempts)?; continue }
+        live_clear_verified(st, hash)
+        let _ = st.confirmed_broken_paths.remove(hash); let _ = st.confirmed_broken_locators.remove(hash)
+        return Ok(())
+      }
+    }
+  }
+  Err(LIVE_PLAN_RETRY_SENTINEL)
+}
+
+// Unlocked inventory with leaf/head/bundle 404 and missing-object in-place snapshot refresh.
+// Caps loaded leaf pages during cold scan and stores bucket-keyed page IDs (`"p:" + bucket`).
+fn live_inventory_verified(
+  snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
+  init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
+  step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
+) -> Result[LiveInvState, String] {
+  let saved_limit = snap.cat.loaded_limit
+  snap.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+  if snap.cat.loaded.length() > LIVE_INVENTORY_LOADED_LIMIT {
+    let drop : Array[String] = []
+    let mut excess = snap.cat.loaded.length() - LIVE_INVENTORY_LOADED_LIMIT
+    for p in snap.cat.loaded.keys() {
+      if excess <= 0 { break }
+      if !snap.cat.dirty.contains(p) { drop.push(p); excess -= 1 }
+    }
+    for p in drop { let _ = snap.cat.loaded.remove(p) }
+  }
+  let res = live_inventory_verified_inner(
+    snap, wanted, verified_packs, init_sweep_seq, step_ms, has_newer_head, now_mono_ms,
+    step_stats=step_stats, allow_inv_yield=allow_inv_yield,
+  )
+  snap.cat.loaded_limit = saved_limit
+  snap.cat.ensure_warm_loaded_capacity()
+  res
+}
+
+fn live_inventory_verified_inner(
+  snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
+  init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
+  step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
+) -> Result[LiveInvState, String] {
+  let st = LiveInvState::new()
+  let mut packs_added = 0
+  let start_mod_seq = snap.mod_seq
+  let mut last_mod_seq = snap.mod_seq
+  let c_seq : Map[String, Int] = Map::new()
+  let b_seq : Map[String, Int] = Map::new()
+  // Single leaf pass: group `wanted` by `c:` bucket and read co-located `b:s:` while leaf is warm.
+  let c_buckets : Map[String, Array[String]] = Map::new()
+  for hash in wanted.keys() {
+    let bucket = snap.cat.bucket("c:" + hash)
+    let g = c_buckets.get(bucket).unwrap_or([])
+    g.push(hash)
+    c_buckets.set(bucket, g)
+  }
+  let bundle_prefix = snap.cat.base + "/objects/bundle/"
+  let objects : Map[String, String] = Map::new()
+  let distinct_packs : Map[String, String] = Map::new()
+  let raw_loc_groups : Map[String, Array[String]] = Map::new()
+  for bucket in c_buckets.keys() {
+    for hash in c_buckets[bucket] {
+      let ck = "c:" + hash
+      let key_opt = snap.read_cat_get(ck)?
+      last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+      let key = match key_opt {
+        Some(k) => k
+        None => {
+          live_note_page(st.verified_c_pages, snap.cat, ck, hash)
+          continue
+        }
+      }
+      if snap.mod_seq != start_mod_seq { c_seq.set(hash, snap.mod_seq) }
+      live_note_page(st.verified_c_pages, snap.cat, ck, hash)
+      if key.starts_with("b:s:") && key == "b:s:" + hash {
+        let bk = "b:s:" + hash
+        let loc_opt = snap.read_cat_get(bk)?
+        last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+        match loc_opt {
+          Some(locator) => {
+            if snap.mod_seq != start_mod_seq { b_seq.set(hash, snap.mod_seq) }
+            live_note_page(st.verified_b_pages, snap.cat, bk, hash)
+            let pack_hash = live_bundle_pack(locator)?
+            if !distinct_packs.contains(pack_hash) { distinct_packs.set(pack_hash, bundle_prefix + pack_hash + ".enc") }
+            let g = raw_loc_groups.get(locator).unwrap_or([])
+            g.push(hash)
+            raw_loc_groups.set(locator, g)
+          }
+          None => {
+            // Leaf rotation between reading `c:` and `b:s:` may have moved or deleted the entry.
+            if c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq || snap.has_changed() {
+              live_recheck_entry(snap, hash, st, from_stale_seq=true)?
+              last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+            } else {
+              return Err("Invalid S3 bundle reference")
+            }
+          }
+        }
+      } else {
+        objects.set(hash, live_key(snap.cat, "cas", key)?)
+      }
+    }
+  }
+  c_buckets.clear()
+  let keys = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/cas/", objects)?
+  for hash in objects.keys() {
+    let path = objects[hash]
+    if keys.contains(path) {
+      st.inv.present.set(hash, true)
+      st.verified_cas.set(hash, path)
+    } else if snap.has_changed() || c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
+      live_recheck_entry(snap, hash, st, from_stale_seq=true)?
+      last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+    } else {
+      st.confirmed_broken_paths.set(hash, path)
+      st.inv.broken.set(hash, true)
+    }
+  }
+  objects.clear(); keys.clear(); c_seq.clear()
+  let packs = live_objects_sink(snap.cat.sink, bundle_prefix, distinct_packs)?
+  let groups : Map[String, Array[String]] = Map::new()
+  for locator in raw_loc_groups.keys() {
+    let hashes = raw_loc_groups[locator]
+    let pack_hash = locator.slice(0, 64)
+    if packs.contains(distinct_packs[pack_hash]) {
+      groups.set(locator, hashes)
+      for hash in hashes { st.inv.present.set(hash, true) }
+    } else {
+      for hash in hashes {
+        if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
+          live_recheck_entry(snap, hash, st, from_stale_seq=true)?
+          last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+        } else {
+          st.confirmed_broken_locators.set(hash, locator)
+          st.inv.broken.set(hash, true)
+        }
+      }
+    }
+  }
+  distinct_packs.clear(); packs.clear(); raw_loc_groups.clear()
+  let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
+  let inv_yield_at_ms = now_mono_ms() + yield_ms
+  for locator in groups.keys() {
+    if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
+    if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
+      if let Some(ss) = step_stats { ss.packs_added += packs_added }
+      return Err(LIVE_STEP_YIELDED)
+    }
+    let hashes = groups[locator]
+    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
+      Ok(added) => packs_added += added
+      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
+        let mut stale = snap.has_changed()
+        if !stale {
+          for hash in hashes { if b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq { stale = true; break } }
+        }
+        if !stale { return Err(e) }
+        if snap.has_changed() { snap.refresh()? }
+        for hash in hashes { live_recheck_entry(snap, hash, st)? }
+        last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  groups.clear(); b_seq.clear()
+  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if allow_inv_yield && packs_added > 0 && has_newer_head() {
+    if let Some(ss) = step_stats { ss.packs_added += packs_added }
+    return Err(LIVE_STEP_YIELDED)
+  }
+  Ok(st)
+}

@@ -343,6 +343,7 @@ struct LivePlan {
   confirmed_broken_paths : Map[String, String]
   confirmed_broken_locators : Map[String, String]
   existing : Map[String, Bool]
+  init_pages : Map[String, String]
   mod_seq : Int
   sweep_seq : Int
 }

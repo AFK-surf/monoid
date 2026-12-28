@@ -1,0 +1,312 @@
+// Wave 10C R2 regression tests:
+// - P1-1: contended prewrite prefetches cold `z:` leaves outside the write lock (0 Retry(false), 0 locked idx GETs).
+// - P1-2 Part A: contended step 2 skips unchanged `plan.existing` entries with 0 locked idx GETs.
+// - P1-2 Part B: P0-2 safety net skips unchanged broken `previous` (0 locked GETs) and catches concurrent repair.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10c_pick_disjoint_x_key(cat : Catalog, avoid_keys : Array[String]) -> String {
+  let avoid : Map[String, Bool] = Map::new()
+  for k in avoid_keys { avoid.set(cat.bucket(k), true) }
+  for i in 0..<4096 {
+    let id = crypto::sha256_hex(("w10c-disjoint-x-" + i.to_string()).to_bytes()).slice(0, 32)
+    let xk = "x:" + id
+    if !avoid.contains(cat.bucket(xk)) { return xk }
+  }
+  panic("could not find disjoint x: bucket")
+}
+
+fn w10c_commit_x_marker(target : station_replica::NormalizedS3Target, base_send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String], xk : String, marker_val : String, ts_ms : Int64) -> String {
+  let side_client = station_replica::S3Client::new(target, fn() { ts_ms }, base_send)
+  let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let sc = lpu_open(side_client)
+    sc.set(xk, Some(marker_val))?
+    sc.commit([], ts_ms)
+  }, try_only=true, op="w10c_r2_side")
+  debug_assert(side.is_ok(), "disjoint concurrent x: commit succeeded")
+  w8b_current_root_id(side_client, "w1", ORIGIN)
+}
+
+test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry and zero locked idx GET" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10c-p11")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
+  debug_assert(pages_n >= 48, "expected >=48 split pages, got " + pages_n.to_string())
+
+  let next_cas : Map[String, Int64] = Map::new()
+  for h in cas_files.keys() { next_cas.set(h, cas_files[h]) }
+  let added = rig.parts("w10c-p11-new-", 6)
+  let cat0 = open_cat()
+  let avoid : Array[String] = []
+  for h in added.keys() {
+    next_cas.set(h, added[h])
+    avoid.push("c:" + h)
+    avoid.push("f:" + h)
+  }
+  let next_head = lps_head(10L, next_cas, all_chunks)
+  let xk = w10c_pick_disjoint_x_key(cat0, avoid)
+  let xval = crypto::sha256_hex("w10c-p11-x".to_bytes())
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w8b_current_root_id(plain_level.client, "w1", ORIGIN), true)
+
+  let mut injected = false
+  let mut side_root_pending = ""
+  let mut lock_entries = 0
+  let mut locked_non_root_gets = 0
+  let mut cas_put_paths : Array[String] = []
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if method == "PUT" && named.contains("/objects/cas/") {
+      cas_put_paths.push(named)
+    }
+    if injected && locked && method == "GET" && named.ends_with("/fence.enc") {
+      lock_entries += 1
+    }
+    if injected && locked && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if !known_roots.contains(id) { locked_non_root_gets += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    if !injected && !locked && method == "PUT" && named.contains("/idx/") {
+      injected = true
+      let cat_now = open_cat()
+      let z_avoid : Array[String] = []
+      for k in avoid { z_avoid.push(k) }
+      for p in cas_put_paths {
+        z_avoid.push("z:" + p)
+        z_avoid.push("p:" + p)
+      }
+      let safe_xk = w10c_pick_disjoint_x_key(cat_now, z_avoid)
+      side_root_pending = w10c_commit_x_marker(target, base_send, safe_xk, xval, 1700000010000L)
+      known_roots.set(side_root_pending, true)
+    }
+    resp
+  })
+  let _ = xk
+  debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "P1-1 publish succeeds")
+  debug_assert(injected && side_root_pending != "", "P1-1 side commit injected on first prewrite /idx/ PUT")
+  debug_assert(lock_entries == 1, "P1-1 expected 1 commit write-lock entry (0 Retry(false)), got " + lock_entries.to_string())
+  debug_assert(locked_non_root_gets == 0, "P1-1 expected 0 locked non-root /idx/ GETs, got " + locked_non_root_gets.to_string())
+  lpu_verify_all(plain_level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked idx GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10c-p12a")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
+  debug_assert(pages_n >= 48, "expected >=48 split pages, got " + pages_n.to_string())
+
+  let next_cas : Map[String, Int64] = Map::new()
+  for h in cas_files.keys() { next_cas.set(h, cas_files[h]) }
+  let added = rig.parts("w10c-p12a-new-", 4)
+  for h in added.keys() { next_cas.set(h, added[h]) }
+  let next_head = lps_head(10L, next_cas, all_chunks)
+
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w8b_current_root_id(plain_level.client, "w1", ORIGIN), true)
+  let mut cas_puts = 0
+  let mut step1_committed = false
+  let mut step2_injected = false
+  let mut step2_lock_entries = 0
+  let mut step2_locked_non_root_gets = 0
+  let mut step2_cas_paths : Array[String] = []
+  let mut step2_done = false
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if method == "PUT" && named.contains("/objects/cas/") {
+      cas_puts += 1
+      if step1_committed && !step2_done { step2_cas_paths.push(named) }
+    }
+    if step2_injected && !step2_done && locked && method == "GET" && named.ends_with("/fence.enc") {
+      step2_lock_entries += 1
+    }
+    if step2_injected && !step2_done && locked && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if !known_roots.contains(id) { step2_locked_non_root_gets += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    if !step1_committed && locked && method == "PUT" && named.ends_with("/fence.enc") {
+      step1_committed = true
+      known_roots.set(w8b_current_root_id(plain_level.client, "w1", ORIGIN), true)
+    }
+    if step1_committed && !step2_injected && !locked && method == "PUT" && named.contains("/objects/cas/") {
+      step2_injected = true
+      let cat_now = open_cat()
+      known_roots.set(w8b_current_root_id(plain_level.client, "w1", ORIGIN), true)
+      let avoid : Array[String] = []
+      for h in cas_files.keys() { avoid.push("c:" + h); avoid.push("f:" + h); avoid.push("b:s:" + h) }
+      for h in all_chunks.keys() { avoid.push("c:" + h); avoid.push("f:" + h); avoid.push("b:s:" + h) }
+      for h in added.keys() { avoid.push("c:" + h); avoid.push("f:" + h) }
+      for p in step2_cas_paths { avoid.push("z:" + p); avoid.push("p:" + p) }
+      let safe_xk = w10c_pick_disjoint_x_key(cat_now, avoid)
+      let sr = w10c_commit_x_marker(target, base_send, safe_xk, crypto::sha256_hex("w10c-p12a-x".to_bytes()), 1700000011000L)
+      known_roots.set(sr, true)
+    }
+    if step2_injected && !step2_done && locked && method == "PUT" && named.ends_with("/fence.enc") {
+      step2_done = true
+    }
+    resp
+  })
+  let res = live_publish(
+    level, rig.root, next_head, fn() { Ok(lpu_open(level.client)) },
+    fn(hashes) {
+      let found : Map[String, String] = Map::new()
+      for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+      Ok(found)
+    },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+    step_ms=0L, step_staged=1L,
+  )
+  debug_assert(live_ok(res) == 0, "P1-2A stepped publish succeeds")
+  debug_assert(step1_committed && step2_injected && step2_done && cas_puts >= 2, "P1-2A exercised step 2 contention")
+  debug_assert(step2_lock_entries == 1, "P1-2A expected 1 step-2 lock entry, got " + step2_lock_entries.to_string())
+  debug_assert(step2_locked_non_root_gets == 0, "P1-2A expected 0 step-2 locked non-root /idx/ GETs, got " + step2_locked_non_root_gets.to_string())
+  lpu_verify_all(plain_level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previous and catches repair" (w : World) {
+  station_sys::set_world(w)
+  // Subcase 1: broken CAS in previous with unchanged c: page -> 0 locked non-root /idx/ GETs.
+  let rig = LpuRig::new("w10c-p12b-skip")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
+  debug_assert(pages_n >= 48, "expected >=48 split pages")
+  let mut broken_h = ""
+  for h in cas_files.keys() { broken_h = h; break }
+  let cat_b = open_cat()
+  let broken_rel = live_ok(cat_b.get("c:" + broken_h)).unwrap_or("")
+  let broken_obj = live_ok(live_key(cat_b, "cas", broken_rel))
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(objs.contains(broken_obj), "P1-2B skip target CAS exists before removal")
+  let _ = objs.remove(broken_obj)
+
+  // Remove broken_h from local paths so publish keeps relying on previous (broken) without re-uploading it.
+  let _ = rig.paths.remove(broken_h)
+  let next_cas : Map[String, Int64] = Map::new()
+  for h in cas_files.keys() { next_cas.set(h, cas_files[h]) }
+  let added = rig.parts("w10c-p12b-new-", 1)
+  let avoid : Array[String] = ["c:" + broken_h, "f:" + broken_h]
+  for h in added.keys() { next_cas.set(h, added[h]); avoid.push("c:" + h); avoid.push("f:" + h) }
+  let next_head = lps_head(10L, next_cas, all_chunks)
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w8b_current_root_id(plain_level.client, "w1", ORIGIN), true)
+  let mut injected = false
+  let mut prewrite_started = false
+  let mut lock_entries = 0
+  let mut locked_non_root_gets = 0
+  let mut cas_paths : Array[String] = []
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if method == "PUT" && named.contains("/objects/cas/") { cas_paths.push(named) }
+    if injected && !locked && method == "PUT" && named.contains("/idx/") { prewrite_started = true }
+    if prewrite_started && locked && method == "GET" && named.ends_with("/fence.enc") { lock_entries += 1 }
+    if prewrite_started && locked && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if !known_roots.contains(id) { locked_non_root_gets += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    if !injected && !locked && method == "PUT" && named.contains("/objects/cas/") {
+      injected = true
+      let z_avoid : Array[String] = ["h:" + GEN]
+      for k in avoid { z_avoid.push(k) }
+      for h in cas_files.keys() { z_avoid.push("c:" + h); z_avoid.push("f:" + h); z_avoid.push("b:s:" + h) }
+      for h in all_chunks.keys() { z_avoid.push("c:" + h); z_avoid.push("f:" + h); z_avoid.push("b:s:" + h) }
+      for p in cas_paths { z_avoid.push("z:" + p); z_avoid.push("p:" + p) }
+      let safe_xk = w10c_pick_disjoint_x_key(open_cat(), z_avoid)
+      let sr = w10c_commit_x_marker(target, base_send, safe_xk, crypto::sha256_hex("w10c-p12b-x".to_bytes()), 1700000012000L)
+      known_roots.set(sr, true)
+    }
+    resp
+  })
+  let pub_res = live_ok(lpu_publish(level, rig, next_head))
+  debug_assert(pub_res == 1, "P1-2B skip publish reports 1 broken missing attachment, got " + pub_res.to_string())
+  debug_assert(injected && prewrite_started && lock_entries == 1, "P1-2B skip expected 1 commit lock entry, got " + lock_entries.to_string())
+  debug_assert(locked_non_root_gets == 0, "P1-2B skip expected 0 locked non-root /idx/ GETs, got " + locked_non_root_gets.to_string())
+  brd_rm_rf(rig.root)
+
+  // Subcase 2: concurrent repair of broken previous entry forces P0-2 retry (Ok(None)) and converges.
+  let rig2 = LpuRig::new("w10c-p12b-fix")
+  let base2 = rig2.bucket.send(rig2.target.bucket)
+  let target2 = rig2.target
+  let plain2 = lpu_level(target2, base2)
+  let open2 = fn() { lpu_open(plain2.client) }
+  let (cas2, chunks2, _) = w10c_seed_split_catalog(rig2, plain2, open2, 6, 3, 50)
+  let added2 = rig2.parts("w10c-p12b-add-", 1)
+  let cb2 = open2()
+  let add_avoid : Map[String, Bool] = Map::new()
+  for h in added2.keys() { add_avoid.set(cb2.bucket("c:" + h), true); add_avoid.set(cb2.bucket("f:" + h), true) }
+  let mut bh2 = ""
+  for h in cas2.keys() {
+    if !add_avoid.contains(cb2.bucket("c:" + h)) { bh2 = h; break }
+  }
+  debug_assert(bh2 != "", "picked bh2 with c: bucket disjoint from added2")
+  let old_rel2 = live_ok(cb2.get("c:" + bh2)).unwrap_or("")
+  let old_obj2 = live_ok(live_key(cb2, "cas", old_rel2))
+  let objs2 = rig2.bucket.objects_in(rig2.target.bucket)
+  debug_assert(objs2.contains(old_obj2), "P1-2B repair target CAS exists before removal")
+  let saved_bytes = objs2[old_obj2]
+  let _ = objs2.remove(old_obj2)
+  let _ = rig2.paths.remove(bh2)
+  let next_cas2 : Map[String, Int64] = Map::new()
+  for h in cas2.keys() { next_cas2.set(h, cas2[h]) }
+  for h in added2.keys() { next_cas2.set(h, added2[h]) }
+  let next_head2 = lps_head(10L, next_cas2, chunks2)
+  let mut repaired = false
+  let mut prewrite_started2 = false
+  let mut saw_u404_2 = false
+  let mut lock_entries2 = 0
+  let mut new_obj2 = ""
+  let level2 = lpu_level(target2, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target2.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if repaired && !locked && method == "PUT" && named.contains("/idx/") { prewrite_started2 = true }
+    if prewrite_started2 && locked && method == "GET" && named.ends_with("/fence.enc") { lock_entries2 += 1 }
+    let resp = base2(method, url, headers, body)
+    if repaired && !locked && method == "GET" && named.contains("/idx/") {
+      if let Ok(r) = resp { if r.status == 404 { saw_u404_2 = true } }
+    }
+    if !repaired && !locked && method == "PUT" && named.contains("/idx/") {
+      repaired = true
+      prewrite_started2 = true
+      let sc_client = station_replica::S3Client::new(target2, fn() { 1700000013000L }, base2)
+      let side = with_catalog_write_lock(target2, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = lpu_open(sc_client)
+        let new_rel = sc.allocate("cas")
+        new_obj2 = live_key(sc, "cas", new_rel)?
+        sc.upload(new_obj2, saved_bytes)?
+        sc.set("c:" + bh2, Some(new_rel))?
+        sc.commit([], 1700000013000L)
+      }, try_only=true, op="w10c_r2_repair")
+      match side { Ok(()) => (); Err(e) => panic("concurrent repair commit failed: " + e) }
+    }
+    resp
+  })
+  let pub_res2 = live_ok(lpu_publish(level2, rig2, next_head2))
+  debug_assert(pub_res2 == 0, "P1-2B repair publish succeeds with 0 missing, got " + pub_res2.to_string())
+  debug_assert(repaired && !saw_u404_2 && prewrite_started2 && lock_entries2 >= 2, "P1-2B repair must trigger P0-2 retry (>=2 commit lock entries, u404=" + saw_u404_2.to_string() + "), got " + lock_entries2.to_string())
+  let after2 = open2()
+  let got_obj2 = match live_ok(after2.get("c:" + bh2)) { Some(r) => live_ok(live_key(after2, "cas", r)); None => "" }
+  debug_assert(got_obj2 == new_obj2, "repaired object preserved")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig2.root)
+}

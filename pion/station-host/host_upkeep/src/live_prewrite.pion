@@ -438,7 +438,31 @@ fn live_prewrite_pass(
     Ok(())
   }()
   match step_res {
-    Ok(()) => Ok(pw)
+    Ok(()) => {
+      if !pw.aborted && catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq {
+        let seen_z : Map[String, Bool] = Map::new()
+        let z_keys : Array[String] = []
+        for c in stager.cas_order { z_keys.push("z:" + c.path) }
+        for b in stager.bundles { z_keys.push("z:" + b.path) }
+        for batch in stager.logs_by_batch.keys() { z_keys.push("z:" + stager.logs_by_batch[batch].path) }
+        for zk in z_keys {
+          if stop() {
+            live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
+            snap.release_caches()
+            return Err(S3_STOPPED)
+          }
+          let zb = snap.bucket(zk)
+          if seen_z.contains(zb) || snap.loaded.contains(zb) || snap.snap_base.contains(zb) { continue }
+          seen_z.set(zb, true)
+          match snap.get(zk) {
+            Ok(_) => ()
+            Err(e) if live_is_stale_read_error(e) => ()
+            Err(_) => break
+          }
+        }
+      }
+      Ok(pw)
+    }
     Err(e) if stop() || e == S3_STOPPED || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => {
       live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
       snap.release_caches()
