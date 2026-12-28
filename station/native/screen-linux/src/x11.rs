@@ -1524,115 +1524,48 @@ impl X11InputDriver {
         let v_kc: u8 = 47 + 8;
         // Cross-check held_other_mods against X11's actual keymap so we never spuriously re-press
         // a modifier that X11 already considers released.
-        let keymap = if held_other_mods.is_empty() {
-            None
-        } else {
-            match self.conn.query_keymap().ok().and_then(|c| c.reply().ok()) {
-                Some(reply) => Some(reply.keys),
-                None => return false,
-            }
-        };
-        // Temporarily release any currently pressed non-Ctrl modifiers (e.g. MetaLeft during
-        // macOS Cmd+V) so the target sees a clean Ctrl+V instead of Super+Ctrl+V.
-        let mut released_mods: Vec<u8> = Vec::new();
-        let mut pressed_ctrl = false;
-        let mut pressed_v = false;
-        let mut sent = true;
-
-        if let Some(keys) = keymap {
+        let mut mods_to_release: Vec<u8> = Vec::new();
+        if !held_other_mods.is_empty() {
+            let Some(reply) = self.conn.query_keymap().ok().and_then(|c| c.reply().ok()) else {
+                return false;
+            };
             for &evdev in held_other_mods {
                 let kc_u32 = evdev.saturating_add(8);
                 if kc_u32 > 255 {
                     continue;
                 }
                 let kc = kc_u32 as u8;
-                if kc == ctrl_kc || released_mods.contains(&kc) {
+                if kc == ctrl_kc || mods_to_release.contains(&kc) {
                     continue;
                 }
-                if keys[(kc / 8) as usize] & (1 << (kc % 8)) == 0 {
-                    continue;
-                }
-                if self
-                    .conn
-                    .xtest_fake_input(KEY_RELEASE_EVENT, kc, CURRENT_TIME, self.root, 0, 0, 0)
-                    .is_ok()
-                {
-                    released_mods.push(kc);
-                } else {
-                    sent = false;
-                    break;
+                if reply.keys[(kc / 8) as usize] & (1 << (kc % 8)) != 0 {
+                    mods_to_release.push(kc);
                 }
             }
         }
-        if sent && !ctrl_already_held {
-            if self
-                .conn
-                .xtest_fake_input(KEY_PRESS_EVENT, ctrl_kc, CURRENT_TIME, self.root, 0, 0, 0)
-                .is_ok()
-            {
-                pressed_ctrl = true;
-            } else {
-                sent = false;
-            }
-        }
-        if sent {
-            if self
-                .conn
-                .xtest_fake_input(KEY_PRESS_EVENT, v_kc, CURRENT_TIME, self.root, 0, 0, 0)
-                .is_ok()
-            {
-                pressed_v = true;
-            } else {
-                sent = false;
-            }
-        }
-
-        // Unconditionally unwind every synthetic press/release symmetrically and check all errors.
-        let mut cleanup_ok = true;
-        if pressed_v
-            && self
-                .conn
-                .xtest_fake_input(KEY_RELEASE_EVENT, v_kc, CURRENT_TIME, self.root, 0, 0, 0)
-                .is_err()
-        {
-            cleanup_ok = false;
-        }
-        if pressed_ctrl
-            && self
-                .conn
-                .xtest_fake_input(KEY_RELEASE_EVENT, ctrl_kc, CURRENT_TIME, self.root, 0, 0, 0)
-                .is_err()
-        {
-            cleanup_ok = false;
-        }
-        if pressed_v
-            && (self.conn.flush().is_err()
-                || self
-                    .conn
-                    .get_input_focus()
+        let conn = &self.conn;
+        let root = self.root;
+        let ok = run_paste_key_sequence(
+            ctrl_kc,
+            v_kc,
+            ctrl_already_held,
+            &mods_to_release,
+            |ev_type, kc| {
+                conn.xtest_fake_input(ev_type, kc, CURRENT_TIME, root, 0, 0, 0)
                     .ok()
-                    .and_then(|c| c.reply().ok())
-                    .is_none())
-        {
-            cleanup_ok = false;
-        }
-        if !released_mods.is_empty() {
-            for &kc in &released_mods {
-                if self
-                    .conn
-                    .xtest_fake_input(KEY_PRESS_EVENT, kc, CURRENT_TIME, self.root, 0, 0, 0)
-                    .is_err()
-                {
-                    cleanup_ok = false;
-                }
-            }
-            if self.conn.flush().is_err() {
-                cleanup_ok = false;
-            }
-        } else if !pressed_v && pressed_ctrl && self.conn.flush().is_err() {
-            cleanup_ok = false;
-        }
-        if !sent || !cleanup_ok {
+                    .and_then(|c| c.check().ok())
+                    .is_some()
+            },
+            || {
+                conn.flush().is_ok()
+                    && conn
+                        .get_input_focus()
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .is_some()
+            },
+        );
+        if !ok {
             return false;
         }
         self.clipboard
@@ -2048,6 +1981,62 @@ impl X11InputDriver {
 }
 
 /// Maps normalized pointer coordinates `(0.0..=1.0)` into root-window pixel coordinates.
+/// Executes the XTest Ctrl+V key sequence while temporarily releasing `mods_to_release`,
+/// unconditionally unwinding every synthetic press/release symmetrically even on mid-flight error.
+fn run_paste_key_sequence(
+    ctrl_kc: u8,
+    v_kc: u8,
+    ctrl_already_held: bool,
+    mods_to_release: &[u8],
+    mut fake_input: impl FnMut(u8, u8) -> bool,
+    mut sync_before_restore: impl FnMut() -> bool,
+) -> bool {
+    let mut released_mods: Vec<u8> = Vec::with_capacity(mods_to_release.len());
+    let mut pressed_ctrl = false;
+    let mut pressed_v = false;
+    let mut sent = true;
+
+    for &kc in mods_to_release {
+        if fake_input(KEY_RELEASE_EVENT, kc) {
+            released_mods.push(kc);
+        } else {
+            sent = false;
+            break;
+        }
+    }
+    if sent && !ctrl_already_held {
+        if fake_input(KEY_PRESS_EVENT, ctrl_kc) {
+            pressed_ctrl = true;
+        } else {
+            sent = false;
+        }
+    }
+    if sent {
+        if fake_input(KEY_PRESS_EVENT, v_kc) {
+            pressed_v = true;
+        } else {
+            sent = false;
+        }
+    }
+
+    let mut cleanup_ok = true;
+    if pressed_v && !fake_input(KEY_RELEASE_EVENT, v_kc) {
+        cleanup_ok = false;
+    }
+    if pressed_ctrl && !fake_input(KEY_RELEASE_EVENT, ctrl_kc) {
+        cleanup_ok = false;
+    }
+    if pressed_v && !sync_before_restore() {
+        cleanup_ok = false;
+    }
+    for &kc in &released_mods {
+        if !fake_input(KEY_PRESS_EVENT, kc) {
+            cleanup_ok = false;
+        }
+    }
+    sent && cleanup_ok
+}
+
 pub fn scale_pointer_point(x: f64, y: f64, width: u32, height: u32) -> (i16, i16) {
     let w = width.max(1);
     let h = height.max(1);
@@ -2434,6 +2423,42 @@ mod tests {
             assert!(!key_is_down(&driver, 42), "ShiftLeft must release cleanly on KeyUp (case 2)");
             assert!(!key_is_down(&driver, 56), "AltLeft must release cleanly on KeyUp (case 2)");
 
+            // Case 3: cancellation and short-timeout failure paths with MetaLeft + ShiftLeft held
+            // must return false without sticking ControlLeft/KeyV or losing held modifiers.
+            driver.apply(&InputOp::Key { evdev: 125, down: true }, &never);
+            driver.apply(&InputOp::Key { evdev: 42, down: true }, &never);
+            let always_cancelled = || true;
+            let ok_cancelled = driver.apply_paste(
+                "CANCELLED_PASTE",
+                Duration::from_millis(3000),
+                false,
+                &[125, 42],
+                &always_cancelled,
+            );
+            assert!(!ok_cancelled, "cancelled paste must return false");
+            assert!(key_is_down(&driver, 125), "MetaLeft must remain held after cancelled paste");
+            assert!(key_is_down(&driver, 42), "ShiftLeft must remain held after cancelled paste");
+            assert!(!key_is_down(&driver, 29), "ControlLeft must not stick after cancelled paste");
+            assert!(!key_is_down(&driver, 47), "KeyV must not stick after cancelled paste");
+
+            let ok_timeout = driver.apply_paste(
+                "TIMEOUT_PASTE",
+                Duration::from_millis(80),
+                false,
+                &[125, 42],
+                &never,
+            );
+            assert!(!ok_timeout, "unconsumed short-timeout paste must return false");
+            assert!(key_is_down(&driver, 125), "MetaLeft must remain held after timeout paste");
+            assert!(key_is_down(&driver, 42), "ShiftLeft must remain held after timeout paste");
+            assert!(!key_is_down(&driver, 29), "ControlLeft must not stick after timeout paste");
+            assert!(!key_is_down(&driver, 47), "KeyV must not stick after timeout paste");
+
+            driver.apply(&InputOp::Key { evdev: 125, down: false }, &never);
+            driver.apply(&InputOp::Key { evdev: 42, down: false }, &never);
+            assert!(!key_is_down(&driver, 125), "MetaLeft must release cleanly on KeyUp (case 3)");
+            assert!(!key_is_down(&driver, 42), "ShiftLeft must release cleanly on KeyUp (case 3)");
+
             (ok1, ok2)
         });
 
@@ -2494,6 +2519,77 @@ mod tests {
         assert_eq!(
             received,
             vec!["META_PASTE".to_string(), "CTRL_META_PASTE".to_string()]
+        );
+    }
+
+    #[test]
+    fn paste_key_sequence_unwinds_ctrl_and_mods_when_v_press_fails() {
+        let mut events: Vec<(u8, u8)> = Vec::new();
+        let mut sync_called = false;
+        let ok = run_paste_key_sequence(
+            37,
+            55,
+            false,
+            &[133, 50],
+            |ev, kc| {
+                events.push((ev, kc));
+                !(ev == KEY_PRESS_EVENT && kc == 55)
+            },
+            || {
+                sync_called = true;
+                true
+            },
+        );
+        assert!(!ok, "v press failure must return false");
+        assert!(!sync_called, "sync must not run when v was never pressed");
+        assert_eq!(
+            events,
+            vec![
+                (KEY_RELEASE_EVENT, 133),
+                (KEY_RELEASE_EVENT, 50),
+                (KEY_PRESS_EVENT, 37),
+                (KEY_PRESS_EVENT, 55),
+                (KEY_RELEASE_EVENT, 37),
+                (KEY_PRESS_EVENT, 133),
+                (KEY_PRESS_EVENT, 50),
+            ]
+        );
+    }
+
+    #[test]
+    fn paste_key_sequence_restores_remaining_mods_and_returns_false_when_first_restore_fails() {
+        let mut events: Vec<(u8, u8)> = Vec::new();
+        let mut sync_called = false;
+        let ok = run_paste_key_sequence(
+            37,
+            55,
+            false,
+            &[133, 50, 64],
+            |ev, kc| {
+                events.push((ev, kc));
+                !(ev == KEY_PRESS_EVENT && kc == 133)
+            },
+            || {
+                sync_called = true;
+                true
+            },
+        );
+        assert!(!ok, "failed modifier restore must return false");
+        assert!(sync_called, "sync must run before restoring modifiers");
+        assert_eq!(
+            events,
+            vec![
+                (KEY_RELEASE_EVENT, 133),
+                (KEY_RELEASE_EVENT, 50),
+                (KEY_RELEASE_EVENT, 64),
+                (KEY_PRESS_EVENT, 37),
+                (KEY_PRESS_EVENT, 55),
+                (KEY_RELEASE_EVENT, 55),
+                (KEY_RELEASE_EVENT, 37),
+                (KEY_PRESS_EVENT, 133),
+                (KEY_PRESS_EVENT, 50),
+                (KEY_PRESS_EVENT, 64),
+            ]
         );
     }
 
