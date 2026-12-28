@@ -7,6 +7,7 @@
 import "hostapi"
 import "sfnoel"
 import "threep"
+import "threep_gpu"
 
 ///| What a frame of the app may give to making the scene, in ms: a part is begun only within it.
 let making_ms : Double = 12.0
@@ -148,7 +149,7 @@ fn WebRecap::look(self : WebRecap) -> Result[sfnoel::Recap3dStep, String] {
 
 ///| The recap's own scene on a renderer of its own; `None` on a page with no WebGL2.
 fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
-  let renderer = match threep::WebGLRenderer::new(16, 16) {
+  let renderer = match threep_gpu::new_renderer(16, 16) {
     Ok(r) => r
     Err(_) => return None
   }

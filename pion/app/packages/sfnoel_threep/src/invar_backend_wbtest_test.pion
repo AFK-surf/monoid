@@ -5,7 +5,6 @@
 // Hardware Metal pixel parity and alternating 10-pair A/B benchmark evidence were captured on
 // Apple Silicon Metal and are recorded in PR #18097.
 
-import "gpu"
 import "hostapi"
 import "sfnoel"
 import "threep"
@@ -185,8 +184,8 @@ fn test_frame(cover : Bool, year_view : Double, wind : Double) -> sfnoel::Recap3
   }
 }
 
-fn sample_pipeline_desc() -> (gpu::PipelineDesc, gpu::PipelineOptions) {
-  let desc = gpu::PipelineDesc::{
+fn sample_pipeline_desc() -> (threep::PipelineDesc, threep::PipelineOptions) {
+  let desc = threep::PipelineDesc::{
     msl_source: "",
     msl_vertex_entry: "vs",
     msl_fragment_entry: "fs",
@@ -194,15 +193,15 @@ fn sample_pipeline_desc() -> (gpu::PipelineDesc, gpu::PipelineOptions) {
     glsl_fragment: "#version 300 es\nvoid main(){}",
     uniform_blocks: [],
     texture_bindings: [],
-    vertex_layout: gpu::VertexBufferLayout::{ stride: 8, attrs: [gpu::VertexAttr::{ location: 0, format: .Float32x2, offset: 0 }] },
+    vertex_layout: threep::VertexBufferLayout::{ stride: 8, attrs: [threep::VertexAttr::{ location: 0, format: .Float32x2, offset: 0 }] },
     color_format: .Rgba8Unorm,
     has_depth: false,
     sample_count: 1,
     topology: .TriangleList,
     cull_mode: .None,
     front_face: .Ccw,
-    depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: .Always },
-    blend_state: gpu::BlendState::{
+    depth_state: threep::DepthState::{ test_enabled: false, write_enabled: false, compare: .Always },
+    blend_state: threep::BlendState::{
       enabled: false,
       src_rgb: .One,
       dst_rgb: .Zero,
@@ -212,7 +211,7 @@ fn sample_pipeline_desc() -> (gpu::PipelineDesc, gpu::PipelineOptions) {
       op_alpha: .Add,
     },
   }
-  let opts = gpu::PipelineOptions::{
+  let opts = threep::PipelineOptions::{
     hlsl: None,
     wgsl: None,
     polygon_offset_enabled: false,
@@ -252,20 +251,20 @@ test "invar_backend: error classification, handle_error priority, and Post MSAA 
   let st = InvarGpuState::new()
   recap_check(!st.has_retryable_error() && !st.has_context_lost() && !st.has_hard_error() && !st.has_unsupported_error(), "clean initial state")
   let e_full = st.record_gpu3d_err(ui::Gpu3dError::QueueFull)
-  recap_check(e_full is gpu::GpuError::IoError(_), "QueueFull maps to IoError")
+  recap_check(e_full is threep::GpuError::IoError(_), "QueueFull maps to IoError")
   recap_check(st.has_retryable_error() && !st.has_context_lost() && !st.has_hard_error(), "QueueFull latched retryable")
   st.reset_step_errors()
   let _ = st.record_gpu3d_err(ui::Gpu3dError::TooManyWaiting)
   recap_check(st.has_retryable_error(), "TooManyWaiting latched retryable")
   st.reset_step_errors()
   let e_lost = st.record_gpu3d_err(ui::Gpu3dError::ContextLost)
-  recap_check(e_lost is gpu::GpuError::DeviceLost(_), "ContextLost maps to DeviceLost")
+  recap_check(e_lost is threep::GpuError::DeviceLost(_), "ContextLost maps to DeviceLost")
   recap_check(st.has_context_lost(), "ContextLost latched")
   st.reset_step_errors()
   let _ = st.record_gpu3d_err(ui::Gpu3dError::Invalid)
   recap_check(st.has_hard_error(), "Invalid latched hard error")
   st.reset_step_errors()
-  let _ = st.record_gpu_err(gpu::GpuError::Unsupported("no float"))
+  let _ = st.record_gpu_err(threep::GpuError::Unsupported("no float"))
   recap_check(st.has_unsupported_error(), "Unsupported latched")
   let p = post(shared_uniforms())
   p.resize(640, 400, 1.0, allow_msaa_4x=false)
@@ -282,60 +281,60 @@ test "invar_backend: closed backend, external target, buffer/index, depth, and v
   let state = InvarGpuState::new()
   let backend = invar_gpu_backend(state)
   // is_idle returns Unsupported instead of lying Ok(true).
-  recap_check((backend.is_idle)() is Err(gpu::GpuError::Unsupported(_)), "is_idle returns Unsupported")
+  recap_check((backend.is_idle)() is Err(threep::GpuError::Unsupported(_)), "is_idle returns Unsupported")
   // Invalid RT dimensions & unsupported depth format rejected.
-  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  recap_check((backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 0,
     height: 16,
     color_format: Some(.Rgba8Unorm),
     depth_format: None,
     sample_count: 1,
     mipmaps: false,
-  }) is Err(gpu::GpuError::InvalidArgument(_)), "width <= 0 rejected")
-  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  }) is Err(threep::GpuError::InvalidArgument(_)), "width <= 0 rejected")
+  recap_check((backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 16,
     height: -4,
     color_format: Some(.Rgba8Unorm),
     depth_format: None,
     sample_count: 1,
     mipmaps: false,
-  }) is Err(gpu::GpuError::InvalidArgument(_)), "height <= 0 rejected")
-  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  }) is Err(threep::GpuError::InvalidArgument(_)), "height <= 0 rejected")
+  recap_check((backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 16,
     height: 16,
     color_format: Some(.Rgba8Unorm),
     depth_format: Some(.Rgba8Unorm),
     sample_count: 1,
     mipmaps: false,
-  }) is Err(gpu::GpuError::Unsupported(_)), "unsupported depth format rejected")
+  }) is Err(threep::GpuError::Unsupported(_)), "unsupported depth format rejected")
   // float16 + 4x MSAA rejected when !caps.float_msaa.
-  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  recap_check((backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 16,
     height: 16,
     color_format: Some(.Rgba16Float),
     depth_format: None,
     sample_count: 4,
     mipmaps: false,
-  }) is Err(gpu::GpuError::Unsupported(_)), "float16 4x MSAA rejected without float_msaa cap")
+  }) is Err(threep::GpuError::Unsupported(_)), "float16 4x MSAA rejected without float_msaa cap")
   recap_check(state.has_unsupported_error(), "float_msaa rejection latches step_unsupported")
   // External target validation rejects bad sample_count, missing float_targets, and missing float_msaa.
   let ext_f16 = ui::ShaderTarget::new(16, 16, float16=true)
-  recap_check(state.bind_external_target(ext_f16, sample_count=2) is Err(gpu::GpuError::InvalidArgument(_)), "bind rejects sample_count=2")
-  recap_check(state.bind_external_target(ext_f16, sample_count=4) is Err(gpu::GpuError::Unsupported(_)), "bind rejects float16 4x without cap")
+  recap_check(state.bind_external_target(ext_f16, sample_count=2) is Err(threep::GpuError::InvalidArgument(_)), "bind rejects sample_count=2")
+  recap_check(state.bind_external_target(ext_f16, sample_count=4) is Err(threep::GpuError::Unsupported(_)), "bind rejects float16 4x without cap")
   fake.caps[0] = hostapi::gpu3d_cap_supported
-  recap_check(state.bind_external_target(ext_f16, sample_count=1) is Err(gpu::GpuError::Unsupported(_)), "bind rejects single-sample float16 without float_targets cap")
+  recap_check(state.bind_external_target(ext_f16, sample_count=1) is Err(threep::GpuError::Unsupported(_)), "bind rejects single-sample float16 without float_targets cap")
   fake.caps[0] = hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets
   let ext_ok = match state.bind_external_target(ext_f16, sample_count=1) {
     Ok(id) => id
     Err(e) => panic("valid bind failed: " + e.message())
   }
-  recap_check(state.update_external_target(ext_ok, ext_f16, sample_count=3) is Err(gpu::GpuError::InvalidArgument(_)), "update rejects sample_count=3")
-  recap_check(state.update_external_target(threep::RenderTargetId::{ id: 999L }, ext_f16, sample_count=1) is Err(gpu::GpuError::InvalidHandle), "update rejects unknown rt")
+  recap_check(state.update_external_target(ext_ok, ext_f16, sample_count=3) is Err(threep::GpuError::InvalidArgument(_)), "update rejects sample_count=3")
+  recap_check(state.update_external_target(threep::RenderTargetId::{ id: 999L }, ext_f16, sample_count=1) is Err(threep::GpuError::InvalidHandle), "update rejects unknown rt")
   let dead_tgt = ui::ShaderTarget::new(8, 8)
   dead_tgt.destroy()
-  recap_check(state.bind_external_target(dead_tgt, sample_count=1) is Err(gpu::GpuError::InvalidHandle), "bind rejects dead target")
+  recap_check(state.bind_external_target(dead_tgt, sample_count=1) is Err(threep::GpuError::InvalidHandle), "bind rejects dead target")
   // Depth texture sampling checks.
-  let rt_depth = match (backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  let rt_depth = match (backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 16,
     height: 16,
     color_format: Some(.Rgba8Unorm),
@@ -346,9 +345,9 @@ test "invar_backend: closed backend, external target, buffer/index, depth, and v
     Ok(id) => id
     Err(e) => panic("create depth RT failed: " + e.message())
   }
-  recap_check((backend.render_target_depth_texture)(rt_depth) is Err(gpu::GpuError::Unsupported(_)), "depth texture rejected without depth_sample")
+  recap_check((backend.render_target_depth_texture)(rt_depth) is Err(threep::GpuError::Unsupported(_)), "depth texture rejected without depth_sample")
   fake.caps[0] = hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_depth_sample
-  let rt_depth4 = match (backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  let rt_depth4 = match (backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 16,
     height: 16,
     color_format: Some(.Rgba8Unorm),
@@ -359,37 +358,37 @@ test "invar_backend: closed backend, external target, buffer/index, depth, and v
     Ok(id) => id
     Err(e) => panic("create 4x depth RT failed: " + e.message())
   }
-  recap_check((backend.render_target_depth_texture)(rt_depth4) is Err(gpu::GpuError::Unsupported(_)), "4x depth texture rejected without depth_resolve_4x")
+  recap_check((backend.render_target_depth_texture)(rt_depth4) is Err(threep::GpuError::Unsupported(_)), "4x depth texture rejected without depth_resolve_4x")
   // Viewport validation: only positive (x/y>=0, w>0, h>0) accepted; (0,0,0,0) rejected.
-  let vp_full = gpu::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: 16, viewport_h: 16 }
+  let vp_full = threep::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: 16, viewport_h: 16 }
   recap_check((backend.render_pass_instanced)(rt_depth, vp_full, []) is Ok(_), "positive viewport (0,0,16,16) accepted")
-  let vp_empty = gpu::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: 0, viewport_h: 0 }
-  recap_check((backend.render_pass_instanced)(rt_depth, vp_empty, []) is Err(gpu::GpuError::InvalidArgument(_)), "(0,0,0,0) viewport rejected")
-  let vp_zero_h = gpu::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: 10, viewport_h: 0 }
-  recap_check((backend.render_pass_instanced)(rt_depth, vp_zero_h, []) is Err(gpu::GpuError::InvalidArgument(_)), "partial zero viewport rejected")
-  let vp_neg_xy = gpu::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: -1, viewport_y: 0, viewport_w: 10, viewport_h: 10 }
-  recap_check((backend.render_pass_instanced)(rt_depth, vp_neg_xy, []) is Err(gpu::GpuError::InvalidArgument(_)), "negative viewport_x rejected")
-  let vp_neg_w = gpu::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: -1, viewport_h: 16 }
-  recap_check((backend.render_pass_instanced)(rt_depth, vp_neg_w, []) is Err(gpu::GpuError::InvalidArgument(_)), "negative viewport_w rejected")
+  let vp_empty = threep::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: 0, viewport_h: 0 }
+  recap_check((backend.render_pass_instanced)(rt_depth, vp_empty, []) is Err(threep::GpuError::InvalidArgument(_)), "(0,0,0,0) viewport rejected")
+  let vp_zero_h = threep::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: 10, viewport_h: 0 }
+  recap_check((backend.render_pass_instanced)(rt_depth, vp_zero_h, []) is Err(threep::GpuError::InvalidArgument(_)), "partial zero viewport rejected")
+  let vp_neg_xy = threep::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: -1, viewport_y: 0, viewport_w: 10, viewport_h: 10 }
+  recap_check((backend.render_pass_instanced)(rt_depth, vp_neg_xy, []) is Err(threep::GpuError::InvalidArgument(_)), "negative viewport_x rejected")
+  let vp_neg_w = threep::RenderPassDesc::{ clear_color: Some((0.0, 0.0, 0.0, 1.0)), clear_depth: Some((1.0).to_float()), viewport_x: 0, viewport_y: 0, viewport_w: -1, viewport_h: 16 }
+  recap_check((backend.render_pass_instanced)(rt_depth, vp_neg_w, []) is Err(threep::GpuError::InvalidArgument(_)), "negative viewport_w rejected")
   // Buffer bounds, index stride alignment, and index_is_u32 checks.
   let vb = match (backend.create_buffer)(.Vertex, Bytes::new(16)) {
     Ok(b) => b
     Err(e) => panic("create vb failed: " + e.message())
   }
-  recap_check((backend.update_buffer)(vb, -1, Bytes::new(4)) is Err(gpu::GpuError::InvalidArgument(_)), "negative offset rejected")
-  recap_check((backend.update_buffer)(vb, 12, Bytes::new(8)) is Err(gpu::GpuError::InvalidArgument(_)), "overflow update rejected")
-  recap_check((backend.create_buffer)(.Index16, Bytes::new(3)) is Err(gpu::GpuError::InvalidArgument(_)), "odd Index16 create rejected")
-  recap_check((backend.create_buffer)(.Index32, Bytes::new(6)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned Index32 create rejected")
+  recap_check((backend.update_buffer)(vb, -1, Bytes::new(4)) is Err(threep::GpuError::InvalidArgument(_)), "negative offset rejected")
+  recap_check((backend.update_buffer)(vb, 12, Bytes::new(8)) is Err(threep::GpuError::InvalidArgument(_)), "overflow update rejected")
+  recap_check((backend.create_buffer)(.Index16, Bytes::new(3)) is Err(threep::GpuError::InvalidArgument(_)), "odd Index16 create rejected")
+  recap_check((backend.create_buffer)(.Index32, Bytes::new(6)) is Err(threep::GpuError::InvalidArgument(_)), "unaligned Index32 create rejected")
   let ib16 = match (backend.create_buffer)(.Index16, Bytes::new(12)) {
     Ok(b) => b
     Err(e) => panic("create ib16 failed: " + e.message())
   }
   recap_check((backend.update_buffer)(ib16, 0, Bytes::new(6)) is Ok(_), "aligned partial Index16 update accepted")
-  recap_check((backend.update_buffer)(ib16, 0, Bytes::new(3)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned length Index16 update rejected")
-  recap_check((backend.update_buffer)(ib16, 1, Bytes::new(4)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned offset Index16 update rejected")
+  recap_check((backend.update_buffer)(ib16, 0, Bytes::new(3)) is Err(threep::GpuError::InvalidArgument(_)), "unaligned length Index16 update rejected")
+  recap_check((backend.update_buffer)(ib16, 1, Bytes::new(4)) is Err(threep::GpuError::InvalidArgument(_)), "unaligned offset Index16 update rejected")
   recap_check((backend.update_buffer)(ib16, 12, Bytes::new(0)) is Ok(_), "aligned in-bounds zero-length Index16 update returns Ok")
-  recap_check((backend.update_buffer)(ib16, 1, Bytes::new(0)) is Err(gpu::GpuError::InvalidArgument(_)), "unaligned zero-length Index16 update rejected")
-  recap_check((backend.update_buffer)(ib16, 14, Bytes::new(0)) is Err(gpu::GpuError::InvalidArgument(_)), "out-of-bounds zero-length Index16 update rejected")
+  recap_check((backend.update_buffer)(ib16, 1, Bytes::new(0)) is Err(threep::GpuError::InvalidArgument(_)), "unaligned zero-length Index16 update rejected")
+  recap_check((backend.update_buffer)(ib16, 14, Bytes::new(0)) is Err(threep::GpuError::InvalidArgument(_)), "out-of-bounds zero-length Index16 update rejected")
   let (pd, po) = sample_pipeline_desc()
   let pipe = match (backend.create_pipeline_with)(pd, po) {
     Ok(p) => p
@@ -410,20 +409,20 @@ test "invar_backend: closed backend, external target, buffer/index, depth, and v
     extra_vertex_buffers: [],
     instance_count: 1,
   }
-  recap_check((backend.render_pass_instanced)(rt_depth, vp_full, [bad_idx_draw]) is Err(gpu::GpuError::InvalidArgument(_)), "index_is_u32 mismatch rejected")
+  recap_check((backend.render_pass_instanced)(rt_depth, vp_full, [bad_idx_draw]) is Err(threep::GpuError::InvalidArgument(_)), "index_is_u32 mismatch rejected")
   // Closed backend rejects all new creations and external target binding.
   (backend.close)()
-  recap_check(state.bind_external_target(ext_f16, sample_count=1) is Err(gpu::GpuError::InvalidHandle), "closed rejects bind_external_target")
+  recap_check(state.bind_external_target(ext_f16, sample_count=1) is Err(threep::GpuError::InvalidHandle), "closed rejects bind_external_target")
   recap_check((backend.create_buffer)(.Uniform, Bytes::new(16)) is Err(_), "closed rejects create_buffer")
   recap_check((backend.create_texture_2d)(4, 4, .Rgba8Unorm, false, Bytes::new(64)) is Err(_), "closed rejects create_texture_2d")
-  recap_check((backend.create_sampler)(gpu::SamplerDesc::{
+  recap_check((backend.create_sampler)(threep::SamplerDesc::{
     wrap_s: .ClampToEdge,
     wrap_t: .ClampToEdge,
     mag_filter: .Linear,
     min_filter: .Linear,
     compare: .None,
   }) is Err(_), "closed rejects create_sampler")
-  recap_check((backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  recap_check((backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 8,
     height: 8,
     color_format: Some(.Rgba8Unorm),
@@ -468,7 +467,7 @@ test "invar_backend: full resource ops and external target ownership via fake ho
     Ok(t) => t
     Err(e) => panic("create_texture_2d Rgba32Float failed: " + e.message())
   }
-  let samp = match (backend.create_sampler)(gpu::SamplerDesc::{
+  let samp = match (backend.create_sampler)(threep::SamplerDesc::{
     wrap_s: .Repeat,
     wrap_t: .ClampToEdge,
     mag_filter: .Linear,
@@ -478,7 +477,7 @@ test "invar_backend: full resource ops and external target ownership via fake ho
     Ok(s) => s
     Err(e) => panic("create_sampler failed: " + e.message())
   }
-  let owned_rt = match (backend.create_render_target_ex)(gpu::RenderTargetDesc::{
+  let owned_rt = match (backend.create_render_target_ex)(threep::RenderTargetDesc::{
     width: 32,
     height: 32,
     color_format: Some(.Rgba8Unorm),
@@ -520,8 +519,8 @@ test "invar_backend: full resource ops and external target ownership via fake ho
     Err(e) => panic("bind_external_target 2 failed: " + e.message())
   }
   recap_check(state.targets_rev_sum() == ext_tgt.rev(), "targets_rev_sum tracks external target")
-  recap_check((backend.read_rgba8)(ext_rt2) is Err(gpu::GpuError::Unsupported(_)), "read_rgba8 refused")
-  recap_check((backend.read_rgba8_into)(ext_rt2, Bytes::new(4)) is Err(gpu::GpuError::Unsupported(_)), "read_rgba8_into refused")
+  recap_check((backend.read_rgba8)(ext_rt2) is Err(threep::GpuError::Unsupported(_)), "read_rgba8 refused")
+  recap_check((backend.read_rgba8_into)(ext_rt2, Bytes::new(4)) is Err(threep::GpuError::Unsupported(_)), "read_rgba8_into refused")
   recap_check(state.read_rgba8_calls == 2, "read_rgba8_calls tracked")
   let (pd, po) = sample_pipeline_desc()
   let pipes = match (backend.begin_pipelines_with)([(pd, po)]) {
@@ -530,7 +529,7 @@ test "invar_backend: full resource ops and external target ownership via fake ho
   }
   recap_check(pipes.length() == 1 && (backend.pipeline_ready)(pipes[0]) is Ok(true), "pipeline batch ready")
   recap_check(state.check_pipelines_status() is Ok(true), "check_pipelines_status true when Ready")
-  let pass = gpu::RenderPassDesc::{
+  let pass = threep::RenderPassDesc::{
     clear_color: Some((0.0, 0.0, 0.0, 1.0)),
     clear_depth: None,
     viewport_x: 0,
@@ -559,11 +558,11 @@ test "invar_backend: backpressure blocks fallback single-pipeline create and pre
   let (pd, po) = sample_pipeline_desc()
   fake.err[0] = hostapi::gpu3d_err_full
   let batch_res = (backend.begin_pipelines_with)([(pd, po)])
-  recap_check(batch_res is Err(gpu::GpuError::IoError(_)), "QueueFull batch fails with IoError")
+  recap_check(batch_res is Err(threep::GpuError::IoError(_)), "QueueFull batch fails with IoError")
   recap_check(state.has_retryable_error(), "QueueFull latched")
   fake.err[0] = hostapi::gpu3d_err_none
-  recap_check((backend.create_pipeline_with)(pd, po) is Err(gpu::GpuError::IoError(_)), "same-step create_pipeline_with blocked")
-  recap_check((backend.create_pipelines_with)([(pd, po)]) is Err(gpu::GpuError::IoError(_)), "same-step create_pipelines_with blocked")
+  recap_check((backend.create_pipeline_with)(pd, po) is Err(threep::GpuError::IoError(_)), "same-step create_pipeline_with blocked")
+  recap_check((backend.create_pipelines_with)([(pd, po)]) is Err(threep::GpuError::IoError(_)), "same-step create_pipelines_with blocked")
   recap_check(fake.pipe_creates[0] == 0 && fake.batch_creates[0] == 0, "no single/batch fallback escaped")
   state.reset_step_errors()
   fake.pipe_status[0] = hostapi::gpu3d_pipeline_pending
@@ -574,7 +573,7 @@ test "invar_backend: backpressure blocks fallback single-pipeline create and pre
   recap_check(pipes.length() == 1 && state.check_pipelines_status() is Ok(false), "Pending pipeline returns Ok(false)")
   fake.pipe_status[0] = hostapi::gpu3d_pipeline_failed
   page.frame(ms=16.0)
-  recap_check(state.check_pipelines_status() is Err(gpu::GpuError::ShaderCompile(_)), "Failed pipeline returns ShaderCompile")
+  recap_check(state.check_pipelines_status() is Err(threep::GpuError::ShaderCompile(_)), "Failed pipeline returns ShaderCompile")
   recap_check(state.has_hard_error(), "Failed pipeline latches step_hard_error")
   let r = DirectRecap::new_session(true)
   r.state.reset_step_errors()
@@ -582,7 +581,7 @@ test "invar_backend: backpressure blocks fallback single-pipeline create and pre
   recap_check(r.handle_error(r.epoch, 0.0) is .Pending, "Retryable alone -> Pending")
   let _ = r.state.record_gpu3d_err(ui::Gpu3dError::Invalid)
   recap_check(r.handle_error(r.epoch, 0.0) is .Failed, "Hard overrides Retryable -> Failed")
-  let _ = r.state.record_gpu_err(gpu::GpuError::Unsupported("no cap"))
+  let _ = r.state.record_gpu_err(threep::GpuError::Unsupported("no cap"))
   recap_check(r.handle_error(r.epoch, 0.0) is .Unavailable, "Unsupported overrides Hard -> Unavailable")
   let _ = r.state.record_gpu3d_err(ui::Gpu3dError::ContextLost)
   recap_check(r.handle_error(r.epoch, 0.0) is .Pending && r.stage is .WaitingReset, "ContextLost overrides all -> WaitingReset Pending")

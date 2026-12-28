@@ -3,6 +3,7 @@
 // page's frame at the same time and options.
 
 import "threep"
+import "threep_gpu"
 
 ///| `Nu`'s targets, quad and pass materials.
 struct Post {
@@ -243,7 +244,7 @@ fn b64_decode(s : String) -> Bytes {
 
 ///| Builds the scene and its renderer at `width` x `height` CSS pixels (`Ju` + first `D()`).
 pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
-  let n = threep::WebGLRenderer::new(width.max(1), height.max(1))?
+  let n = threep_gpu::new_renderer(width.max(1), height.max(1))?
   // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
   match recap_scene_whole(n, width, height, dpr, dark) {
     Ok(scene) => Ok(scene)
