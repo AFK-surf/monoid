@@ -318,10 +318,11 @@ pub fn schedule_run_exited_in_tx(t : sql_db::Db, run_id : String, exit_code : In
 
 /// Run `run_id` of a schedule's command with a prompt ended 0: its agent to be woken, the run left `running` for the
 /// turn it wakes, its code kept so a restart before that tells it again (`schedule_wakes_untold`); a once's job over
-/// with it in the same write.
-pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running'", [base_codec::json_str(run_id)])?
-  once_settle_in_tx(t, run_id, 0L, now_ms)
+/// with it in the same write. False where the run was already settled before the command finished.
+pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running'", [base_codec::json_str(run_id)])?
+  once_settle_in_tx(t, run_id, 0L, now_ms)?
+  Ok(n > 0)
 }
 
 /// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,
@@ -491,38 +492,49 @@ pub struct SchedulesFired {
 
 pub let SCHEDULE_WAKES_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
 
-pub let SCHEDULE_WAKES_BY_SESSION_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON r.job_id = j.id WHERE j.kind = 'schedule' AND r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
+pub let SCHEDULE_WAKES_UNBOUND_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r INDEXED BY job_runs_unbound CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
 
-/// Picks the fastest wake-recovery query supported by the database's existing indexes.
+pub let SCHEDULE_WAKES_BY_SESSION_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON r.job_id = j.id WHERE j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid"
+
+/// Picks the fastest wake-recovery query supported by verified indexes on the database.
 pub fn schedule_wakes_sql(db : sql_db::Db) -> String {
-  if db.has_schema("index", "job_runs_unbound").unwrap_or(false) {
-    SCHEDULE_WAKES_SQL
-  } else if db.has_schema("index", "jobs_schedule_by_session").unwrap_or(false) && db.has_schema("index", "job_runs_by_job").unwrap_or(false) {
+  if index_is_job_runs_unbound(db) && index_is_jobs_pk(db) {
+    SCHEDULE_WAKES_UNBOUND_SQL
+  } else if index_is_jobs_schedule_by_session(db) && index_is_job_runs_by_job(db) {
     SCHEDULE_WAKES_BY_SESSION_SQL
   } else {
     SCHEDULE_WAKES_SQL
   }
 }
 
-/// How many runs one page of `schedule_wakes_untold` reads.
+/// How many runs one page of `schedule_wakes_untold` reads on paged plans.
 pub let SCHEDULE_WAKES_PAGE : Int = 200
 
 /// The runs of schedules to wake their agent, opened (fired or run by hand) but handed to no turn yet: a wake's, and a
 /// command's ended 0 with a prompt; what a process that ended before telling its agent left, told again as the next
 /// starts (by their runs, never twice), each with the words it fired with (`trigger_text`, not the schedule's prompt as
-/// it reads since); every one, a page at a time.
+/// it reads since). `SCHEDULE_WAKES_BY_SESSION_SQL` sorts once with no pagination; other plans read a page at a time.
 pub fn schedule_wakes_untold(
   db : sql_db::Db,
   log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Array[ScheduleFired] {
   let out : Array[ScheduleFired] = []
   let mut sql = schedule_wakes_sql(db)
+  if sql == SCHEDULE_WAKES_BY_SESSION_SQL {
+    match db.all(sql, []) {
+      Ok(rows) => {
+        for r in rows { out.push(fired_of(r, ss_str(r, "run_id"), ss_str(r, "trigger_kind") == "manual")) }
+        return out
+      }
+      Err(_) => sql = SCHEDULE_WAKES_SQL
+    }
+  }
   let mut after = 0L
   while true {
     let params = [sql_db::int64_to_json(after), base_codec::json_int(SCHEDULE_WAKES_PAGE)]
     let rows = match db.all(sql, params) {
       Ok(rows) => rows
-      Err(_) if sql == SCHEDULE_WAKES_BY_SESSION_SQL => {
+      Err(_) if sql == SCHEDULE_WAKES_UNBOUND_SQL => {
         sql = SCHEDULE_WAKES_SQL
         match db.all(sql, params) {
           Ok(rows) => rows

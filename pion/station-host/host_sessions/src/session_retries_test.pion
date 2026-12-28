@@ -470,7 +470,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   srt_waits(db, owner, k_chat)
   owner.failed_input.set(k_chat, "newest-sig")
   owner.inbox_changed = false
-  debug_assert(handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat, 1_700_000_000_000L), "gone")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat, 1_700_000_000_000L) is Ok(true), "gone")
   debug_assert(srt_waits_left(owner, k_chat) == 0, "recovered chat finalize lets go of all else it waits by")
   debug_assert(!owner.retries.sessions.contains(k_chat), "recovered chat finalize clears sessions retry entry")
   debug_assert(net_failures_of(owner, k_chat) == 0, "recovered chat finalize clears net_retries")
@@ -492,7 +492,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   )
   srt_start_held(owner, k_chat_net, "agy", mono + 30_000L)
   owner.inbox_changed = false
-  debug_assert(handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat_net, 1_700_000_000_000L), "gone")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat_net, 1_700_000_000_000L) is Ok(true), "gone")
   debug_assert(owner.failed_input.get(k_chat_net) == None, "recovered chat finalize releases what a start held")
   debug_assert(owner.inbox_changed, "recovered chat finalize marks inbox_changed for what a start held")
 
@@ -508,7 +508,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   )
   fail_input(owner, k_given_up, "given-up-sig")
   owner.failover.given_up.set(k_given_up, "given-up-sig")
-  debug_assert(handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_given_up, 1_700_000_000_000L), "gone")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_given_up, 1_700_000_000_000L) is Ok(true), "gone")
   debug_assert(owner.failed_input.get(k_given_up) == Some("given-up-sig"), "unrelated failed_input preserved without redeliver timer")
   debug_assert(owner.failover.given_up.get(k_given_up) == Some("given-up-sig"), "failover.given_up preserved without redeliver timer")
 

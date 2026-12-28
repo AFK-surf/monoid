@@ -769,11 +769,26 @@ fn handle_cross_station_handoff_recovered(
   owner.failover.handoff_recover_running = false
   let now_ms = owner.wall_ms(w)
   let home_ws = failover_home_ws(Some(w), owner.data).unwrap_or("")
+  let mut any_finalize_failed = false
   for sk in completed {
     if owner.failover.handoff_active_jobs.contains(sk) { continue }
     let mut gone = true
+    let mut finalize_failed = false
     if handoff_session_is_native_chat(db, sk) {
-      gone = handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms)
+      match handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms) {
+        Ok(g) => {
+          gone = g
+          let _ = station_sys::unlink(handoff_out_path(owner.data, sk))
+        }
+        Err(e) => {
+          finalize_failed = true
+          any_finalize_failed = true
+          handoff_emit_warn(now_ms, "recovered source finalize failed", [
+            ("session", base_codec::json_str(sk)),
+            ("error", base_codec::json_str(e)),
+          ])
+        }
+      }
     } else {
       let ws_raw = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(sk)]) {
         Ok(Some(r)) => text_column(r, "ws")
@@ -786,6 +801,7 @@ fn handle_cross_station_handoff_recovered(
         let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
       }
     }
+    if finalize_failed { continue }
     // (a chat here again keeps what it was lent here)
     match remoting { Some(rm) if gone => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, sk); _ => () }
     let _ = owner.failover.handoff_in_flight.remove(sk)
@@ -806,7 +822,7 @@ fn handle_cross_station_handoff_recovered(
       _ => ()
     }
   }
-  if remaining > 0 {
+  if remaining > 0 || any_finalize_failed {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   } else {
     owner.failover.handoff_recover_next_mono = 0L

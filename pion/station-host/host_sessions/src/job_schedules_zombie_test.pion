@@ -252,18 +252,24 @@ test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbou
   for analyze in [false, true] {
     if analyze { occ_run(db, "ANALYZE") }
     let plan : Array[String] = []
-    for row in da_ok(db.all("EXPLAIN QUERY PLAN " + job_runs::SCHEDULE_WAKES_BY_SESSION_SQL, [base_codec::json_int(0), base_codec::json_int(200)]), "wakes plan") {
+    for row in da_ok(db.all("EXPLAIN QUERY PLAN " + job_runs::SCHEDULE_WAKES_BY_SESSION_SQL, []), "wakes plan") {
       let detail = jp_str(row, "detail")
       plan.push(detail)
       js_must(!detail.contains("SCAN job_runs") && !detail.contains("SCAN r ") && !detail.contains("SCAN jobs"), "unexpected scan: " + detail)
     }
     let text = plan.join(" | ")
     js_must(text.contains("USING INDEX jobs_schedule_by_session") && text.contains("USING INDEX job_runs_by_job"), "expected indexed plan: " + text)
+    let seen_one : Array[String] = []
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL { seen_one.push(sql) }
+    }))
     let wakes = job_runs::schedule_wakes_untold(db)
+    db.set_query_observer(None)
+    js_must(seen_one.length() == 1, "by_session executes single sorted query")
     js_must(wakes.length() == 1 && wakes[0].run_id == "wr1", "found wake")
   }
 
-  // Fallback when by_session index definition mismatches on an uncached connection (multi-page > 200 rows preserved).
+  // Fallback when by_session index definition mismatches on an uncached connection (verified index check skips bad index).
   let db_fb = restart_db()
   occ_run(db_fb, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
   occ_run(db_fb, "DROP INDEX job_runs_unbound")
@@ -271,6 +277,7 @@ test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbou
   occ_run(db_fb, "INSERT INTO jobs(id,state,kind,command,session_key) VALUES('sch1','running','schedule','','s-sched')")
   occ_run(db_fb, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('wr1','sch1','schedule',1,'running','hello')")
   occ_run(db_fb, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<220) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'mp'||i,'sch1','manual',1,'running','page' FROM n")
+  js_must(job_runs::schedule_wakes_sql(db_fb) == job_runs::SCHEDULE_WAKES_SQL, "spoofed by_session falls back directly to SCHEDULE_WAKES_SQL")
   let errs_fb : Array[String] = []
   let seen_fb : Array[String] = []
   db_fb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
@@ -280,7 +287,7 @@ test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbou
   db_fb.set_query_observer(None)
   js_must(errs_fb.length() == 0, "fallback should not log err: " + errs_fb.join("|"))
   js_must(fb_wakes.length() == 221, "fallback fetched all 221 rows across pages, got " + fb_wakes.length().to_string())
-  js_must(seen_fb.length() == 3 && seen_fb[0] == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL && seen_fb[1] == job_runs::SCHEDULE_WAKES_SQL && seen_fb[2] == job_runs::SCHEDULE_WAKES_SQL, "fallback sticks to SCHEDULE_WAKES_SQL, got len=" + seen_fb.length().to_string())
+  js_must(seen_fb.length() == 2 && seen_fb[0] == job_runs::SCHEDULE_WAKES_SQL && seen_fb[1] == job_runs::SCHEDULE_WAKES_SQL, "spoofed index never executed, got len=" + seen_fb.length().to_string())
   db_fb.close()
 
   // Double failure logs error once after trying both queries on an uncached connection.
@@ -354,6 +361,57 @@ test "schedule_wakes_retold heals handed and ended runs across pages while prese
   js_must(notices.pending.get("s-coming").unwrap_or([]).length() == 0, "coming wake skipped")
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='zc_1' AND outcome='running'") == 1L, "coming run untouched")
   js_must(int_column(js_row(db, "j_coming"), "next_run_at") == t0 + hour && jsz_check_row(db, "j_coming").1 == Some(t0 + 2L * hour), "coming job untouched")
+
+  // Activate s-coming via real handoff_handle_chat_activate (no manual UPDATE outcome='ok'):
+  // zc_1 must be redelivered into notices.pending once, survive repeated activate, and avoid Missed alerts.
+  let owner_c = csh_chat_owner(dir)
+  let c_tid = station_store::open_thread_of(db, "CHAT", "t-coming", Some("Coming"), Some("lin@example.com"), t0, "s-coming").unwrap_or(1L)
+  let c_meta = base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")),
+    ("handoffId", base_codec::json_str("h-come-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("thread", sql_db::int64_to_json(c_tid)),
+    ("state", base_codec::json_str("prepared")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("peer-b"))])),
+    ("note", base_codec::json_str("")),
+    ("reason", base_codec::json_str("manual")),
+  ])
+  let _ = handoff_write_json(handoff_in_path(dir, "s-coming"), c_meta)
+  let act_req = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-come-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("session", base_codec::json_str("s-coming")),
+    ("deltaEntries", base_codec::json_arr([])),
+    ("deltaDeliveries", base_codec::json_arr([])),
+  ])
+  let act_jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    jobs_tell(db, owner_c.notices, fn(_ : String) -> Unit {}),
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let act_now = t0 + 2L * hour + 10L
+  match handoff_handle_chat_activate(Some(w), db, owner_c, dir, "peer-b", "ws-1", act_req, jobs=Some(act_jobs), now_ms=act_now) {
+    Ok(v) => js_must(prop(v, "woke") is Bool(true) && prop(v, "clearedMoved") is Bool(true), "activate woke & clearedMoved")
+    Err(e) => panic("activate failed: " + e)
+  }
+  js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 redelivered into notices.pending")
+  js_must(owner_c.notices.holds_run("s-coming", "zc_1"), "notices holds zc_1")
+  // Repeated activate must not resend zc_1.
+  match handoff_handle_chat_activate(Some(w), db, owner_c, dir, "peer-b", "ws-1", act_req, jobs=Some(act_jobs), now_ms=act_now + 100L) {
+    Ok(v) => js_must(prop(v, "woke") is Bool(false), "repeated activate is idempotent")
+    Err(e) => panic("repeat activate failed: " + e)
+  }
+  js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 not resent on repeat activate")
+  // Direct retry of schedule_wakes_retold_for_session also deduplicates via waits_already.
+  schedule_wakes_retold_for_session(db, act_jobs, owner_c.notices, "s-coming", now_ms=act_now + 200L)
+  js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 deduplicated by waits_already")
+  let entries_before_check = entries_count(db)
+  da_ok(expire_job_checks(db, act_now + 500L, dir), "expire after activate")
+  js_must(entries_count(db) == entries_before_check, "no Missed alert after real activate")
+  js_must(jsz_check_row(db, "j_coming").0 == 0L, "j_coming failures remains 0")
 
   // Once live & coming runs are bound/settled, a second restart finds 0 wakes.
   occ_run(db, "UPDATE job_runs SET outcome='ok' WHERE id IN ('zl_1','zc_1')")
@@ -458,13 +516,13 @@ test "handoff finalize suspends schedules and settles runs while bounce-back res
     ("reason", base_codec::json_str("manual")),
   ])
   match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], [], now_ms=t0 + 1000L) {
-    Ok(true) => ()
+    Ok((true, _)) => ()
     _ => panic("bounce-back activate failed")
   }
   js_must(int_column(js_row(db, "j_int"), "next_run_at") == t0 + hour, "interval restored")
   js_must(int_column(js_row(db, "j_once_fut"), "next_run_at") == once_future.at_ms, "future once restored")
-  js_must(sql_db::row_val(js_row(db, "j_once_exp"), "next_run_at") is Null, "expired unfired once stays null")
-  js_must(sql_db::row_val(js_row(db, "j_once_done"), "next_run_at") is Null, "already-fired once stays null")
+  js_must(text_column(js_row(db, "j_once_exp"), "state") == "exited" && sql_db::row_val(js_row(db, "j_once_exp"), "next_run_at") is Null, "expired unfired once exited and frees quota")
+  js_must(text_column(js_row(db, "j_once_done"), "state") == "running" && sql_db::row_val(js_row(db, "j_once_done"), "next_run_at") is Null, "already-fired once untouched")
   js_must(text_column(js_row(db, "j_paused"), "state") == "paused" && sql_db::row_val(js_row(db, "j_paused"), "next_run_at") is Null, "paused stays paused")
   js_must(text_column(js_row(db, "j_stopped"), "state") == "stopped" && sql_db::row_val(js_row(db, "j_stopped"), "next_run_at") is Null, "stopped stays stopped")
 
@@ -477,7 +535,7 @@ test "handoff finalize suspends schedules and settles runs while bounce-back res
   }
   js_must(db.run("UPDATE sessions SET ws = 'coming:ws-1' WHERE key = ?1", [base_codec::json_str(key)]).is_ok(), "stage coming 2")
   match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], [], now_ms=t0 + 3000L) {
-    Ok(true) => ()
+    Ok((true, _)) => ()
     _ => panic("second activate failed")
   }
   js_must(text_column(js_row(db, "j_int"), "state") == "stopped" && sql_db::row_val(js_row(db, "j_int"), "next_run_at") is Null, "moved job never revives")

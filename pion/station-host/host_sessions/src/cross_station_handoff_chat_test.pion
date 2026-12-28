@@ -319,7 +319,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(ws_told == "coming:ws-1", "on its way back still: " + ws_told)
   // (nor does a start that finds that hand-over let go of what it waits by)
   owner_a.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
-  debug_assert(!handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) && owner_a.waiting.contains(key), "on its way back: it waits on")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
   let _ = owner_a.waiting.remove(key)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
   debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req).is_ok(), "bounce-back abort ok")

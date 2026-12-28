@@ -3,6 +3,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "job_runs"
 import "sql_db"
 import "station_common"
 import "station_conv"
@@ -694,7 +695,7 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
 // a chat shown here is never left untold)
 // Answers those of `keys` said to be at another station until now, which devices are told are here again: kept with
 // hand-over `id` (`mark_shown`), for the same show asked again.
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, id~ : String = "", origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true) -> Result[Array[String],sql_db::SqlError] {
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, id~ : String = "", origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true, w~ : Option[World] = None) -> Result[Array[String],sql_db::SqlError] {
   if origin != "" {
     station_store::hub_handover_peers_ensure(db)?
   }
@@ -748,6 +749,10 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
       if arrived {
         station_store::opened_chats_here(t,k)?
+        match w {
+          Some(world) => { let _ = job_runs::resume_suspended_schedules_in_tx(world, t, k, now_ms)? }
+          None => ()
+        }
         match t.first("SELECT workspace FROM sessions WHERE key=?1",[key])? {
           Some(row) => match sql_db::row_val(row,"workspace") {
             Str(room) => station_store::set_moved_note(t,k,station_store::moved_here(from,room,from_data,to_data))?

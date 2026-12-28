@@ -1187,7 +1187,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Ok(_) => Ok(())
           Err(e) => Err(e)
         }
-        let sched_ms = schedules_wait(db, jobs, notices, checks_now, cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
+        let sched_ms = schedules_wait(db, jobs, notices, checks_now, cache=Some(schedule_due_cache), mono_ms=owner.mono_ms(), log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
         let pending = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
         let check_due = match (checked, pending) {
           (Ok(_), Ok(at)) => at
@@ -1607,7 +1607,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
-              Some(HandInsEnded) => hand_ins_ended(owner)
+              Some(HandInsEnded) => {
+                hand_ins_ended(owner)
+                schedule_wakes_retold(db, jobs, notices, log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
+              }
               Some(RostersChanged) => {
                 if remoting.has_active_rig_jobs() { remoting.reconcile_rig_revocations(w) }
                 if serving { remoting.login_cards_gone() }

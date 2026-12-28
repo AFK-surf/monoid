@@ -182,7 +182,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
-        match handoff_handle_chat_activate(Some(w), self.db, owner, self.data, req.peer, ws, request) {
+        match handoff_handle_chat_activate(Some(w), self.db, owner, self.data, req.peer, ws, request, jobs=Some(self.jobs), now_ms=owner.wall_ms(w)) {
           Ok(v) => {
             if prop(v, "woke") is Bool(true) {
               let target_key = field(v, "session")

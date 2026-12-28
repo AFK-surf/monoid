@@ -1,17 +1,13 @@
-// Session lifecycle guards and stale-run healing for scheduled jobs (`schedule_session_state`,
-// batched startup healing, runtime fallback, move-out suspend, and move-back resume).
+// Session lifecycle guards, transactional trigger gating, and stale-run healing for scheduled jobs.
+// Suspend/resume DB helpers live in `job_runs` (`schedule_state.pion`) so native handoff and full move share them.
 import "base_codec"
+import "host_mesh"
 import "host_shim"
 import "job_runs"
 import "sql_db"
 import "station_jobs"
 
 let SCHEDULE_STALE_BATCH : Int = 200
-let SCHEDULE_STALE_SUMMARY : String = "session moved or archived"
-
-fn is_missing_schema_err(msg : String) -> Bool {
-  msg.contains("no such table") || msg.contains("no such column")
-}
 
 /// Classifies whether `session` may fire, wake, or raise missed-run checks here.
 /// Checks `coming:` before `handed_over` so a returning chat staged on its source station is deferred, not suspended.
@@ -45,12 +41,43 @@ fn schedule_session_state(db : sql_db::Db, session : String) -> Result[job_runs:
   Ok(job_runs::ScheduleSessionState::Live)
 }
 
-/// Settles unbound schedule runs for `Handed`/`Ended` sessions in batches of at most `SCHEDULE_STALE_BATCH`,
-/// clearing `job_checks.deadline` and suspending (`Handed`, keeping `state='running'`) or stopping (`Ended`) each job.
+/// Checks owning session state inside `t` before opening a manual run or storing a keyed receipt.
+/// Returns `(fired, not_live, receipt_view)`.
+fn schedule_trigger_if_live_in_tx(
+  t : sql_db::Db,
+  id : String,
+  now : Int64,
+  receipt~ : Option[host_mesh::WriteReceipt] = None,
+) -> Result[(Option[job_runs::ScheduleFired], Bool, Option[base_codec::Json]), sql_db::SqlError] {
+  let sr = match t.first(
+    "SELECT session_key FROM jobs WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')",
+    [base_codec::json_str(id)],
+  )? {
+    Some(r) => r
+    None => return Ok((None, false, None))
+  }
+  if !(schedule_session_state(t, text_column(sr, "session_key"))? is job_runs::ScheduleSessionState::Live) {
+    return Ok((None, true, None))
+  }
+  let fired = job_runs::schedule_trigger_in_tx(t, id, now)?
+  let mut view : Option[base_codec::Json] = None
+  match (receipt, schedule_job_json(t, id)) {
+    (Some(k), Some(v)) if fired.is_some() => {
+      k.put(t, now, 200, base_codec::json_stringify(v))?
+      view = Some(v)
+    }
+    _ => ()
+  }
+  Ok((fired, false, view))
+}
+
+/// Settles unbound schedule runs `(job_id, session_key, run_id)` in batches of at most `SCHEDULE_STALE_BATCH`.
+/// Re-verifies `jobs.session_key` and `schedule_session_state` inside each batch transaction, skipping any item that
+/// flipped back to `Live`/`Coming` or changed ownership before the batch ran.
 fn settle_stale_schedule_runs(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
-  items : Array[(String, String, job_runs::ScheduleSessionState)],
+  items : Array[(String, String, String)],
   now : Int64,
   log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Bool {
@@ -59,24 +86,41 @@ fn settle_stale_schedule_runs(
   while i < items.length() {
     let end = if i + SCHEDULE_STALE_BATCH < items.length() { i + SCHEDULE_STALE_BATCH } else { items.length() }
     let res = db.tx(fn(t : sql_db::Db) -> Result[Array[(String, Bool)], sql_db::SqlError] {
-      let seen_jobs : Map[String, job_runs::ScheduleSessionState] = Map::new()
+      let state_in_tx : Map[String, job_runs::ScheduleSessionState] = Map::new()
+      let seen_jobs : Map[String, (job_runs::ScheduleSessionState, Bool)] = Map::new()
       let touched_runs : Map[String, Bool] = Map::new()
       for j in i..<end {
-        let (job_id, run_id, st) = items[j]
+        let (job_id, session_key, run_id) = items[j]
+        let jr = match t.first(
+          "SELECT session_key, state FROM jobs WHERE id = ?1 AND kind = 'schedule'",
+          [base_codec::json_str(job_id)],
+        )? {
+          Some(r) => r
+          None => continue
+        }
+        if text_column(jr, "session_key") != session_key { continue }
+        let st = match state_in_tx.get(session_key) {
+          Some(s) => s
+          None => {
+            let resolved = schedule_session_state(t, session_key)?
+            state_in_tx.set(session_key, resolved)
+            resolved
+          }
+        }
+        match st {
+          job_runs::ScheduleSessionState::Handed | job_runs::ScheduleSessionState::Ended => ()
+          _ => continue
+        }
         let n = t.run(
           "UPDATE job_runs SET outcome = 'noop', summary = ?3, ended_at = ?2 WHERE id = ?1 AND outcome = 'running' AND turn_id IS NULL",
-          [base_codec::json_str(run_id), sql_db::int64_to_json(now), base_codec::json_str(SCHEDULE_STALE_SUMMARY)],
+          [base_codec::json_str(run_id), sql_db::int64_to_json(now), base_codec::json_str(job_runs::SCHEDULE_STALE_SUMMARY)],
         )?
         if n > 0 { touched_runs.set(job_id, true) }
-        if !seen_jobs.contains(job_id) { seen_jobs.set(job_id, st) }
+        if !seen_jobs.contains(job_id) { seen_jobs.set(job_id, (st, text_column(jr, "state") == "running")) }
       }
       let changed_jobs : Array[(String, Bool)] = []
       for job_id in seen_jobs.keys() {
-        let st = match seen_jobs.get(job_id) { Some(v) => v; None => continue }
-        let was_running = t.first(
-          "SELECT 1 FROM jobs WHERE id = ?1 AND kind = 'schedule' AND state = 'running'",
-          [base_codec::json_str(job_id)],
-        )?.is_some()
+        let (st, was_running) = match seen_jobs.get(job_id) { Some(v) => v; None => continue }
         job_runs::clear_job_check_deadline(t, job_id)?
         let job_changed = match st {
           job_runs::ScheduleSessionState::Handed => t.run(
@@ -107,7 +151,7 @@ fn settle_stale_schedule_runs(
 }
 
 /// Runtime fallback after `schedule_tell`: if `notices` did not keep `run_id`, settles it immediately when the session
-/// is `Handed` or `Ended`. Returns true if any run or job row changed.
+/// is `Handed` or `Ended` (re-verified inside the batch transaction). Returns true if any run or job row changed.
 fn settle_unheld_schedule_run(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -115,90 +159,50 @@ fn settle_unheld_schedule_run(
   session : String,
   run_id : String,
   now : Int64,
+  log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Bool {
   match schedule_session_state(db, session) {
-    Ok(job_runs::ScheduleSessionState::Handed) => settle_stale_schedule_runs(db, jobs, [(job_id, run_id, job_runs::ScheduleSessionState::Handed)], now)
-    Ok(job_runs::ScheduleSessionState::Ended) => settle_stale_schedule_runs(db, jobs, [(job_id, run_id, job_runs::ScheduleSessionState::Ended)], now)
-    _ => false
+    Ok(job_runs::ScheduleSessionState::Handed) | Ok(job_runs::ScheduleSessionState::Ended) =>
+    settle_stale_schedule_runs(db, jobs, [(job_id, session, run_id)], now, log_err~)
+    Ok(_) => false
+    Err(e) => {
+      log_err("jobs: schedule session state check failed: " + e.message)
+      false
+    }
   }
 }
 
-/// Source-side move-out cleanup inside `handoff_chat_finalize_source_db`: suspends running schedules (`next_run_at=NULL`
-/// while preserving `state='running'` for `move_single_job_with`), clears `job_checks.deadline`, and settles unbound
-/// schedule runs. Gracefully ignores missing tables/columns in stripped test databases.
-fn suspend_handed_schedules_in_tx(t : sql_db::Db, key : String, now_ms : Int64) -> Result[Unit, String] {
-  let rows = match t.all(
-    "SELECT id FROM jobs WHERE session_key = ?1 AND kind = 'schedule'",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(rs) => rs
-    Err(e) if is_missing_schema_err(e.message) => return Ok(())
-    Err(e) => return Err(e.message)
-  }
-  if rows.length() == 0 { return Ok(()) }
-  match t.run(
-    "UPDATE jobs SET next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state = 'running' AND next_run_at IS NOT NULL",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(_) => ()
-    Err(e) if is_missing_schema_err(e.message) => return Ok(())
-    Err(e) => return Err(e.message)
-  }
-  for r in rows {
-    let job_id = text_column(r, "id")
-    match job_runs::clear_job_check_deadline(t, job_id) {
-      Ok(_) => ()
-      Err(e) if is_missing_schema_err(e.message) => ()
-      Err(e) => return Err(e.message)
-    }
-    match t.run(
-      "UPDATE job_runs SET outcome = 'noop', summary = ?3, ended_at = ?2 WHERE job_id = ?1 AND outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')",
-      [base_codec::json_str(job_id), sql_db::int64_to_json(now_ms), base_codec::json_str(SCHEDULE_STALE_SUMMARY)],
-    ) {
-      Ok(_) => ()
-      Err(e) if is_missing_schema_err(e.message) => ()
-      Err(e) => return Err(e.message)
+/// Redelivers still-unbound schedule wake runs for a session that just became `Live` here (native or full-move return).
+/// Deduplicated by `InboxNotices::waits_already` on `run_id`. Extends an expired check deadline by one grace period
+/// only when `notices` actually kept the redelivered wake.
+fn schedule_wakes_retold_for_session(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  notices : InboxNotices,
+  session : String,
+  now_ms~ : Int64 = -1L,
+  log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
+) -> Unit {
+  if session == "" { return }
+  match schedule_session_state(db, session) {
+    Ok(job_runs::ScheduleSessionState::Live) => ()
+    Ok(_) => return
+    Err(e) => {
+      log_err("jobs: schedule session state check failed: " + e.message)
+      return
     }
   }
-  Ok(())
-}
-
-/// Restores `next_run_at` for suspended running schedules when a chat returns to its source station (`handoff_chat_activate_db`).
-/// Never revives stopped/paused schedules or already-fired `once` schedules.
-fn resume_suspended_schedules_in_tx(t : sql_db::Db, key : String, now_ms : Int64) -> Result[Unit, String] {
-  let w = match host_shim::world() { Some(w) => w; None => return Ok(()) }
   let eff_now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
-  let rows = match t.all(
-    "SELECT id, COALESCE(schedule_json, '') AS schedule_json, COALESCE(last_slot, '') AS last_slot FROM jobs WHERE session_key = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NULL AND COALESCE(schedule_json, '') <> ''",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(rs) => rs
-    Err(e) if is_missing_schema_err(e.message) => return Ok(())
-    Err(e) => return Err(e.message)
-  }
-  for r in rows {
-    let id = text_column(r, "id")
-    let last_slot = text_column(r, "last_slot")
-    match job_runs::schedule_of_json(text_column(r, "schedule_json")) {
-      Some(spec) => {
-        if spec.kind == "once" && last_slot == spec.at_ms.to_string() { continue }
-        match job_runs::next_run_after(w, spec, eff_now) {
-          Some(next) => {
-            match t.run(
-              "UPDATE jobs SET next_run_at = ?2 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NULL",
-              [base_codec::json_str(id), sql_db::int64_to_json(next)],
-            ) {
-              Ok(_) => ()
-              Err(e) => return Err(e.message)
-            }
-          }
-          None => ()
-        }
-      }
-      None => ()
+  let grace_until = eff_now + job_runs::CHECK_GRACE_MS
+  for f in job_runs::schedule_wakes_untold_for_session(db, session, log_err~) {
+    schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
+    if f.run_id != "" && notices.holds_run(f.session, f.run_id) {
+      let _ = db.run(
+        "UPDATE job_checks SET deadline = ?2 WHERE job_id = ?1 AND deadline IS NOT NULL AND deadline < ?2",
+        [base_codec::json_str(f.job_id), sql_db::int64_to_json(grace_until)],
+      )
     }
   }
-  Ok(())
 }
 
 // The wakes of schedules a process before opened but never told (it ended first): told again for live sessions,
@@ -210,7 +214,7 @@ fn schedule_wakes_retold(
   log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Unit {
   let states : Map[String, job_runs::ScheduleSessionState] = Map::new()
-  let stale : Array[(String, String, job_runs::ScheduleSessionState)] = []
+  let stale : Array[(String, String, String)] = []
   for f in job_runs::schedule_wakes_untold(db, log_err~) {
     let st = match states.get(f.session) {
       Some(s) => s
@@ -229,7 +233,7 @@ fn schedule_wakes_retold(
     match st {
       job_runs::ScheduleSessionState::Live => schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
       job_runs::ScheduleSessionState::Coming => ()
-      job_runs::ScheduleSessionState::Handed | job_runs::ScheduleSessionState::Ended => stale.push((f.job_id, f.run_id, st))
+      job_runs::ScheduleSessionState::Handed | job_runs::ScheduleSessionState::Ended => stale.push((f.job_id, f.session, f.run_id))
     }
   }
   if stale.length() > 0 {

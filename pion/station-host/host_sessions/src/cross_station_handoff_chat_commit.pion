@@ -5,6 +5,7 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_upkeep"
+import "job_runs"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -229,7 +230,10 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
     let _ = t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)])
-    suspend_handed_schedules_in_tx(t, key, now_ms)?
+    match job_runs::suspend_handed_schedules_in_tx(t, key, now_ms) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
     // (its messages are the other station's now)
     let _ = written_ids_forget(t, key)
     Ok(true)
@@ -547,22 +551,40 @@ fn handle_native_chat_activate_done(
     Some(rec) => field(rec, "handoffId")
     None => ""
   }
+  let mut done_ok = ok
   if ok {
-    clear_handoff_stage(owner, key, token=Some(token))
     let now_ms = owner.wall_ms(w)
     // (one here again goes on here)
-    if !(handoff_chat_finalize_source_db(db, key, ws, now_ms, to~) is Ok(false)) {
-      detach_warm_for_retry(owner, key)
-      abandon_session_retries(owner, key)
-      wait_let_go(owner, key)
-      revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
-      handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
+    match handoff_chat_finalize_source_db(db, key, ws, now_ms, to~) {
+      Ok(true) => {
+        clear_handoff_stage(owner, key, token=Some(token))
+        detach_warm_for_retry(owner, key)
+        abandon_session_retries(owner, key)
+        wait_let_go(owner, key)
+        revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
+        handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
+        told_rows(owner, [comma_session_row(key)])
+        let _ = station_sys::unlink(handoff_out_path(data, key))
+        let _ = owner.failover.handoff_in_flight.remove(key)
+        // (one here again was held for that: what came for it meanwhile is looked at)
+        owner.inbox_changed = true
+      }
+      Ok(false) => {
+        clear_handoff_stage(owner, key, token=Some(token))
+        told_rows(owner, [comma_session_row(key)])
+        let _ = station_sys::unlink(handoff_out_path(data, key))
+        let _ = owner.failover.handoff_in_flight.remove(key)
+        owner.inbox_changed = true
+      }
+      Err(e) => {
+        done_ok = false
+        handoff_emit_warn(now_ms, "source finalize failed", [
+          ("session", base_codec::json_str(key)),
+          ("error", base_codec::json_str(e)),
+        ])
+        handoff_schedule_recover_backoff(owner, owner.mono_ms())
+      }
     }
-    told_rows(owner, [comma_session_row(key)])
-    let _ = station_sys::unlink(handoff_out_path(data, key))
-    let _ = owner.failover.handoff_in_flight.remove(key)
-    // (one here again was held for that: what came for it meanwhile is looked at)
-    owner.inbox_changed = true
   } else {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   }
@@ -574,8 +596,8 @@ fn handle_native_chat_activate_done(
         ("session", base_codec::json_str(key)), ("link", base_codec::json_str(target_link)),
       ]
       if handoff_id != "" { fields.push(("handoffId", base_codec::json_str(handoff_id))) }
-      if !ok { fields.push(("activating", base_codec::json_bool(true))) }
-      let _ = done.send(reply(if ok { 200 } else { 202 }, base_codec::json_stringify(base_codec::json_obj(fields))))
+      if !done_ok { fields.push(("activating", base_codec::json_bool(true))) }
+      let _ = done.send(reply(if done_ok { 200 } else { 202 }, base_codec::json_stringify(base_codec::json_obj(fields))))
     }
     None => ()
   }
@@ -711,8 +733,9 @@ fn handoff_recover_chat_out_record(
       ("deltaLetters", dl),
       ("deltaLetterDeliveries", dld),
     ])
+    // Keep `out-*.json` until actor-side `handoff_finalize_recovered_chat_in_actor` commits source DB finalization.
     match ask_fn(ws, to_id, req) {
-      Ok(_) => { let _ = station_sys::unlink(fpath); 1 }
+      Ok(_) => 1
       Err(_) => 0
     }
   } else {
@@ -730,32 +753,23 @@ fn handoff_recover_chat_out_record(
 }
 
 /// Actor finalization for a recovered native chat (`kind == "chat"`): marks `handed:<ws>`, deliveries, and emits `moved` event.
-/// False where the chat is here again, or on its way: nothing of it is changed.
-fn handoff_finalize_recovered_chat_in_actor(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  remoting : Option[Remoting],
-  home_ws : String,
-  sk : String,
-  now_ms : Int64,
-) -> Bool {
+/// Returns `Ok(false)` where the chat is here again or on its way, and `Err` when source DB finalization fails (caller keeps `out-*.json`).
+fn handoff_finalize_recovered_chat_in_actor(db : sql_db::Db, owner : TurnOwner, remoting : Option[Remoting], home_ws : String, sk : String, now_ms : Int64) -> Result[Bool, String] {
   let hrow = match db.first("SELECT station, ws, thread, there FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(sk)]) {
     Ok(Some(r)) => r
-    Ok(None) => return false
-    Err(_) => return true
+    Ok(None) => return Ok(false)
+    Err(e) => return Err(e.message)
   }
-  let to = text_column(hrow, "station")
-  let ws_col = text_column(hrow, "ws")
+  let (to, ws_col, thread_a, thread_b) = (text_column(hrow, "station"), text_column(hrow, "ws"), int_column(hrow, "thread"), int_column(hrow, "there"))
   let eff_ws = if ws_col != "" { ws_col } else { home_ws }
-  let thread_a = int_column(hrow, "thread")
-  let thread_b = int_column(hrow, "there")
-  if eff_ws != "" && handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms) is Ok(false) { return false }
-  detach_warm_for_retry(owner, sk)
-  abandon_session_retries(owner, sk)
-  wait_let_go(owner, sk)
-  match remoting {
-    Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)
-    None => ()
+  if eff_ws != "" {
+    match handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms) {
+      Ok(true) => ()
+      Ok(false) => return Ok(false)
+      Err(e) => return Err(e)
+    }
   }
-  true
+  detach_warm_for_retry(owner, sk); abandon_session_retries(owner, sk); wait_let_go(owner, sk)
+  match remoting { Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws); None => () }
+  Ok(true)
 }
