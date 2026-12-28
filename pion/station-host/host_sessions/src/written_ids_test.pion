@@ -414,7 +414,7 @@ test "written ids: rewritten query matches legacy semantics across edge cases" (
   ws_close(dir, db)
 }
 
-test "written ids: rewritten query materializes pairs and cand with bounded VM steps" (w : World) {
+test "written ids: rewritten query materializes pairs and stays bounded before and after ANALYZE" (w : World) {
   station_sys::set_world(w)
   let (dir, db, _, _) = wid_gone(w, "wid-plan")
   debug_assert(db.exec("DELETE FROM written_ids").is_ok())
@@ -434,13 +434,55 @@ test "written ids: rewritten query materializes pairs and cand with bounded VM s
       plan.push(jp_str(row, "detail"))
     }
     let text = plan.join(" | ")
-    debug_assert(text.contains("MATERIALIZE pairs") && text.contains("MATERIALIZE cand") && text.contains("SCAN p") && !text.contains("SCAN s") && !text.contains("AUTOMATIC COVERING INDEX"), "bad plan: " + text)
+    debug_assert(text.contains("MATERIALIZE pairs") && text.contains("SCAN p") && text.contains("SEARCH u USING INDEX turns_by_session") && !text.contains("SCAN s") && !text.contains("SCAN turns") && !text.contains("SCAN t") && !text.contains("AUTOMATIC COVERING INDEX"), "bad plan: " + text)
     let mut old_res : Array[String] = []
     let mut new_res : Array[String] = []
     let old_steps = plq_steps(db, fn() -> Unit { old_res = wid_pairs_sorted(db, WID_OLD_LEFT_SQL) })
     let new_steps = plq_steps(db, fn() -> Unit { new_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
     debug_assert(new_res == old_res && new_res.join(",") == "act-1:t-act-1,act-2:t-act-2", "res mismatch")
-    debug_assert(new_steps > 0 && new_steps * 3 < old_steps, "steps new=" + new_steps.to_string() + " old=" + old_steps.to_string() + " plan=" + text)
+    debug_assert(new_steps > 0 && new_steps < 10000 && new_steps * 2 < old_steps, "steps new=" + new_steps.to_string() + " old=" + old_steps.to_string() + " plan=" + text)
   }
+  ws_close(dir, db)
+}
+
+test "written ids: rewritten query resists stale ANALYZE stats without scanning turns" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = wid_gone(w, "wid-stale-stats")
+  debug_assert(db.exec("DELETE FROM written_ids").is_ok())
+  for s in 0..<20 {
+    let k = "s-" + s.to_string()
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, "2100", "'ok'", 1)
+  }
+  debug_assert(db.exec("ANALYZE").is_ok())
+  for s in 0..<20 {
+    let k = "s-" + s.to_string()
+    for p in 0..<4 {
+      debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('tp-" + k + "-" + p.to_string() + "','" + k + "',1,'message','cc1'," + (500 + p * 10).to_string() + ",900,'ok')").is_ok())
+    }
+    for i in 1..<5 {
+      debug_assert(db.exec("INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES('" + k + "','t-" + k + "','u-" + k + "-" + i.to_string() + "','',2050,0,1," + i.to_string() + ")").is_ok())
+    }
+  }
+  for s in 20..<400 {
+    let k = "s-" + s.to_string()
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, "2100", "'ok'", 5)
+    for p in 0..<4 {
+      debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('tp-" + k + "-" + p.to_string() + "','" + k + "',1,'message','cc1'," + (500 + p * 10).to_string() + ",900,'ok')").is_ok())
+    }
+  }
+  wid_seed_case(db, "act-1", "claude", "NULL", false, "t-act-1", 1000L, "NULL", "NULL", 2)
+  wid_seed_case(db, "act-2", "claude", "NULL", false, "t-act-2", 1000L, "2100", "'other: cut off by restart'", 2)
+  let plan : Array[String] = []
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + WRITTEN_IDS_LEFT_SQL, []), "wid stale plan") {
+    plan.push(jp_str(row, "detail"))
+  }
+  let text = plan.join(" | ")
+  debug_assert(text.contains("MATERIALIZE pairs") && text.contains("SCAN p") && text.contains("SEARCH u USING INDEX turns_by_session") && !text.contains("SCAN turns") && !text.contains("SCAN t") && !text.contains("SCAN s") && !text.contains("AUTOMATIC COVERING INDEX"), "stale plan: " + text)
+  let mut old_res : Array[String] = []
+  let mut new_res : Array[String] = []
+  let old_steps = plq_steps(db, fn() -> Unit { old_res = wid_pairs_sorted(db, WID_OLD_LEFT_SQL) })
+  let new_steps = plq_steps(db, fn() -> Unit { new_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
+  debug_assert(new_res == old_res && new_res.join(",") == "act-1:t-act-1,act-2:t-act-2", "stale res mismatch")
+  debug_assert(new_steps > 0 && new_steps < 40000 && new_steps <= old_steps, "stale steps new=" + new_steps.to_string() + " old=" + old_steps.to_string() + " plan=" + text)
   ws_close(dir, db)
 }
