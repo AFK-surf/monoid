@@ -53,7 +53,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], [], optional=["locale"]),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
-    wire(OP_UI_DATA, "views.chat_list", ["chats", "nowMs"], [], optional=["stations", "folders", "selectedChat", "width"]),
+    wire(OP_UI_DATA, "views.chat_list", ["chats", "state", "nowMs"], [], optional=["stations", "folders", "selectedChat", "width"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, []),
     wire(OP_CONNECT_STOP, "connect", connect([]), []),
@@ -117,33 +117,43 @@ pub fn op_wire(op : Int) -> Option[OpWire] {
   None
 }
 
-/// The point operation `op` of `m` serves: its table's, but a connect operation of a plugin with no connect (a signal
-/// provider, started and told its timers as a connect is) serves `provider.signal`. "" where it serves none.
-pub fn op_point(m : Manifest, op : Int) -> String {
+/// The point operation `op` of `m` serves when invoked on a specific view `slot` (non-empty for UI views).
+pub fn op_point_for_slot(m : Manifest, op : Int, slot : String) -> String {
   match op_wire(op) {
     Some(w) =>
     if w.point == "connect" && m.contributes.connect.is_none() && m.contributes.provider == Some("signal") {
       "provider.signal"
     } else if w.point == "views.sidebar_applet" {
-      let mut has_sidebar = false
-      let mut has_chat_list = false
-      for v in m.contributes.views {
-        if v.slot == "sidebar_applet" {
-          has_sidebar = true
-        } else if v.slot == "chat_list" {
-          has_chat_list = true
-        }
-      }
-      if !has_sidebar && has_chat_list {
-        "views.chat_list"
+      if slot.length() > 0 {
+        "views." + slot
       } else {
-        w.point
+        let mut only_slot = ""
+        let mut mixed = false
+        for v in m.contributes.views {
+          if only_slot.length() == 0 {
+            only_slot = v.slot
+          } else if only_slot != v.slot {
+            mixed = true
+          }
+        }
+        if !mixed && only_slot.length() > 0 {
+          "views." + only_slot
+        } else {
+          w.point
+        }
       }
     } else {
       w.point
     }
     None => ""
   }
+}
+
+/// The point operation `op` of `m` serves: its table's, but a connect operation of a plugin with no connect (a signal
+/// provider, started and told its timers as a connect is) serves `provider.signal`, and a single-slot view manifest
+/// resolves shared UI ops to `views.<slot>`. "" where it serves none.
+pub fn op_point(m : Manifest, op : Int) -> String {
+  op_point_for_slot(m, op, "")
 }
 
 /// What operations of class `cls` may do for `m` (its effective manifest) on this host, each a tag: `net.http`,
@@ -252,11 +262,17 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   out
 }
 
-/// What a host speaking `supported` at `op`'s point tells `m` (its effective manifest) as it asks it: `hostApi` where
-/// the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities`).
-pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupport], allow_alpha : Bool) -> Array[(String, Json)] {
+/// What a host speaking `supported` at `op`'s point for view `slot` tells `m` (its effective manifest) as it asks it:
+/// `hostApi` where the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities`).
+pub fn handshake_fields_for_slot(
+  m : Manifest,
+  op : Int,
+  slot : String,
+  supported : Array[SurfaceApiSupport],
+  allow_alpha : Bool,
+) -> Array[(String, Json)] {
   let out : Array[(String, Json)] = []
-  let point = op_point(m, op)
+  let point = op_point_for_slot(m, op, slot)
   match check_surface_api(m, point, supported, allow_alpha) {
     ApiCompat::Compatible(v) =>
     match api_host_version(supported, Some(v)) {
@@ -271,6 +287,12 @@ pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupp
   }
   out.push(("capabilities", Json::Arr(caps)))
   out
+}
+
+/// What a host speaking `supported` at `op`'s point tells `m` (its effective manifest) as it asks it: `hostApi` where
+/// the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities`).
+pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupport], allow_alpha : Bool) -> Array[(String, Json)] {
+  handshake_fields_for_slot(m, op, "", supported, allow_alpha)
 }
 
 /// Whether an `OP_RUNTIME_STEER` `Done` payload strictly confirms acceptance of the steer input.

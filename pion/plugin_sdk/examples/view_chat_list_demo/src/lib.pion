@@ -10,6 +10,9 @@ import "plugin_proto" as proto
 import "plugin_sdk" as sdk
 
 pub let GROUP_BY : String = "groupBy"
+/// Maximum chat keys materialized per column in one rendered tree so large workspaces stay well inside fuel limits.
+/// Each column still reports its full `count`.
+pub let MAX_KEYS_PER_COLUMN : Int = 40
 
 pub fn group_by_of(state : proto::Json) -> String {
   let g = proto::jstr_or(state, GROUP_BY, "state")
@@ -32,11 +35,11 @@ fn str_arr(xs : Array[String]) -> proto::Json {
   proto::Json::Arr(out)
 }
 
-fn column_node(id : String, title : String, keys : Array[String]) -> proto::Json {
+fn column_node(id : String, title : String, total_count : Int, keys : Array[String]) -> proto::Json {
   proto::obj([
     ("id", proto::js(id)),
     ("title", proto::js(title)),
-    ("count", proto::ji(keys.length().to_int64())),
+    ("count", proto::ji(total_count.to_int64())),
     (
       "children",
       proto::Json::Arr([
@@ -50,11 +53,21 @@ fn column_node(id : String, title : String, keys : Array[String]) -> proto::Json
   ])
 }
 
+fn push_capped(dst : Array[String], key : String) -> Unit {
+  if dst.length() < MAX_KEYS_PER_COLUMN {
+    dst.push(key)
+  }
+}
+
 fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
   let need : Array[String] = []
   let working : Array[String] = []
   let waiting : Array[String] = []
   let done : Array[String] = []
+  let mut need_n = 0
+  let mut working_n = 0
+  let mut waiting_n = 0
+  let mut done_n = 0
   for c in chats {
     let key = proto::jstr_or(c, "key", "")
     if key.length() == 0 {
@@ -62,53 +75,63 @@ fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
     }
     let st = proto::jstr_or(c, "state", "")
     if st == "need_human" || st == "attention" {
-      need.push(key)
+      need_n += 1
+      push_capped(need, key)
     } else if st == "working" || st == "running" {
-      working.push(key)
+      working_n += 1
+      push_capped(working, key)
     } else if st == "waiting" {
-      waiting.push(key)
+      waiting_n += 1
+      push_capped(waiting, key)
     } else {
-      done.push(key)
+      done_n += 1
+      push_capped(done, key)
     }
   }
   [
-    column_node("need_human", "待处理", need),
-    column_node("working", "进行中", working),
-    column_node("waiting", "等待中", waiting),
-    column_node("done", "已完成", done),
+    column_node("need_human", "待处理", need_n, need),
+    column_node("working", "进行中", working_n, working),
+    column_node("waiting", "等待中", waiting_n, waiting),
+    column_node("done", "已完成", done_n, done),
   ]
 }
 
 fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
-  let names : Array[String] = []
+  let index_by_id : Map[String, Int] = Map([])
+  let ids : Array[String] = []
+  let titles : Array[String] = []
+  let counts : Array[Int] = []
   let buckets : Array[Array[String]] = []
   for c in chats {
     let key = proto::jstr_or(c, "key", "")
     if key.length() == 0 {
       continue
     }
-    let s0 = proto::jstr_or(c, "stationName", "")
-    let label = if s0.length() > 0 { s0 } else { proto::jstr_or(c, "station", "未分组") }
-    let mut found = -1
-    for i, n in names {
-      if n == label {
-        found = i
-        break
+    let raw_id = proto::jstr_or(c, "station", "")
+    let sid = if raw_id.length() > 0 { raw_id } else { "_unassigned" }
+    let sname = proto::jstr_or(c, "stationName", "")
+    let title = if sname.length() > 0 { sname } else if raw_id.length() > 0 { raw_id } else { "未分组" }
+    match index_by_id.get(sid) {
+      Some(idx) => {
+        counts[idx] += 1
+        push_capped(buckets[idx], key)
       }
-    }
-    if found >= 0 {
-      buckets[found].push(key)
-    } else {
-      names.push(label)
-      buckets.push([key])
+      None => {
+        let idx = ids.length()
+        index_by_id.set(sid, idx)
+        ids.push(sid)
+        titles.push(title)
+        counts.push(1)
+        buckets.push([key])
+      }
     }
   }
   let cols : Array[proto::Json] = []
-  for i, n in names {
-    cols.push(column_node("station_" + i.to_string(), n, buckets[i]))
+  for i, sid in ids {
+    cols.push(column_node("station_" + sid, titles[i], counts[i], buckets[i]))
   }
   if cols.length() == 0 {
-    cols.push(column_node("empty", "暂无对话", []))
+    cols.push(column_node("empty", "暂无对话", 0, []))
   }
   cols
 }
@@ -142,37 +165,35 @@ pub fn render_tree(group_by : String, chats : Array[proto::Json]) -> proto::Json
   ])
 }
 
-fn chats_of(data : proto::Json) -> Array[proto::Json] {
-  proto::jarr(data, "chats")
+fn chats_of(req : proto::Json) -> Array[proto::Json] {
+  proto::jarr(req, "chats")
 }
 
 fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
   let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
   let g = group_by_of(state)
-  let chats = chats_of(proto::jget(ctx.request, "data").unwrap_or(proto::Json::Null))
   let fx = sdk::effects()
   fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g))]))
-  fx.ui_tree(render_tree(g, chats))
+  fx.ui_tree(render_tree(g, []))
   fx.finish()
 }
 
-fn on_data(ctx : sdk::Ctx, data : proto::Json) -> proto::InvokeResult {
-  let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
+fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let state = proto::jget(req, "state").unwrap_or(proto::Json::Null)
   let g = group_by_of(state)
   let fx = sdk::effects()
-  fx.ui_tree(render_tree(g, chats_of(data)))
+  fx.ui_tree(render_tree(g, chats_of(req)))
   fx.finish()
 }
 
 fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
   let id = proto::jstr_or(ev, "id", "")
-  let chats = chats_of(proto::jget(ev, "data").unwrap_or(proto::Json::Null))
   if id == "group_state" || id == "group_station" {
     let g = if id == "group_station" { "station" } else { "state" }
     let fx = sdk::effects()
     fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g))]))
-    fx.ui_tree(render_tree(g, chats))
     return fx.finish()
   }
   if id == "new_chat" {

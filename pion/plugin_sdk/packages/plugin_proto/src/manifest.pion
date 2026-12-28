@@ -1652,6 +1652,18 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       v.add("capabilities.uiActions", "unused", "ui actions require a `chat_list` view")
     }
   }
+  let mut has_chat_list_view = false
+  let mut has_other_view_slot = false
+  for vw in contributes.views {
+    if vw.slot == "chat_list" {
+      has_chat_list_view = true
+    } else if vw.slot.length() > 0 {
+      has_other_view_slot = true
+    }
+  }
+  if has_chat_list_view && has_other_view_slot {
+    v.add("contributes.views", "ambiguous_view_slots", "a manifest contributing `chat_list` views cannot mix other view slots")
+  }
   let m = Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points }
   match contributes.sched {
     Some(s) if s.decide => {

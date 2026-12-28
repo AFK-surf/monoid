@@ -695,7 +695,7 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
           (h.event)(ctx, proto::jget(req, "event").unwrap_or(proto::Json::Null))
         } else if op == proto::OP_UI_DATA {
           match self.ui_data {
-            Some(f) => f(ctx, proto::jget(req, "data").unwrap_or(req))
+            Some(f) => f(ctx, req)
             None => unsupported(op)
           }
         } else {

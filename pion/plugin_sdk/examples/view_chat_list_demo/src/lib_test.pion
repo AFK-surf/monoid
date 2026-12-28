@@ -12,13 +12,13 @@ let MANIFEST : String =
 #|  "apiVersions": { "views.chat_list": "v1alpha1" },
 #|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
 #|  "contributes": {
-#|    "views": [{ "slot": "chat_list", "id": "status_board", "title": "状态分栏" }]
+#|    "views": [{ "slot": "chat_list", "id": "status_board", "title": "状态分栏", "icon": "boxes" }]
 #|  },
 #|  "capabilities": {
 #|    "workspaceRead": ["chats.meta", "stations.meta"],
 #|    "uiActions": ["chat.open", "chat.archive", "chat.new"]
 #|  },
-#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
 #|}
 
 fn ck(cond : Bool, msg : String) -> Unit {
@@ -32,36 +32,56 @@ fn h() -> harness::Harness {
 }
 
 fn sample_chats() -> proto::Json {
-  proto::obj([
-    (
-      "chats",
-      proto::Json::Arr([
-        proto::obj([("key", proto::js("nas/c1")), ("state", proto::js("need_human")), ("station", proto::js("nas")), ("stationName", proto::js("NAS"))]),
-        proto::obj([("key", proto::js("dev/c2")), ("state", proto::js("working")), ("station", proto::js("dev")), ("stationName", proto::js("DevBox"))]),
-        proto::obj([("key", proto::js("nas/c3")), ("state", proto::js("done")), ("station", proto::js("nas")), ("stationName", proto::js("NAS"))]),
-      ]),
-    ),
+  proto::Json::Arr([
+    proto::obj([("key", proto::js("nas/c1")), ("state", proto::js("need_human")), ("station", proto::js("st_nas")), ("stationName", proto::js("NAS"))]),
+    proto::obj([("key", proto::js("dev/c2")), ("state", proto::js("working")), ("station", proto::js("st_dev")), ("stationName", proto::js("DevBox"))]),
+    proto::obj([("key", proto::js("dev2/c4")), ("state", proto::js("waiting")), ("station", proto::js("st_dev2")), ("stationName", proto::js("DevBox"))]),
+    proto::obj([("key", proto::js("nas/c3")), ("state", proto::js("done")), ("station", proto::js("st_nas")), ("stationName", proto::js("NAS"))]),
   ])
 }
 
-test "view_chat_list_demo: init and OP_UI_DATA group chats by state and station" {
+test "view_chat_list_demo: INIT -> DATA -> EVENT -> DATA sequence keeps state and isolates same-named stations" {
   let hh = h()
-  ck(hh.call(proto::OP_UI_INIT, proto::obj([("data", sample_chats())])).is_done(), "init")
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([("state", proto::obj([]))])).is_done(), "init")
   ck(hh.ui_trees.length() == 1, "one initial tree")
-  let t0 = proto::json_text(hh.ui_trees[0])
-  ck(t0.contains("\"type\":\"scroll_columns\"") && t0.contains("\"type\":\"chat_section\"") && t0.contains("nas/c1"), "state columns")
-  ck(hh.call(proto::OP_UI_DATA, proto::obj([("state", proto::obj([("groupBy", proto::js("station"))])), ("data", sample_chats())])).is_done(), "data")
-  let t1 = proto::json_text(hh.ui_trees[1])
-  ck(t1.contains("\"title\":\"NAS\"") && t1.contains("\"title\":\"DevBox\""), "station columns: " + t1)
-}
+  ck(proto::json_text(hh.ui_patches[0]) == "{\"groupBy\":\"state\"}", "init patches default state")
 
-test "view_chat_list_demo: events switch grouping and emit UiActions" {
-  let hh = h()
+  // Host pushes frozen OP_UI_DATA top-level wire: {chats, state, nowMs}
   ck(
-    hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("group_station")), ("data", sample_chats())]))])).is_done(),
+    hh.call(
+      proto::OP_UI_DATA,
+      proto::obj([("chats", sample_chats()), ("state", proto::obj([("groupBy", proto::js("state"))])), ("nowMs", proto::ji(1000L))]),
+    ).is_done(),
+    "data by state",
+  )
+  ck(hh.ui_trees.length() == 2, "data tree rendered")
+  let t1 = proto::json_text(hh.ui_trees[1])
+  ck(t1.contains("\"type\":\"scroll_columns\"") && t1.contains("\"type\":\"chat_section\"") && t1.contains("nas/c1"), "state columns")
+
+  // Event switches grouping by patching state ONLY (does not wipe tree with empty chats)
+  ck(
+    hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("group_station"))])), ("nowMs", proto::ji(1001L))])).is_done(),
     "switch to station",
   )
-  ck(proto::json_text(hh.ui_patches[0]) == "{\"groupBy\":\"station\"}", "groupBy patched")
+  ck(hh.ui_trees.length() == 2, "group switch does not emit empty UiSetTree")
+  ck(proto::json_text(hh.ui_patches[1]) == "{\"groupBy\":\"station\"}", "groupBy patched to station")
+
+  // Host re-pushes OP_UI_DATA with updated persisted state
+  ck(
+    hh.call(
+      proto::OP_UI_DATA,
+      proto::obj([("chats", sample_chats()), ("state", proto::obj([("groupBy", proto::js("station"))])), ("nowMs", proto::ji(1002L))]),
+    ).is_done(),
+    "data by station",
+  )
+  ck(hh.ui_trees.length() == 3, "station tree rendered")
+  let t2 = proto::json_text(hh.ui_trees[2])
+  ck(t2.contains("\"id\":\"station_st_nas\"") && t2.contains("\"id\":\"station_st_dev\"") && t2.contains("\"id\":\"station_st_dev2\""), "same-named stations keep distinct buckets by id: " + t2)
+  ck(t2.contains("\"title\":\"NAS\"") && t2.contains("\"title\":\"DevBox\""), "station titles preserved")
+}
+
+test "view_chat_list_demo: events emit UiActions" {
+  let hh = h()
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("open_chat")), ("key", proto::js("nas/c1")), ("beside", proto::Json::Bool(true))]))])).is_done(), "open_chat")
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("archive_chat")), ("key", proto::js("dev/c2"))]))])).is_done(), "archive_chat")
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))])).is_done(), "new_chat")

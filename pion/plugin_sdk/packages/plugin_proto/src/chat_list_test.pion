@@ -15,16 +15,23 @@ test "chat_list: manifest parses uiActions, workspaceRead, tier, permissions, op
   }
   ck(m.contributes.views.length() == 1 && m.contributes.views[0].slot == "chat_list" && m.contributes.views[0].icon == "boxes", "chat_list view parsed")
   ck(m.capabilities.ui_actions == ["chat.open", "chat.archive"], "uiActions parsed")
-  ck(tier_rank(classify_tier(m)) == tier_rank(Tier::Tier1PureWorkspace), "chat_list + uiActions stays Tier1PureWorkspace")
+  ck(tier_rank(classify_tier(m)) == tier_rank(Tier::Tier2Networked), "mutating uiActions escalates to Tier2Networked")
+  let m_open_only = match parse_manifest(cl_manifest(CL_VIEW, "\"workspaceRead\":[\"chats.meta\"],\"uiActions\":[\"chat.open\"]")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].path + " " + xs[0].message)
+  }
+  ck(tier_rank(classify_tier(m_open_only)) == tier_rank(Tier::Tier1PureWorkspace), "read-only chat.open stays Tier1PureWorkspace")
   let perms = permissions(m)
   let mut has_actions = false
   for p in perms {
-    if p.key == "ui.actions" && p.params == ["chat.open", "chat.archive"] {
+    if p.key == "ui.actions" && p.params == ["chat.open", "chat.archive"] && tier_rank(p.tier) == tier_rank(Tier::Tier2Networked) {
       has_actions = true
     }
   }
-  ck(has_actions, "ui.actions permission emitted")
+  ck(has_actions, "ui.actions permission emitted with Tier2Networked")
   ck(op_point(m, OP_UI_INIT) == "views.chat_list", "OP_UI_INIT resolves to views.chat_list")
+  ck(op_point_for_slot(m, OP_UI_INIT, "chat_list") == "views.chat_list", "op_point_for_slot resolves chat_list")
+  ck(op_point_for_slot(m, OP_UI_INIT, "main_page") == "views.main_page", "op_point_for_slot resolves explicit slot")
   ck(op_point(m, OP_UI_DATA) == "views.chat_list", "OP_UI_DATA resolves to views.chat_list")
   let surfs = surface_capabilities(m, OpClass::Ui)
   ck(surfs.contains("ui.action:chat.open") && surfs.contains("ui.action:chat.archive"), "surface_capabilities advertises ui.action:*")
@@ -32,13 +39,16 @@ test "chat_list: manifest parses uiActions, workspaceRead, tier, permissions, op
   ck(!surface_capabilities(m, OpClass::Tool).contains("ui.action:chat.open"), "non-UI class never advertises ui.action")
 }
 
-test "chat_list: manifest refuses missing id, unknown/duplicate uiActions, and uiActions without chat_list view" {
+test "chat_list: manifest refuses missing id, unknown/duplicate uiActions, mixed view slots, and uiActions without chat_list view" {
   // Missing id on chat_list view
   ck(parse_manifest(cl_manifest("{\"slot\":\"chat_list\",\"title\":\"NoId\"}", "")) is Err(_), "missing id refused")
   // Unknown uiAction
   ck(parse_manifest(cl_manifest(CL_VIEW, "\"uiActions\":[\"chat.delete_all\"]")) is Err(_), "unknown uiAction refused")
   // Duplicate uiAction
   ck(parse_manifest(cl_manifest(CL_VIEW, "\"uiActions\":[\"chat.open\",\"chat.open\"]")) is Err(_), "duplicate uiAction refused")
+  // Mixing chat_list with another view slot
+  let mixed = cl_manifest(CL_VIEW + ",{\"slot\":\"sidebar_applet\",\"id\":\"sb\",\"title\":\"SB\"}", "\"uiActions\":[\"chat.open\"]")
+  ck(parse_manifest(mixed) is Err(_), "mixing chat_list with another view slot refused")
   // uiActions without a chat_list view
   let sb_view = "{\"slot\":\"sidebar_applet\",\"id\":\"s\",\"title\":\"Sidebar\"}"
   let sb_m = "{\"schema\":1,\"id\":\"monoid.test.sb\",\"version\":\"0.1.0\",\"name\":\"SB\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.sidebar_applet\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[" +

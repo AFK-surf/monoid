@@ -261,8 +261,13 @@ pub fn Effects::ui_embed_file(self : Effects, station : String, root : String, p
 }
 
 /// Request a permission-gated host action (`chat.open`, `chat.archive`, `chat.new`, `chat.pin`, `chat.mark_read`) in a `chat_list` view.
+/// Non-object payloads are normalized to `{}` so the wire decoder (`effect_of_json`) never rejects them.
 pub fn Effects::ui_action(self : Effects, action : String, payload : proto::Json) -> Unit {
-  self.items.push(proto::Effect::UiAction(action, payload))
+  let obj_payload = match payload {
+    proto::Json::Obj(_) => payload
+    _ => proto::obj([])
+  }
+  self.items.push(proto::Effect::UiAction(action, obj_payload))
 }
 
 pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) -> Int64 {
