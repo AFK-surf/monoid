@@ -593,12 +593,13 @@ fn archive_like_patterns_ssv(words : Array[String]) -> (String, String, String) 
 }
 
 /// `archive.ts` `dayLabel`: the chat list's day headings, with the year before this one's.
-fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -> String {
-  let label = format_day_label(at, now, offset, lang)
-  let (year, _, _, _, _, _) = local_parts(at, offset)
-  let (now_year, _, _, _, _, _) = local_parts(now, offset)
-  let dated = local_day(now, offset) - local_day(at, offset) >= 7L
-  if dated && year != now_year {
+fn archive_day_label_ssv(day : Int64, today : Int64, lang : String) -> String {
+  // Each day already includes the offset at its own instant.
+  let label = format_day_label(day * fv_day_ms, today * fv_day_ms, 0, lang)
+  if today - day < 7L { return label }
+  let (year, _, _, _, _, _) = local_parts(day * fv_day_ms, 0)
+  let (now_year, _, _, _, _, _) = local_parts(today * fv_day_ms, 0)
+  if year != now_year {
     i18n::tr(lang, "core-views.archive.day_with_year", [("year", base_codec::json_stringify(base_codec::json_int(year))), ("day", label)])
   } else {
     label
@@ -772,8 +773,9 @@ pub fn project_archive(
   }
   // A full unsearched window cannot gain a row from strictly older writes. Its counters still move.
   let offset = offset_at(now_ms)
+  let today = local_day(now_ms, offset)
   let mut reusable = window_topic != "" && !mine && !filtered && words.length() == 0 && limit > 0
-  let parts = [window_topic, lang, offset.to_string(), local_day(now_ms, offset).to_string(), named.to_string()]
+  let parts = [window_topic, lang, offset.to_string(), today.to_string(), named.to_string()]
   for b in read {
     let keys = restoring_of(b.address)
     if keys.0.length() > 0 || keys.1.length() > 0 { reusable = false }
@@ -792,7 +794,9 @@ pub fn project_archive(
   }
   // (the window kept is of the page as it was last made: this making puts another in its place, or leaves none)
   if held.is_none() && every_chats is Some(c) { c.forget_window(window_topic) }
-  let items : Array[core_bus::TypedArchiveItem] = []
+  let made : Array[(String, Array[core_bus::TypedArchiveItem])] = []
+  let mut shown = 0
+  let mut oldest = 0L
   let mut matched_total = 0
   if held.is_none() && read.length() > 0 {
     let searching = words.length() > 0
@@ -967,7 +971,7 @@ pub fn project_archive(
     for _ in windows {
       heads.push(0)
     }
-    while cap < 0 || items.length() < cap {
+    while cap < 0 || shown < cap {
       let mut best = -1
       for w in 0..<windows.length() {
         if heads[w] >= windows[w].length() {
@@ -1004,7 +1008,7 @@ pub fn project_archive(
         continue
       }
       matched_total += 1
-      if limit > 0 && items.length() >= limit {
+      if limit > 0 && shown >= limit {
         continue
       }
       // (found by a message of it: that message, where the words are, not its last line that has none of them)
@@ -1013,11 +1017,12 @@ pub fn project_archive(
         _ => last_text
       }
       let at = row.at.unwrap_or(0L)
-      items.push(core_bus::TypedArchiveItem::{
+      let row_offset = offset_at(at)
+      let item = core_bus::TypedArchiveItem::{
         station, id, session: row.session.unwrap_or(""), thread: thread_n,
         // (searched by its own title alone, above; shown with a new chat's words where no one named it)
         title: chat_title_or_new(row.title, lang),
-        last: last_shown, at, clock: format_clock(at, offset_at(at)),
+        last: last_shown, at, clock: format_clock(at, row_offset),
         how: if row.by == Some("auto") { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") },
         deletable: row.alone != 1,
         // (its agents opened chats of their own: `archive.ts`'s `hasOpened`)
@@ -1025,20 +1030,19 @@ pub fn project_archive(
         place: if named { Some(s.name) } else { None },
         station_emoji: if named { s.emoji } else { None },
         station_icon: if named { s.icon } else { None },
-      })
+      }
+      let label = archive_day_label_ssv(local_day(at, row_offset), today, lang)
+      if made.length() > 0 && made[made.length() - 1].0 == label {
+        made[made.length() - 1].1.push(item)
+      } else {
+        made.push((label, [item]))
+      }
+      shown += 1
+      oldest = at
     }
   }
   let total = if words.length() == 0 { available } else { matched_total }
-  let shown_n = if held.is_some() { limit } else { items.length() }
-  let made : Array[(String, Array[core_bus::TypedArchiveItem])] = []
-  for item in items {
-    let label = archive_day_label_ssv(item.at, now_ms, offset, lang)
-    if made.length() > 0 && made[made.length() - 1].0 == label {
-      made[made.length() - 1].1.push(item)
-    } else {
-      made.push((label, [item]))
-    }
-  }
+  let shown_n = if held.is_some() { limit } else { shown }
   let days = match held {
     Some(ds) => ds
     None => {
@@ -1049,10 +1053,10 @@ pub fn project_archive(
   }
   let days_n = days.items.length()
   match filters_cache {
-    Some(c) if reusable && items.length() == limit => {
+    Some(c) if reusable && shown == limit => {
       let window_guard = store::DbGuard::new(["chat"], require_trusted=false)
       let _ = window_guard.settle(db)
-      c.window = Some(ArchiveWindow::{ topic: window_topic, key: window_key, window_guard, oldest: items[limit - 1].at, days })
+      c.window = Some(ArchiveWindow::{ topic: window_topic, key: window_key, window_guard, oldest, days })
     }
     _ => ()
   }
