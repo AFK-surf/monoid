@@ -44,10 +44,28 @@ fn ClientCore::organize_folders(self : ClientCore, ws : String) -> Array[base_co
   out
 }
 
+// An older writer can leave the folder column stale even when chat.folders
+// says it is ready. Check the bounded window's records before sharing any text.
+// A folder pin uses pinFolderAt, separate from either spelling of a top pin.
+fn organize_in_scope(row : base_codec::Json, sources : Array[String], unclassified : Bool) -> Bool {
+  for key in ["pinned", "pinnedAt", "archived", "hidden"] {
+    match shared_field(row, key) {
+      Null | Bool(false) => ()
+      _ => return false
+    }
+  }
+  if j_bool(shared_field(row, "opener"), "led") { return false }
+  match shared_field(row, "pinFolder") {
+    Null => unclassified
+    Str(id) => id != "" && sources.contains(id)
+    _ => false
+  }
+}
+
 /// `organizeAsk`: the workspace's chats the list shows first in no folder (`include_classified`: or in one no member
 /// put them in), at most ORGANIZE_CHATS_MOST (store's `sql_chat_organize`), each by its station's id, thread, title
 /// and tags.
-fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false) -> Array[base_codec::Json] {
+fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false, unclassified~ : Bool = true, sources~ : Option[Array[String]] = None) -> Array[base_codec::Json] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
     let id = organize_str(st, "id")
@@ -55,13 +73,15 @@ fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified
     if id != "" && mode != "tasks" && mode != "rig" && (!personal || (self.can_read_station(ws + "/" + id) && self.folders_enabled(ws + "/" + id))) { stations.push(ws + "/" + id) }
   }
   let out : Array[base_codec::Json] = []
-  let found = match store::query_chat_organize_rows(self.db, stations, include_classified, ORGANIZE_CHATS_MOST, personal~) {
+  let found = match store::query_chat_organize_rows(self.db, stations, include_classified, ORGANIZE_CHATS_MOST, personal~, unclassified~, sources~) {
     sql::SqlResult::Ok(f) => f
     sql::SqlResult::Err(_) => return out
   }
+  let folders = sources.unwrap_or([])
   for w in found {
     let (station, _, raw_json) = w
     let row = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+    if personal && !organize_in_scope(row, folders, unclassified) { continue }
     let thread = match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => n; _ => continue }
     let title = organize_title(row)
     let snippet = organize_snippet(row)
@@ -71,6 +91,7 @@ fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified
       ("thread", base_codec::json_num(thread)),
       ("title", base_codec::json_str(title)),
     ]
+    if personal && j_str(row, "pinFolder") != "" { fs.push(("originFolder", shared_field(row, "pinFolder"))) }
     if snippet != "" { fs.push(("snippet", base_codec::json_str(snippet))) }
     let tags : Array[base_codec::Json] = []
     match base_codec::json_get(row, "tags") { Some(base_codec::Json::Arr(xs)) => { for x in xs { match x { base_codec::Json::Str(_) => tags.push(x); _ => () } } }; _ => () }
@@ -85,7 +106,7 @@ fn organize_bytes(j : base_codec::Json) -> Int { base_codec::json_stringify(j).t
 /// `organizeFitted`: a tidy's body held to what a station takes, room kept for its chats: its folders at most
 /// ORGANIZE_FOLDERS_MOST and ORGANIZE_FOLDERS_BYTES (the last let go of first), then its last chats let go of until the
 /// whole is at most ORGANIZE_BODY_MOST UTF-8 bytes as it is sent.
-fn organize_fitted(folders_in : Array[base_codec::Json], chats_in : Array[base_codec::Json]) -> base_codec::Json {
+fn organize_fitted(folders_in : Array[base_codec::Json], chats_in : Array[base_codec::Json], mode~ : String = "") -> base_codec::Json {
   let folders : Array[base_codec::Json] = []
   for f in folders_in { if folders.length() < ORGANIZE_FOLDERS_MOST { folders.push(f) } }
   let chats : Array[base_codec::Json] = []
@@ -95,12 +116,16 @@ fn organize_fitted(folders_in : Array[base_codec::Json], chats_in : Array[base_c
     held -= organize_bytes(folders[folders.length() - 1]) + (if folders.length() > 1 { 1 } else { 0 })
     let _ = folders.pop()
   }
-  let mut size = organize_bytes(base_codec::json_obj([("folders", base_codec::json_arr(folders)), ("chats", base_codec::json_arr(chats))]))
+  let body = fn() {
+    let obj = base_codec::json_obj([("folders", base_codec::json_arr(folders)), ("chats", base_codec::json_arr(chats))])
+    if mode == "" { obj } else { j_set_field(obj, "targetMode", base_codec::json_str(mode)) }
+  }
+  let mut size = organize_bytes(body())
   while size > ORGANIZE_BODY_MOST && chats.length() > 0 {
     size -= organize_bytes(chats[chats.length() - 1]) + (if chats.length() > 1 { 1 } else { 0 })
     let _ = chats.pop()
   }
-  base_codec::json_obj([("folders", base_codec::json_arr(folders)), ("chats", base_codec::json_arr(chats))])
+  body()
 }
 
 /// `organizeTitle`: its title, else as the station named its thread (its title, its title made for it, its first words).

@@ -147,11 +147,12 @@ fn OrganizeJob::plan(self : OrganizeJob, w : World, db : sql_db::Db) -> Result[O
   let rows = organize_members(db, self.me, self.ws, home_workspace(w, self.data), self.ask.viewer, self.input)
   let candidates = organize_order_candidates(pick_candidates(w, db, self.data, cfg, rows, share=self.share))
   if completion.is_none() && candidates.length() == 0 { return Err("noOrganizeModel") }
+  let instructions = organize_instructions(self.input)
   let input = organize_model_input(self.input)
   let deadline = clock_monotonic_us() + ORGANIZE_TIMEOUT_US
   let until = fn(us : Int64) -> Int64 { let own = clock_monotonic_us() + us; if own < deadline { own } else { deadline } }
   match completion {
-    Some(c) => match complete_text(w, self.data, c, ORGANIZE_INSTRUCTIONS, input, ORGANIZE_MAX_TOKENS, until(ORGANIZE_COMPLETION_US), self.stop) {
+    Some(c) => match complete_text(w, self.data, c, instructions, input, ORGANIZE_MAX_TOKENS, until(ORGANIZE_COMPLETION_US), self.stop) {
       Ok(answer) => match sanitize_plan(answer, self.input) {
         Some(plan) => return Ok(plan)
         None => io_eprintln(w, "organize: a folder plan's answer held no plan (decision)")
@@ -171,7 +172,7 @@ fn OrganizeJob::plan(self : OrganizeJob, w : World, db : sql_db::Db) -> Result[O
     attempts += 1
     let heard = Heard::{ said: "", text_id: "", used_tool: false, most: ORGANIZE_REPLY_MOST, stop_at_tool: false }
     let ms = if c.runtime == "api" { ORGANIZE_COMPLETION_US } else { ORGANIZE_HELPER_US }
-    match helper_answer(w, self.helper(), c, "organize", ORGANIZE_INSTRUCTIONS, input, "low", ORGANIZE_MAX_TOKENS, heard, until(ms)) {
+    match helper_answer(w, self.helper(), c, "organize", instructions, input, "low", ORGANIZE_MAX_TOKENS, heard, until(ms)) {
       Ok(answer) => match sanitize_plan(answer, self.input) {
         Some(plan) => return Ok(plan)
         None => io_eprintln(w, "organize: a folder plan's answer held no plan (" + c.runtime + ")")

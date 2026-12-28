@@ -161,7 +161,7 @@ test "chat folders: rows kept before the column was there are given it" {
   let s = cfd_account(rt, 5)
   let db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
   let old = cfd_old_trigger(db)
-  for q in ["DROP TRIGGER chat_made_set", "DROP INDEX chat_pin_folder", "ALTER TABLE chat DROP COLUMN pin_folder", old] { let _ = cfd_ok(db.exec(q)) }
+  for q in ["DROP TRIGGER chat_made_set", "DROP INDEX chat_source; DROP INDEX chat_pin_folder", "ALTER TABLE chat DROP COLUMN pin_folder", old] { let _ = cfd_ok(db.exec(q)) }
   let _ = cfd_ok(db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(store::CHAT_FOLDERS_KEY)]))
   db.close()
   let core = cfd_open(s, rt)
@@ -308,5 +308,33 @@ test "chat folders: personal organize reads JSON pinFolder while folder columns 
   gp_must(plan_after == "5,3,7,8", "organize_chats after backfill: " + plan_after)
 
   core.db.close()
+  s.dispose()
+}
+
+test "personal organize waits for deferred source index and paged JSON repair on upgrade" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 160)
+  let raw = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let _ = cfd_ok(raw.exec("DROP INDEX chat_source"))
+  raw.close()
+  cfd_older_app(s, [("out1", Some("f2")), ("in2", None)])
+  let core = cfd_open(s, rt)
+  let db = core.db
+  gp_must(core.maint_has("index:chat_source") && core.maint_has(store::CHAT_FOLDERS_TASK), "deferred work registered")
+  let selected = fn() { store::query_chat_organize_rows(db, [DL_ST], false, 80, personal=true, unclassified=false, sources=Some(["f2"])) }
+  let before = s.ran.length()
+  gp_must(selected() is sql::SqlResult::Err(_) && s.ran.length() == before, "no scan or silent empty before maintenance")
+  let params = "{\"scope\":\"" + OPS_WS + "\",\"unclassified\":false,\"sourceFolders\":[\"f2\"]}"
+  gp_must(j_has(gp_call(core, 890, "folders.organizePlan", params), "error"), "retry until ready")
+  let _ = store::maint_chat_folders(db, None, 5)
+  gp_must(!store::folder_columns_ready(db) && selected() is sql::SqlResult::Err(_), "partial repair cannot answer")
+  let _ = core.maint_run()
+  gp_must(store::organize_sources_ready(db), "maintenance completed: " + core.maint_names().join(","))
+  let found = cfd_ok(selected())
+  gp_must(found.length() == 1 && found[0].1 == "out1", "the repaired JSON membership is indexed")
+  db.close()
+  let next = cfd_open(s, rt)
+  gp_must(store::organize_sources_ready(next.db) && !next.maint_has("index:chat_source"), "next open reuses index")
+  next.db.close()
   s.dispose()
 }

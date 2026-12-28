@@ -1171,8 +1171,10 @@ let words_keys : String =
 "web-main.folders.applied\u{1e}" +
 "web-main.folders.applied_partly\u{1e}" +
 "web-main.folders.apply\u{1e}" +
+"web-main.folders.auto\u{1e}" +
 "web-main.folders.cancel\u{1e}" +
 "web-main.folders.change_icon\u{1e}" +
+"web-main.folders.choose_id\u{1e}" +
 "web-main.folders.close\u{1e}" +
 "web-main.folders.create\u{1e}" +
 "web-main.folders.created\u{1e}" +
@@ -1180,6 +1182,7 @@ let words_keys : String =
 "web-main.folders.delete_body\u{1e}" +
 "web-main.folders.delete_confirm\u{1e}" +
 "web-main.folders.deleted\u{1e}" +
+"web-main.folders.destination\u{1e}" +
 "web-main.folders.display\u{1e}" +
 "web-main.folders.display_compact\u{1e}" +
 "web-main.folders.display_standard\u{1e}" +
@@ -1190,22 +1193,30 @@ let words_keys : String =
 "web-main.folders.empty_hint\u{1e}" +
 "web-main.folders.empty_hint_touch\u{1e}" +
 "web-main.folders.icon_label\u{1e}" +
+"web-main.folders.keep\u{1e}" +
+"web-main.folders.merge_into\u{1e}" +
 "web-main.folders.more\u{1e}" +
+"web-main.folders.move_chat\u{1e}" +
 "web-main.folders.move_down\u{1e}" +
 "web-main.folders.move_failed\u{1e}" +
+"web-main.folders.move_group\u{1e}" +
 "web-main.folders.move_to\u{1e}" +
 "web-main.folders.move_up\u{1e}" +
+"web-main.folders.name_conflict\u{1e}" +
 "web-main.folders.name_label\u{1e}" +
 "web-main.folders.name_placeholder\u{1e}" +
 "web-main.folders.new\u{1e}" +
 "web-main.folders.new_chat\u{1e}" +
 "web-main.folders.new_chat_in\u{1e}" +
+"web-main.folders.no_matches\u{1e}" +
+"web-main.folders.only\u{1e}" +
 "web-main.folders.only_this\u{1e}" +
 "web-main.folders.organize\u{1e}" +
 "web-main.folders.organize_failed\u{1e}" +
 "web-main.folders.organize_none\u{1e}" +
 "web-main.folders.organize_unreached\u{1e}" +
 "web-main.folders.organizing\u{1e}" +
+"web-main.folders.prefer\u{1e}" +
 "web-main.folders.preview_moves\u{1e}" +
 "web-main.folders.preview_new\u{1e}" +
 "web-main.folders.preview_remove\u{1e}" +
@@ -1216,10 +1227,14 @@ let words_keys : String =
 "web-main.folders.prompt_label\u{1e}" +
 "web-main.folders.prompt_placeholder\u{1e}" +
 "web-main.folders.prompt_too_long\u{1e}" +
+"web-main.folders.reading\u{1e}" +
+"web-main.folders.remove_deleted\u{1e}" +
 "web-main.folders.rename\u{1e}" +
 "web-main.folders.retry\u{1e}" +
 "web-main.folders.save\u{1e}" +
 "web-main.folders.saved\u{1e}" +
+"web-main.folders.scope\u{1e}" +
+"web-main.folders.skipped_deleted\u{1e}" +
 "web-main.folders.sort\u{1e}" +
 "web-main.folders.sort_asc\u{1e}" +
 "web-main.folders.sort_created\u{1e}" +
@@ -1228,8 +1243,15 @@ let words_keys : String =
 "web-main.folders.sort_manual\u{1e}" +
 "web-main.folders.sort_status\u{1e}" +
 "web-main.folders.sort_updated\u{1e}" +
+"web-main.folders.source_required\u{1e}" +
+"web-main.folders.sources\u{1e}" +
+"web-main.folders.start\u{1e}" +
+"web-main.folders.stays\u{1e}" +
 "web-main.folders.target_clear\u{1e}" +
+"web-main.folders.target_deleted\u{1e}" +
 "web-main.folders.target_in\u{1e}" +
+"web-main.folders.target_required\u{1e}" +
+"web-main.folders.targets\u{1e}" +
 "web-main.folders.undo\u{1e}" +
 "web-main.folders.undo_hint\u{1e}" +
 "web-main.folders.view_folders\u{1e}" +
@@ -6941,8 +6963,10 @@ let zh_packed : String =
 "已整理 {n} 个对话\u{1e}" +
 "已整理 {n} 个对话，{m} 个没能移动\u{1e}" +
 "应用整理\u{1e}" +
+"自动，优先复用已有文件夹，必要时新建。\u{1e}" +
 "取消\u{1e}" +
 "更改图标\u{1e}" +
+"有多个同名文件夹，请用文件夹按钮选择目标。\u{1e}" +
 "关闭\u{1e}" +
 "创建\u{1e}" +
 "已新建文件夹「{name}」\u{1e}" +
@@ -6950,6 +6974,7 @@ let zh_packed : String =
 "删除「{name}」不会删除里面的对话。\u{1e}" +
 "删除\u{1e}" +
 "已删除文件夹「{name}」\u{1e}" +
+"整理到哪里\u{1e}" +
 "显示模式\u{1e}" +
 "简洁\u{1e}" +
 "标准\u{1e}" +
@@ -6960,22 +6985,30 @@ let zh_packed : String =
 "拖入对话，或点 + 新建\u{1e}" +
 "长按对话，选「移至文件夹…」放到这里\u{1e}" +
 "图标\u{1e}" +
+"不新建文件夹，不匹配的对话保持原位。\u{1e}" +
+"移至 {name}\u{1e}" +
 "更多文件夹操作\u{1e}" +
+"将这条对话移至已有文件夹\u{1e}" +
 "下移\u{1e}" +
 "未能移动对话，请重试\u{1e}" +
+"将整组移至已有文件夹\u{1e}" +
 "移至文件夹…\u{1e}" +
 "上移\u{1e}" +
+"已有同名文件夹，请改名或直接选择目标文件夹。\u{1e}" +
 "文件夹名称\u{1e}" +
 "输入文件夹名称…\u{1e}" +
 "新建文件夹\u{1e}" +
 "新建对话\u{1e}" +
 "在文件夹内新建对话\u{1e}" +
+"没有找到文件夹\u{1e}" +
+"仅限所选文件夹\u{1e}" +
 "仅看此文件夹\u{1e}" +
 "一键整理\u{1e}" +
 "暂时没能生成整理方案，请稍后重试\u{1e}" +
-"对话都已归好类，暂时没有要整理的\u{1e}" +
+"暂无移动建议，可调整范围后重试。\u{1e}" +
 "现在没有能整理的在线 station，请等它上线后重试\u{1e}" +
 "正在分析对话并生成整理方案…\u{1e}" +
+"优先所选文件夹，必要时可新建。\u{1e}" +
 "移动 {n} 个对话\u{1e}" +
 "新建\u{1e}" +
 "不新建这个文件夹\u{1e}" +
@@ -6986,10 +7019,14 @@ let zh_packed : String =
 "文件夹 Prompt（可选）\u{1e}" +
 "文件夹目标和规则…\u{1e}" +
 "文件夹 Prompt 最多 {max} 个字符\u{1e}" +
+"正在读取文件夹…\u{1e}" +
+"移除已删除的文件夹\u{1e}" +
 "重命名\u{1e}" +
 "重试\u{1e}" +
 "保存\u{1e}" +
 "已保存\u{1e}" +
+"整理范围\u{1e}" +
+"文件夹已删除，已跳过 {n} 个对话。\u{1e}" +
 "文件夹内排序\u{1e}" +
 "升序（最早在前）\u{1e}" +
 "创建时间\u{1e}" +
@@ -6998,10 +7035,17 @@ let zh_packed : String =
 "手动\u{1e}" +
 "状态\u{1e}" +
 "更新时间\u{1e}" +
+"请至少选择一个整理来源。\u{1e}" +
+"重整已有文件夹\u{1e}" +
+"开始整理\u{1e}" +
+"保持原位\u{1e}" +
 "不放进文件夹\u{1e}" +
+"已删除，请重选\u{1e}" +
 "新对话将放进「{name}」\u{1e}" +
+"请选一个目标文件夹，或取消「仅限所选文件夹」。\u{1e}" +
+"选择目标文件夹\u{1e}" +
 "撤销\u{1e}" +
-"撤销只恢复未更改的置顶，保留新文件夹\u{1e}" +
+"撤销会恢复未被再次移动的对话，保留新文件夹。\u{1e}" +
 "文件夹\u{1e}" +
 "切换文件夹或时间视图\u{1e}" +
 "时间\u{1e}" +
@@ -12711,8 +12755,10 @@ let zh_tw_packed : String =
 "已整理 {n} 個對話\u{1e}" +
 "已整理 {n} 個對話，{m} 個沒能移動\u{1e}" +
 "套用整理\u{1e}" +
+"自動，優先使用現有資料夾，必要時新增。\u{1e}" +
 "取消\u{1e}" +
 "更改圖示\u{1e}" +
+"有多個同名資料夾，請用資料夾按鈕選擇目標。\u{1e}" +
 "關閉\u{1e}" +
 "建立\u{1e}" +
 "已新增資料夾「{name}」\u{1e}" +
@@ -12720,6 +12766,7 @@ let zh_tw_packed : String =
 "刪除「{name}」不會刪除裡面的對話。\u{1e}" +
 "刪除\u{1e}" +
 "已刪除資料夾「{name}」\u{1e}" +
+"整理到哪裡\u{1e}" +
 "顯示模式\u{1e}" +
 "簡潔\u{1e}" +
 "標準\u{1e}" +
@@ -12730,22 +12777,30 @@ let zh_tw_packed : String =
 "拖入對話，或點 + 新建\u{1e}" +
 "長按對話，選「移至資料夾…」放到這裡\u{1e}" +
 "圖示\u{1e}" +
+"不新增資料夾，不符合的對話保留在原處。\u{1e}" +
+"移至 {name}\u{1e}" +
 "更多資料夾操作\u{1e}" +
+"將這則對話移至現有資料夾\u{1e}" +
 "下移\u{1e}" +
 "無法移動對話，請重試\u{1e}" +
+"將整組移至現有資料夾\u{1e}" +
 "移至資料夾…\u{1e}" +
 "上移\u{1e}" +
+"已有同名資料夾，請重新命名或直接選取目標資料夾。\u{1e}" +
 "資料夾名稱\u{1e}" +
 "輸入資料夾名稱…\u{1e}" +
 "新增資料夾\u{1e}" +
 "新增對話\u{1e}" +
 "在資料夾內新增對話\u{1e}" +
+"找不到資料夾\u{1e}" +
+"僅限所選資料夾\u{1e}" +
 "僅看此資料夾\u{1e}" +
 "一鍵整理\u{1e}" +
 "暫時無法產生整理方案，請稍後重試\u{1e}" +
-"對話都已歸好類，暫時沒有要整理的\u{1e}" +
+"暫無移動建議，可調整範圍後重試。\u{1e}" +
 "現在沒有能整理的線上 station，請等它上線後重試\u{1e}" +
 "正在分析對話並產生整理方案…\u{1e}" +
+"優先使用所選資料夾，必要時可新增。\u{1e}" +
 "移動 {n} 個對話\u{1e}" +
 "新增\u{1e}" +
 "不新增這個資料夾\u{1e}" +
@@ -12756,10 +12811,14 @@ let zh_tw_packed : String =
 "資料夾 Prompt（選填）\u{1e}" +
 "資料夾目標與規則…\u{1e}" +
 "資料夾 Prompt 最多 {max} 個字元\u{1e}" +
+"正在讀取資料夾…\u{1e}" +
+"移除已刪除的資料夾\u{1e}" +
 "重新命名\u{1e}" +
 "重試\u{1e}" +
 "儲存\u{1e}" +
 "已儲存\u{1e}" +
+"整理範圍\u{1e}" +
+"資料夾已刪除，已略過 {n} 個對話。\u{1e}" +
 "資料夾內排序\u{1e}" +
 "升序（最早在前）\u{1e}" +
 "建立時間\u{1e}" +
@@ -12768,10 +12827,17 @@ let zh_tw_packed : String =
 "手動\u{1e}" +
 "狀態\u{1e}" +
 "更新時間\u{1e}" +
+"請至少選擇一個整理來源。\u{1e}" +
+"重新整理現有資料夾\u{1e}" +
+"開始整理\u{1e}" +
+"保留在原處\u{1e}" +
 "不放進資料夾\u{1e}" +
+"已刪除，請重選\u{1e}" +
 "新對話將放進「{name}」\u{1e}" +
+"請選一個目標資料夾，或取消「僅限所選資料夾」。\u{1e}" +
+"選擇目標資料夾\u{1e}" +
 "復原\u{1e}" +
-"復原只會還原未變更的置頂，保留新資料夾\u{1e}" +
+"復原會還原未被再次移動的對話，並保留新資料夾。\u{1e}" +
 "資料夾\u{1e}" +
 "切換資料夾或時間檢視\u{1e}" +
 "時間\u{1e}" +
@@ -18481,8 +18547,10 @@ let en_packed : String =
 "Sorted {n} chats\u{1f}Sorted 1 chat\u{1e}" +
 "Sorted {n} chats; {m} could not be moved\u{1e}" +
 "Apply\u{1e}" +
+"Automatic. Reuse folders and create new ones as needed.\u{1e}" +
 "Cancel\u{1e}" +
 "Change icon\u{1e}" +
+"Several folders have this name. Use the folder button to choose one.\u{1e}" +
 "Close\u{1e}" +
 "Create\u{1e}" +
 "Created folder \"{name}\"\u{1e}" +
@@ -18490,6 +18558,7 @@ let en_packed : String =
 "Deleting “{name}” keeps all its chats.\u{1e}" +
 "Delete\u{1e}" +
 "Deleted folder \"{name}\"\u{1e}" +
+"Where to put chats\u{1e}" +
 "Display\u{1e}" +
 "Compact\u{1e}" +
 "Standard\u{1e}" +
@@ -18500,22 +18569,30 @@ let en_packed : String =
 "Drag chats here, or click +\u{1e}" +
 "Long-press a chat and choose \"Move to folder…\" to put it here\u{1e}" +
 "Icon\u{1e}" +
+"Do not create folders. Leave unmatched chats in place.\u{1e}" +
+"Move to {name}\u{1e}" +
 "More folder actions\u{1e}" +
+"Move this chat to a folder\u{1e}" +
 "Move down\u{1e}" +
 "Couldn’t move chats. Try again.\u{1e}" +
+"Move this group to a folder\u{1e}" +
 "Move to folder…\u{1e}" +
 "Move up\u{1e}" +
+"A folder already has this name. Rename the draft or choose a destination folder.\u{1e}" +
 "Folder name\u{1e}" +
 "Enter folder name…\u{1e}" +
 "New folder\u{1e}" +
 "New chat\u{1e}" +
 "New chat in folder\u{1e}" +
+"No folders found\u{1e}" +
+"Use only selected folders\u{1e}" +
 "Only this folder\u{1e}" +
 "Tidy up\u{1e}" +
 "Could not plan a tidy-up just now. Try again in a moment.\u{1e}" +
-"Everything is already in a folder. Nothing to tidy.\u{1e}" +
+"No moves to suggest. Try a different selection.\u{1e}" +
 "No station that can tidy up is online. Try again once one is.\u{1e}" +
 "Reading your chats to plan a tidy-up…\u{1e}" +
+"Prefer selected folders. Allow new folders if needed.\u{1e}" +
 "Move {n} chats\u{1f}Move 1 chat\u{1e}" +
 "New\u{1e}" +
 "Skip this folder\u{1e}" +
@@ -18526,10 +18603,14 @@ let en_packed : String =
 "Folder prompt (optional)\u{1e}" +
 "Goals and rules…\u{1e}" +
 "A folder prompt is at most {max} characters\u{1e}" +
+"Loading folders…\u{1e}" +
+"Remove deleted folders\u{1e}" +
 "Rename\u{1e}" +
 "Retry\u{1e}" +
 "Save\u{1e}" +
 "Saved\u{1e}" +
+"Chats to organize\u{1e}" +
+"Skipped {n} chats because their folders were deleted.\u{1e}" +
 "Sort in folders\u{1e}" +
 "Oldest first\u{1e}" +
 "Date created\u{1e}" +
@@ -18538,10 +18619,17 @@ let en_packed : String =
 "Manual\u{1e}" +
 "Status\u{1e}" +
 "Last updated\u{1e}" +
+"Select at least one source.\u{1e}" +
+"Include chats from folders\u{1e}" +
+"Start organizing\u{1e}" +
+"Keep in place\u{1e}" +
 "Not in a folder\u{1e}" +
+"Deleted. Choose another folder.\u{1e}" +
 "New chat goes in \"{name}\"\u{1e}" +
+"Choose a destination or turn off “Use only selected folders”.\u{1e}" +
+"Choose destination folders\u{1e}" +
 "Undo\u{1e}" +
-"Undo restores unchanged pins and keeps new folders.\u{1e}" +
+"Undo restores chats that haven’t moved again and keeps new folders.\u{1e}" +
 "Folders\u{1e}" +
 "Switch between folders and time\u{1e}" +
 "Time\u{1e}" +
@@ -24251,8 +24339,10 @@ let ja_packed : String =
 "{n} 件のチャットを整理しました\u{1e}" +
 "{n} 件を整理しました。{m} 件は移動できませんでした\u{1e}" +
 "整理を適用\u{1e}" +
+"自動。既存のフォルダを優先し、必要に応じて作成します。\u{1e}" +
 "キャンセル\u{1e}" +
 "アイコンを変更\u{1e}" +
+"同じ名前のフォルダがあります。フォルダボタンから選択してください。\u{1e}" +
 "閉じる\u{1e}" +
 "作成\u{1e}" +
 "フォルダ「{name}」を作成しました\u{1e}" +
@@ -24260,6 +24350,7 @@ let ja_packed : String =
 "「{name}」を削除しても、中のチャットは残ります。\u{1e}" +
 "削除\u{1e}" +
 "フォルダ「{name}」を削除しました\u{1e}" +
+"整理先\u{1e}" +
 "表示モード\u{1e}" +
 "コンパクト\u{1e}" +
 "標準\u{1e}" +
@@ -24270,22 +24361,30 @@ let ja_packed : String =
 "ここへドラッグ、または + で作成\u{1e}" +
 "チャットを長押しして「フォルダへ移動…」を選ぶとここに入ります\u{1e}" +
 "アイコン\u{1e}" +
+"新規作成はせず、該当しないチャットは移動しません。\u{1e}" +
+"{name} に移動\u{1e}" +
 "フォルダのその他の操作\u{1e}" +
+"このチャットの移動先を選択\u{1e}" +
 "下へ移動\u{1e}" +
 "チャットを移動できませんでした。再試行してください。\u{1e}" +
+"グループの移動先を選択\u{1e}" +
 "フォルダへ移動…\u{1e}" +
 "上へ移動\u{1e}" +
+"同名のフォルダがあります。名前を変更するか、移動先を選択してください。\u{1e}" +
 "フォルダ名\u{1e}" +
 "フォルダ名を入力…\u{1e}" +
 "新規フォルダ\u{1e}" +
 "新規チャット\u{1e}" +
 "フォルダ内で新規チャット\u{1e}" +
+"フォルダがありません\u{1e}" +
+"選択したフォルダのみ\u{1e}" +
 "このフォルダのみ表示\u{1e}" +
 "ワンタップで整理\u{1e}" +
 "整理案を作成できませんでした。しばらくしてからもう一度お試しください\u{1e}" +
-"すべて分類済みです。整理するものはありません\u{1e}" +
+"移動の提案はありません。範囲を変更してお試しください。\u{1e}" +
 "整理できるオンラインの station がありません。オンラインになってから再試行してください\u{1e}" +
 "チャットを分析して整理案を作成中…\u{1e}" +
+"選択したフォルダを優先し、必要に応じて作成します。\u{1e}" +
 "{n} 件のチャットを移動\u{1e}" +
 "新規\u{1e}" +
 "このフォルダは作成しない\u{1e}" +
@@ -24296,10 +24395,14 @@ let ja_packed : String =
 "フォルダの Prompt（任意）\u{1e}" +
 "目標とルール…\u{1e}" +
 "フォルダの Prompt は最大 {max} 文字です\u{1e}" +
+"フォルダを読み込み中…\u{1e}" +
+"削除済みのフォルダを外す\u{1e}" +
 "名前を変更\u{1e}" +
 "再試行\u{1e}" +
 "保存\u{1e}" +
 "保存しました\u{1e}" +
+"整理するチャット\u{1e}" +
+"フォルダが削除されたため、{n} 件のチャットをスキップしました。\u{1e}" +
 "フォルダ内の並べ替え\u{1e}" +
 "古い順\u{1e}" +
 "作成日時\u{1e}" +
@@ -24308,10 +24411,17 @@ let ja_packed : String =
 "手動\u{1e}" +
 "ステータス\u{1e}" +
 "更新日時\u{1e}" +
+"整理元を選択してください。\u{1e}" +
+"既存のフォルダも整理\u{1e}" +
+"整理を開始\u{1e}" +
+"移動しない\u{1e}" +
 "フォルダに入れない\u{1e}" +
+"削除済み。選び直してください\u{1e}" +
 "新しいチャットは「{name}」に入ります\u{1e}" +
+"移動先を選ぶか、選択したフォルダだけを使う設定をオフにしてください。\u{1e}" +
+"整理先を選択\u{1e}" +
 "元に戻す\u{1e}" +
-"元に戻すと、変更されていないピンのみ復元され、新しいフォルダは残ります。\u{1e}" +
+"元に戻すと、その後移動していないチャットが元の場所に戻ります。新しいフォルダは残ります。\u{1e}" +
 "フォルダ\u{1e}" +
 "フォルダ表示と時間表示を切り替え\u{1e}" +
 "時間\u{1e}" +
@@ -30021,8 +30131,10 @@ let ko_packed : String =
 "대화 {n}개를 정리했습니다\u{1e}" +
 "대화 {n}개를 정리했고 {m}개는 옮기지 못했습니다\u{1e}" +
 "정리 적용\u{1e}" +
+"자동으로 기존 폴더를 우선 사용하고 필요하면 새로 만듭니다.\u{1e}" +
 "취소\u{1e}" +
 "아이콘 변경\u{1e}" +
+"이름이 같은 폴더가 있습니다. 폴더 버튼으로 선택하세요.\u{1e}" +
 "닫기\u{1e}" +
 "만들기\u{1e}" +
 "\"{name}\" 폴더를 만들었습니다\u{1e}" +
@@ -30030,6 +30142,7 @@ let ko_packed : String =
 "‘{name}’ 폴더를 삭제해도 대화는 유지됩니다.\u{1e}" +
 "삭제\u{1e}" +
 "\"{name}\" 폴더를 삭제했습니다\u{1e}" +
+"정리할 위치\u{1e}" +
 "표시 모드\u{1e}" +
 "간단히\u{1e}" +
 "표준\u{1e}" +
@@ -30040,22 +30153,30 @@ let ko_packed : String =
 "여기로 끌어오거나 + 로 새 대화\u{1e}" +
 "대화를 길게 누르고 \"폴더로 이동…\"을 선택해 여기에 넣으세요\u{1e}" +
 "아이콘\u{1e}" +
+"폴더를 만들지 않고 맞지 않는 대화는 그대로 둡니다.\u{1e}" +
+"{name}(으)로 이동\u{1e}" +
 "폴더 작업 더 보기\u{1e}" +
+"이 대화를 기존 폴더로 이동\u{1e}" +
 "아래로 이동\u{1e}" +
 "대화를 이동하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"그룹을 기존 폴더로 이동\u{1e}" +
 "폴더로 이동…\u{1e}" +
 "위로 이동\u{1e}" +
+"같은 이름의 폴더가 있습니다. 이름을 바꾸거나 대상 폴더를 선택하세요.\u{1e}" +
 "폴더 이름\u{1e}" +
 "폴더 이름 입력…\u{1e}" +
 "새 폴더\u{1e}" +
 "새 대화\u{1e}" +
 "폴더에서 새 대화\u{1e}" +
+"폴더가 없습니다\u{1e}" +
+"선택한 폴더만 사용\u{1e}" +
 "이 폴더만 보기\u{1e}" +
 "한 번에 정리\u{1e}" +
 "지금은 정리안을 만들지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
-"모두 분류되어 있어 정리할 것이 없습니다\u{1e}" +
+"이동할 대화가 없습니다. 범위를 바꿔 다시 시도하세요.\u{1e}" +
 "정리할 수 있는 온라인 station이 없습니다. 온라인이 되면 다시 시도하세요\u{1e}" +
 "대화를 분석해 정리안을 만드는 중…\u{1e}" +
+"선택한 폴더를 우선 사용하고 필요하면 새로 만듭니다.\u{1e}" +
 "대화 {n}개 이동\u{1e}" +
 "새로\u{1e}" +
 "이 폴더는 만들지 않기\u{1e}" +
@@ -30066,10 +30187,14 @@ let ko_packed : String =
 "폴더 Prompt (선택)\u{1e}" +
 "목표와 규칙…\u{1e}" +
 "폴더 Prompt는 최대 {max}자입니다\u{1e}" +
+"폴더 불러오는 중…\u{1e}" +
+"삭제된 폴더 제외\u{1e}" +
 "이름 바꾸기\u{1e}" +
 "다시 시도\u{1e}" +
 "저장\u{1e}" +
 "저장했습니다\u{1e}" +
+"정리할 대화\u{1e}" +
+"폴더가 삭제되어 대화 {n}개를 건너뛰었습니다.\u{1e}" +
 "폴더 내 정렬\u{1e}" +
 "오래된순\u{1e}" +
 "만든 시간\u{1e}" +
@@ -30078,10 +30203,17 @@ let ko_packed : String =
 "직접 정렬\u{1e}" +
 "상태\u{1e}" +
 "업데이트 시간\u{1e}" +
+"정리할 대상을 하나 이상 선택하세요.\u{1e}" +
+"기존 폴더 다시 정리\u{1e}" +
+"정리 시작\u{1e}" +
+"그대로 두기\u{1e}" +
 "폴더에 넣지 않기\u{1e}" +
+"삭제됨. 다시 선택하세요\u{1e}" +
 "새 대화는 \"{name}\"에 들어갑니다\u{1e}" +
+"대상 폴더를 선택하거나 선택한 폴더만 사용하도록 한 설정을 끄세요.\u{1e}" +
+"대상 폴더 선택\u{1e}" +
 "실행 취소\u{1e}" +
-"실행 취소 시 변경되지 않은 고정만 복원하고 새 폴더는 유지합니다.\u{1e}" +
+"실행 취소 시 다시 이동하지 않은 대화는 원래 위치로 돌아가고 새 폴더는 유지됩니다.\u{1e}" +
 "폴더\u{1e}" +
 "폴더 보기와 시간 보기 전환\u{1e}" +
 "시간\u{1e}" +

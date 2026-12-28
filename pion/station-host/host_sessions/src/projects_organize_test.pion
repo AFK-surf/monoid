@@ -11,14 +11,14 @@ import "host_http"
 // one transaction.
 
 fn organize_input() -> OrganizeInput {
-  OrganizeInput::{
-    folders: [OrganizeFolder::{ name: "Ops", note: "Deploys" }, OrganizeFolder::{ name: "Docs", note: "" }],
+  OrganizeInput::{ mode: "",
+    folders: [OrganizeFolder::{ id: "", selected: false, name: "Ops", note: "Deploys" }, OrganizeFolder::{ id: "", selected: false, name: "Docs", note: "" }],
     chats: [
-      OrganizeChat::{ station: "s1", thread: 1L, title: "Fix deploy script", snippet: "", tags: [] },
-      OrganizeChat::{ station: "s1", thread: 2L, title: "Write the API guide", snippet: "the guide", tags: [] },
-      OrganizeChat::{ station: "s2", thread: 1L, title: "Billing bug", snippet: "", tags: ["bug"] },
-      OrganizeChat::{ station: "s2", thread: 2L, title: "Billing refund flow", snippet: "", tags: [] },
-      OrganizeChat::{ station: "s2", thread: 3L, title: "hi", snippet: "", tags: [] },
+      OrganizeChat::{ origin: "", station: "s1", thread: 1L, title: "Fix deploy script", snippet: "", tags: [] },
+      OrganizeChat::{ origin: "", station: "s1", thread: 2L, title: "Write the API guide", snippet: "the guide", tags: [] },
+      OrganizeChat::{ origin: "", station: "s2", thread: 1L, title: "Billing bug", snippet: "", tags: ["bug"] },
+      OrganizeChat::{ origin: "", station: "s2", thread: 2L, title: "Billing refund flow", snippet: "", tags: [] },
+      OrganizeChat::{ origin: "", station: "s2", thread: 3L, title: "hi", snippet: "", tags: [] },
     ],
   }
 }
@@ -45,8 +45,8 @@ test "a folder plan: folders given and new kept, a model's made-up chats, names 
   }
   let many = match sanitize_plan("{\"newFolders\":[" + folders.to_string() + "],\"moves\":[" + moves.to_string() + "]}", input) { Some(p) => organize_plan_json(p); None => panic("many") }
   debug_assert(many == "{\"newFolders\":[{\"name\":\"F0\"}],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"F0\"}]}", many)
-  let long : Array[OrganizeChat] = [OrganizeChat::{ station: "s", thread: 1L, title: xs(250), snippet: "", tags: [] }]
-  let given = organize_model_input(OrganizeInput::{ folders: [OrganizeFolder::{ name: "A", note: "" }], chats: long.to_imm() })
+  let long : Array[OrganizeChat] = [OrganizeChat::{ origin: "", station: "s", thread: 1L, title: xs(250), snippet: "", tags: [] }]
+  let given = organize_model_input(OrganizeInput::{ mode: "", folders: [OrganizeFolder::{ id: "", selected: false, name: "A", note: "" }], chats: long.to_imm() })
   debug_assert(given == "{\"folders\":[{\"name\":\"A\"}],\"chats\":[{\"station\":\"s\",\"thread\":1,\"title\":\"" + xs(200) + "\"}]}", given)
 }
 
@@ -123,7 +123,7 @@ test "many chats classified at once: a chat of another workspace is none here, n
 test "a folder plan's sessions: the chats' and the latest of the viewer's workspace alone" (w : World) {
   station_sys::set_world(w)
   let (_, db) = organize_two_workspaces("organize-ws")
-  let theirs = OrganizeInput::{ folders: [], chats: [OrganizeChat::{ station: "me", thread: 2L, title: "t", snippet: "", tags: [] }] }
+  let theirs = OrganizeInput::{ mode: "", folders: [], chats: [OrganizeChat::{ origin: "", station: "me", thread: 2L, title: "t", snippet: "", tags: [] }] }
   let keys = fn(rows : Array[Map[String, base_codec::Json]]) -> Array[String] { let o : Array[String] = []; for r in rows { o.push(text_column(r, "key")) }; o }
   debug_assert(keys(organize_members(db, "me", "w1", Some("w1"), organize_viewer("w1"), theirs)) == ["a"], "another workspace's chat lends none of its sessions")
   debug_assert(keys(organize_members(db, "me", "w2", Some("w1"), organize_viewer("w2"), theirs)) == ["b"], "its own")
@@ -288,4 +288,33 @@ test "a folder plan's helper candidates: api first, CLI runtimes interleaved, De
   debug_assert(!qwen_body.contains("\"thinking\"") && qwen_body.contains("\"max_tokens\":8192"), qwen_body)
   db.close()
   lrm_rm_dir(data)
+}
+
+test "personal organize limits targets by id, skips unchanged pins and permits new topics only when allowed" {
+  let body = fn(mode : String) {
+    let raw = "{\"targetMode\":\"" + mode + "\",\"folders\":[{\"id\":\"a\",\"selected\":true,\"name\":\"Same\"},{\"id\":\"b\",\"selected\":true,\"name\":\"Same\"},{\"id\":\"c\",\"name\":\"Other\"}],\"chats\":[{\"station\":\"s\",\"thread\":1,\"title\":\"X\",\"originFolder\":\"a\"},{\"station\":\"s\",\"thread\":2,\"title\":\"Y\"}]}"
+    guard base_codec::json_parse(raw) is Ok(j) && organize_input_of(j, personal=true) is Ok(i) else { panic(raw) }
+    i
+  }
+  let answer = "{\"newFolders\":[{\"name\":\"New\"}],\"moves\":[{\"station\":\"s\",\"thread\":1,\"folder\":\"a\"},{\"station\":\"s\",\"thread\":1,\"project\":\"Same\"},{\"station\":\"s\",\"thread\":1,\"folder\":\"b\"},{\"station\":\"s\",\"thread\":2,\"folder\":\"c\"},{\"station\":\"s\",\"thread\":2,\"project\":\"New\"}]}"
+  let only = body("only_selected")
+  if !organize_instructions(only).contains("Never create") || organize_model_input(only).contains("Other") { panic("pool") }
+  guard sanitize_plan(answer, only) is Some(p) && p.moves.length() == 1 && p.moves[0].folder == "b" && p.new_folders.length() == 0 else { panic("restricted move") }
+  let prefer = body("prefer_selected")
+  if !organize_instructions(prefer).contains("Prefer") || !organize_model_input(prefer).contains("selected") { panic("preference") }
+  guard sanitize_plan(answer.replace("\"c\"", "\"unknown\""), prefer) is Some(q) && q.new_folders.length() == 1 else { panic("new allowed") }
+}
+
+test "personal organize POST refuses an empty or filtered strict pool before queueing" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = organize_two_workspaces("organize-empty-pool")
+  let pool = WaitPool::new(1, 8)
+  let owner = wt_test_owner(dir)
+  for folders in ["[]", "[{\"name\":\"D\",\"id\":\"invalid id\",\"selected\":true}]", "[{\"name\":\"A\",\"id\":\"a\"},{\"name\":\"B\",\"selected\":true},{\"name\":\"C\",\"id\":\"\",\"selected\":true}]"] {
+    let body = "{\"targetMode\":\"only_selected\",\"folders\":" + folders + ",\"chats\":[{\"station\":\"s\",\"thread\":1,\"title\":\"X\"}]}"
+    let ask = host_mesh::MemberAsk::new(organize_viewer("w1"), "POST", "/folders/organize-plan", "{}", body, 1L, host_mesh::PlaneInbox::new())
+    guard member_organize(w, db, owner, pool, ask) is Some(reply) else { panic("queued empty strict pool") }
+    if reply.status != 400 || pool.held.load() != 0 { panic(reply.body) }
+  }
+  db.close()
 }

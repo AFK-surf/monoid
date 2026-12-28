@@ -56,6 +56,7 @@ pub fn fx_folders_reset() -> Unit {
   fx_arc_plan_existing.v = false
   fx_arc_used.clear()
   fx_arc_last_apply.clear()
+  fx_arc_requests.clear()
   fx_arc_deletes.clear()
   fx_arc_on.v = false
   fx_arc_zero.v = false
@@ -64,6 +65,7 @@ pub fn fx_folders_reset() -> Unit {
   fx_arc_gone.clear()
   fx_arc_sessions.clear()
   fx_arc_loose.clear()
+  fx_arc_filed.clear()
   fx_arc_plan_says.v = ""
   fx_arc_top.clear()
   fx_arc_top_shown.clear()
@@ -199,11 +201,15 @@ pub fn fx_arc_session(station : String, thread : Int) -> Option[String] {
 fn fx_arc_note_loose(items : Array[codec::Json]) -> Unit {
   guard fx_arc_on.v else { return }
   fx_arc_loose.clear()
+  fx_arc_filed.clear()
   fx_arc_used.clear()
   for it in items {
     let s = Some(it)
     match settings::field(s, "pinFolder") {
-      Some(codec::Json::String(p)) if p != "" => fx_arc_used.insert(p)
+      Some(codec::Json::String(p)) if p != "" => {
+        fx_arc_used.insert(p)
+        fx_arc_filed.push((settings::text(s, "station"), settings::number(s, "thread"), settings::text(s, "title"), p))
+      }
       _ if settings::flag(s, "pinned") => ()
       _ => fx_arc_loose.push((settings::text(s, "station"), settings::number(s, "thread"), settings::text(s, "title")))
     }
@@ -285,7 +291,7 @@ fn fx_arc_empty(have : Array[String], params : collections::OrderedMap[String, c
 ///|
 /// The plan the made-up core answers for what is in no folder: a folder for the interface's chats made, the rest sent to
 /// those there are (or made: projects-arc-zero has none).
-fn fx_arc_plan() -> codec::Json {
+fn fx_arc_plan(params : codec::Json) -> codec::Json {
   let new_folders : Array[codec::Json] = []
   let moves : Array[codec::Json] = []
   let ui_folder = "界面打磨"
@@ -295,13 +301,33 @@ fn fx_arc_plan() -> codec::Json {
   if fx_arc_zero.v {
     new_folders.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(ops_folder))])))
   }
-  for i, l in fx_arc_loose {
+  let ids = fn(key : String) {
+    collections::arr_filter_map(settings::items(Some(params), key), fn(value) {
+      match value { codec::Json::String(id) => Some(id), _ => None }
+    })
+  }
+  let sources = ids("sourceFolders")
+  let targets = ids("targetFolders")
+  if !targets.is_empty() { new_folders.clear() }
+  let candidates = if settings::flag(Some(params), "unclassified") { fx_arc_loose.copy() } else { [] }
+  for item in fx_arc_filed {
+    if sources.contains(item.3) { candidates.push((item.0, item.1, item.2)) }
+  }
+  for i, l in candidates {
     let (station, thread, title) = l
     // (every fourth stays where it is: a plan need not sort every chat)
     if i % 4 == 3 {
       continue
     }
-    moves.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("project", codec::Json::String(if i % 2 == 0 { ui_folder } else { ops_folder })), ("title", codec::Json::String(title))])))
+    let origin = fx_arc_now.get(station + ":" + thread.to_int().to_string()).unwrap_or(("", false)).0
+    let dest = if !targets.is_empty() { targets[i % targets.length()] } else if i % 2 == 0 { ui_folder } else { ops_folder }
+    if origin == dest { continue }
+    let fields = [("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("title", codec::Json::String(title)), ("originFolder", codec::Json::String(origin))]
+    if !targets.is_empty() || (!fx_arc_zero.v && dest == ops_folder) {
+      fields.push(("folder", codec::Json::String(dest)))
+      fields.push(("name", codec::Json::String(dest)))
+    } else { fields.push(("project", codec::Json::String(dest))) }
+    moves.push(settings::obj(fields))
   }
   // (`fx_arc_plan_extra`: moves a test has the plan make too, of chats in a folder already)
   for m in fx_arc_plan_extra {
@@ -358,11 +384,12 @@ fn fx_arc_call(f : Fixture, name : String, params : codec::Json, done : (Result[
       true
     }
     "folders.organizePlan" => {
+      fx_arc_requests.push(params)
       fix_later(fx_arc_plan_ms.v, fn() {
         match fx_arc_plan_says.v {
           "unreached" => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("offline"))]))))
           "none" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("newFolders", codec::Json::Array([])), ("moves", codec::Json::Array([]))]))))
-          _ => done(Ok(fx_arc_plan()))
+          _ => done(Ok(fx_arc_plan(params)))
         }
       })
       true
@@ -403,14 +430,21 @@ fn fx_arc_call(f : Fixture, name : String, params : codec::Json, done : (Result[
         let mut skipped = 0
         let taken : Array[codec::Json] = []
         let restores : Array[(String, codec::Json)] = []
-        for m in moves {
+        for index, m in moves {
           let ms = Some(m)
           let station = settings::text(ms, "station")
           let thread = settings::number(ms, "thread").to_int()
-          let p = settings::text(ms, if undo { "folder" } else { "project" })
+          let p = settings::text(ms, if undo || settings::text(ms, "folder") != "" { "folder" } else { "project" })
           let pinned = !undo || settings::flag(ms, "pinned")
           let (prev, prev_pinned) = collections::ordered_map_get_mapkey(fx_arc_now, station + ":" + thread.to_string()).unwrap_or(("", false))
-          if !undo && prev_pinned { skipped += 1; continue }
+          if !undo {
+            let origin = settings::text(ms, "originFolder")
+            if prev != origin || prev_pinned != (origin != "") { skipped += 1; continue }
+            if fx_arc_plan_says.v == "partial" {
+              if index == 0 { skipped += 1; continue }
+              if index == 1 { failed.push(m); continue }
+            }
+          }
           // A move after the plan or application takes precedence.
           let still = match settings::field(ms, "expectFolder") {
             Some(codec::Json::String(e)) => e == prev && settings::flag(ms, "expectPinned") == prev_pinned

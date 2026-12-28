@@ -151,13 +151,14 @@ fn op_chats_filter(
 }
 
 /// Multi-station organize candidates (`store::query_chat_organize_rows`): how many rows were returned.
-fn op_organize(gs : gate_session::GateSql, stations : Array[Station], include_classified : Bool, personal : Bool, limit : Int) -> Result[Int, String] {
+fn op_organize(gs : gate_session::GateSql, stations : Array[Station], include_classified : Bool, personal : Bool, limit : Int, sources~ : Option[Array[String]] = None, loose~ : Bool = true) -> Result[Int, String] {
   let (_, db) = gate_db(gs)?
+  if sources.is_some() { db.verified_tables.set(store::CHAT_FOLDERS_TASK, true) }
   let addrs : Array[String] = []
   for s in stations {
     addrs.push(s.address)
   }
-  match store::query_chat_organize_rows(db, addrs, include_classified, limit, personal~) {
+  match store::query_chat_organize_rows(db, addrs, include_classified, limit, personal~, sources~, unclassified=loose) {
     sql::SqlResult::Ok(rows) => Ok(rows.length())
     sql::SqlResult::Err(e) => Err("query_chat_organize_rows: " + sql_err(e))
   }

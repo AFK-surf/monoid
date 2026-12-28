@@ -1314,6 +1314,8 @@ pub let fx_arc_infos : Array[codec::Json] = []
 
 // origin: folders_fixture.pion
 let fx_arc_loose : Array[(String, Double, String)] = []
+let fx_arc_filed : Array[(String, Double, String, String)] = []
+pub let fx_arc_requests : Array[codec::Json] = []
 
 // origin: folders_fixture.pion
 pub let fx_arc_plan_ms : signals::Ref[Double] = signals::ref_new(900.0)

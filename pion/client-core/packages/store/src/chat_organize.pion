@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "sql"
+import "shell"
 
 /// Unclassified chats occupy two distinct ranges of the project index.
 pub fn sql_chat_unsorted(empty~ : Bool = false) -> String {
@@ -60,8 +61,72 @@ pub fn sql_folder_archived() -> String {
   "c.archived_mark = 1 AND coalesce(c.project, '') = ?2 LIMIT 1"
 }
 
+// A nonempty account builds chat_source after the first views. Until then,
+// or while chat.folders is repairing old writers' rows, never guess from an
+// incomplete column or walk the account looking for an absent JSON value.
+pub fn organize_sources_ready(db : sql::Sql) -> Bool {
+  folder_columns_ready(db) && !chat_index_waits(db, "chat_source")
+}
+
+// One ordered seek per (station, source), including SQL NULL for unclassified.
+// The correlated array holds only one window of keys. Streaming its elements
+// keeps both the statement count and the memory used by the merge bounded.
+pub fn sql_organize_selected() -> String {
+  "SELECT s.value, 0, json_extract(k.value, '$[0]'), NULL, json_extract(k.value, '$[1]'), json_extract(k.value, '$[2]') " +
+  "FROM json_each(?1) s CROSS JOIN json_each(?2) f CROSS JOIN json_each((" +
+  "SELECT json_group_array(json_array(id, last_active, ord)) FROM (" +
+  "SELECT c.id, c.last_active, c.ord FROM chat AS c INDEXED BY chat_source " +
+  "WHERE c.station = s.value AND c.pin_folder IS f.value AND c.archived = 0 AND c.pinned_at IS NULL " +
+  "AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL " +
+  "ORDER BY c.last_active DESC, c.ord, c.id LIMIT ?3))) k"
+}
+
+fn organize_before(a : ChatWindowRow, b : ChatWindowRow) -> Bool {
+  if a.last_active != b.last_active { return a.last_active > b.last_active }
+  if a.station != b.station { return a.station < b.station }
+  if a.ord != b.ord { return a.ord < b.ord }
+  a.id < b.id
+}
+
+fn organize_sources(db : sql::Sql, stations : Array[String], sources : Array[String], loose : Bool, limit : Int) -> sql::SqlResult[Array[(String, String, String)]] {
+  if !organize_sources_ready(db) { return sql::SqlResult::Err(shell::ShellError::{ message: "organize sources not ready" }) }
+  let addresses : Array[base_codec::Json] = []
+  for st in stations { addresses.push(base_codec::json_str(st)) }
+  let ids : Array[base_codec::Json] = []
+  if loose { ids.push(base_codec::json_null()) }
+  let seen : Map[String, Bool] = Map::new()
+  for id in sources {
+    if id == "" || seen.contains(id) { continue }
+    seen.set(id, true)
+    ids.push(base_codec::json_str(id))
+  }
+  if ids.is_empty() { return sql::SqlResult::Ok([]) }
+  let params = [
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addresses))),
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))),
+    sql::SqlParam::Int(limit),
+  ]
+  let top : Array[ChatWindowRow] = []
+  match db.query_each(sql_organize_selected(), params, fn(r : sql::SqlRow) -> Bool {
+    let row = window_row(r)
+    if top.length() == limit && !organize_before(row, top[limit - 1]) { return true }
+    let mut lo = 0
+    let mut hi = top.length()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if organize_before(row, top[mid]) { hi = mid } else { lo = mid + 1 }
+    }
+    top.insert(lo, row)
+    if top.length() > limit { let _ = top.pop() }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => organize_payloads(db, top)
+  }
+}
+
 /// The chats a one-step tidy asks to sort, each with its station, id and raw `json`.
-pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false) -> sql::SqlResult[Array[(String, String, String)]] {
+pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false, unclassified~ : Bool = true, sources~ : Option[Array[String]] = None) -> sql::SqlResult[Array[(String, String, String)]] {
   if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
   let place : Map[String, Int] = Map::new()
   let uniq : Array[String] = []
@@ -71,9 +136,13 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
     place.set(st, i)
     uniq.push(st)
   }
+  // New clients always specify the scope, including [] for unclassified
+  // alone. Older calls without the field keep their original tie ordering.
+  if personal && sources is Some(ids) { return organize_sources(db, uniq, ids, unclassified, limit) }
   let set = in_order(uniq)
   if personal || include_classified {
     let from_json = personal && (db.indexes_later.contains("chat_pin_folder") || !folder_columns_ready(db))
+    if personal && !unclassified { return sql::SqlResult::Ok([]) }
     let stmt = if personal { sql_chat_organize_personal(from_json~) } else { sql_chat_unlocked() }
     let probe = if limit >= 2147483647 { 2147483647 } else { limit + 1 }
     let rows : Array[ChatWindowRow] = []
@@ -144,6 +213,10 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
     if top.length() == limit { break }
     top.push(row)
   }
+  organize_payloads(db, top)
+}
+
+fn organize_payloads(db : sql::Sql, top : Array[ChatWindowRow]) -> sql::SqlResult[Array[(String, String, String)]] {
   if top.length() == 0 { return sql::SqlResult::Ok([]) }
   let payloads = match query_chat_window_payloads(db, top) {
     sql::SqlResult::Ok(ps) => ps

@@ -137,7 +137,7 @@ fn proj_rule_node(parent : view::View) -> Unit {
   |> ignore
 }
 
-fn proj_picker_item_row(parent : view::View, label : () -> String, selected : () -> Bool, on_pick : () -> Unit, lead? : (view::View) -> Unit) -> Unit {
+fn proj_picker_item_row(parent : view::View, label : () -> String, selected : () -> Bool, on_pick : () -> Unit, lead? : (view::View) -> Unit, note? : () -> String) -> Unit {
   sf::panel_content_row_node(parent, label, fn(_) { on_pick() }, highlighted=sf::lit_node, fn(b) {
     sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     b.radius(.Is(sf::menu_item_corner()), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
@@ -152,6 +152,11 @@ fn proj_picker_item_row(parent : view::View, label : () -> String, selected : ()
       .allow_ellipsis(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
       |> ignore
+      if note is Some(detail) {
+        w.show(at_once=true, fn() { detail() != "" }, fn(line) {
+          sf::words_node(line, detail, fn() { sf::theme().rows.note }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      }
     }, loc="src/sfpages/chat_project_node.pion@stillfail")
     |> ignore
     b.show(selected, at_once=true, fn(chk) {

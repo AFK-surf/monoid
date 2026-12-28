@@ -8,12 +8,15 @@ import "signals"
 /// A folder a tidy-up plan makes: its name and the prompt it starts with ("" none).
 #derive(Eq)
 pub struct OrganizeFolder {
+  pub draft : String
   pub name : String
   pub note : String
 }
 
 #derive(Eq)
 pub struct OrganizeMove {
+  pub folder : String
+  pub origin : String
   pub station : String
   pub thread : Double
   pub name : String
@@ -25,6 +28,7 @@ pub struct OrganizeApplied {
   pub failed : Int
   pub failed_moves : Array[OrganizeMove]
   pub skipped : Int
+  pub deleted : Int
   pub undo : Array[codec::Json]
 }
 
@@ -68,7 +72,7 @@ pub fn organize_plan_of(v : codec::Json) -> OrganizePlan {
   for f in settings::items(s, "newFolders") {
     let name = settings::text(Some(f), "name").trim()
     if name != "" && !collections::arr_iter(new_folders).any(fn(x) { x.name == name }) {
-      new_folders.push(OrganizeFolder::{ name, note: settings::text(Some(f), "note") })
+      new_folders.push(OrganizeFolder::{ name, draft: settings::text(Some(f), "draftId"), note: settings::text(Some(f), "note") })
     }
   }
   let moves : Array[OrganizeMove] = []
@@ -85,10 +89,12 @@ pub fn organize_plan_of(v : codec::Json) -> OrganizePlan {
 ///|
 fn organize_move_of(m : codec::Json) -> Option[OrganizeMove] {
   let ms = Some(m)
-  match (settings::field(ms, "station"), settings::field(ms, "thread"), settings::field(ms, "project")) {
-    (Some(codec::Json::String(st)), Some(codec::Json::Number(t, _)), Some(codec::Json::String(p))) =>
+  let folder = settings::text(ms, "folder")
+  let p = settings::text(ms, if folder == "" { "project" } else { "name" })
+  match (settings::field(ms, "station"), settings::field(ms, "thread")) {
+    (Some(codec::Json::String(st)), Some(codec::Json::Number(t, _))) if p != "" || folder != "" =>
     Some(OrganizeMove::{
-      station: st,
+      station: st, folder, origin: settings::text(ms, "originFolder"),
       thread: t,
       name: p,
       title: settings::text(ms, "title"),
@@ -104,6 +110,7 @@ pub fn organize_applied_of(v : codec::Json) -> OrganizeApplied {
     failed_moves: collections::arr_filter_map(settings::items(s, "failedMoves"), organize_move_of),
     failed: settings::number(s, "failed").to_int(),
     skipped: settings::number(s, "skipped").to_int(),
+    deleted: settings::number(s, "deleted").to_int(),
     undo: settings::items(s, "undo"),
   }
 }
@@ -111,21 +118,28 @@ pub fn organize_applied_of(v : codec::Json) -> OrganizeApplied {
 fn organize_plan_json(ws : String, plan : OrganizePlan) -> codec::Json {
   let folders = collections::arr_map(plan.new_folders, fn(f) {
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(f.name))])
+    if f.draft != "" { m.set("draftId", codec::Json::String(f.draft)) }
     if f.note != "" {
       m.set("note", codec::Json::String(f.note))
     }
     codec::Json::Object(m)
   })
   let moves = collections::arr_map(plan.moves, fn(m) {
-    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(m.station)), ("thread", codec::Json::Number(m.thread, Option::None)), ("project", codec::Json::String(m.name))])
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(m.station)), ("thread", codec::Json::Number(m.thread, Option::None)), ("originFolder", if m.origin == "" { codec::Json::Null } else { codec::Json::String(m.origin) })])
+    if m.folder != "" { o.set("folder", codec::Json::String(m.folder)) } else { o.set("project", codec::Json::String(m.name)) }
     codec::Json::Object(o)
   })
   codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("newFolders", codec::Json::Array(folders)), ("moves", codec::Json::Array(moves))]))
 }
 
 ///|
-pub fn folders_organize_plan(src : Source, ws : String, on_done : (Result[OrganizePlan, String]) -> Unit) -> Unit {
+pub fn folders_organize_plan(src : Source, ws : String, unclassified : Bool, sources : Array[String], targets : Array[String], only : Bool, on_done : (Result[OrganizePlan, String]) -> Unit) -> Unit {
+  if only && targets.is_empty() { on_done(Err(sf::t("web-main.folders.target_required"))); return }
   let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
+  body.set("unclassified", if unclassified { codec::Json::True } else { codec::Json::False })
+  body.set("sourceFolders", codec::Json::Array(collections::arr_map(sources, fn(id) { codec::Json::String(id) })))
+  body.set("targetFolders", codec::Json::Array(collections::arr_map(targets, fn(id) { codec::Json::String(id) })))
+  body.set("targetMode", codec::Json::String(if targets.is_empty() { "auto" } else if only { "only_selected" } else { "prefer_selected" }))
   (src.call)("folders.organizePlan", codec::Json::Object(body), fn(res) {
     match res {
       Ok(v) => on_done(Ok(organize_plan_of(v)))
