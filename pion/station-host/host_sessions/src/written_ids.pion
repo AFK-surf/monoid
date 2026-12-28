@@ -8,7 +8,8 @@ import "station_sys"
 // that name in its session file with the message (a prompt's `uuid`, a queued one's `source_uuid`) as it takes it. Where
 // the station, the runner and Claude Code all went at once, or Claude Code alone (written_held.pion `written_gone`),
 // nobody is left to ask what it had: the file is. One it has is not given again. One it never had, though the store says
-// delivered, is. Where that is not certain the store is believed as before. The rows of a turn go as the next begins.
+// delivered, is. Where that is not certain the store is believed as before. The rows of a turn go as it ends (where no
+// runner is held and no unread steer remains), as the next begins, or when pruned.
 let WRITTEN_IDS_DDL : String = "CREATE TABLE IF NOT EXISTS written_ids (session TEXT NOT NULL, turn TEXT NOT NULL, uuid TEXT NOT NULL, sid TEXT NOT NULL, at INTEGER NOT NULL, kind INTEGER NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, uuid, kind, thread, n)) WITHOUT ROWID"
 
 fn written_ids_kept(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] { db.has_schema("table", "written_ids") }
@@ -87,6 +88,52 @@ fn written_ids_begin(db : sql_db::Db, key : String, turn : String) -> Result[Uni
   handed_unread_forget(db, key)?
   if written_ids_kept(db)? { let _ = db.run("DELETE FROM written_ids WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(turn)])? }
   Ok(())
+}
+
+// `turn` of `key` ended without holding its runner to read its session file: its names go unless unread steers remain
+// for it (written_steers.pion).
+fn written_ids_end(db : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  if !written_ids_kept(db)? { return Ok(()) }
+  let whose = [base_codec::json_str(key), base_codec::json_str(turn)]
+  if written_steers_kept(db)? && db.first("SELECT 1 FROM main.written_steers WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_some() { return Ok(()) }
+  let _ = db.run("DELETE FROM main.written_ids WHERE session=?1 AND turn=?2", whose)?
+  Ok(())
+}
+
+// Stale `(session, turn)` pairs safe to prune: rows with no matching turn row, turns already ended (other than
+// `other: cut off by restart`), or turns superseded by a newer turn for the same session.
+let WRITTEN_IDS_PRUNE_SQL : String = "WITH pairs AS MATERIALIZED (SELECT DISTINCT session, turn FROM main.written_ids) SELECT p.session, p.turn FROM pairs p LEFT JOIN main.turns t ON t.id = p.turn AND t.session_key = p.session WHERE t.id IS NULL OR (t.ended_at IS NOT NULL AND COALESCE(t.detail, '') <> 'other: cut off by restart') OR p.turn <> COALESCE((SELECT u.id FROM main.turns u WHERE u.session_key = p.session ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1), '') LIMIT ?1"
+
+// Prune up to `limit` stale `(session, turn)` pairs from `main.written_ids` in one small transaction, never touching
+// active or held sessions, open or restart-cut-off latest turns, or turns with rows in `main.written_steers`.
+// Returns `true` when another batch may remain.
+fn written_ids_prune_stale(db : sql_db::Db, owner : TurnOwner, limit~ : Int = 64) -> Result[Bool, sql_db::SqlError] {
+  if limit <= 0 || !written_ids_kept(db)? { return Ok(false) }
+  let rows = db.all(WRITTEN_IDS_PRUNE_SQL, [base_codec::json_int(limit)])?
+  if rows.length() == 0 { return Ok(false) }
+  let has_steers = written_steers_kept(db)?
+  let stale : Array[(String, String)] = []
+  for r in rows {
+    let key = text_column(r, "session")
+    let turn = text_column(r, "turn")
+    if owner.active.contains(key) || owner.failover.held_runners.contains(key) { continue }
+    if has_steers && db.first("SELECT 1 FROM main.written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(turn)])?.is_some() { continue }
+    stale.push((key, turn))
+  }
+  if stale.length() == 0 { return Ok(false) }
+  let del_sql = if has_steers {
+    "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2 AND NOT EXISTS (SELECT 1 FROM main.written_steers ws WHERE ws.session=?1 AND ws.turn=?2)"
+  } else {
+    "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2"
+  }
+  let deleted = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let mut n = 0
+    for p in stale {
+      n += t.run(del_sql, [base_codec::json_str(p.0), base_codec::json_str(p.1)])?
+    }
+    Ok(n)
+  })?
+  Ok(rows.length() >= limit && deleted > 0)
 }
 
 fn written_ids_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {

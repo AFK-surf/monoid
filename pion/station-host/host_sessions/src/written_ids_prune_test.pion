@@ -1,0 +1,250 @@
+// Turn-end cleanup (`written_ids_end`) and batched stale-row pruning (`written_ids_prune_stale`) for `written_ids`.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn wip_count(db : sql_db::Db, sql : String, params~ : Array[base_codec::Json] = []) -> Int64 {
+  match db.first(sql, params) {
+    Ok(Some(r)) => int_column(r, "c")
+    Ok(None) => 0L
+    Err(e) => panic("wip_count failed: " + e.message)
+  }
+}
+
+fn wip_insert_row(db : sql_db::Db, key : String, turn : String, uuid : String, n : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO main.written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES(?1,?2,?3,'sid',2050,0,1,?4)",
+      [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_str(uuid), base_codec::json_int(n)],
+    ).is_ok(),
+    "insert written_ids " + key + ":" + turn,
+  )
+}
+
+fn wip_pairs(db : sql_db::Db) -> Array[String] {
+  wid_pairs_sorted(db, "SELECT DISTINCT session, turn FROM main.written_ids")
+}
+
+fn wip_seed_ended_turn(db : sql_db::Db, key : String, turn : String, started_at : Int64, ended_at_sql : String, detail_sql : String) -> Unit {
+  debug_assert(
+    db.exec(
+      "INSERT INTO main.turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('" +
+      turn + "','" + key + "',1,'message','cc1'," + started_at.to_string() + "," + ended_at_sql + "," + detail_sql + ")",
+    ).is_ok(),
+    "insert turn " + key + ":" + turn,
+  )
+}
+
+fn wip_seed_held(owner : TurnOwner, key : String) -> Unit {
+  owner.failover.held_runners.set(key, HeldRunner::{
+    id: "r-" + key,
+    who: None,
+    at: 2000L,
+    due: 2000L,
+    wait: HELD_FIRST_MS,
+    asked: false,
+    away: false,
+    look: None,
+    gone: false,
+    notices_upto: 0L,
+  })
+}
+
+fn wip_query_us(db : sql_db::Db, body : () -> Unit) -> Int64 {
+  let t0 = clock_monotonic_us()
+  body()
+  clock_monotonic_us() - t0
+}
+
+test "written ids end: clears ended turn only, preserves written_steers, and handles missing tables" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wip-end")
+  let db = hr_open_db(dir)
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "missing written_ids is a no-op")
+
+  debug_assert(db.exec(WRITTEN_IDS_DDL).is_ok(), "create written_ids")
+  wip_insert_row(db, "s1", "t1", "u1", 1)
+  wip_insert_row(db, "s1", "t1", "u2", 2)
+  wip_insert_row(db, "s1", "t2", "u3", 3)
+  wip_insert_row(db, "s2", "t1", "u4", 4)
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "end without written_steers table")
+  debug_assert(wip_pairs(db).join(",") == "s1:t2,s2:t1", "only target (session, turn) removed: " + wip_pairs(db).join(","))
+
+  debug_assert(db.exec(WRITTEN_STEERS_DDL).is_ok(), "create written_steers")
+  wip_insert_row(db, "s1", "t1", "u5", 5)
+  debug_assert(db.exec("INSERT INTO main.written_steers(session,turn,kind,thread,n) VALUES('s1','t1',0,1,5)").is_ok(), "seed steer")
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "end with matching steer")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='s1' AND turn='t1'") == 1L, "matching written_steers preserves rows")
+
+  debug_assert(db.exec("DELETE FROM main.written_steers WHERE session='s1' AND turn='t1'").is_ok(), "clear steer")
+  debug_assert(written_ids_end(db, "s1", "t1").is_ok(), "end after steer cleared")
+  debug_assert(wip_pairs(db).join(",") == "s1:t2,s2:t1", "cleared once steer is gone")
+  ws_close(dir, db)
+}
+
+test "written ids end: actor_handle_ended_with clears normal and error ends while keeping held agent_gone runners" (w : World) {
+  station_sys::set_world(w)
+
+  // Normal completion clears written_ids immediately.
+  let (dir_ok, db_ok, owner_ok, _) = wid_gone(w, "wip-actor-ok")
+  let engine_ok = r2_test_engine(dir_ok, owner_ok.events)
+  debug_assert(wip_count(db_ok, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "seeded ok")
+  let _ = actor_handle_ended_with(Some(w), None, engine_ok, db_ok, owner_ok, WS_KEY, "t", None, dir_ok, 2500L, 2500L)
+  debug_assert(!owner_ok.failover.held_runners.contains(WS_KEY), "ok not held")
+  debug_assert(wip_count(db_ok, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "normal completion clears written_ids")
+  engine_ok.close()
+  ws_close(dir_ok, db_ok)
+
+  // Ordinary non-gone error clears written_ids immediately.
+  let (dir_err, db_err, owner_err, _) = wid_gone(w, "wip-actor-err")
+  let engine_err = r2_test_engine(dir_err, owner_err.events)
+  debug_assert(wip_count(db_err, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "seeded err")
+  let _ = actor_handle_ended_with(Some(w), None, engine_err, db_err, owner_err, WS_KEY, "t", Some("runner failed"), dir_err, 2500L, 2500L)
+  debug_assert(!owner_err.failover.held_runners.contains(WS_KEY), "ordinary error not held")
+  debug_assert(wip_count(db_err, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "ordinary error clears written_ids")
+  engine_err.close()
+  ws_close(dir_err, db_err)
+
+  // agent_gone with held runner keeps written_ids until written_ids_settle runs.
+  let (dir_gone, db_gone, owner_gone, _) = wid_gone(w, "wip-actor-gone")
+  let engine_gone = r2_test_engine(dir_gone, owner_gone.events)
+  wid_file(dir_gone, wid_answer(1000L))
+  debug_assert(wip_count(db_gone, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "seeded gone")
+  let _ = actor_handle_ended_with(
+    Some(w),
+    None,
+    engine_gone,
+    db_gone,
+    owner_gone,
+    WS_KEY,
+    "t",
+    Some("agent exited (code 1)"),
+    dir_gone,
+    2500L,
+    2500L,
+    fail_kind=TurnFailKind::Exited,
+  )
+  debug_assert(owner_gone.failover.held_runners.contains(WS_KEY), "agent_gone holds runner")
+  debug_assert(wip_count(db_gone, "SELECT COUNT(*) AS c FROM main.written_ids") == 1L, "held runner must preserve written_ids")
+  let found : Map[String, Bool] = Map::new()
+  debug_assert(written_ids_settle(db_gone, WS_KEY, "", "t", found, 2600L).is_ok(), "settle held runner")
+  debug_assert(wip_count(db_gone, "SELECT COUNT(*) AS c FROM main.written_ids") == 0L, "written_ids_settle deletes rows")
+  engine_gone.close()
+  ws_close(dir_gone, db_gone)
+}
+
+test "written ids prune stale: removes only stale rows across all seven categories" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone(w, "wip-prune-cats")
+  wid_clear_tables(db)
+
+  // (1) Ended normal turn on an archived session -> PRUNED
+  wid_seed_case(db, "cat-1-ended-arch", "claude", "NULL", true, "t1", 1000L, "2000", "'ok'", 2)
+  // (2) Orphan row with no turns row -> PRUNED
+  fo_seed_session(db, "cat-2-orphan", "claude", "cc1", 0, "NULL", "opus")
+  wip_insert_row(db, "cat-2-orphan", "t-missing", "u-orphan-1", 1)
+  wip_insert_row(db, "cat-2-orphan", "t-missing", "u-orphan-2", 2)
+  // (3) Superseded `other: cut off by restart` turn -> PRUNED
+  wid_seed_case(db, "cat-3-superseded", "claude", "NULL", false, "t-old-cut", 1000L, "2000", "'other: cut off by restart'", 2)
+  wip_seed_ended_turn(db, "cat-3-superseded", "t-new", 2500L, "2600", "'ok'")
+  // (4a) Open turn (`ended_at IS NULL`) -> KEPT
+  wid_seed_case(db, "cat-4a-open", "claude", "NULL", false, "t-open", 1000L, "NULL", "NULL", 2)
+  // (4b) Session currently in `owner.active` (even with ended turn) -> KEPT
+  wid_seed_case(db, "cat-4b-active", "claude", "NULL", false, "t-act", 1000L, "2000", "'ok'", 2)
+  owner.active.set("cat-4b-active", r2_make_run("cc1", "t-act", ["cc1"]))
+  // (5) Latest turn with `other: cut off by restart` -> KEPT
+  wid_seed_case(db, "cat-5-cutoff-latest", "claude", "NULL", false, "t-cut", 1000L, "2000", "'other: cut off by restart'", 2)
+  // (6) Session in `owner.failover.held_runners` -> KEPT
+  wid_seed_case(db, "cat-6-held", "claude", "NULL", false, "t-held", 1000L, "2000", "'ok'", 2)
+  wip_seed_held(owner, "cat-6-held")
+  // (7) Turn with row in `main.written_steers` -> KEPT
+  wid_seed_case(db, "cat-7-steer", "claude", "NULL", false, "t-steer", 1000L, "2000", "'ok'", 2)
+  debug_assert(db.exec("INSERT INTO main.written_steers(session,turn,kind,thread,n) VALUES('cat-7-steer','t-steer',0,1,0)").is_ok(), "seed steer")
+
+  let more = match written_ids_prune_stale(db, owner) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(!more, "single batch under limit finishes")
+  let got = wip_pairs(db).join(",")
+  let want = "cat-4a-open:t-open,cat-4b-active:t-act,cat-5-cutoff-latest:t-cut,cat-6-held:t-held,cat-7-steer:t-steer"
+  debug_assert(got == want, "kept mismatch: got=" + got + " want=" + want)
+
+  // Missing `written_steers` table still prunes stale rows cleanly.
+  debug_assert(db.exec("DROP TABLE main.written_steers").is_ok(), "drop written_steers")
+  wid_seed_case(db, "cat-extra", "claude", "NULL", false, "t-extra", 1000L, "2000", "'ok'", 1)
+  debug_assert(written_ids_prune_stale(db, owner) is Ok(false), "prune without written_steers")
+  debug_assert(wip_count(db, "SELECT COUNT(*) AS c FROM main.written_ids WHERE session='cat-extra'") == 0L, "cat-extra removed")
+
+  // Missing `written_ids` table returns Ok(false).
+  debug_assert(db.exec("DROP TABLE main.written_ids").is_ok(), "drop written_ids")
+  debug_assert(written_ids_prune_stale(db, owner) is Ok(false), "missing written_ids returns false")
+  ws_close(dir, db)
+}
+
+test "written ids prune stale: batches by limit and stops when all candidates are skipped" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone(w, "wip-prune-batch")
+  wid_clear_tables(db)
+  for i in 0..<5 {
+    let k = "stale-" + i.to_string()
+    wid_seed_case(db, k, "claude", "NULL", true, "t-" + k, 1000L, "2000", "'ok'", 2)
+  }
+  debug_assert(written_ids_prune_stale(db, owner, limit=2) is Ok(true), "batch 1")
+  debug_assert(wip_pairs(db).length() == 3, "3 pairs left after batch 1")
+  debug_assert(written_ids_prune_stale(db, owner, limit=2) is Ok(true), "batch 2")
+  debug_assert(wip_pairs(db).length() == 1, "1 pair left after batch 2")
+  debug_assert(written_ids_prune_stale(db, owner, limit=2) is Ok(false), "batch 3")
+  debug_assert(wip_pairs(db).length() == 0, "0 pairs left after batch 3")
+
+  // All candidates skipped -> returns Ok(false) rather than spinning forever.
+  wid_seed_case(db, "skip-act", "claude", "NULL", false, "t-act", 1000L, "2000", "'ok'", 1)
+  owner.active.set("skip-act", r2_make_run("cc1", "t-act", ["cc1"]))
+  wid_seed_case(db, "skip-held", "claude", "NULL", false, "t-held", 1000L, "2000", "'ok'", 1)
+  wip_seed_held(owner, "skip-held")
+  wid_seed_case(db, "skip-steer", "claude", "NULL", false, "t-steer", 1000L, "2000", "'ok'", 1)
+  debug_assert(db.exec("INSERT INTO main.written_steers(session,turn,kind,thread,n) VALUES('skip-steer','t-steer',0,1,0)").is_ok(), "seed skip steer")
+  debug_assert(written_ids_prune_stale(db, owner, limit=2) is Ok(false), "all skipped stops immediately")
+  debug_assert(wip_pairs(db).length() == 3, "all skipped pairs kept")
+  ws_close(dir, db)
+}
+
+test "written ids prune stale: synthetic WRITTEN_IDS_LEFT_SQL vm_steps benchmark (180 stale + 5 open)" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone(w, "wip-prune-bench")
+  wid_clear_tables(db)
+  for i in 0..<180 {
+    let k = "arch-" + i.to_string()
+    wid_seed_case(db, k, "claude", "NULL", true, "t-" + k, 1000L, "2000", "'ok'", 3)
+    wid_add_prior_turns(db, k, 3)
+  }
+  for i in 0..<5 {
+    let k = "open-" + i.to_string()
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, "NULL", "NULL", 2)
+    wid_add_prior_turns(db, k, 3)
+  }
+  let mut before_res : Array[String] = []
+  let mut before_us = 0L
+  let before_steps = plq_steps(db, fn() -> Unit {
+    before_us = wip_query_us(db, fn() -> Unit { before_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
+  })
+  debug_assert(before_res.length() == 5, "before active count")
+
+  let mut batches = 0
+  let mut more = true
+  while more {
+    more = match written_ids_prune_stale(db, owner) { Ok(v) => v; Err(e) => panic(e.message) }
+    batches += 1
+    debug_assert(batches <= 10, "bounded batch count")
+  }
+  debug_assert(batches == 3, "180 stale pairs take 3 batches of 64, got=" + batches.to_string())
+  debug_assert(wip_pairs(db).length() == 5, "only 5 open pairs remain")
+
+  let mut after_res : Array[String] = []
+  let mut after_us = 0L
+  let after_steps = plq_steps(db, fn() -> Unit {
+    after_us = wip_query_us(db, fn() -> Unit { after_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
+  })
+  debug_assert(after_res == before_res, "result unchanged after pruning")
+  debug_assert(after_steps > 0 && after_steps * 5 < before_steps, "vm_steps before=" + before_steps.to_string() + " after=" + after_steps.to_string())
+  io_println(w, "BENCH WRITTEN_IDS_LEFT_SQL before_steps=" + before_steps.to_string() + " after_steps=" + after_steps.to_string() + " before_us=" + before_us.to_string() + " after_us=" + after_us.to_string() + " batches=" + batches.to_string())
+  ws_close(dir, db)
+}

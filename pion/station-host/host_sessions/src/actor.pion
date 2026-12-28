@@ -941,6 +941,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let live = ActorLive::new()
       let live_pools = [waits, grants, decisions, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool, suggests]
       let mut seen_console_only = is_console_only_mode(owner.borrow.share)
+      let mut written_ids_prune_left = true
+      let mut written_ids_prune_errs = 0
       starting.say(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -1278,6 +1280,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
+        if serving && written_ids_prune_left && !owner.leaving() {
+          match written_ids_prune_stale(db, owner) {
+            Ok(more) => {
+              written_ids_prune_left = more
+              written_ids_prune_errs = 0
+            }
+            Err(_) => {
+              written_ids_prune_errs += 1
+              if written_ids_prune_errs >= 3 { written_ids_prune_left = false }
+            }
+          }
+        }
         watch.at_phase(PHASE_TIMERS_CALLS)
         // (a deadline: a call that keeps a new message from the agent goes to the background, message_first.pion)
         let held_ms = move_held_calls(w, owner, owner.mono_ms())
@@ -1356,7 +1370,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let said_ts_wait = sayer.pending_said_ts.next_delay_ms(owner.mono_ms())
         if said_ts_wait >= 0L && (wait_ms < 0L || said_ts_wait < wait_ms) { wait_ms = said_ts_wait }
-        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
+        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() || (serving && written_ids_prune_left && written_ids_prune_errs == 0 && !owner.leaving()) {
           wait_ms = 0L
         }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
@@ -3001,8 +3015,14 @@ fn actor_handle_ended_with(
     if error is Some(e) && agent_gone(e, fail_kind) {
       match w_opt { Some(w) => written_gone(w, db, owner, key, turn, notices_upto=running_notices_upto(run)); None => () }
       // (none to look in: what the turn did says it)
-      if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
-    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }) }
+      if !owner.failover.held_runners.contains(key) {
+        owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new()))
+        let _ = written_ids_end(db, key, turn)
+      }
+    } else {
+      owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded })
+      if !owner.failover.held_runners.contains(key) { let _ = written_ids_end(db, key, turn) }
+    }
     if error.is_some() && owner.notices.failed.contains(key) {
       owner.notices.mark_failed(key, running_notices_upto(run))
     }
