@@ -929,7 +929,7 @@ fn Mesh::promote(self : Mesh, place : Place, way : Way, why : String) -> Unit {
     Some(before) => self.count(place.peer, before)
     None => ()
   }
-  let taken = Opening::new(place, way.link.credentials, false)
+  let taken = Opening::new(place, way.link.credentials, false, renew_credentials=way.link.renew_credentials)
   taken.result = Some(Opened::Open(way.link))
   let _ = taken.done.succeed(way.link)
   self.set_opening(taken)
@@ -1261,7 +1261,7 @@ fn Mesh::apply_ways(self : Mesh, place : Place, theirs : Option[Array[String]], 
             // (on demand with nothing on it, none left to go on: let go of into standby, dialled again by the next
             // to ask; `idle_on_demand`)
             if !(self.idle_on_demand(place) && self.release(place.peer, link_scope=place.link_scope)) {
-              let _ = self.dial(place, c.credentials, false, asker="again")
+              let _ = self.dial(place, c.credentials, false, asker="again", renew_credentials=c.renew_credentials)
             }
           }
           None => ()

@@ -342,3 +342,80 @@ test "short_ttl_renew: note_renewed wakes 300s timer when pushed a shorter 120s 
   str_must(!link.gone.is_done() && door.expired_kicks == 0, "link survived past pushed short exp")
   woke_close(net, client, server)
 }
+
+test "short_ttl_renew: in-flight renew_k superseded by note_renewed ignores late failure and reschedules on new short TTL" {
+  let net = SimNet::new()
+  let (client, server, door) = str_make_pair(net)
+  let t0 = net.rt.now()
+  let exp1 = t0 + 600000L
+  let exp_pushed = t0 + 275000L
+  let exp_next = t0 + 600000L
+  let renew_calls = [0]
+  let held_cb : Array[Option[(effect::Exit[Presented]) -> Unit]] = [None]
+  let creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(Presented::new("cred:init:exp:" + exp1.to_string(), renew_in_ms=150000)))
+  }
+  let renew_creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    renew_calls[0] += 1
+    if renew_calls[0] == 1 {
+      // Hold the first in-flight renewal so note_renewed can overtake it.
+      held_cb[0] = Some(k)
+    } else {
+      k(effect::Exit::Succeeded(Presented::new("cred:after-race:exp:" + exp_next.to_string(), renew_in_ms=150000)))
+    }
+  }
+  let box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      server.device_id(),
+      creds,
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      theirs=Some([sim_r1]),
+      renew_credentials=Some(renew_creds),
+    )
+  })
+  ht_advance(net, 500)
+  let link = match box[0] { Some(l) => l; None => panic("link failed") }
+
+  // Advance to t=150s so renew_k starts renew_creds #1 and blocks waiting for it.
+  ht_advance(net, 150500)
+  str_must(renew_calls[0] == 1 && held_cb[0].is_some(), "first renewal is in flight")
+
+  // External push delivers a shorter 120s credential (exp at t0+275s, renew_in_ms=60s).
+  let pushed_cred = "cred:pushed:exp:" + exp_pushed.to_string()
+  let pushed_ok = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.exchange_k(pushed_cred, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) {
+        link.note_renewed(pushed_cred, renew_in_ms=60000)
+        pushed_ok[0] = true
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  ht_advance(net, 500)
+  str_must(pushed_ok[0], "push exchange succeeded while old renewal was in flight")
+
+  // Old in-flight renewal now arrives late with cred_epoch_changed failure: must be ignored!
+  match held_cb[0] {
+    Some(cb) => cb(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+    None => panic("missing held_cb")
+  }
+  ht_advance(net, 500)
+  str_must(link.usable() && !link.renewal_failed, "late failure from superseded renewal must not mark link renewal_failed")
+  str_must(link.credential == pushed_cred, "link keeps pushed credential")
+
+  // Advance 65s (to ~217s, before exp_pushed=275s): renew_k must continue on the new 60s schedule.
+  ht_advance(net, 65000)
+  str_must(renew_calls[0] >= 2, "renew loop stayed alive and fired on new 60s schedule")
+  str_must(link.credential == "cred:after-race:exp:" + exp_next.to_string(), "link renewed to cred:after-race")
+  ht_advance(net, 70000)
+  str_must(link.usable() && door.expired_kicks == 0, "link survived past pushed exp without expired kicks")
+  woke_close(net, client, server)
+}
