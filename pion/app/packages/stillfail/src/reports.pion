@@ -1122,6 +1122,30 @@ fn report_bar_tick() -> Unit {
 }
 
 ///|
+/// Encodes the monotonic uptime ms from `hostapi::event_time()` as signed 32-bit `(hi, lo)` words for Android
+/// `Reports.tell("placed", ...)`. Non-positive, non-finite, or overflowing values encode as `(0, 0)` (non-touch).
+fn android_tap_event_ms_parts(event_ms : Double) -> (Int, Int) {
+  if event_ms.is_nan() || event_ms.is_inf() || event_ms <= 0.0 || event_ms > 9223372036854.0 {
+    return (0, 0)
+  }
+  let ms = event_ms.to_int64()
+  ((ms >> 32).to_int(), (ms & 0xFFFFFFFFL).to_int())
+}
+
+///|
+/// Forwards a bar switch placement to Android's `BarTiming.java` together with the triggering input event's
+/// timestamp from `hostapi::event_time()`. Non-touch navigation runs outside a touch/pointer callback, where
+/// `hostapi::event_time()` is `-1.0` and encodes as `(0, 0)`.
+fn android_tell_placed(
+  from : String,
+  to : String,
+  tell : (String, String, String, Int, Int) -> Int,
+) -> Unit {
+  let (hi, lo) = android_tap_event_ms_parts(hostapi::event_time())
+  tell("placed", from, to, hi, lo) |> ignore
+}
+
+///|
 /// Reports cumulative ms parsing the core's JSON (`core::decode_ms_total`, JSON parsed alone: a bus frame's read is
 /// `core::bus_decode_ms_total`'s) since the active Android `bar_switch` began to `BarTiming.java`.
 fn android_tell_bar_decode() -> Unit {
@@ -1506,7 +1530,7 @@ fn reports_start() -> Unit {
     } else {
       android_tell_bar_decode()
       android_bar_decode_start.v = decode_now
-      host_tell("placed", from, to, 0, 0) |> ignore
+      android_tell_placed(from, to, host_tell)
     }
   }
   let on_built = fn(place : String) {

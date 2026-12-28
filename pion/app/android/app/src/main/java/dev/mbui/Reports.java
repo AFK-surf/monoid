@@ -93,9 +93,9 @@ final class Reports {
             case "bar_decode":
                 BarTiming.setDecodeMs(n / 100.0);
                 return 0;
-            // a place's page put on the stack: the place left ("" none), the place
+            // a place's page put on the stack: the place left ("" none), the place, triggering event time ms as (n=hi, m=lo)
             case "placed":
-                BarTiming.placed(a, b, now);
+                BarTiming.placed(a, b, now, BarTapState.unpackEventMs(n, m));
                 return 0;
             // the first frame's build that had it, over
             case "built":

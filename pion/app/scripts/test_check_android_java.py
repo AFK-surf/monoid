@@ -871,6 +871,9 @@ class PlainJvmTest(unittest.TestCase):
     def test_handover_peers_jvm_suite(self) -> None:
         self.run_jvm("HandoverPeers")
 
+    def test_bar_tap_state_jvm_suite(self) -> None:
+        self.run_jvm("BarTapState")
+
     def test_live_watch_text_jvm_suite(self) -> None:
         # Only javac needs org.json. The text checks build the snapshot directly.
         try:
