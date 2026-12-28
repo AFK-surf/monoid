@@ -21,6 +21,7 @@ import "host_upkeep"
 import "locate"
 import "nodepath"
 import "sql_db"
+import "sqlite_ffi"
 import "station_sys"
 
 fn rhsv2_copy_new_inode(src : String, dst : String) -> Unit {
@@ -200,7 +201,7 @@ test "read_index_history_sidecar_v2: interrupted cold build preserves gen, fg_wr
   debug_assert(st.writer.is_none(), "writer closed on low_disk")
   debug_assert(st.active_gen == 1L && st.active_is_new && !st.scan_done, "unpublished gen preserved on interruption")
 
-  // Simulated restart: fresh worker state picks up unpublished history-v1-1.db and completes scan with 0 orphans.
+  // Simulated restart: fresh worker state picks up unpublished history-v2-1.db and completes scan with 0 orphans.
   let st_restart = HistorySidecarWorkerState::new()
   rhs_run_builder_to_idle(b, db, st_restart, w, wall, logs)
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "restart resumed and published gen 1")
@@ -635,5 +636,145 @@ test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped
   rc.close()
   db.close()
   host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v2: wal_checkpoint_truncate & writer reopen preserve ext_gen and forget counts" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("extgen")
+  let main_db = dir + "/stillfail.db"
+  let md = match sql_db::Db::create(main_db, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(md.set_journal_wal().is_ok(), "main wal")
+  md.close()
+
+  // 1. Reopening existing history, jobs, and entries sidecar writers keeps forget == 0, mismatch == 0, mWave == 0, mTrunc == 0.
+  let h_path = dir + "/history-v2-1.db"
+  let h_w1 = match builders_search::HistorySidecarWriter::open(h_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  let fp = dir + "/t.jsonl"
+  let fp2 = dir + "/t2.jsonl"
+  rhs_write(fp, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"extgen_zero_tok\"}]}}\n")
+  rhs_write(fp2, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:02Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"extgen_second_tok\"}]}}\n")
+  let wall = host_shim::wall_ms() + 10000L
+  let _ = match h_w1.index_file(fp, "claude", world=Some(w), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  let h_r = match sql_db::Db::attach_isolated(h_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (h_fk, h_eg) = match h_r.external_write_token() { Some(t) => t; None => panic("h token") }
+  match h_w1.write_seal(wall_ms=wall) { Ok(()) => (); Err(e) => panic(e) }
+  h_w1.close()
+
+  let j_path = dir + "/jobs-v1-1.db"
+  let j_w1 = match sql_db::Db::create_isolated(j_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(j_w1.set_journal_wal().is_ok(), "j_w1 wal")
+  debug_assert(j_w1.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID").is_ok(), "jobs schema")
+  debug_assert(j_w1.run("INSERT OR REPLACE INTO meta VALUES('a','0')", []).is_ok(), "seed jobs 1")
+  debug_assert(j_w1.run("INSERT OR REPLACE INTO meta VALUES('a','1')", []).is_ok(), "seed jobs 2")
+  let j_r = match sql_db::Db::attach_isolated(j_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (j_fk, j_eg) = match j_r.external_write_token() { Some(t) => t; None => panic("j token") }
+  let (j1_rc, _, _) = j_w1.wal_checkpoint_truncate()
+  debug_assert(j1_rc == 0, "j_w1 truncate ok")
+  j_w1.close()
+
+  let e_path = dir + "/v1-1.db"
+  let e_w1 = match sql_db::Db::create_isolated(e_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(e_w1.set_journal_wal().is_ok(), "e_w1 wal")
+  debug_assert(e_w1.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID").is_ok(), "entries schema")
+  debug_assert(e_w1.run("INSERT OR REPLACE INTO meta VALUES('a','0')", []).is_ok(), "seed entries 1")
+  debug_assert(e_w1.run("INSERT OR REPLACE INTO meta VALUES('a','1')", []).is_ok(), "seed entries 2")
+  let e_r = match sql_db::Db::attach_isolated(e_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (e_fk, e_eg) = match e_r.external_write_token() { Some(t) => t; None => panic("e token") }
+  let (e1_rc, _, _) = e_w1.wal_checkpoint_truncate()
+  debug_assert(e1_rc == 0, "e_w1 truncate ok")
+  e_w1.close()
+
+  let c0 = sql_db::ext_gen_bump_counts()
+  let h_w2 = match builders_search::HistorySidecarWriter::open(h_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  match h_w2.index_file(fp2, "claude", world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks >= 1, "h_w2 indexed full")
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => debug_assert(blks >= 1, "h_w2 indexed delta")
+    Ok(_) => panic("h_w2 expected IndexedFull or IndexedDelta")
+    Err(e) => panic("h_w2 index_file: " + e)
+  }
+  match h_w2.write_seal(wall_ms=wall) { Ok(()) => (); Err(e) => panic(e) }
+  h_w2.close()
+  let h_q = match builders_search::HistorySidecarReader::open_fast(h_path, wall_ms=wall) { Ok(r) => r; Err(e) => panic(e) }
+  match h_q.query(["extgen_second_tok"], wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "h_w2 second tok readable")
+    _ => panic("h_w2 second tok missing")
+  }
+  h_q.close()
+  let j_w2 = match sql_db::Db::attach_isolated(j_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(match j_w2.run("INSERT OR REPLACE INTO meta VALUES('a','2')", []) { Ok(1) => true; _ => false }, "j_w2 write == 1")
+  let (j_rc, _, _) = j_w2.wal_checkpoint_truncate()
+  debug_assert(j_rc == 0, "jobs ckpt rc == 0")
+  j_w2.close()
+  let e_w2 = match sql_db::Db::attach_isolated(e_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(match e_w2.run("INSERT OR REPLACE INTO meta VALUES('a','2')", []) { Ok(1) => true; _ => false }, "e_w2 write == 1")
+  let (e_rc, _, _) = e_w2.wal_checkpoint_truncate()
+  debug_assert(e_rc == 0, "entries ckpt rc == 0")
+  e_w2.close()
+  let c1 = sql_db::ext_gen_bump_counts()
+
+  debug_assert(c1.forget == c0.forget, "forget delta != 0: " + (c1.forget - c0.forget).to_string())
+  debug_assert(
+    c1.mismatch == c0.mismatch && c1.mismatch_wave == c0.mismatch_wave && c1.mismatch_trunc == c0.mismatch_trunc,
+    "mismatch/mWave/mTrunc != 0 mm=" + (c1.mismatch - c0.mismatch).to_string() +
+    " mWave=" + (c1.mismatch_wave - c0.mismatch_wave).to_string() +
+    " mTrunc=" + (c1.mismatch_trunc - c0.mismatch_trunc).to_string() +
+    " forget=" + (c1.forget - c0.forget).to_string(),
+  )
+  debug_assert(h_r.external_unchanged(h_fk, h_eg), "history sidecar ext_gen preserved")
+  debug_assert(j_r.external_unchanged(j_fk, j_eg), "jobs sidecar ext_gen preserved")
+  debug_assert(e_r.external_unchanged(e_fk, e_eg), "entries sidecar ext_gen preserved")
+
+  // 2. External raw write outside & inside tracked truncate bracket must fail closed and bump mismatch_trunc.
+  let e_w3 = match sql_db::Db::attach_isolated(e_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (e_fk2, e_eg2) = match e_r.external_write_token() { Some(t) => t; None => panic("e token 2") }
+  let c2 = sql_db::ext_gen_bump_counts()
+  let ext_e = match sqlite_ffi::Db::open(e_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext_e.exec("INSERT OR REPLACE INTO meta VALUES('a','ext1');").is_ok(), "external write 1")
+  ext_e.close()
+  let (e3_rc, _, _) = e_w3.wal_checkpoint_truncate()
+  debug_assert(e3_rc == 0, "e3 ckpt rc == 0")
+  let c3 = sql_db::ext_gen_bump_counts()
+  debug_assert(c3.mismatch_trunc > c2.mismatch_trunc, "external write before truncate bumps mismatch_trunc")
+  debug_assert(!e_r.external_unchanged(e_fk2, e_eg2), "old token invalidated after external write before truncate")
+  let (e_fk3, e_eg3) = match e_r.external_write_token() { Some(t) => t; None => panic("e token 3") }
+  // Solo control group (no external write inside raw tracked truncate bracket) keeps mismatch_trunc delta == 0.
+  debug_assert(match e_w3.run("INSERT OR REPLACE INTO meta VALUES('a','ctl0')", []) { Ok(1) => true; _ => false }, "seed ctl wal frame")
+  let wal_ctl_pre = match sql_db::file_stat_of(e_path + "-wal") { Some(s) => s.1; None => 0L }
+  debug_assert(wal_ctl_pre > 0L, "ctl WAL > 0 before solo truncate")
+  let c_ctl0 = sql_db::ext_gen_bump_counts()
+  let ctl_raw = match sqlite_ffi::Db::open(e_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = ctl_raw.exec("PRAGMA schema_version;")
+  let ctl_res = sql_db::with_tracked_wal_truncate(e_path, fn() -> sqlite_ffi::CheckpointResult {
+    ctl_raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  })
+  ctl_raw.close()
+  debug_assert(ctl_res.rc == 0 && ctl_res.log_frames >= 0 && ctl_res.checkpointed_frames == ctl_res.log_frames, "ctl raw ckpt clean")
+  debug_assert(match sql_db::file_stat_of(e_path + "-wal") { None => true; Some(s) => s.1 == 0L }, "ctl WAL truncated to 0")
+  let c_ctl1 = sql_db::ext_gen_bump_counts()
+  debug_assert(c_ctl1.mismatch_trunc == c_ctl0.mismatch_trunc, "solo raw bracketed truncate preserves mismatch_trunc")
+  let c4 = sql_db::ext_gen_bump_counts()
+  let raw_ckpt = match sqlite_ffi::Db::open(e_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = raw_ckpt.exec("PRAGMA schema_version;")
+  let in_res = sql_db::with_tracked_wal_truncate(e_path, fn() -> sqlite_ffi::CheckpointResult {
+    let ext2 = match sqlite_ffi::Db::open(e_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(ext2.exec("INSERT OR REPLACE INTO meta VALUES('a','ext2');").is_ok(), "external write inside bracket")
+    ext2.close()
+    raw_ckpt.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  })
+  raw_ckpt.close()
+  debug_assert(in_res.rc == 0 && in_res.log_frames == 0 && in_res.checkpointed_frames == 0, "bracketed raw ckpt (0,0,0)")
+  debug_assert(match sql_db::file_stat_of(e_path + "-wal") { None => true; Some(s) => s.1 == 0L }, "bracketed WAL == 0")
+  let mut ext2_val = ""
+  debug_assert(e_r.each_row_args("SELECT value FROM meta WHERE key = 'a'", [], fn(c : sql_db::RowCursor) -> Unit { ext2_val = c.opt_str(0).unwrap_or("") }).is_ok() && ext2_val == "ext2", "read back ext2")
+  let c5 = sql_db::ext_gen_bump_counts()
+  debug_assert(c5.mismatch_trunc > c4.mismatch_trunc, "external write inside bracket bumps mismatch_trunc")
+  debug_assert(!e_r.external_unchanged(e_fk3, e_eg3), "old token invalidated after write inside bracket")
+  e_w3.close()
+
+  h_r.close()
+  j_r.close()
+  e_r.close()
   rhs_cleanup(dir)
 }

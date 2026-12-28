@@ -1,5 +1,5 @@
 // Background builder for the persistent transcript `history_sidecar` 3-byte inverted index
-// (`<data>/search-index/history-v1-<gen>.db` with atomic `<data>/search-index/history-current`).
+// (`<data>/search-index/history-v2-<gen>.db` with atomic `<data>/search-index/history-current`).
 // Scheduled strictly after `KEY_JOBS_SEARCH_SIDECAR` and before `KEY_HISTORY_PREFILTER`.
 //
 // Invariants:
@@ -24,44 +24,6 @@ import "host_shim"
 import "sql_db"
 import "station_ops"
 
-fn HistorySidecarWorkerState::schedule_rotation(
-  self : HistorySidecarWorkerState,
-  data : String,
-  now : Int64,
-  is_new_failure : Bool,
-) -> Bool {
-  let dir = builders_search::history_sidecar_dir(data)
-  let gen = self.active_gen
-  let was_new = self.active_is_new
-  self.close_writer_discard()
-  let max_g = list_history_sidecar_max_gen(dir)
-  let cur_g = builders_search::read_history_sidecar_current(data).unwrap_or(0L)
-  let base = if max_g > gen { max_g } else { gen }
-  let base2 = if cur_g > base { cur_g } else { base }
-  self.next_gen_hint = base2 + 1L
-  self.force_new_gen = true
-  self.reset_scan()
-  self.reset_counters()
-  if was_new && cur_g != gen && gen > 0L {
-    remove_history_sidecar_gen_files(dir, gen)
-  }
-  if !is_new_failure {
-    return false
-  }
-  self.consecutive_rebuilds = self.consecutive_rebuilds + 1
-  if self.consecutive_rebuilds < HISTORY_SIDECAR_MAX_RETRIES {
-    return false
-  }
-  let mut delay = HISTORY_SIDECAR_RETRY_BASE_MS
-  for i in 0..<4 {
-    if i < self.consecutive_rebuilds - HISTORY_SIDECAR_MAX_RETRIES {
-      delay = delay * 2L
-    }
-  }
-  self.backoff_until_ms = now + delay
-  true
-}
-
 fn HistorySidecarWorkerState::seal_and_close_writer(
   self : HistorySidecarWorkerState,
   data : String,
@@ -72,14 +34,10 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   log_fn : Option[(String) -> Unit],
   reason : String,
 ) -> Result[Unit, String] {
-  let wr = match self.writer {
-    Some(x) => x
-    None => {
-      if publish_if_new || !self.active_is_new || self.scan_done {
-        self.clear_active()
-      }
-      return Ok(())
-    }
+  let wr = match self.writer { Some(x) => x; None => { if publish_if_new || !self.active_is_new || self.active_gen <= 0L { self.clear_active() }; return Ok(()) } }
+  match self.verify_active_pointer(data) {
+    Ok(_) => ()
+    Err(e) => { self.close_writer_discard(); return Err(e) }
   }
   let gen = self.active_gen
   let path = self.active_gen_path
@@ -89,36 +47,31 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   let dir = builders_search::history_sidecar_dir(data)
   let seal_path = builders_search::history_sidecar_seal_path(data, gen)
   // Empty newly created generation (no files indexed, meta.ready == false): delete cleanly without sealing.
+  let was_fid = self.active_gen_fid
+  let base_ptr = self.active_base_current
   if was_new && self.scan_done && !dirty && !self.opened_resumed && self.cnt_indexed == 0 && self.cnt_delta == 0 && self.cnt_rebuilt == 0 {
-    wr.close()
-    self.writer = None
-    let cur_g = builders_search::read_history_sidecar_current(data).unwrap_or(0L)
-    if cur_g != gen && gen > 0L {
-      remove_history_sidecar_gen_files(dir, gen)
+    let ptr_ok = self.verify_active_pointer(data).is_ok()
+    wr.close(); self.writer = None
+    if ptr_ok && was_fid != "" && gen > 0L {
+      let _ = safe_remove_history_gen_fresh(data, dir, gen, false, base_ptr, Some(was_fid))
     }
-    self.logged_empty_fid = Some(self.rebuild_fid)
-    self.clear_active()
+    self.logged_empty_fid = Some(self.rebuild_fid); self.clear_active()
     return Ok(())
   }
   let keep_unpublished = was_new && !publish_if_new && !self.scan_done
-  let need_seal = if keep_unpublished {
-    false
-  } else {
-    was_new || dirty || !had_seal || !sidecar_wal_clean(path) || sql_db::file_stat_of(seal_path).is_none()
-  }
+  let need_sync_fsync = !keep_unpublished && (wr.is_sync_off() || wr.used_sync_off() || self.active_used_sync_off || was_new)
+  let need_seal = !keep_unpublished && (need_sync_fsync || dirty || !had_seal || !sidecar_wal_clean(path) || sql_db::file_stat_of(seal_path).is_none())
   if need_seal {
     self.seal_count = self.seal_count + 1
-    match wr.write_seal(wall_ms=wall_ms) {
-      Ok(()) => ()
-      Err(e) => {
-        if is_history_seal_busy_msg(e) {
-          // Keep writer & active gen intact so caller retries on busy without rotating.
-          return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
+    match wr.write_seal(wall_ms=wall_ms, force_sync_fsync=need_sync_fsync) {
+      Ok(()) => {
+        if need_sync_fsync {
+          self.fsync_count = self.fsync_count + 1
+          self.active_used_sync_off = false
         }
-        wr.close()
-        self.writer = None
-        return Err(e)
       }
+      Err(e) if is_history_seal_busy_msg(e) => return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
+      Err(e) => { wr.close(); self.writer = None; return Err(e) }
     }
   } else if !keep_unpublished {
     self.skip_seal_count = self.skip_seal_count + 1
@@ -126,39 +79,26 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   wr.close()
   self.writer = None
   if publish_if_new && was_new && gen > 0L {
+    match self.verify_active_pointer(data) {
+      Ok(_) => ()
+      Err(e) => { self.clear_active(); return Err(e) }
+    }
+    if was_fid == "" || sql_db::file_id_of(path) != Some(was_fid) || !builders_search::history_sidecar_seal_valid_for_file(path, was_fid, wall_ms=wall_ms) {
+      return Err("seal_file_changed")
+    }
     match builders_search::write_history_sidecar_current(data, gen) {
-      Ok(()) => {
-        cleanup_old_history_sidecar_gens(dir, gen)
-      }
-      Err(e) => {
-        self.clear_active()
-        return Err(e)
-      }
+      Ok(()) => cleanup_old_history_sidecar_gens(data, dir, gen)
+      Err(e) => { self.clear_active(); return Err(e) }
     }
   }
-  let dt_ms = if self.build_start_us > 0L {
-    let d = (now_us() - self.build_start_us) / 1000L
-    if d > 0L { d } else { 0L }
-  } else {
-    0L
+  let dt_ms = if self.build_start_us > 0L { let d = (now_us() - self.build_start_us) / 1000L; if d > 0L { d } else { 0L } } else { 0L }
+  if !keep_unpublished && (dirty || was_new || self.cnt_indexed > 0 || self.cnt_delta > 0 || self.cnt_rebuilt > 0 || self.cnt_skipped_racy > 0 || self.cnt_pruned > 0) {
+    let outcome = if publish_if_new && was_new { "published" } else if dirty { "updated" } else { "idle" }
+    self.last_log_outcome = outcome
+    emit_history_sidecar_build_log(w_opt, log_fn, outcome, reason, gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, dt_ms)
+    self.reset_counters()
   }
-  if dirty || was_new || self.cnt_indexed > 0 || self.cnt_delta > 0 || self.cnt_rebuilt > 0 || self.cnt_skipped_racy > 0 || self.cnt_pruned > 0 {
-    if !keep_unpublished {
-      let outcome = if publish_if_new && was_new { "published" } else if dirty { "updated" } else { "idle" }
-      self.last_log_outcome = outcome
-      emit_history_sidecar_build_log(
-        w_opt, log_fn, outcome, reason, gen,
-        self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt,
-        self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, dt_ms,
-      )
-      self.reset_counters()
-    }
-  }
-  if keep_unpublished {
-    self.opened_had_seal = false
-  } else {
-    self.clear_active()
-  }
+  if keep_unpublished { self.opened_had_seal = false } else { self.clear_active() }
   Ok(())
 }
 
@@ -170,11 +110,15 @@ fn HistorySidecarWorkerState::flush_and_close(
   log_fn~ : Option[(String) -> Unit] = None,
   reason~ : String = "idle",
 ) -> Unit {
+  if reason == "recoverable_drop" && self.active_is_new && !self.scan_done {
+    return
+  }
   let data = history_sidecar_data_dir(db_path)
   if data == "" || self.writer.is_none() {
-    if !self.active_is_new || self.scan_done {
-      self.close_writer_discard()
+    if self.active_is_new && self.active_gen > 0L {
+      return
     }
+    self.close_writer_discard()
     return
   }
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
@@ -195,6 +139,15 @@ fn HistorySidecarWorkerState::flush_and_close(
         }
         return
       }
+      if e == "seal_file_changed" {
+        let _ = self.enter_backoff(host_shim::now_ms(), w_opt, log_fn, "seal_file_changed", abandon=true)
+        return
+      }
+      if e == "pointer_changed" || e.starts_with("current_read_error:") {
+        let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
+        let _ = self.enter_backoff(host_shim::now_ms(), w_opt, log_fn, code, abandon=true)
+        return
+      }
       emit_history_sidecar_build_log(w_opt, log_fn, "error", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
       if history_sidecar_needs_rotate(e) {
         let _ = self.schedule_rotation(data, host_shim::now_ms(), self.active_is_new)
@@ -204,12 +157,7 @@ fn HistorySidecarWorkerState::flush_and_close(
 }
 
 fn ReadIndexBuilder::history_sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool {
-  if self.fg_writes.load() <= 0 ||
-  self.handover_open.load() == 0 ||
-  host_runtime::cancelled(self.stop) ||
-  host_runtime::cancelled(self.parent_stop) {
-    return false
-  }
+  if self.fg_writes.load() <= 0 || self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) { return false }
   self.pending.with_lock(fn(p) { p.contains(KEY_HISTORY_SIDECAR) })
 }
 
@@ -221,47 +169,61 @@ fn HistorySidecarWorkerState::ensure_writer_open(
   wall_ms : Int64,
 ) -> Result[builders_search::HistorySidecarWriter, String] {
   match self.writer {
-    Some(wr) => return Ok(wr)
+    Some(wr) => {
+      let _ = self.verify_active_pointer(data)?
+      return Ok(wr)
+    }
     None => ()
   }
   let dir = builders_search::history_sidecar_dir(data)
   if !station_sys::mkdir_p(dir) {
     return Err("mkdir_failed")
   }
-  if self.active_gen == 0L {
-    let cur_opt = builders_search::read_history_sidecar_current(data)
-    let cur_g = cur_opt.unwrap_or(0L)
-    if self.force_new_gen {
-      let max_g = list_history_sidecar_max_gen(dir)
-      let next = max_g + 1L
-      let chosen = if self.next_gen_hint > next { self.next_gen_hint } else { next }
-      self.active_gen = if chosen > 0L { chosen } else { 1L }
-      self.active_is_new = true
-      cleanup_orphan_history_sidecar_gens(dir, cur_g, self.active_gen)
-    } else if cur_opt.is_none() {
-      let max_db_g = list_history_sidecar_max_gen(dir, db_only=true)
-      if max_db_g > 0L {
-        // Resume unpublished generation after restart (falls back to rotation if corrupt).
-        self.active_gen = max_db_g
-        self.active_is_new = true
-        self.opened_resumed = true
-        cleanup_orphan_history_sidecar_gens(dir, 0L, max_db_g)
-      } else {
-        self.active_gen = 1L
-        self.active_is_new = true
-        cleanup_orphan_history_sidecar_gens(dir, 0L, 1L)
+  if self.active_gen > 0L && self.active_is_new {
+    match self.verify_active_pointer(data) {
+      Err(e) if e.starts_with("current_read_error:") => return Err(e)
+      Ok(_) if self.active_gen_fid != "" && sql_db::file_id_of(self.active_gen_path) == Some(self.active_gen_fid) => ()
+      _ => {
+        self.abandon_active_gen(); self.force_new_gen = true
       }
-    } else {
-      self.active_gen = cur_g
-      self.active_is_new = false
-      cleanup_orphan_history_sidecar_gens(dir, cur_g, cur_g)
     }
+  }
+  if self.active_gen == 0L {
+    let cur_st = builders_search::read_history_sidecar_current_status(data)
+    let cur_g = match cur_st {
+      builders_search::HistoryCurrentRead::UnknownOrError(r) => return Err("current_read_error:" + r)
+      builders_search::HistoryCurrentRead::V2(g) => g
+      builders_search::HistoryCurrentRead::Missing | builders_search::HistoryCurrentRead::LegacyV1(_) => 0L
+    }
+    if self.force_new_gen {
+      let max_g = list_history_sidecar_max_gen(dir)?
+      self.active_gen = next_history_gen(max_g, cur_g, self.next_gen_hint)?
+      self.active_is_new = true
+      cleanup_orphan_history_sidecar_gens(data, dir, cur_g, self.active_gen)
+    } else if cur_g == 0L {
+      let (init_g, resumed) = choose_initial_history_gen(dir)?
+      self.active_gen = init_g; self.active_is_new = true
+      if resumed { self.opened_resumed = true; self.active_used_sync_off = true }
+      cleanup_orphan_history_sidecar_gens(data, dir, 0L, init_g)
+    } else {
+      self.active_gen = cur_g; self.active_is_new = false
+      cleanup_orphan_history_sidecar_gens(data, dir, cur_g, cur_g)
+    }
+    self.active_base_current = cur_st
     self.active_gen_path = builders_search::history_sidecar_db_path(data, self.active_gen)
-    self.force_new_gen = false
-    self.next_gen_hint = 0L
+    self.active_gen_fid = ""
+    self.force_new_gen = false; self.next_gen_hint = 0L
   }
   self.open_writer_count = self.open_writer_count + 1
   let wr = builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path)?
+  self.active_gen_fid = wr.file_id()
+  if self.active_is_new {
+    match self.verify_active_pointer(data) {
+      Ok(_) => ()
+      Err(e) => { wr.close(); return Err(e) }
+    }
+    if wr.set_synchronous_off().is_ok() { self.active_used_sync_off = true }
+  }
   self.opened_had_seal = if self.active_is_new { false } else { wr.has_valid_seal(wall_ms=wall_ms) }
   self.writer = Some(wr)
   self.dirty = false
@@ -289,9 +251,17 @@ fn ReadIndexBuilder::prepare_history_writer(
       if is_busy_msg(e) {
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
       }
-      if e == "mkdir_failed" {
-        state.backoff_until_ms = now + HISTORY_SIDECAR_RETRY_BASE_MS
-        emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "mkdir_failed", 0L, 0, 0, 0, 0, 0, 0L, 0L)
+      if e == "seal_file_changed" {
+        let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
+        return Ok(None)
+      }
+      if e == "pointer_changed" || e.starts_with("current_read_error:") {
+        let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
+        let _ = state.enter_backoff(now, w_opt, log_fn, code, abandon=true)
+        return Ok(None)
+      }
+      if e == "mkdir_failed" || e == "readdir_failed" || e == "gen_overflow" {
+        let _ = state.enter_backoff(now, w_opt, log_fn, e)
         return Ok(None)
       }
       emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
@@ -335,18 +305,8 @@ fn ReadIndexBuilder::step_history_sidecar(
   w_opt~ : Option[World] = None,
   log_fn~ : Option[(String) -> Unit] = None,
 ) -> Result[Bool, builders_core::StepError] {
-  let read_now_us = fn() -> Int64 {
-    match now_us {
-      Some(f) => f()
-      None => clock_monotonic_us()
-    }
-  }
-  let read_wall = fn() -> Int64 {
-    match wall_override {
-      Some(f) => f()
-      None => host_shim::wall_ms()
-    }
-  }
+  let read_now_us = fn() -> Int64 { match now_us { Some(f) => f(); None => clock_monotonic_us() } }
+  let read_wall = fn() -> Int64 { match wall_override { Some(f) => f(); None => host_shim::wall_ms() } }
   let db_path = self.db_path
   let data = history_sidecar_data_dir(db_path)
   if data == "" {
@@ -373,7 +333,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.empty_main_tc = -1L
     state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
-    state.backoff_until_ms = 0L
+    state.backoff_until_ms = 0L; state.legacy_v1_cleaned_fid = ""
   }
   let now = now_ms()
   if state.backoff_until_ms > now {
@@ -384,25 +344,42 @@ fn ReadIndexBuilder::step_history_sidecar(
     }
     return Ok(true)
   }
-  if state.backoff_until_ms > 0L {
-    state.logged_backoff_until = 0L
+  if state.backoff_until_ms > 0L { state.logged_backoff_until = 0L; state.backoff_retry_scan = false }
+  match builders_search::read_history_sidecar_current_status(data) {
+    builders_search::HistoryCurrentRead::UnknownOrError(_) => {
+      let _ = state.enter_backoff(now, w_opt, log_fn, "current_read_error", abandon=true)
+      return Ok(true)
+    }
+    _ => ()
+  }
+  // Precheck due racy retries BEFORE touching reader/writer or legacy cleanup (peek only when stable).
+  if state.scan_done && state.writer.is_none() && builders_search::history_sidecar_urgent_pending() == 0 {
+    match state.precheck_due_racy_retry(now, read_wall()) {
+      Some(idle) => return Ok(idle)
+      None => ()
+    }
+  }
+  if state.legacy_v1_cleaned_fid != cur_fid {
+    let (_, had_retryable) = cleanup_legacy_history_v1_detailed(data)
+    if !had_retryable { state.legacy_v1_cleaned_fid = cur_fid }
   }
   match disk_free_fn(db_path) {
     Some(free) if free < HISTORY_SIDECAR_MIN_FREE_BYTES => {
-      let cur_g = builders_search::read_history_sidecar_current(data).unwrap_or(0L)
-      cleanup_orphan_history_sidecar_gens(builders_search::history_sidecar_dir(data), cur_g, state.active_gen)
+      match history_current_v2_or_zero(data) {
+        Ok(cur_g) => cleanup_orphan_history_sidecar_gens(data, builders_search::history_sidecar_dir(data), cur_g, state.active_gen)
+        Err(_) => ()
+      }
       state.flush_and_close(db_path, wall_ms=read_wall(), w_opt=w_opt, log_fn=log_fn, reason="low_disk")
-      emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "low_disk", state.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
-      state.backoff_until_ms = now + HISTORY_SIDECAR_RETRY_BASE_MS
-      state.logged_backoff_until = state.backoff_until_ms
+      let _ = state.enter_backoff(now, w_opt, log_fn, "low_disk")
       return Ok(true)
     }
     _ => ()
   }
   // Even when the urgent queue is empty, detect missing/suspect/unverified published generation or new sessions after empty scan.
-  if state.scan_done && state.writer.is_none() {
-    match builders_search::read_history_sidecar_current(data) {
-      None => {
+  if state.scan_done && state.writer.is_none() && !(state.active_is_new && state.active_gen > 0L) {
+    match history_current_v2_or_zero(data) {
+      Err(_) => return Ok(true)
+      Ok(0L) => {
         let db_changed = match main_db_opt {
           Some(d) => match d.data_version() {
             Ok(dv) => state.empty_main_dv < 0L || dv != state.empty_main_dv || d.total_changes() != state.empty_main_tc
@@ -414,7 +391,7 @@ fn ReadIndexBuilder::step_history_sidecar(
           state.reset_scan()
         }
       }
-      Some(g) => {
+      Ok(g) => {
         let gpath = builders_search::history_sidecar_db_path(data, g)
         let gfid = sql_db::file_id_of(gpath).unwrap_or("")
         if state.force_new_gen || gfid == "" || builders_search::is_history_sidecar_suspect(gpath, gfid) {
@@ -422,21 +399,33 @@ fn ReadIndexBuilder::step_history_sidecar(
           let _ = state.schedule_rotation(data, now, false)
           return Ok(false)
         }
-        match builders_search::HistorySidecarReader::open_fast(gpath, wall_ms=read_wall()) {
-          Ok(r) => r.close()
-          Err(e) => {
-            if history_sidecar_needs_rotate(e) {
-              emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, g, 0, 0, 0, 0, 0, 0L, 0L)
-              let _ = state.schedule_rotation(data, now, false)
-              return Ok(false)
-            }
-            if e == "not_verified" || builders_search::history_sidecar_reason_code(e) == "sidecar_error" {
-              match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
-                Some(_) => {
-                  state.opened_had_seal = false
-                  return Ok(false)
+        if !builders_search::history_sidecar_seal_valid_for_file(gpath, gfid, wall_ms=read_wall()) {
+          if builders_search::inspect_history_seal_owner(gpath, gfid) is builders_search::HistorySealOwner::Foreign {
+            emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "foreign_seal", g, 0, 0, 0, 0, 0, 0L, 0L)
+            let _ = state.schedule_rotation(data, now, false); return Ok(false)
+          }
+          state.open_reader_count = state.open_reader_count + 1
+          match builders_search::HistorySidecarReader::open_fast(gpath, wall_ms=read_wall()) {
+            Ok(r) => {
+              r.close()
+              if !builders_search::history_sidecar_seal_valid_for_file(gpath, gfid, wall_ms=read_wall()) {
+                match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
+                  Some(_) => { state.opened_had_seal = false; return Ok(false) }
+                  None => return Ok(state.backoff_until_ms > now)
                 }
-                None => return Ok(state.backoff_until_ms > now)
+              }
+            }
+            Err(e) => {
+              if history_sidecar_needs_rotate(e) {
+                emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, g, 0, 0, 0, 0, 0, 0L, 0L)
+                let _ = state.schedule_rotation(data, now, false)
+                return Ok(false)
+              }
+              if e == "not_verified" || builders_search::history_sidecar_reason_code(e) == "sidecar_error" {
+                match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
+                  Some(_) => { state.opened_had_seal = false; return Ok(false) }
+                  None => return Ok(state.backoff_until_ms > now)
+                }
               }
             }
           }
@@ -446,47 +435,36 @@ fn ReadIndexBuilder::step_history_sidecar(
   }
   // Step 1: urgent queue (or due racy retry) always precedes background scan (max 1 file/step).
   let urgent_item = match builders_search::pop_history_sidecar_urgent_item() {
-    Some(item) => Some((item.0, item.1, true, item.2))
+    Some(item) => Some((item.0, item.1, true, item.2, 0))
     None => match state.pop_due_racy_retry(now) {
-      Some(item) => Some((item.0, item.1, false, item.2))
+      Some(item) => Some((item.0, item.1, false, item.2, item.3))
       None => None
     }
   }
   match urgent_item {
-    Some((fpath, rt, from_urgent, force_rebuild)) => {
+    Some((fpath, rt, from_urgent, force_rebuild, retry_att)) => {
       if rt != "" {
         let eff_force = force_rebuild || state.racy_retry_has_force_rebuild(fpath)
+        if !from_urgent && history_racy_path_is_unstable(fpath, read_wall()) {
+          state.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force, attempts=retry_att + 1)
+          return Ok(state.racy_idle_result(now))
+        }
         let requeue = fn() -> Unit {
           if from_urgent {
             builders_search::enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=eff_force)
           } else {
-            state.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force)
+            state.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force, attempts=retry_att)
           }
         }
         let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn) {
           Ok(Some(x)) => x
-          Ok(None) => {
-            requeue()
-            return Ok(state.backoff_until_ms > now)
-          }
-          Err(e) => {
-            if is_step_busy(e) {
-              requeue()
-            }
-            return Err(e)
-          }
+          Ok(None) => { requeue(); return Ok(state.backoff_until_ms > now) }
+          Err(e) => { if is_step_busy(e) { requeue() }; return Err(e) }
         }
-        if from_urgent || state.last_work_reason == "" {
-          state.last_work_reason = if from_urgent { "urgent" } else { "retry" }
-        }
-        match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, now_ms_fn=now_ms) {
+        if from_urgent || state.last_work_reason == "" { state.last_work_reason = if from_urgent { "urgent" } else { "retry" } }
+        match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, retry_attempts=retry_att, from_retry=!from_urgent, now_ms_fn=now_ms) {
           Ok(_) => return Ok(false)
-          Err(e) => {
-            if is_step_busy(e) {
-              requeue()
-            }
-            return Err(e)
-          }
+          Err(e) => { if is_step_busy(e) { requeue() }; return Err(e) }
         }
       }
       return Ok(false)
@@ -520,8 +498,7 @@ fn ReadIndexBuilder::step_history_sidecar(
           if is_busy_msg(e) {
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
           }
-          emit_history_sidecar_build_log(w_opt, log_fn, "error", "sidecar_error", state.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
-          state.backoff_until_ms = now + HISTORY_SIDECAR_RETRY_BASE_MS
+          let _ = state.enter_backoff(now, w_opt, log_fn, "load_sessions_error")
           return Ok(true)
         }
       }
@@ -604,6 +581,7 @@ fn ReadIndexBuilder::step_history_sidecar(
   match state.writer {
     Some(wr) => {
       if !state.active_is_new {
+        if state.active_gen_fid == "" || sql_db::file_id_of(state.active_gen_path) != Some(state.active_gen_fid) { return Ok(state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)) }
         match wr.meta_snapshot() {
           Ok(snap) => {
             if builders_search::history_sidecar_needs_compaction(snap) {
@@ -620,6 +598,10 @@ fn ReadIndexBuilder::step_history_sidecar(
                 Ok(()) => ()
                 Err(e) if is_history_seal_busy_msg(e) => {
                   return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
+                }
+                Err("seal_file_changed") => {
+                  let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
+                  return Ok(true)
                 }
                 Err(e) => emit_history_sidecar_build_log(w_opt, log_fn, "error", e, old_gen, old_idx, old_delta, old_rebuilt, old_racy, old_pruned, old_blocks, 0L)
               }
@@ -652,13 +634,27 @@ fn ReadIndexBuilder::step_history_sidecar(
           if is_history_seal_busy_msg(e) {
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
           }
+          if e == "seal_file_changed" {
+            let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
+            return Ok(true)
+          }
           emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
           return Ok(state.schedule_rotation(data, now, was_new))
         }
       }
     }
     None => {
-      if builders_search::read_history_sidecar_current(data).is_none() {
+      if state.active_gen > 0L && state.active_is_new {
+        if state.verify_active_pointer(data).is_ok() && state.active_gen_fid != "" && sql_db::file_id_of(state.active_gen_path) == Some(state.active_gen_fid) {
+          match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
+            Some(_) => return Ok(false)
+            None => return Ok(state.backoff_until_ms > now)
+          }
+        }
+        let _ = state.enter_backoff(now, w_opt, log_fn, "pointer_changed", abandon=true)
+        return Ok(false)
+      }
+      if history_current_v2_or_zero(data) == Ok(0L) {
         match main_db_opt {
           Some(d) => {
             state.empty_main_dv = d.data_version().unwrap_or(-1L)
@@ -691,8 +687,11 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
   force_rebuild~ : Bool = false,
+  retry_attempts~ : Int = 0,
+  from_retry~ : Bool = false,
   now_ms_fn~ : () -> Int64 = host_shim::now_ms,
 ) -> Result[Bool, builders_core::StepError] {
+  let next_att = if from_retry { retry_attempts + 1 } else { 0 }
   if state.is_in_failed_cooldown(fpath, now) {
     return Ok(true)
   }
@@ -736,7 +735,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     }
     Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => {
       state.cnt_skipped_racy = state.cnt_skipped_racy + 1
-      state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force)
+      state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force, attempts=next_att)
       Ok(false)
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
@@ -780,14 +779,14 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       }
       if e == "file_changed" || e == "tail_file_changed" || e == "source_path_replaced" || e == "file_changed_during_index" {
         state.cnt_skipped_racy = state.cnt_skipped_racy + 1
-        state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force)
+        state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force, attempts=next_att)
         return Ok(false)
       }
       if is_permanent_history_file_error(e) {
         state.remove_racy_retry(fpath)
         state.record_failed_cooldown(fpath, now_ms_fn())
       } else {
-        state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force)
+        state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force, attempts=next_att)
       }
       emit_history_sidecar_build_log(w_opt, log_fn, "skipped", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
       Ok(false)

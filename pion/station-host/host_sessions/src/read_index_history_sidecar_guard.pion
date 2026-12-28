@@ -1,0 +1,770 @@
+// Single-source-of-truth pointer checks, ownership-verified per-generation removal,
+// unified abandon/backoff transitions, and racy-retry peek helpers for history_sidecar.
+// Also provides shared unreadable/non-regular file checks for jobs/entries sidecar cleanup.
+
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+enum RemoveGenOutcome {
+  Removed
+  PreservedForeign
+  RetryableError
+}
+
+fn history_pointer_matches(a : builders_search::HistoryCurrentRead, b : builders_search::HistoryCurrentRead) -> Bool {
+  match (a, b) {
+    (builders_search::HistoryCurrentRead::Missing, builders_search::HistoryCurrentRead::Missing) => true
+    (builders_search::HistoryCurrentRead::V2(x), builders_search::HistoryCurrentRead::V2(y)) => x == y
+    (builders_search::HistoryCurrentRead::LegacyV1(x), builders_search::HistoryCurrentRead::LegacyV1(y)) => x == y
+    _ => false
+  }
+}
+
+fn history_pointer_is_v2_gen(st : builders_search::HistoryCurrentRead, gen : Int64) -> Bool {
+  match st {
+    builders_search::HistoryCurrentRead::V2(g) => g == gen
+    _ => false
+  }
+}
+
+fn history_pointer_is_legacy_v1_gen(st : builders_search::HistoryCurrentRead, gen : Int64) -> Bool {
+  match st {
+    builders_search::HistoryCurrentRead::LegacyV1(g) => g == gen
+    _ => false
+  }
+}
+
+/// Returns `Ok(cur)` when `history-current` is readable and still matches `active_base_current`
+/// (and does not already point to `active_gen` if `active_is_new`).
+fn HistorySidecarWorkerState::verify_active_pointer(
+  self : HistorySidecarWorkerState,
+  data : String,
+) -> Result[builders_search::HistoryCurrentRead, String] {
+  let cur = builders_search::read_history_sidecar_current_status(data)
+  match cur {
+    builders_search::HistoryCurrentRead::UnknownOrError(r) => return Err("current_read_error:" + r)
+    _ => ()
+  }
+  if !history_pointer_matches(cur, self.active_base_current) {
+    return Err("pointer_changed")
+  }
+  if self.active_is_new && self.active_gen > 0L && history_pointer_is_v2_gen(cur, self.active_gen) {
+    return Err("pointer_changed")
+  }
+  Ok(cur)
+}
+
+fn HistorySidecarWorkerState::abandon_active_gen(self : HistorySidecarWorkerState) -> Unit {
+  self.close_writer_discard()
+  self.reset_scan()
+  self.reset_counters()
+}
+
+fn HistorySidecarWorkerState::enter_backoff(
+  self : HistorySidecarWorkerState,
+  now : Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  code : String,
+  abandon~ : Bool = false,
+) -> Bool {
+  if abandon {
+    self.abandon_active_gen()
+  }
+  self.backoff_until_ms = now + HISTORY_SIDECAR_RETRY_BASE_MS
+  self.logged_backoff_until = self.backoff_until_ms
+  self.backoff_retry_scan = !self.scan_done || (self.active_gen > 0L && self.active_is_new)
+  emit_history_sidecar_build_log(w_opt, log_fn, "skipped", code, self.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
+  true
+}
+
+fn HistorySidecarWorkerState::racy_idle_result(self : HistorySidecarWorkerState, now : Int64) -> Bool {
+  if (self.active_is_new && self.active_gen > 0L) || !self.scan_done || self.writer.is_some() {
+    return false
+  }
+  builders_search::history_sidecar_urgent_pending() == 0 &&
+  self.next_racy_retry_wait_ms(now) != Some(0L)
+}
+
+fn choose_initial_history_gen(dir : String) -> Result[(Int64, Bool), String] {
+  let max_db_g = list_history_sidecar_max_gen(dir, db_only=true)?
+  if max_db_g > 0L {
+    return Ok((max_db_g, true))
+  }
+  let max_all_g = list_history_sidecar_max_gen(dir, db_only=false)?
+  if max_all_g > 0L {
+    let next_g = next_history_gen(max_all_g, 0L, 0L)?
+    return Ok((next_g, false))
+  }
+  Ok((1L, false))
+}
+
+/// Peeks the first due racy retry item WITHOUT popping it when stable (so early returns in
+/// health checks never drop due items). Only when `history_file_time_is_stable` reports `Ok(false)`
+/// does it remove and re-enqueue at `retry_att + 1` (or drop at cap), returning `Some(idle)`
+/// using the unified `racy_idle_result`.
+fn history_racy_path_is_unstable(fpath : String, wall_ms : Int64) -> Bool {
+  match builders_search::history_file_time_is_stable(fpath, wall_ms) {
+    Ok(false) => true
+    Ok(true) => false
+    Err(_) => if builders_search::history_path_is_missing(fpath) {
+      builders_search::history_file_time_is_stable(fpath + ".zst", wall_ms) is Ok(false)
+    } else { false }
+  }
+}
+
+fn HistorySidecarWorkerState::precheck_due_racy_retry(
+  self : HistorySidecarWorkerState,
+  now : Int64,
+  wall_ms : Int64,
+) -> Option[Bool] {
+  let mut due_idx = -1
+  for i in 0..<self.racy_retry.length() {
+    if self.racy_retry[i].2 <= now {
+      due_idx = i
+      break
+    }
+  }
+  if due_idx < 0 { return None }
+  let (fpath, rt, _, force_rebuild, retry_att) = self.racy_retry[due_idx]
+  if rt == "" { return None }
+  if history_racy_path_is_unstable(fpath, wall_ms) {
+    let _ = self.racy_retry.remove(due_idx)
+    let eff_force = force_rebuild || self.racy_retry_has_force_rebuild(fpath)
+    self.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force, attempts=retry_att + 1)
+    Some(self.racy_idle_result(now))
+  } else {
+    None
+  }
+}
+
+fn history_stat_regular_non_symlink(path : String) -> Result[Bool, String] {
+  match station_sys::lstat_raw_err(path) {
+    Ok(s) => Ok(s.starts_with("file|"))
+    Err(-2) => Ok(false)
+    Err(code) => Err("lstat_failed:" + code.to_string())
+  }
+}
+
+fn history_snapshot_gen_attachments(
+  dir : String,
+  names : Array[String],
+  gen : Int64,
+  allow_v1 : Bool,
+  db_fid_opt : Option[String],
+) -> Result[Array[(String, String)], String] {
+  let db_name = if allow_v1 {
+    builders_search::history_v1_gen_filename(gen)
+  } else {
+    builders_search::history_sidecar_gen_filename(gen)
+  }
+  let seal_name = if allow_v1 {
+    builders_search::history_v1_gen_filename(gen).slice(0, builders_search::history_v1_gen_filename(gen).length() - 3) + ".seal"
+  } else {
+    builders_search::history_sidecar_gen_filename(gen).slice(0, builders_search::history_sidecar_gen_filename(gen).length() - 3) + ".seal"
+  }
+  let out : Array[(String, String)] = []
+  for name in names {
+    if name == db_name || name.ends_with(".db") { continue }
+    let matched = if allow_v1 {
+      builders_search::parse_legacy_history_v1_artifact(name) == Some(gen)
+    } else {
+      builders_search::parse_history_sidecar_gen_artifact(name) == Some(gen)
+    }
+    if !matched { continue }
+    let full = dir + "/" + name
+    if builders_search::history_path_is_missing(full) { continue }
+    match history_stat_regular_non_symlink(full) {
+      Ok(true) => ()
+      Ok(false) => return Err("attachment_not_regular")
+      Err(e) => return Err(e)
+    }
+    let att_fid = match sql_db::file_id_of(full) {
+      Some(id) if id != "" => id
+      _ => return Err("attachment_fid_missing")
+    }
+    if name == seal_name {
+      match db_fid_opt {
+        Some(expected_fid) if expected_fid != "" => {
+          let db_p = dir + "/" + db_name
+          let owner = builders_search::inspect_history_seal_owner(db_p, expected_fid)
+          if sql_db::file_id_of(full) != Some(att_fid) {
+            return Err("seal_read_failed")
+          }
+          match owner {
+            builders_search::HistorySealOwner::Missing => continue
+            builders_search::HistorySealOwner::Foreign => return Err("foreign_seal")
+            builders_search::HistorySealOwner::Owned(_, _, _) | builders_search::HistorySealOwner::SameFidCorrupt => ()
+          }
+        }
+        _ => return Err("foreign_seal")
+      }
+    }
+    out.push((full, att_fid))
+  }
+  Ok(out)
+}
+
+fn history_remove_snapshot_attachments(
+  db_p : String,
+  atts : Array[(String, String)],
+  ptr_ok : () -> Bool,
+) -> Bool {
+  let mut ok = true
+  for pair in atts {
+    let (full, att_fid) = pair
+    if !ptr_ok() || !builders_search::history_path_is_missing(db_p) {
+      return false
+    }
+    if builders_search::history_path_is_missing(full) { continue }
+    match history_stat_regular_non_symlink(full) {
+      Ok(true) => ()
+      _ => { ok = false; continue }
+    }
+    if sql_db::file_id_of(full) != Some(att_fid) {
+      ok = false
+      continue
+    }
+    if !station_sys::unlink(full) || !builders_search::history_path_is_missing(full) {
+      ok = false
+    }
+  }
+  if !builders_search::history_path_is_missing(db_p) {
+    return false
+  }
+  for pair in atts {
+    if !builders_search::history_path_is_missing(pair.0) {
+      return false
+    }
+  }
+  ok
+}
+
+fn history_gen_has_no_artifacts(
+  dir : String,
+  gen : Int64,
+  allow_v1 : Bool,
+) -> Bool {
+  match station_sys::read_dir_strict(dir) {
+    Ok(Some(after_names)) => {
+      for nm in after_names {
+        let hit = if allow_v1 {
+          builders_search::parse_legacy_history_v1_artifact(nm) == Some(gen)
+        } else {
+          builders_search::parse_history_sidecar_gen_artifact(nm) == Some(gen)
+        }
+        if hit { return false }
+      }
+      true
+    }
+    Ok(None) => true
+    Err(_) => false
+  }
+}
+
+struct HistoryPreProbeState {
+  wal_missing : Bool
+  shm_missing : Bool
+  wal_stat : Option[(String, Int64, Int64)]
+}
+
+/// Pure reconciliation of post-probe `-wal`/`-shm` against the pre-close probe snapshot `snap`:
+/// - Only binds probe-created `-wal`/`-shm` that were confirmed `ENOENT` prior to probing and
+///   observed while the probe connection was still open (and for `-wal`, strictly `wal_size == 0`).
+/// - Fails closed (`false`) if a pre-existing or non-empty WAL disappeared, if a `-wal`/`-shm`
+///   appeared after `db.close()`, changes `(fid, size, mtime_ns)`, or (when missing before probe)
+///   becomes non-empty.
+fn history_reconcile_post_probe_wal_shm(
+  db_p : String,
+  atts : Array[(String, String)],
+  wal_missing_before_probe : Bool,
+  shm_missing_before_probe : Bool,
+  snap : builders_search::HistoryProbeSnapshot,
+) -> Bool {
+  let bound : Map[String, String] = Map::new()
+  for pair in atts {
+    bound.set(pair.0, pair.1)
+  }
+  let wal_p = db_p + "-wal"
+  if wal_missing_before_probe {
+    if snap.wal_size > 0L {
+      return false
+    }
+    match snap.wal_fid {
+      Some(wf) if wf != "" => {
+        if !bound.contains(wal_p) {
+          atts.push((wal_p, wf))
+          bound.set(wal_p, wf)
+        }
+      }
+      _ => ()
+    }
+  } else if !snap.wal_present || snap.wal_fid.is_none() {
+    return false
+  }
+  if builders_search::history_path_is_missing(wal_p) {
+    if !wal_missing_before_probe || snap.wal_size > 0L {
+      return false
+    }
+  } else {
+    match bound.get(wal_p) {
+      Some(wf) if wf != "" => {
+        match history_stat_regular_non_symlink(wal_p) {
+          Ok(true) => ()
+          _ => return false
+        }
+        match sql_db::file_stat_of(wal_p) {
+          Some(s) if snap.wal_present &&
+          s.0 == wf &&
+          snap.wal_fid == Some(wf) &&
+          s.1 == snap.wal_size &&
+          s.2 == snap.wal_mtime_ns &&
+          (!wal_missing_before_probe || s.1 == 0L) => ()
+          _ => return false
+        }
+        match builders_search::history_file_ctime_of(wal_p) {
+          Ok((cm, cn)) if cm == snap.wal_ctime_ms && cn == snap.wal_ctime_nsec => ()
+          _ => return false
+        }
+      }
+      _ => return false
+    }
+  }
+  let shm_p = db_p + "-shm"
+  if shm_missing_before_probe {
+    match snap.shm_fid {
+      Some(sf) if sf != "" => {
+        if !bound.contains(shm_p) {
+          atts.push((shm_p, sf))
+          bound.set(shm_p, sf)
+        }
+      }
+      _ => ()
+    }
+  }
+  if !builders_search::history_path_is_missing(shm_p) {
+    match bound.get(shm_p) {
+      Some(sf) if sf != "" && history_stat_regular_non_symlink(shm_p) is Ok(true) && sql_db::file_id_of(shm_p) == Some(sf) => ()
+      _ => return false
+    }
+  }
+  true
+}
+
+fn history_verify_canonical_before_probe(
+  db_p : String,
+  fid : String,
+  atts : Array[(String, String)],
+) -> Result[HistoryPreProbeState, RemoveGenOutcome] {
+  let att_fids : Map[String, String] = Map::new()
+  for pair in atts {
+    att_fids.set(pair.0, pair.1)
+  }
+  let seal_p = builders_search::sidecar_seal_path_for_db(db_p)
+  let wal_p = db_p + "-wal"
+  let shm_p = db_p + "-shm"
+  let wal_missing = builders_search::history_path_is_missing(wal_p)
+  let shm_missing = builders_search::history_path_is_missing(shm_p)
+  if !builders_search::history_path_is_missing(seal_p) {
+    match history_stat_regular_non_symlink(seal_p) {
+      Ok(true) => ()
+      Ok(false) => return Err(RemoveGenOutcome::PreservedForeign)
+      Err(_) => return Err(RemoveGenOutcome::RetryableError)
+    }
+    let seal_fid = match sql_db::file_id_of(seal_p) {
+      Some(id) if id != "" => id
+      _ => return Err(RemoveGenOutcome::RetryableError)
+    }
+    let owner = builders_search::inspect_history_seal_owner(db_p, fid)
+    if sql_db::file_id_of(seal_p) != Some(seal_fid) {
+      return Err(RemoveGenOutcome::RetryableError)
+    }
+    match owner {
+      builders_search::HistorySealOwner::Foreign => return Err(RemoveGenOutcome::PreservedForeign)
+      builders_search::HistorySealOwner::Missing => ()
+      builders_search::HistorySealOwner::Owned(_, _, _) | builders_search::HistorySealOwner::SameFidCorrupt => {
+        match att_fids.get(seal_p) {
+          Some(af) if af == seal_fid => ()
+          _ => return Err(RemoveGenOutcome::RetryableError)
+        }
+      }
+    }
+  }
+  let mut wal_stat : Option[(String, Int64, Int64)] = None
+  if !wal_missing {
+    match (att_fids.get(wal_p), sql_db::file_stat_of(wal_p)) {
+      (Some(af), Some(ws)) if ws.0 != "" && af == ws.0 => {
+        wal_stat = Some(ws)
+      }
+      _ => return Err(RemoveGenOutcome::RetryableError)
+    }
+  }
+  if !shm_missing {
+    match (att_fids.get(shm_p), sql_db::file_id_of(shm_p)) {
+      (Some(af), Some(sf)) if sf != "" && af == sf => ()
+      _ => return Err(RemoveGenOutcome::RetryableError)
+    }
+  }
+  Ok(HistoryPreProbeState::{ wal_missing, shm_missing, wal_stat })
+}
+
+fn history_verify_atts_unchanged(
+  atts : Array[(String, String)],
+  required_wal~ : Option[String] = None,
+) -> Bool {
+  for pair in atts {
+    let (full, att_fid) = pair
+    if builders_search::history_path_is_missing(full) {
+      if required_wal == Some(full) {
+        return false
+      }
+      continue
+    }
+    match history_stat_regular_non_symlink(full) { Ok(true) => (); _ => return false }
+    if sql_db::file_id_of(full) != Some(att_fid) { return false }
+  }
+  true
+}
+
+/// Unique ownership-verified per-generation remover:
+/// 1. Re-verifies `history-current` exactly equals `expected_current` (and for v2, != `V2(gen)`).
+/// 2. Snapshots attachment `(path, fid)` pairs from the single directory listing `names`.
+/// 3. If main `.db` is confirmed `ENOENT`, rejects unknown `.seal` even if omitted from `names`,
+///    removes only bound snapshot attachments, and verifies read-only that no artifact remains.
+/// 4. Otherwise directly `lstat`s canonical `.seal`/`-wal`/`-shm` BEFORE probing (rejecting
+///    foreign `.seal` or any existing canonical file omitted from `names`), probes complete
+///    `.db` + `-wal` once, records only probe-created `-wal`/`-shm` that were confirmed `ENOENT`
+///    before probing, re-verifies pointer + `.db` fid + all bound attachment fids + `.seal`
+///    ownership, unlinks `.db` FIRST, removes bound attachments, and checks read-only for residue.
+fn history_verify_db_and_seal(
+  db_p : String,
+  fid : String,
+  pre_db_stat : (String, Int64, Int64),
+  pre_db_ctime : (Int64, Int),
+  seal_p : String,
+  snap : builders_search::HistoryProbeSnapshot,
+  ptr_ok : () -> Bool,
+) -> Option[RemoveGenOutcome] {
+  if !ptr_ok() { return Some(RemoveGenOutcome::RetryableError) }
+  match history_stat_regular_non_symlink(db_p) {
+    Ok(true) => ()
+    Ok(false) => return Some(RemoveGenOutcome::PreservedForeign)
+    Err(_) => return Some(RemoveGenOutcome::RetryableError)
+  }
+  match (sql_db::file_stat_of(db_p), builders_search::history_file_ctime_of(db_p)) {
+    (Some(s), Ok((cm, cn))) if s.0 == fid =>
+    if s.1 != pre_db_stat.1 || s.2 != pre_db_stat.2 || s.1 != snap.db_size || s.2 != snap.db_mtime_ns ||
+    cm != pre_db_ctime.0 || cn != pre_db_ctime.1 || cm != snap.db_ctime_ms || cn != snap.db_ctime_nsec {
+      return Some(RemoveGenOutcome::RetryableError)
+    }
+    (Some(s), _) if s.0 != fid => return Some(RemoveGenOutcome::PreservedForeign)
+    _ => return Some(RemoveGenOutcome::RetryableError)
+  }
+  if !builders_search::history_path_is_missing(seal_p) &&
+  builders_search::inspect_history_seal_owner(db_p, fid) is builders_search::HistorySealOwner::Foreign {
+    return Some(RemoveGenOutcome::PreservedForeign)
+  }
+  None
+}
+
+fn history_verify_post_close_state(
+  db_p : String,
+  fid : String,
+  pre_db_stat : (String, Int64, Int64),
+  pre_db_ctime : (Int64, Int),
+  seal_p : String,
+  pre_state : HistoryPreProbeState,
+  probe_snap : builders_search::HistoryProbeSnapshot,
+  atts : Array[(String, String)],
+  ptr_ok : () -> Bool,
+) -> Option[RemoveGenOutcome] {
+  match history_verify_db_and_seal(db_p, fid, pre_db_stat, pre_db_ctime, seal_p, probe_snap, ptr_ok) {
+    Some(o) => return Some(o)
+    None => ()
+  }
+  let wal_p = db_p + "-wal"
+  let post_req_wal = if !pre_state.wal_missing || probe_snap.wal_size > 0L { Some(wal_p) } else { None }
+  if builders_search::history_path_is_missing(wal_p) {
+    if post_req_wal.is_some() { return Some(RemoveGenOutcome::RetryableError) }
+  } else {
+    match (history_stat_regular_non_symlink(wal_p), sql_db::file_stat_of(wal_p), builders_search::history_file_ctime_of(wal_p)) {
+      (Ok(true), Some(s), Ok((cm, cn))) if probe_snap.wal_present &&
+      probe_snap.wal_fid == Some(s.0) &&
+      s.1 == probe_snap.wal_size &&
+      s.2 == probe_snap.wal_mtime_ns &&
+      cm == probe_snap.wal_ctime_ms &&
+      cn == probe_snap.wal_ctime_nsec &&
+      (!pre_state.wal_missing || s.1 == 0L) => ()
+      _ => return Some(RemoveGenOutcome::RetryableError)
+    }
+  }
+  if !history_verify_atts_unchanged(atts, required_wal=post_req_wal) ||
+  !ptr_ok() ||
+  sql_db::file_id_of(db_p) != Some(fid) {
+    return Some(RemoveGenOutcome::RetryableError)
+  }
+  None
+}
+
+fn safe_remove_history_gen(
+  data : String,
+  dir : String,
+  names : Array[String],
+  gen : Int64,
+  allow_v1 : Bool,
+  expected_current : builders_search::HistoryCurrentRead,
+  expected_fid_opt : Option[String],
+) -> RemoveGenOutcome {
+  if gen <= 0L { return RemoveGenOutcome::RetryableError }
+  match expected_current {
+    builders_search::HistoryCurrentRead::UnknownOrError(_) => return RemoveGenOutcome::RetryableError
+    _ => ()
+  }
+  let ptr_ok = fn() -> Bool {
+    let cur = builders_search::read_history_sidecar_current_status(data)
+    history_pointer_matches(cur, expected_current) && (allow_v1 || !history_pointer_is_v2_gen(cur, gen))
+  }
+  if !ptr_ok() { return RemoveGenOutcome::RetryableError }
+  let db_name = if allow_v1 {
+    builders_search::history_v1_gen_filename(gen)
+  } else {
+    builders_search::history_sidecar_gen_filename(gen)
+  }
+  let db_p = dir + "/" + db_name
+  let seal_p = builders_search::sidecar_seal_path_for_db(db_p)
+  if builders_search::history_path_is_missing(db_p) {
+    if !builders_search::history_path_is_missing(seal_p) {
+      match expected_fid_opt {
+        Some(ef) if ef != "" => {
+          if builders_search::inspect_history_seal_owner(db_p, ef) is builders_search::HistorySealOwner::Foreign {
+            return RemoveGenOutcome::PreservedForeign
+          }
+        }
+        _ => return RemoveGenOutcome::PreservedForeign
+      }
+    }
+    let atts = match history_snapshot_gen_attachments(dir, names, gen, allow_v1, expected_fid_opt) {
+      Ok(xs) => xs
+      Err("foreign_seal") => return RemoveGenOutcome::PreservedForeign
+      Err(_) => return RemoveGenOutcome::RetryableError
+    }
+    if !ptr_ok() { return RemoveGenOutcome::RetryableError }
+    return if history_remove_snapshot_attachments(db_p, atts, ptr_ok) &&
+    history_gen_has_no_artifacts(dir, gen, allow_v1) {
+      RemoveGenOutcome::Removed
+    } else {
+      RemoveGenOutcome::RetryableError
+    }
+  }
+  match history_stat_regular_non_symlink(db_p) {
+    Ok(true) => ()
+    Ok(false) => return RemoveGenOutcome::PreservedForeign
+    Err(_) => return RemoveGenOutcome::RetryableError
+  }
+  let pre_db_stat = match sql_db::file_stat_of(db_p) {
+    Some(s) if s.0 != "" => s
+    _ => return RemoveGenOutcome::RetryableError
+  }
+  let pre_db_ctime = match builders_search::history_file_ctime_of(db_p) {
+    Ok(c) => c
+    Err(_) => return RemoveGenOutcome::RetryableError
+  }
+  let fid = pre_db_stat.0
+  match expected_fid_opt {
+    Some(ef) if ef != "" && ef != fid => return RemoveGenOutcome::PreservedForeign
+    _ => ()
+  }
+  let atts = match history_snapshot_gen_attachments(dir, names, gen, allow_v1, Some(fid)) {
+    Ok(xs) => xs
+    Err("foreign_seal") => return RemoveGenOutcome::PreservedForeign
+    Err(_) => return RemoveGenOutcome::RetryableError
+  }
+  let pre_state = match history_verify_canonical_before_probe(db_p, fid, atts) {
+    Ok(st) => st
+    Err(out) => return out
+  }
+  let wal_p = db_p + "-wal"
+  let mut reject_out = RemoveGenOutcome::RetryableError
+  let probe_snap = match builders_search::probe_history_sidecar_ownership_snapshot(
+    db_p,
+    allow_v1=allow_v1,
+    before_close=Some(fn(snap : builders_search::HistoryProbeSnapshot) -> Bool {
+      if !snap.owned { reject_out = RemoveGenOutcome::PreservedForeign; return false }
+      match history_verify_db_and_seal(db_p, fid, pre_db_stat, pre_db_ctime, seal_p, snap, ptr_ok) {
+        Some(o) => { reject_out = o; return false }
+        None => ()
+      }
+      match pre_state.wal_stat {
+        Some((pwf, pwsz, pwm)) => if !snap.wal_present || snap.wal_fid != Some(pwf) || snap.wal_size != pwsz || snap.wal_mtime_ns != pwm { return false }
+        None => ()
+      }
+      let eff_req_wal = if !pre_state.wal_missing || snap.wal_size > 0L { Some(wal_p) } else { None }
+      history_reconcile_post_probe_wal_shm(db_p, atts, pre_state.wal_missing, pre_state.shm_missing, snap) &&
+      ptr_ok() &&
+      history_verify_atts_unchanged(atts, required_wal=eff_req_wal)
+    }),
+  ) {
+    Ok(s) if s.owned => s
+    Err("sidecar_probe_rejected") => return reject_out
+    Ok(_) | Err("foreign_database") | Err("uri_path_unsupported") | Err("sidecar_symlink_unsupported") | Err("sidecar_corrupt") => {
+      return RemoveGenOutcome::PreservedForeign
+    }
+    Err(e) => {
+      let rc = builders_search::history_sidecar_reason_code(e)
+      return if rc == "foreign_database" || rc == "sidecar_corrupt" { RemoveGenOutcome::PreservedForeign } else { RemoveGenOutcome::RetryableError }
+    }
+  }
+  match history_verify_post_close_state(db_p, fid, pre_db_stat, pre_db_ctime, seal_p, pre_state, probe_snap, atts, ptr_ok) { Some(o) => return o; None => () }
+  if !station_sys::unlink(db_p) || !builders_search::history_path_is_missing(db_p) { return RemoveGenOutcome::RetryableError }
+  if !history_remove_snapshot_attachments(db_p, atts, ptr_ok) { return RemoveGenOutcome::RetryableError }
+  if !history_gen_has_no_artifacts(dir, gen, allow_v1) { return RemoveGenOutcome::RetryableError }
+  if !builders_search::history_path_is_missing(db_p) { return RemoveGenOutcome::RetryableError }
+  RemoveGenOutcome::Removed
+}
+
+fn safe_remove_history_gen_fresh(
+  data : String,
+  dir : String,
+  gen : Int64,
+  allow_v1 : Bool,
+  expected_current : builders_search::HistoryCurrentRead,
+  expected_fid_opt : Option[String],
+) -> RemoveGenOutcome {
+  let names = match station_sys::read_dir_strict(dir) { Ok(Some(xs)) => xs; Ok(None) => []; Err(_) => return RemoveGenOutcome::RetryableError }
+  safe_remove_history_gen(data, dir, names, gen, allow_v1, expected_current, expected_fid_opt)
+}
+
+fn collect_unique_gens(names : Array[String], allow_v1 : Bool) -> Array[Int64] {
+  let seen : Map[Int64, Bool] = Map::new()
+  let out : Array[Int64] = []
+  for name in names {
+    let parsed = if allow_v1 {
+      builders_search::parse_legacy_history_v1_artifact(name)
+    } else {
+      builders_search::parse_history_sidecar_gen_artifact(name)
+    }
+    match parsed {
+      Some(g) if g > 0L && !seen.contains(g) => {
+        seen.set(g, true)
+        out.push(g)
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Removes unreferenced v2 history generations only (legacy v1 cleanup runs exclusively
+/// through `cleanup_legacy_history_v1_detailed` so preserved foreign v1 files are settled once).
+fn cleanup_owned_history_gen_set(
+  data : String,
+  dir : String,
+  names : Array[String],
+  keep_a : Int64,
+  keep_b : Int64,
+  expected_current : builders_search::HistoryCurrentRead,
+) -> Unit {
+  for g in collect_unique_gens(names, false) {
+    if g != keep_a && g != keep_b {
+      let _ = safe_remove_history_gen(data, dir, names, g, false, expected_current, None)
+    }
+  }
+}
+
+/// Returns `(all_removed, had_retryable_error)`. `all_removed` is `true` only when every v1 gen
+/// returned `Removed` (and any legacy pointer was unlinked). Callers settle once-per-fid cleanup
+/// when `!had_retryable_error` so preserved foreign files are never re-probed every step.
+fn cleanup_legacy_history_v1_detailed(data : String) -> (Bool, Bool) {
+  let expected = builders_search::read_history_sidecar_current_status(data)
+  let legacy_ptr_gen = match expected {
+    builders_search::HistoryCurrentRead::UnknownOrError(_) => return (false, true)
+    builders_search::HistoryCurrentRead::LegacyV1(g) => Some(g)
+    builders_search::HistoryCurrentRead::Missing | builders_search::HistoryCurrentRead::V2(_) => None
+  }
+  let dir = builders_search::history_sidecar_dir(data)
+  let names = match station_sys::read_dir_strict(dir) {
+    Ok(Some(xs)) => xs
+    Ok(None) => return (true, false)
+    Err(_) => return (false, true)
+  }
+  let mut all_removed = true
+  let mut had_retryable = false
+  for g in collect_unique_gens(names, true) {
+    match safe_remove_history_gen(data, dir, names, g, true, expected, None) {
+      RemoveGenOutcome::Removed => ()
+      RemoveGenOutcome::PreservedForeign => all_removed = false
+      RemoveGenOutcome::RetryableError => {
+        all_removed = false
+        had_retryable = true
+      }
+    }
+  }
+  match legacy_ptr_gen {
+    Some(old_g) if all_removed => {
+      let cur_after = builders_search::read_history_sidecar_current_status(data)
+      if history_pointer_is_legacy_v1_gen(cur_after, old_g) {
+        let cur_p = builders_search::history_sidecar_current_path(data)
+        if !history_is_regular_non_symlink(cur_p) || !station_sys::unlink(cur_p) {
+          all_removed = false
+          had_retryable = true
+        }
+      } else {
+        all_removed = false
+        had_retryable = true
+      }
+    }
+    _ => ()
+  }
+  (all_removed, had_retryable)
+}
+
+fn HistorySidecarWorkerState::schedule_rotation(
+  self : HistorySidecarWorkerState,
+  data : String,
+  now : Int64,
+  is_new_failure : Bool,
+) -> Bool {
+  let dir = builders_search::history_sidecar_dir(data)
+  let gen = self.active_gen
+  let was_new = self.active_is_new
+  let was_fid = self.active_gen_fid
+  let base_ptr = self.active_base_current
+  self.abandon_active_gen()
+  let cur_st = builders_search::read_history_sidecar_current_status(data)
+  let cur_g = match cur_st {
+    builders_search::HistoryCurrentRead::V2(g) => g
+    builders_search::HistoryCurrentRead::UnknownOrError(_) => {
+      let _ = self.enter_backoff(now, None, None, "current_read_error")
+      return false
+    }
+    _ => 0L
+  }
+  let names = match station_sys::read_dir_strict(dir) {
+    Ok(Some(xs)) => xs
+    Ok(None) => []
+    Err(_) => { let _ = self.enter_backoff(now, None, None, "readdir_failed"); return false }
+  }
+  match list_history_sidecar_max_gen(dir) {
+    Ok(max_g) => {
+      let base = if max_g > gen { max_g } else { gen }
+      match next_history_gen(base, cur_g, self.next_gen_hint) {
+        Ok(n) => self.next_gen_hint = n
+        Err(_) => { let _ = self.enter_backoff(now, None, None, "gen_overflow"); return false }
+      }
+    }
+    Err(_) => { let _ = self.enter_backoff(now, None, None, "readdir_failed"); return false }
+  }
+  self.force_new_gen = true
+  if was_new && was_fid != "" && history_pointer_matches(cur_st, base_ptr) && cur_g != gen && gen > 0L {
+    let _ = safe_remove_history_gen(data, dir, names, gen, false, base_ptr, Some(was_fid))
+  }
+  if !is_new_failure { return false }
+  self.consecutive_rebuilds = self.consecutive_rebuilds + 1
+  if self.consecutive_rebuilds < HISTORY_SIDECAR_MAX_RETRIES { return false }
+  let mut delay = HISTORY_SIDECAR_RETRY_BASE_MS
+  for i in 0..<4 { if i < self.consecutive_rebuilds - HISTORY_SIDECAR_MAX_RETRIES { delay = delay * 2L } }
+  self.backoff_until_ms = now + delay
+  self.backoff_retry_scan = true
+  true
+}

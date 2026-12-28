@@ -263,10 +263,10 @@ test "history_sidecar: fast slicing-by-8 CRC32 and RollingAnchor match reference
 test "history_sidecar: sealed chunk limit, meta_crc, and XOR hash determinism" {
   hsc_expect(history_sealed_limit_for_next_bid(1L) == -1L, "empty")
   hsc_expect(history_sealed_limit_for_next_bid(2L) == -1L, "bid 1 in chunk 0")
-  hsc_expect(history_sealed_limit_for_next_bid(4096L) == -1L, "bid 4095 still chunk 0")
-  hsc_expect(history_sealed_limit_for_next_bid(4097L) == 0L, "bid 4096 seals chunk 0")
-  hsc_expect(history_sealed_limit_for_next_bid(8192L) == 0L, "bid 8191 still chunk 1")
-  hsc_expect(history_sealed_limit_for_next_bid(8193L) == 1L, "bid 8192 seals chunk 1")
+  hsc_expect(history_sealed_limit_for_next_bid(512L) == -1L, "bid 511 still chunk 0")
+  hsc_expect(history_sealed_limit_for_next_bid(513L) == 0L, "bid 512 seals chunk 0")
+  hsc_expect(history_sealed_limit_for_next_bid(1024L) == 0L, "bid 1023 still chunk 1")
+  hsc_expect(history_sealed_limit_for_next_bid(1025L) == 1L, "bid 1024 seals chunk 1")
 
   let m0 = history_empty_meta()
   let c0 = compute_history_meta_crc(m0)
@@ -483,9 +483,204 @@ test "history_sidecar: urgent queue deduplicates and upgrades force_rebuild" {
   clear_history_sidecar_urgent_queue()
 }
 
+test "history_sidecar: v2 512-bid posting codec, 69B bitmap, intersect and legacy v1 filter" {
+  // List path (<= 48 locals in 0..511).
+  let list48 : Array[Int] = []
+  for i in 0..<HISTORY_LIST_MAX {
+    list48.push(i * 10)
+  }
+  let (enc_list, crc_list) = history_posting_encode(0x616263, 2L, list48)
+  hsc_expect((enc_list[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "48 locals stay list")
+  match history_posting_verify_crc(0x616263, 2L, enc_list) {
+    Ok((_, c)) => hsc_expect(c == crc_list, "list crc matches")
+    Err(e) => panic("list verify: " + e)
+  }
+  let dec_list = match history_posting_decode(0x616263, 2L, enc_list) {
+    Ok(p) => p
+    Err(e) => panic("list decode: " + e)
+  }
+  let list_bids : Array[Int64] = []
+  hsc_expect(history_posting_append_bids(2L, dec_list, list_bids), "append list bids")
+  hsc_expect(list_bids.length() == HISTORY_LIST_MAX && list_bids[0] == 1024L && list_bids[1] == 1034L, "chunk 2 bid shift == 9")
+
+  // Reject list containing local id > 511 or > 48 entries.
+  let bad_loc_raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
+  push_varint(bad_loc_raw, 512)
+  let bad_loc = Bytes::new(bad_loc_raw.length() + SIDECAR_CRC_BYTES)
+  for i in 0..<bad_loc_raw.length() { bad_loc[i] = bad_loc_raw[i] }
+  let bad_crc = posting_salted_crc32(0x616263, 0L, bad_loc, bad_loc_raw.length())
+  write_u32_le(bad_loc, bad_loc_raw.length(), bad_crc)
+  hsc_expect(history_posting_decode(0x616263, 0L, bad_loc).is_err(), "reject local id > 511")
+
+  let over48_raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
+  for i in 0..<(HISTORY_LIST_MAX + 1) {
+    push_varint(over48_raw, if i == 0 { 0 } else { 1 })
+  }
+  let over48 = Bytes::new(over48_raw.length() + SIDECAR_CRC_BYTES)
+  for i in 0..<over48_raw.length() { over48[i] = over48_raw[i] }
+  let over_crc = posting_salted_crc32(0x616263, 0L, over48, over48_raw.length())
+  write_u32_le(over48, over48_raw.length(), over_crc)
+  hsc_expect(history_posting_decode(0x616263, 0L, over48).is_err(), "reject list > 48 entries")
+
+  // Bitmap path (49 locals -> exactly 69 bytes).
+  let bm49 : Array[Int] = []
+  for i in 0..<(HISTORY_LIST_MAX + 1) {
+    bm49.push(i)
+  }
+  let (enc_bm, crc_bm) = history_posting_encode(0x616263, 1L, bm49)
+  hsc_expect((enc_bm[0].to_int() & 0xFF) == SIDECAR_BITMAP_TAG, "49 locals promote to bitmap")
+  hsc_expect(enc_bm.length() == HISTORY_BITMAP_BYTES && HISTORY_BITMAP_BYTES == 69, "bitmap is exactly 69 bytes")
+  match history_posting_verify_crc(0x616263, 1L, enc_bm) {
+    Ok((plen, c)) => hsc_expect(plen == 65 && c == crc_bm, "bitmap payload 65 and crc matches")
+    Err(e) => panic("bitmap verify: " + e)
+  }
+  hsc_expect(history_posting_verify_crc(0x616264, 1L, enc_bm).is_err(), "wrong gram salt rejected")
+  hsc_expect(history_posting_verify_crc(0x616263, 2L, enc_bm).is_err(), "wrong chunk salt rejected")
+  let bad_bm_len = Bytes::new(517)
+  bad_bm_len[0] = SIDECAR_BITMAP_TAG as Byte
+  hsc_expect(history_posting_verify_crc(0x616263, 1L, bad_bm_len).is_err(), "517B legacy bitmap rejected")
+
+  let dec_bm = match history_posting_decode(0x616263, 1L, enc_bm) {
+    Ok(p) => p
+    Err(e) => panic("bitmap decode: " + e)
+  }
+  let (enc_bm2, _) = history_posting_encode(0x616263, 1L, [0, 10, 48, 511].copy())
+  let bm_other : Array[Int] = []
+  for i in 40..<95 { bm_other.push(i) }
+  let (enc_bm3, _) = history_posting_encode(0x616263, 1L, bm_other)
+  let dec_bm2 = match history_posting_decode(0x616263, 1L, enc_bm2) { Ok(p) => p; Err(e) => panic(e) }
+  let dec_bm3 = match history_posting_decode(0x616263, 1L, enc_bm3) { Ok(p) => p; Err(e) => panic(e) }
+  match history_posting_intersect(dec_bm, dec_bm2) {
+    Some(p) => {
+      let out : Array[Int64] = []
+      hsc_expect(history_posting_append_bids(1L, p, out), "append list x bm")
+      hsc_expect(out.length() == 3 && out[0] == 512L && out[1] == 522L && out[2] == 560L, "list x bm exact bids")
+    }
+    None => panic("expected list x bm intersection")
+  }
+  match history_posting_intersect(dec_bm, dec_bm3) {
+    Some(p) => {
+      let out : Array[Int64] = []
+      hsc_expect(history_posting_append_bids(1L, p, out), "append bm x bm")
+      hsc_expect(out.length() == 9 && out[0] == 552L && out[8] == 560L, "bm x bm exact bids 40..48")
+    }
+    None => panic("expected bm x bm intersection")
+  }
+
+  // Batch size caps at 256 (512 SQLite bind parameters).
+  hsc_expect(history_active_posting_batch_size(500) == 256, "batch 256")
+  hsc_expect(history_active_posting_batch_size(200) == 128, "batch 128")
+  hsc_expect(history_active_posting_batch_size(1) == 1, "batch 1")
+
+  // Strict v2 & legacy v1 artifact parsers.
+  hsc_expect(parse_history_sidecar_gen_filename("history-v2-1.db") == Some(1L), "v2 gen 1")
+  hsc_expect(parse_history_sidecar_gen_filename("history-v1-1.db").is_none(), "v1 rejected by v2 parser")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-01.db").is_none(), "reject v2 leading 0")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-1.seal.tmp.1234.5") == Some(1L), "v2 seal tmp digits.digits")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-1.seal.tmp.18446744073709551615.1") == Some(1L), "v2 seal tmp max u64 pid")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-1.seal.tmp.18446744073709551616.1").is_none(), "reject v2 seal tmp pid overflow")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-1.seal.tmp.1.18446744073709551616").is_none(), "reject v2 seal tmp seq overflow")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-7.seal.tmp.001.2").is_none(), "reject v2 seal tmp leading zero pid")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-7.seal.tmp.1.02").is_none(), "reject v2 seal tmp leading zero seq")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-7.seal.tmp.00.1").is_none(), "reject v2 seal tmp 00 pid")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-7.seal.tmp.1.00").is_none(), "reject v2 seal tmp 00 seq")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-7.seal.tmp.0.1").is_none(), "reject v2 seal tmp zero pid")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-7.seal.tmp.1.0").is_none(), "reject v2 seal tmp zero seq")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-1.seal.tmp.notes.db").is_none(), "reject v2 seal tmp notes.db")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-1.seal.tmp.abc").is_none(), "reject v2 seal tmp abc")
+  hsc_expect(parse_history_sidecar_gen_artifact("history-v2-3.seal.tmp.ok").is_none(), "reject v2 seal tmp non-digit")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.db") == Some(1L), "legacy v1 db")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.db-wal") == Some(1L), "legacy v1 wal")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.db-shm") == Some(1L), "legacy v1 shm")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.seal") == Some(1L), "legacy v1 seal")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.seal.tmp.1234.5") == Some(1L), "legacy v1 seal tmp digits.digits")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.seal.tmp.18446744073709551615.1") == Some(1L), "legacy v1 seal tmp max u64 pid")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.seal.tmp.18446744073709551616.1").is_none(), "reject legacy v1 seal tmp pid overflow")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-7.seal.tmp.001.02").is_none(), "reject legacy v1 seal tmp leading zero")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-7.seal.tmp.0.1").is_none(), "reject legacy v1 seal tmp zero pid")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-7.seal.tmp.1.0").is_none(), "reject legacy v1 seal tmp zero seq")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-1.seal.tmp.abc").is_none(), "reject legacy v1 seal tmp abc")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-0.db").is_none(), "reject legacy gen 0")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v1-01.db").is_none(), "reject legacy leading 0")
+  hsc_expect(parse_legacy_history_v1_artifact("../history-v1-1.db").is_none(), "reject legacy traversal")
+  hsc_expect(parse_legacy_history_v1_artifact("v1-1.db").is_none(), "never match entries sidecar")
+  hsc_expect(parse_legacy_history_v1_artifact("jobs-v1-1.db").is_none(), "never match jobs sidecar")
+  hsc_expect(parse_legacy_history_v1_artifact("history-bloom-v1.db").is_none(), "never match bloom db")
+  hsc_expect(parse_legacy_history_v1_artifact("history-v2-1.db").is_none(), "never match v2 db")
+}
+
+test "history_sidecar: verify_full rejects non-minimal varints, bid 0, empty bitmap and checks 17+ chunks" {
+  // Valid chunk 0 list starting at local 1 and ending at local 511.
+  let (ok_c0, _) = history_posting_encode(0x616263, 0L, [1, 511].copy())
+  hsc_expect(history_posting_verify_full(0x616263, 0L, ok_c0).is_ok(), "chunk 0 [1, 511] valid")
+  // Chunk 0 local 0 == global bid 0 -> rejected (both list and bitmap).
+  let (bid0_list, _) = history_posting_encode(0x616263, 0L, [0, 5].copy())
+  hsc_expect(history_posting_verify_full(0x616263, 0L, bid0_list).is_err(), "chunk 0 bid 0 list rejected")
+  let bm_c0_bid0 : Array[Int] = []
+  for i in 0..<50 { bm_c0_bid0.push(i) }
+  let (bid0_bm, _) = history_posting_encode(0x616263, 0L, bm_c0_bid0)
+  hsc_expect(history_posting_verify_full(0x616263, 0L, bid0_bm).is_err(), "chunk 0 bid 0 bitmap rejected")
+  // Chunk 1 local 0 == global bid 512 -> valid!
+  let (c1_l0, _) = history_posting_encode(0x616263, 1L, [0, 511].copy())
+  hsc_expect(history_posting_verify_full(0x616263, 1L, c1_l0).is_ok(), "chunk 1 [0, 511] valid")
+  // Empty bitmap with valid CRC -> rejected by both verify_full and decode.
+  let empty_bm = Bytes::new(HISTORY_BITMAP_BYTES)
+  empty_bm[0] = SIDECAR_BITMAP_TAG as Byte
+  let empty_crc = posting_salted_crc32(0x616263, 1L, empty_bm, HISTORY_BITMAP_PAYLOAD_BYTES)
+  write_u32_le(empty_bm, HISTORY_BITMAP_PAYLOAD_BYTES, empty_crc)
+  hsc_expect(history_posting_verify_full(0x616263, 1L, empty_bm).is_err(), "empty bitmap rejected")
+  hsc_expect(match history_posting_decode(0x616263, 1L, empty_bm) { Err("corrupt_posting") => true; _ => false }, "empty bitmap decode rejected")
+  // Non-minimal 2-byte varint for value 1 (`0x81, 0x00`) -> rejected by both verify_full and decode.
+  let nonmin_raw = [SIDECAR_LIST_TAG as Byte, 0x81 as Byte, 0x00 as Byte]
+  let nonmin = Bytes::new(nonmin_raw.length() + SIDECAR_CRC_BYTES)
+  for i in 0..<nonmin_raw.length() { nonmin[i] = nonmin_raw[i] }
+  let nm_crc = posting_salted_crc32(0x616263, 1L, nonmin, nonmin_raw.length())
+  write_u32_le(nonmin, nonmin_raw.length(), nm_crc)
+  hsc_expect(history_posting_verify_full(0x616263, 1L, nonmin).is_err(), "non-minimal 2-byte varint rejected")
+  hsc_expect(match history_posting_decode(0x616263, 1L, nonmin) { Err("corrupt_posting") => true; _ => false }, "non-minimal varint decode rejected")
+  hsc_expect(match history_posting_decode(0x616263, 0L, bid0_list) { Err("corrupt_posting") => true; _ => false }, "chunk 0 bid 0 list decode rejected")
+  hsc_expect(match history_posting_decode(0x616263, 0L, bid0_bm) { Err("corrupt_posting") => true; _ => false }, "chunk 0 bid 0 bitmap decode rejected")
+  // 3-byte varint -> rejected.
+  let v3_raw = [SIDECAR_LIST_TAG as Byte, 0x81 as Byte, 0x80 as Byte, 0x01 as Byte]
+  let v3 = Bytes::new(v3_raw.length() + SIDECAR_CRC_BYTES)
+  for i in 0..<v3_raw.length() { v3[i] = v3_raw[i] }
+  let v3_crc = posting_salted_crc32(0x616263, 1L, v3, v3_raw.length())
+  write_u32_le(v3, v3_raw.length(), v3_crc)
+  hsc_expect(history_posting_verify_full(0x616263, 1L, v3).is_err(), "3-byte varint rejected")
+  // Boundary sealed_max_chunk across 511, 512, 1023, 1024, and >16 chunks (chunk 17 -> bid 9216).
+  hsc_expect(history_sealed_limit_for_next_bid(512L) == -1L, "511 last bid stays active")
+  hsc_expect(history_sealed_limit_for_next_bid(513L) == 0L, "512 last bid seals chunk 0")
+  hsc_expect(history_sealed_limit_for_next_bid(1024L) == 0L, "1023 last bid keeps chunk 1 active")
+  hsc_expect(history_sealed_limit_for_next_bid(1025L) == 1L, "1024 last bid seals chunk 1")
+  hsc_expect(history_sealed_limit_for_next_bid(18L * 512L + 1L) == 17L, "18*512 seals chunk 17 (18 chunks)")
+  let (c17_blob, _) = history_posting_encode(0x616263, 17L, [0, 511].copy())
+  hsc_expect(history_posting_verify_full(0x616263, 17L, c17_blob).is_ok(), "chunk 17 valid")
+  let c17_dec = match history_posting_decode(0x616263, 17L, c17_blob) { Ok(p) => p; Err(e) => panic(e) }
+  let c17_bids : Array[Int64] = []
+  hsc_expect(history_posting_append_bids(17L, c17_dec, c17_bids), "append chunk 17 bids")
+  hsc_expect(c17_bids[0] == 17L * 512L && c17_bids[1] == 17L * 512L + 511L, "chunk 17 exact bid span")
+  // Cold vs delta thresholds remain decoupled.
+  hsc_expect(HISTORY_COLD_STAGE_FLUSH_POSTINGS == 100000 && HISTORY_DELTA_MAX_POSTINGS == 250000, "posting thresholds decoupled")
+  hsc_expect(HISTORY_COLD_STAGE_FLUSH_BLOCKS == 256 && HISTORY_DELTA_MAX_BLOCKS == 1024, "block thresholds decoupled")
+}
+
 test "history_sidecar: reason codes preserved" {
   clear_history_sidecar_urgent_queue()
   hsc_expect(history_sidecar_reason_code("Invalid time value") == "invalid_entry_time", "reason code maps Invalid time value")
   hsc_expect(history_sidecar_reason_code("file_stale") == "file_stale", "reason code keeps file_stale")
   hsc_expect(history_sidecar_reason_code("file_not_indexed") == "file_not_indexed", "reason code keeps file_not_indexed")
+  // Non-WAL checkpoint classification: (0, -1, -1) is standard SQLite no-WAL return (Ok),
+  // whereas asymmetric negative/non-negative counts remain *_not_wal errors.
+  hsc_expect(classify_history_seal_checkpoint(0, -1, -1, false).is_ok(), "seal non-WAL (0,-1,-1) Ok")
+  hsc_expect(classify_history_seal_checkpoint(0, -1, -1, true).is_ok(), "post_seal non-WAL (0,-1,-1) Ok")
+  hsc_expect(classify_history_seal_checkpoint(0, 5, 5, false).is_ok(), "seal balanced WAL Ok")
+  hsc_expect(classify_history_seal_checkpoint(0, 5, 5, true).is_ok(), "post_seal balanced WAL Ok")
+  hsc_expect(match classify_history_seal_checkpoint(0, 5, 3, false) { Err("seal_checkpoint_busy") => true; _ => false }, "seal partial ckpt busy")
+  hsc_expect(match classify_history_seal_checkpoint(0, 5, 3, true) { Err("post_seal_checkpoint_failed:0") => true; _ => false }, "post_seal partial ckpt err")
+  hsc_expect(match classify_history_seal_checkpoint(5, -1, -1, false) { Err("seal_checkpoint_busy") => true; _ => false }, "seal rc=5 busy")
+  hsc_expect(classify_history_seal_checkpoint(5, -1, -1, true).is_ok(), "post_seal rc=5 Ok")
+  hsc_expect(match classify_history_seal_checkpoint(0, -1, 0, false) { Err("seal_checkpoint_not_wal") => true; _ => false }, "seal asym (-1,0) not_wal")
+  hsc_expect(match classify_history_seal_checkpoint(0, 0, -1, false) { Err("seal_checkpoint_not_wal") => true; _ => false }, "seal asym (0,-1) not_wal")
+  hsc_expect(match classify_history_seal_checkpoint(0, -1, 0, true) { Err("post_seal_checkpoint_not_wal") => true; _ => false }, "post_seal asym (-1,0) not_wal")
+  hsc_expect(match classify_history_seal_checkpoint(0, 0, -1, true) { Err("post_seal_checkpoint_not_wal") => true; _ => false }, "post_seal asym (0,-1) not_wal")
 }
