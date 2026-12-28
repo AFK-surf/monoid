@@ -295,6 +295,7 @@ fn Mesh::open_in_k(
                                     lock: effect::Semaphore::new(1),
                                     credentials: credentials,
                                     credential: presented.credential,
+                                    renew_in_ms: presented.renew_in_ms,
                                     light_ping: false,
                                     renewal_failed: false,
                                     refused: None,

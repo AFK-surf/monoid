@@ -151,6 +151,7 @@ pub struct CloudSync {
   mut bound_session : String
   mut session_gen : Int64
   cred_cache : Map[String, (MemberCredential, Int64)]
+  cred_cache_received : Map[String, (Int64, Int64)]
   credential_requests : MemberCredentialRequests
   cred_disk_invalidated : Map[String, Bool]
   cred_disk_delete_failed : Map[String, Bool]
@@ -212,6 +213,7 @@ pub fn CloudSync::new(
     bound_session: bound_session,
     session_gen: 1L,
     cred_cache: Map::new(),
+    cred_cache_received: Map::new(),
     credential_requests: MemberCredentialRequests::new(),
     cred_disk_invalidated: Map::new(),
     cred_disk_delete_failed: match shared_delete_failed { Some(m) => m; None => Map::new() },
@@ -586,6 +588,7 @@ pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : Stri
   for i in 0..<ks.length() {
     if ks[i].starts_with(prefix) {
       self.cred_cache.remove(ks[i])
+      self.cred_cache_received.remove(ks[i])
     }
   }
   self.cred_disk_invalidated.set(ws_id, true)
@@ -607,6 +610,7 @@ pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : Stri
 /// Evict all cached member credentials (e.g. on session invalidation / sign-out).
 pub fn CloudSync::clear_all_credentials(self : CloudSync) -> Unit {
   self.cred_cache.clear()
+  self.cred_cache_received.clear()
   self.cred_disk_invalidated.clear()
   self.credential_requests.relay_asked.clear()
   self.credential_requests.cooldown = 0L

@@ -233,14 +233,20 @@ fn Control::answer_k(self : Control, k : (effect::Exit[base_codec::Json]) -> Uni
   })
 }
 
-/// What a credential source provides: the credential and optional extra control-line fields.
+/// What a credential source provides: the credential, optional extra control-line fields,
+/// and an optional renewal interval hint (`renew_in_ms > 0` shortens the default `renew_ms`).
 pub struct Presented {
   pub credential : String
   pub also : Array[(String, base_codec::Json)]
+  pub renew_in_ms : Int
 }
 
-pub fn Presented::new(credential : String, also : Array[(String, base_codec::Json)] = []) -> Presented {
-  Presented::{ credential: credential, also: also }
+pub fn Presented::new(
+  credential : String,
+  also : Array[(String, base_codec::Json)] = [],
+  renew_in_ms : Int = 0,
+) -> Presented {
+  Presented::{ credential: credential, also: also, renew_in_ms: renew_in_ms }
 }
 
 /// Why a connection ended.
@@ -338,6 +344,7 @@ pub struct Link {
   lock : effect::Semaphore
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit
   mut credential : String
+  mut renew_in_ms : Int
   // True when the station's initial hello reply advertised `ping: true` (lightweight control-stream pings).
   mut light_ping : Bool
   mut renewal_failed : Bool

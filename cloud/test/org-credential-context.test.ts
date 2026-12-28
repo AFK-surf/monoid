@@ -36,6 +36,10 @@ test("NO_ENTERPRISE /credential returns zero extra keys and JWT omits no_dl", as
   assert.equal(res.status, 200);
   const body = (await res.json()) as Record<string, unknown>;
   assert.equal("no_download" in body, false, "NO_ENTERPRISE response must not contain no_download");
+  assert.deepEqual(
+    Object.keys(body).sort(),
+    ["credential", "expires_at", "issued_at", "relay_entries", "relay_entry_targets", "relay_names", "relay_token", "relay_token_expires_at", "relay_url", "relay_urls"],
+  );
   const claims = decodeJwt(body.credential as string) as Record<string, unknown>;
   assert.equal("no_dl" in claims, false, "NO_ENTERPRISE JWT must not contain no_dl");
   assert.deepEqual(
@@ -51,7 +55,7 @@ test("enterprise checkCredentialAllowed receives verified base, kind, label, and
   const ws = ((await (await h.as(lin)("POST", "/v1/workspaces", { name: "Org WS" })).json()) as { id: string }).id;
   const dir = await h.object("DIRECTORY", "primary");
 
-  // 1. Verified base + kind + label + cf-connecting-ip (with spoofed x-forwarded-for ignored).
+  // 1. Verified base + kind + label + cf-connecting-ip (trimmed; spoofed x-forwarded-for ignored).
   const baseKey = await ed25519Key();
   const device1 = (await ed25519Key()).id;
   const proof1 = await baseKey.sign(`stillfail-lock-endpoint/1\0${ws}\0${device1}`);
@@ -61,7 +65,7 @@ test("enterprise checkCredentialAllowed receives verified base, kind, label, and
     headers: {
       authorization: `Bearer ${lin.access_token}`,
       "content-type": "application/json",
-      "cf-connecting-ip": "203.0.113.42",
+      "cf-connecting-ip": "  203.0.113.42  ",
       "x-forwarded-for": "198.51.100.99",
     },
     body: JSON.stringify({ device: device1, base: baseKey.id, proof: proof1, kind: "app", label: "Lin Laptop" }),
@@ -99,6 +103,23 @@ test("enterprise checkCredentialAllowed receives verified base, kind, label, and
   assert.equal(checks2[0]!.ctx?.kind, "web");
   assert.equal(checks2[0]!.ctx?.label, "Browser");
   assert.notEqual(checks2[0]!.ctx?.ip, "198.51.100.99");
+
+  // 2b. Blank/whitespace-only cf-connecting-ip normalizes to undefined (bypass Miniflare HTTP proxy default).
+  const device2b = (await ed25519Key()).id;
+  const res2b = await h.fetchWorker("api", `${h.origin}/v1/workspaces/${ws}/credential`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${lin.access_token}`,
+      "content-type": "application/json",
+      "cf-connecting-ip": "   ",
+      "x-forwarded-for": "198.51.100.99",
+    },
+    body: JSON.stringify({ device: device2b, kind: "web", label: "Blank IP" }),
+  });
+  assert.equal(res2b.status, 200);
+  const checks2b = await dir.takeCredentialChecks();
+  assert.equal(checks2b.length, 1);
+  assert.equal(checks2b[0]!.ctx?.ip, undefined);
 
   // 3. Invalid proof is rejected 400 before calling checkCredentialAllowed.
   const device3 = (await ed25519Key()).id;
@@ -143,6 +164,10 @@ test("enterprise checkCredentialAllowed expiresAt and noDownload=true emit JWT n
   const res = await h.as(lin)("POST", `/v1/workspaces/${ws}/credential`, { device: "ef".repeat(32), kind: "app" });
   assert.equal(res.status, 200);
   const body = (await res.json()) as Record<string, unknown>;
+  assert.deepEqual(
+    Object.keys(body).sort(),
+    ["credential", "expires_at", "issued_at", "no_download", "relay_entries", "relay_entry_targets", "relay_names", "relay_token", "relay_token_expires_at", "relay_url", "relay_urls"],
+  );
   assert.equal(body.no_download, true);
   assert.equal(body.expires_at, customExp);
 
@@ -152,11 +177,15 @@ test("enterprise checkCredentialAllowed expiresAt and noDownload=true emit JWT n
   assert.equal(payload.role, "member");
   assert.equal(payload.exp, customExp);
 
-  // When noDownload is false, neither no_download nor no_dl is emitted.
+  // When noDownload is false, neither no_download nor no_dl is emitted and response keys match NO_ENTERPRISE.
   await dir.setCredentialPolicy({ role: "member", expiresAt: customExp, noDownload: false });
   const res2 = await h.as(lin)("POST", `/v1/workspaces/${ws}/credential`, { device: "ef".repeat(32), kind: "app" });
   assert.equal(res2.status, 200);
   const body2 = (await res2.json()) as Record<string, unknown>;
+  assert.deepEqual(
+    Object.keys(body2).sort(),
+    ["credential", "expires_at", "issued_at", "relay_entries", "relay_entry_targets", "relay_names", "relay_token", "relay_token_expires_at", "relay_url", "relay_urls"],
+  );
   assert.equal("no_download" in body2, false);
   const claims2 = decodeJwt(body2.credential as string) as Record<string, unknown>;
   assert.equal("no_dl" in claims2, false);

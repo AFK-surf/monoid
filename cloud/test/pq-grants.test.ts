@@ -78,13 +78,25 @@ describe("Cloud PQ grants & workerd ML-DSA-87 locks", () => {
     const pqHeader = JSON.parse(Buffer.from(decodeBase64UrlStrict(parts[0]!)!).toString("utf8")) as { alg: string; kid: string };
     assert.equal(pqHeader.alg, GRANT_MLDSA87_ALG);
     assert.equal(pqHeader.kid, GRANT_MLDSA87_KID);
-    const pqClaims = JSON.parse(Buffer.from(decodeBase64UrlStrict(parts[1]!)!).toString("utf8")) as { sub: string; role: string };
+    const pqClaims = JSON.parse(Buffer.from(decodeBase64UrlStrict(parts[1]!)!).toString("utf8")) as Record<string, unknown>;
     assert.equal(pqClaims.sub, "u_lin");
     assert.equal(pqClaims.role, "owner");
+    assert.equal("no_dl" in pqClaims, false, "default ML-DSA-87 credential omits no_dl");
     const spkiDer = Buffer.concat([Buffer.from(MLDSA87_SPKI_PREFIX_HEX, "hex"), Buffer.from(decodeBase64UrlStrict(pqJwk.pub)!)]);
     const pqPubKey = createPublicKey({ key: spkiDer, format: "der", type: "spki" });
     assert.equal(
       verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), pqPubKey, Buffer.from(decodeBase64UrlStrict(parts[2]!)!)),
+      true,
+    );
+
+    // ML-DSA-87 member credential with no_dl=true emits no_dl and verifies cleanly
+    const pqNoDlCred = await signCredential(env, { ...claims, no_dl: true }, GRANT_MLDSA87_ALG);
+    const pqNoDlParts = pqNoDlCred.credential.split(".");
+    assert.equal(pqNoDlParts.length, 3);
+    const pqNoDlClaims = JSON.parse(Buffer.from(decodeBase64UrlStrict(pqNoDlParts[1]!)!).toString("utf8")) as Record<string, unknown>;
+    assert.equal(pqNoDlClaims.no_dl, true);
+    assert.equal(
+      verify(null, Buffer.from(`${pqNoDlParts[0]}.${pqNoDlParts[1]}`), pqPubKey, Buffer.from(decodeBase64UrlStrict(pqNoDlParts[2]!)!)),
       true,
     );
 

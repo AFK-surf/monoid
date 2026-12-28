@@ -207,7 +207,15 @@ fn comma_keep_owed(sess : RuntimeSession, comma : CommaProvider, deleted : Array
   }
 }
 
-fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws : String, device : String, fresh : Bool, k : (effect::Exit[sync::MemberCredential]) -> Unit) -> Unit {
+fn runtime_comma_credential_k(
+  sess : RuntimeSession,
+  comma : CommaProvider,
+  ws : String,
+  device : String,
+  fresh : Bool,
+  k : (effect::Exit[sync::MemberCredential]) -> Unit,
+  wait_refresh : Bool = false,
+) -> Unit {
   let sub = sess.core.membership.effective_sub()
   let sid = session_now(sess, sub).unwrap_or("")
   let gen = comma.generation
@@ -246,7 +254,25 @@ fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws :
       comma_request_credential(sess, comma, ws, device, sid, key, flight, still)
     }
     match kept {
-      Some(c) => k(effect::Exit::Succeeded(c))
+      Some(c) if !wait_refresh => k(effect::Exit::Succeeded(c))
+      Some(c) => answer.wait_k(fn(ex : effect::Exit[effect::Exit[sync::MemberCredential]]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(effect::Exit::Succeeded(next_c)) if still() => k(effect::Exit::Succeeded(next_c))
+          effect::Exit::Succeeded(effect::Exit::Interrupted) | effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          _ =>
+          if !still() {
+            k(changed)
+          } else if c.expires_at > sess.sh.rt.now() / 1000L + 60L {
+            k(effect::Exit::Succeeded(c))
+          } else {
+            match ex {
+              effect::Exit::Succeeded(reply) => k(reply)
+              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            }
+          }
+        }
+      })
       None => answer.wait_k(fn(ex : effect::Exit[effect::Exit[sync::MemberCredential]]) -> Unit {
         match ex {
           effect::Exit::Succeeded(reply) if still() => k(reply)

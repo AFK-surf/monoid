@@ -21,6 +21,7 @@ pub struct MeshStationConfig {
   pub theirs : Option[Array[String]]
   pub off : Option[Array[String]]
   pub get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit
+  pub get_presented_k : Option[(String, Bool, EndpointClaim, (effect::Exit[mesh::Presented]) -> Unit) -> Unit]
   pub on_admission : Option[(MeshAdmission) -> Unit]
   pub on_station_removed : Option[() -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
@@ -57,6 +58,7 @@ pub fn MeshStationConfig::new(
   get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
   activity : Option[StationActivity] = None,
   backup_timing : Option[mesh::BackupTiming] = Some(mesh::BackupTiming::default()),
+  get_presented_k : Option[(String, Bool, EndpointClaim, (effect::Exit[mesh::Presented]) -> Unit) -> Unit] = None,
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -71,6 +73,7 @@ pub fn MeshStationConfig::new(
     theirs: theirs,
     off: off,
     get_credential_k: get_credential_k,
+    get_presented_k: get_presented_k,
     on_admission: on_admission,
     on_station_removed: on_station_removed,
     get_cred_epoch: get_cred_epoch,

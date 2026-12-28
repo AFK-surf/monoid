@@ -932,7 +932,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
-      const ip = request.headers.get("cf-connecting-ip") ?? undefined;
+      const ip = request.headers.get("cf-connecting-ip")?.trim() || undefined;
       const { role, account, credential_expires_at, no_download, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said, ip));
       // (the token's own where the Directory is still the one from before, as a deploy goes out)
       const { email, name } = account ?? { email: claims.email, name: claims.name ?? "" };

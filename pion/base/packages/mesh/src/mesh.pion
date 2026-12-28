@@ -1116,10 +1116,19 @@ fn Mesh::said(self : Mesh, link : Link) -> Unit {
   }
 }
 
+fn link_renew_delay_ms(link : Link) -> Int {
+  if link.renew_in_ms > 0 && link.renew_in_ms < renew_ms {
+    if link.renew_in_ms < 1000 { 1000 } else { link.renew_in_ms }
+  } else {
+    renew_ms
+  }
+}
+
 fn Mesh::renew_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let delay_ms = link_renew_delay_ms(link)
   effect::race_first_k(
     fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
-      effect::sleep_later_k(renew_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
+      effect::sleep_later_k(delay_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
           effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(false))
           effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
@@ -1159,6 +1168,7 @@ fn Mesh::renew_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> 
                   }
                   effect::Exit::Succeeded(_) => {
                     link.credential = presented.credential
+                    link.renew_in_ms = presented.renew_in_ms
                     self.renew_k(link, k)
                   }
                 }
