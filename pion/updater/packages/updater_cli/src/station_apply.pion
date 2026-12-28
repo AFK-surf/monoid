@@ -52,8 +52,8 @@ struct StationReceipt {
 }
 
 struct InstallLock {
-  handle : Int64
-  pid_handle : Int64
+  handle : updater_sys::FileLock
+  pid_handle : Option[updater_sys::FileWriter]
   lock_dir : String
   lock_pid_file : String
   self_pid : Int64
@@ -616,22 +616,25 @@ fn acquire_install_lock(run_dir : String, is_win : Bool) -> LockAcquire {
             // which fails with sharing violation if `install.ps1` holds `pid` with FileShare.Read, and holding `ph`
             // open blocks `install.ps1` from acquiring write access until release.
             let ph = updater_sys::file_write_open(lock_pid_file)
-            if ph > 0L {
-              let payload = (self_pid.to_string() + "\n").to_bytes()
-              if updater_sys::file_write_chunk(ph, payload) {
-                return LockAcquire::Acquired(InstallLock::{
-                  handle: h,
-                  pid_handle: ph,
-                  lock_dir,
-                  lock_pid_file,
-                  self_pid,
-                  is_win: true,
-                })
+            match ph {
+              Some(writer) => {
+                let payload = (self_pid.to_string() + "\n").to_bytes()
+                if updater_sys::file_write_chunk(writer, payload) {
+                  return LockAcquire::Acquired(InstallLock::{
+                    handle: h,
+                    pid_handle: Some(writer),
+                    lock_dir,
+                    lock_pid_file,
+                    self_pid,
+                    is_win: true,
+                  })
+                }
+                let _ = updater_sys::file_write_close(writer)
+                let _ = updater_sys::rm_rf(lock_dir)
+                let _ = updater_sys::lock_release(h)
+                return LockAcquire::Failed("failed to write install.lock/pid")
               }
-              let _ = updater_sys::file_write_close(ph)
-              let _ = updater_sys::rm_rf(lock_dir)
-              let _ = updater_sys::lock_release(h)
-              return LockAcquire::Failed("failed to write install.lock/pid")
+              None => ()
             }
           }
           // Another process holds install.lock\pid (or transient mkdir error): never delete lock_dir here.
@@ -653,7 +656,7 @@ fn acquire_install_lock(run_dir : String, is_win : Bool) -> LockAcquire {
               }
               return LockAcquire::Acquired(InstallLock::{
                 handle: h,
-                pid_handle: -1L,
+                pid_handle: None,
                 lock_dir,
                 lock_pid_file,
                 self_pid,
@@ -707,7 +710,7 @@ fn acquire_install_lock(run_dir : String, is_win : Bool) -> LockAcquire {
                     }
                     return LockAcquire::Acquired(InstallLock::{
                       handle: h,
-                      pid_handle: -1L,
+                      pid_handle: None,
                       lock_dir,
                       lock_pid_file,
                       self_pid,
@@ -746,8 +749,9 @@ fn acquire_install_lock(run_dir : String, is_win : Bool) -> LockAcquire {
 
 fn release_install_lock(lk : InstallLock) -> Unit {
   if lk.is_win {
-    if lk.pid_handle > 0L {
-      let _ = updater_sys::file_write_close(lk.pid_handle)
+    match lk.pid_handle {
+      Some(writer) => { let _ = updater_sys::file_write_close(writer) }
+      None => ()
     }
     let _ = updater_sys::rm_rf(lk.lock_dir)
     let _ = updater_sys::lock_release(lk.handle)
@@ -820,9 +824,9 @@ fn extract_zip_archive(
     if !updater_sys::mkdir_p(pdir) {
       return Err("failed creating parent dir for: " + rel)
     }
-    let h = updater_sys::file_write_open(target)
-    if h <= 0L {
-      return Err("failed opening output file: " + rel)
+    let h = match updater_sys::file_write_open(target) {
+      Some(writer) => writer
+      None => return Err("failed opening output file: " + rel)
     }
     let stream_res = reader.read_entry_stream_with_limits(
       i,
@@ -1001,9 +1005,9 @@ fn stream_copy_file_atomic(src : String, dst : String, exec : Bool) -> Result[Un
     return Err("source file unreadable: " + src)
   }
   let tmp = dst + ".tmp-" + updater_sys::random_hex(4)
-  let h = updater_sys::file_write_open(tmp, exec=exec)
-  if h <= 0L {
-    return Err("failed opening temp copy: " + tmp)
+  let h = match updater_sys::file_write_open(tmp, exec=exec) {
+    Some(writer) => writer
+    None => return Err("failed opening temp copy: " + tmp)
   }
   let chunk_len = 65536L
   let mut off = 0L
