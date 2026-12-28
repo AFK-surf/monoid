@@ -13,7 +13,6 @@ fn r12_drop_held_cols(db : sql_db::Db) -> Unit {
   jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
   jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
   jno_must_run(db, "ALTER TABLE letter_deliveries DROP COLUMN held_turn", [])
-  jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
 }
 
 fn r12_lock_reconcile(db : sql_db::Db, db_path : String, tag : String) -> Unit {
@@ -201,20 +200,18 @@ test "retry_wait_r12 3: InboxNotices keep_in survives busy lock and persists aft
     let key = "chat:r12-p1c"
     rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
     debug_assert(db.exec(station_store::STATION_NOTICES_DDL).is_ok(), "create station_notices")
-    jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
     jno_must_run(db, "INSERT INTO station_notices(session,at,text,run,pending_call,written,tries,again) VALUES(?1,?2,'old notice','',0,0,0,0)", [base_codec::json_str(key), sql_db::int64_to_json(now)])
     let lock = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
     debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "lock BEGIN IMMEDIATE")
     let _ = db.set_busy_timeout_ms(20)
     debug_assert(owner.notices.keep_in(db).is_ok(), "keep_in must succeed under busy lock")
-    debug_assert(owner.notices.store.is_some() && !owner.notices.held_col_ready, "store bound with held_col_ready=false")
+    debug_assert(owner.notices.store.is_some(), "store bound")
     debug_assert(owner.notices.pending.get(key).unwrap_or([]).length() == 1, "existing row read back")
     let _ = lock.exec("ROLLBACK")
     lock.close()
     let _ = db.set_busy_timeout_ms(5000)
     debug_assert(owner.notices.push(db, key, "new notice after unlock", now + 10L) is Ok(true), "push new notice")
     owner.notices.save_kept(due=true)
-    debug_assert(owner.notices.held_col_ready, "save_kept reconciles held_turn column")
     let fresh = InboxNotices::new()
     debug_assert(fresh.keep_in(db).is_ok(), "cold keep_in")
     let rows = fresh.pending.get(key).unwrap_or([])

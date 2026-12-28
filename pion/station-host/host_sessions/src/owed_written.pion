@@ -27,6 +27,7 @@ fn owed_unread_of(db : sql_db::Db, parent : String) -> Result[Array[(String, bas
 fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String, upto : Int64, after : Int64, turn : String, name : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let notes = self.snapshot_through(key, upto, after~)
   let owes = owes_through(notes)
+  let at = self.told_since(key, at)
   for n in notes { if n.kept is Some(k) { k.to(turn, name, at, written=true); self.owe_save(key, n) } }
   self.save_kept()
   if owes.length() == 0 { return Ok(()) }
@@ -60,6 +61,7 @@ fn owed_unread_names(db : sql_db::Db, notices : InboxNotices, key : String, turn
 /// not kept once it was read.
 fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   if name == "" { return Ok(()) }
+  let at = notices.told_since(key, at)
   for r in owed_unread_of(db, key)? {
     if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
     let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, job_runs::opener_owed_id_of(r.1), turn, if numbered { "" } else { name }, at)?
@@ -92,12 +94,12 @@ fn unread_went(how : UnreadTurn, name : String, held : Bool) -> GivenOver {
   }
 }
 
-/// `turn` of `key` is over (or, `UnreadNotTaken`, taken up): what it was written and never said that it read. How it waits
-/// here is said before it is written, so a store that refuses that changes nothing of it.
+/// `turn` of `key` is over (or, `UnreadNotTaken`, taken up): what it was written and never said that it read.
 fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, how : UnreadTurn) -> Result[Unit, sql_db::SqlError] {
-  for r in owed_unread_of(db, key)? {
-    // (looked at again whatever comes of it, a write that fails too)
-    self.look = true
+  let unread = owed_unread_of(db, key)
+  // (looked at again whatever comes of it, a read or a write that fails too)
+  if !(unread is Ok(rows) && rows.length() == 0) { self.look = true }
+  for r in unread? {
     let (child, owed) = r
     if owed_written_in(owed) != turn { continue }
     let id = job_runs::opener_owed_id_of(owed)
@@ -106,24 +108,22 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
       GivenUnread(again) => again
       _ => continue
     }
+    let _ = self.owed_back(job_runs::RunsDb::of(db), key, child, owed, again)?
     if !again { self.unread.set(id, true) }
-    if self.holds(key, id) { self.told_again(key, id, turn, again) }
     if unread_failed(how) { self.mark_failed_owed(key, id) }
-    let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
   }
-  self.kept_settle(key, fn(k : KeptNotice, held : Bool) -> GivenOver { if k.written && k.turn == turn { unread_went(how, k.name, held) } else { GivenWaits } }, failed=unread_failed(how))
+  let _ = self.kept_settle(key, fn(k : KeptNotice, held : Bool) -> GivenOver { if k.written && k.turn == turn { unread_went(how, k.name, held) } else { GivenWaits } }, failed=unread_failed(how))
   Ok(())
 }
 
-// The one waiting is told again in its place, so what is held with it stays so: whether it rests still, which it does where
-// it was that `turn` its chat was stopped in (notices_rest.pion), and (`again`) that it may have been read.
-fn InboxNotices::told_again(self : InboxNotices, key : String, id : String, turn : String, again : Bool) -> Unit {
-  let words = owed_again_words(opener_owed_number(id))
+// The one waiting is `owed` as it came back, and says where it may have been read (`again`), in its place: what is held
+// with it stays so.
+fn InboxNotices::held_back(self : InboxNotices, key : String, owed : base_codec::Json, again : Bool) -> Unit {
+  let id = job_runs::opener_owed_id_of(owed)
+  let words = if again { owed_again_words(opener_owed_number(id)) } else { "" }
   let notes = self.pending.get(key).unwrap_or([])
-  for i in 0..<notes.length() {
-    if !(notes[i].owes is Some(o) && o.id() == id) { continue }
-    if notes[i].held_turn != turn { notes[i].held_turn = "" }
-    if again && !notes[i].text.starts_with(words) { notes[i] = InboxNotice::{ ..notes[i], text: words + notes[i].text } }
+  for i, n in notes {
+    if n.owes is Some(o) && o.id() == id { notes[i] = InboxNotice::{ ..n, text: if n.text.starts_with(words) { n.text } else { words + n.text }, owes: Some(OwedToOpener::{ ..o, owed }) } }
   }
 }
 

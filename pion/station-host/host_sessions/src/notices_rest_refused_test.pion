@@ -73,6 +73,7 @@ fn NrChat::restarts(self : NrChat, s : Scope, handed : Bool, starts : () -> Unit
   clock.advance(1000L)
   let owner = hcr_process(self.dir, clock, self.launches)
   sched_must(owner.notices.keep_in(db).is_ok(), "what was told")
+  owner.notices.stops_handed(from.chat_stops)
   let engine = SessionEngine::{ ..self.engine, owed: OwedEnds::new() }
   self.engine = engine
   owner.failover.owed = engine.owed
@@ -162,6 +163,10 @@ test "notices rest: a store that refuses every change for a while, whenever that
     ("both", "adopted", false, "stopped", "handed", 1, 9),
     ("ended", "adopted", false, "done", "here", 1, 6),
     ("ended", "written", true, "done", "here", 1, 3),
+    ("ended", "written", true, "done", "here", 2, 5),
+    ("job", "written", true, "done", "here", 1, 3),
+    ("both", "written", true, "done", "here", 1, 3),
+    ("both", "adopted", true, "done", "here", 1, 5),
     ("job", "adopted", true, "done", "here", 0, 0),
     ("job", "adopted", false, "done", "here", 1, 3),
     ("both", "adopted", false, "done", "here", 1, 3),
@@ -194,6 +199,53 @@ test "notices rest: a store that refuses every change for a while, whenever that
       chat.begins(s, "", at + ", over")
       let kept = int_column(ma_row(chat.db, "SELECT (SELECT COUNT(*) FROM station_notices WHERE session='chat')+(SELECT COUNT(*) FROM opener_owed WHERE stage='owed') AS n"), "n")
       sched_must(kept == 0L, at + ": " + kept.to_string() + " kept")
+      let _ = lock.other.close()
+    })
+  }
+}
+
+test "notices rest: what comes after a stop begins a turn though the store has yet to take that stop" (w : World) {
+  for told in ["the tests", "words of c2"] {
+    nr_run(w, "yet to take " + told, fn(s : Scope, chat : NrChat) -> Unit {
+      let lock = chat.locks(1, 3)
+      chat.has(s, "beside", false, "the build", fn() -> Unit { chat.told("the build", "") })
+      chat.stops(s, "pressed")
+      chat.goes(s, lock)
+      lock.step(3)
+      sched_must(!chat.owner.notices.rouses("chat") && chat.owner.notices.unsaved_stops.contains("chat"), told + ", it has yet to")
+      chat.clock.advance(1L)
+      if told == "the tests" { chat.told(told, "") } else { chat.told("", "c2") }
+      chat.begins(s, "1: the build, " + told, told)
+      let _ = lock.other.close()
+    })
+  }
+}
+
+test "notices rest: what a turn since the stop had and did not read begins the next, all at once, though the store takes no note of that" (w : World) {
+  // (as that turn ends the store does not take what became of what a leader is owed ("noted"), does not say what it is owed
+  // ("read"), nor takes what became of it once it does ("read or noted"), or takes the end no more than that ("over"))
+  let no_note = "CREATE TEMP TRIGGER no_note BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(ABORT,'disk full'); END"
+  for c in [("the build", "noted"), ("", "noted"), ("the build", "read"), ("", "read"), ("", "read or noted"), ("the build", "over"), ("", "over")] {
+    let (told, what) = c
+    let at = told + ", not " + what
+    nr_run(w, at, fn(s : Scope, chat : NrChat) -> Unit {
+      let words = (if told == "" { "" } else { told + ", " }) + "words of c1, words of c2"
+      chat.has(s, "written", true, words, fn() -> Unit { chat.told(told, "c1"); chat.told("", "c2") })
+      chat.later(s, 1L)
+      jno_must_run(chat.db, "UPDATE turns SET declared='all_done' WHERE id='t1'", [])
+      jno_must_run(chat.db, if what == "noted" { no_note } else { "CREATE TEMP VIEW opener_owed AS SELECT * FROM nowhere" }, [])
+      sched_must(leader_owed(chat.db, chat.owner.notices, "chat").is_err() == (what != "noted"), at + ", said")
+      let lock = chat.locks(1, if what == "over" { 3 } else { 1 })
+      chat.goes(s, lock)
+      lock.step(3)
+      if what != "noted" { jno_must_run(chat.db, "DROP VIEW temp.opener_owed", []) }
+      if what == "read or noted" { jno_must_run(chat.db, no_note, []) }
+      chat.later(s, if what == "over" { 1000L } else { 0L })
+      let went = chat.heard()
+      sched_must(went == "1: " + words, at + ", by itself: " + went)
+      if what.ends_with("noted") { jno_must_run(chat.db, "DROP TRIGGER no_note", []) }
+      chat.turn_over(s, "done")
+      chat.begins(s, "", at + ", read")
       let _ = lock.other.close()
     })
   }

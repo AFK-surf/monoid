@@ -574,6 +574,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let notes = if read { held } else { [] }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
+  let noted = notices.told_since(key,at)
   let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
@@ -589,8 +590,8 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
-    for o in owes { o.taken(t, turn, name, at)? }
-    if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
+    for o in owes { o.taken(t, turn, name, noted)? }
+    if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, noted)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
@@ -600,7 +601,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?
-  if read { notices.handed(key,notes,turn,name,at,saved=writes) } else { notices.left_with(key,held) }
+  if read { notices.handed(key,notes,turn,name,noted,saved=writes) } else { notices.left_with(key,held) }
   notices.ack(key,pending.notices_upto,after~)
   Ok(left)
 }

@@ -246,9 +246,9 @@ test "plugin chats: a sentence from before a person stopped the chat does not st
   let _ = s.binds(tools, key)
   s.exec("INSERT INTO turns(session_key,id,kind,started_at,ended_at,declared) VALUES('" + key + "','t1','chat',100,200,'all_done')")
   let says = fn() -> Bool { plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW) }
-  let rests = fn() -> Bool { s.owner.notices.pending[key][0].held_turn != "" }
+  let rests = fn() -> Bool { s.owner.notices.rests(key, s.owner.notices.pending[key][0].told()) }
   dh_check(says() && !says() && !rests(), "once")
-  s.owner.notices.rest(key, true)
+  s.owner.notices.rest(key, LK_NOW)
   dh_check(rests(), "stopped")
   dh_check(says() && !says() && s.waits(key) == [PC_WAKE] && !rests(), "since: in its place, once")
   s.over(w)

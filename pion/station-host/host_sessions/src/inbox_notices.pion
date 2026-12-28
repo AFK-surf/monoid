@@ -8,7 +8,7 @@ let INBOX_SESSION_LIVE : String = "s.archived_at IS NULL AND (s.ws IS NULL OR (s
 struct InboxNotice {
   // (its place among what its chat is told: a turn is given them up to one of these)
   mut id : Int64
-  at : Int64
+  mut at : Int64
   mut text : String
   // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`)
   run : String
@@ -16,9 +16,6 @@ struct InboxNotice {
   owes : Option[OwedToOpener]
   // (its row in the store: notices_kept.pion)
   kept : Option[KeptNotice]
-  // It begins no turn by itself, a person having stopped the chat since it was told: by the turn that had it then, or by none
-  // ("": it does; notices_rest.pion).
-  mut held_turn : String
 }
 
 // The sessions thread alone owns this queue. Notices never become chat entries.
@@ -58,11 +55,13 @@ struct InboxNotices {
   mut dropped : Array[Int64]
   mut save_tries : Int
   mut save_due : Int64
-  mut held_col_ready : Bool
+  // When a person last stopped each chat, and which of them the store has yet to take (notices_rest.pion).
+  mut stops : Map[String, ChatStop]
+  mut unsaved_stops : Map[String, Bool]
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,stops:Map::new(),unsaved_stops:Map::new()}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -70,8 +69,9 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
   Ok(db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_some())
 }
 
-// `kept` false: it stands again by itself after a restart, and is not kept.
-fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, held_turn~ : String = "") -> Result[Bool,sql_db::SqlError] {
+// `kept` false: it stands again by itself after a restart, and is not kept. `before`: the process before this one told it,
+// at `at`.
+fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
   let live = notices_live(db,key)?
   let had = self.ahead
   self.ahead = None
@@ -79,7 +79,7 @@ fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text :
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
   let row = if kept && owes.is_none() { self.keeps(key,text,had) } else { None }
-  let note = InboxNotice::{id:self.serial,at:at,text:text,run:self.waking,owes,kept:row,held_turn}
+  let note = InboxNotice::{id:self.serial,at:if before { at } else { self.told_since(key,at) },text:text,run:self.waking,owes,kept:row}
   batch.push(note)
   self.pending.set(key,batch)
   if row is Some(k) && (k.row == 0L || k.call) { k.call = false; self.owe_save(key,note); self.save_kept() }
@@ -98,7 +98,7 @@ fn InboxNotices::waits_already(self : InboxNotices, key : String, owes : Option[
 fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64) -> Unit {
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
-  batch.push(InboxNotice::{ id: self.serial, at, text, run: "", owes: None, kept: None, held_turn: "" })
+  batch.push(InboxNotice::{ id: self.serial, at: self.told_since(key, at), text, run: "", owes: None, kept: None })
   self.pending.set(key, batch)
 }
 
@@ -108,12 +108,6 @@ fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
 }
 
 fn InboxNotices::waits_for(self : InboxNotices, key : String) -> Bool { self.pending.get(key) is Some(notes) && notes.length() > 0 }
-
-// Whether any of them begins a turn by itself (notices_rest.pion).
-fn InboxNotices::rouses(self : InboxNotices, key : String) -> Bool {
-  for n in self.pending.get(key).unwrap_or([]) { if n.held_turn == "" { return true } }
-  false
-}
 
 fn InboxNotices::holds(self : InboxNotices, key : String, owed : String) -> Bool {
   for note in self.pending.get(key).unwrap_or([]) { if note.owes is Some(o) && o.id() == owed { return true } }

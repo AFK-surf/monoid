@@ -262,12 +262,8 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
     None => return Ok(())
     // (a turn began since: nothing to offer to take up again)
     Some(CutOff) => ()
-    Some(Stopped(said)) => {
-      // (what its chat had been told rests: each said so by itself as it ended, notices_rest.pion, and the store has that
-      // before it says that the turn is over)
-      owner.notices.save_kept()
-      let _ = say_turn_stopped(db, o.key, said, o.at)?
-    }
+    // (the store has first what rests in its chat since, as in `finish_stopped_with`)
+    Some(Stopped(said)) => { owner.notices.save_kept(); let _ = say_turn_stopped(db, o.key, said, o.at)? }
     Some(Failed(text, code)) => {
       match db.first("SELECT kind,thread,profile FROM turns WHERE id=?1 AND session_key=?2 AND (ended_at IS NULL OR ended_at=?3)", [base_codec::json_str(o.turn), base_codec::json_str(o.key), sql_db::int64_to_json(o.at)])? {
         Some(row) => post_failure_notice_at(db, o.key, o.turn, row, text, code, o.at, Some(owner), w_opt, owner.data)?

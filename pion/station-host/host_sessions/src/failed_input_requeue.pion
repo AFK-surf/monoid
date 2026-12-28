@@ -739,7 +739,7 @@ fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String,
     Some(xs) => {
       for n in xs {
         // (one that rests begins nothing: notices_rest.pion)
-        if n.held_turn == "" && (n.at <= 0L || (if use_held_mem { n.at >= ended_at } else { n.at > ended_at })) { return Ok(true) }
+        if !owner.notices.rests(key, n.told()) && (n.at <= 0L || (if use_held_mem { n.at >= ended_at } else { n.at > ended_at })) { return Ok(true) }
       }
     }
     None => ()

@@ -240,7 +240,7 @@ fn Remoting::tell_opener(self : Remoting, turn : String, child : String, state :
   let id = job_runs::opener_owed_id(turn,state)
   let kept = self.db.tx(fn(t : sql_db::Db) -> Result[(String,Option[(String,Int)]),sql_db::SqlError] {
     let on = job_runs::RunsDb::of(t)
-    let _ = job_runs::opener_owe(on,child,job_runs::opener_owed_json(id,state,words,remote_now()))?
+    let _ = job_runs::opener_owe(on,child,job_runs::opener_owed_json(id,state,words,(self.now_fn)()))?
     let parent = job_runs::opener_owed_leader(on,child)?
     Ok((parent,job_runs::opener_owed_stage(on,parent,child,id)?))
   })

@@ -61,7 +61,7 @@ fn rk_next(base : TurnOwner, clock : ActorClock) -> TurnOwner {
 }
 
 fn rk_remote(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Remoting {
-  open_remoting(w, engine, owner.data, owner.data, 0, db, waiting_jobs(owner.data), owner.notices, None, owner.box, publication_slot(), None)
+  open_remoting_opt(Some(w), engine, owner.data, owner.data, 0, db, waiting_jobs(owner.data), owner.notices, None, owner.box, publication_slot(), None, now_fn=fn() -> Int64 { owner.wall_ms(w) })
 }
 
 // s1 archived by a person: how it was answered.

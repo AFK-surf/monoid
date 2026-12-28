@@ -236,7 +236,7 @@ fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginCh
 fn note_waits(owner : TurnOwner, session : String, text : String) -> Bool {
   for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) {
     if note.text != text { continue }
-    if note.held_turn == "" { return true }
+    if !owner.notices.rests(session, note.told()) { return true }
     let _ = unwake(owner, session, fn(waits) { waits == text })
     return false
   }

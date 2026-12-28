@@ -126,7 +126,7 @@ fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64
 
 // What a `-stop` of a session ended in the store as it was taken: its wait; what had come by then and it had yet to take; or
 // neither, where that is left as it is for a person's 重试 (`keeps_failed`). `told`: its chat was told so before
-// (`TurnEnds::stops_told`), and what came since is none of what that stopped (notices_rest.pion).
+// (`TurnEnds::stops_told`).
 struct StoppedInStore {
   waited : Bool
   dropped : Bool
@@ -142,9 +142,7 @@ fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64
   let kept = !waited && rests_here(owner, key) && keeps_failed(t, owner, key)?
   let dropped = if kept { false } else { drop_pending_in_tx(t, key, at, upto=Some(thread_command_came(t, thread, n)?))?.0 }
   let asked = input_mark_key(InputMark::{ letter: false, thread: sql_db::int64_to_json(thread), n: sql_db::int64_to_json(n) })
-  let told = owner.failover.turn_ends.stops_told.get(key) == Some(asked)
-  if !told { notices_rest_in_tx(t, key)? }
-  Ok(StoppedInStore::{ waited, dropped, kept, told })
+  Ok(StoppedInStore::{ waited, dropped, kept, told: owner.failover.turn_ends.stops_told.get(key) == Some(asked) })
 }
 
 // `cmd`, message `(thread, n)`, asked of session `key`, done now.

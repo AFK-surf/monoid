@@ -258,6 +258,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // (handover runners are adopted on startup and released once finished)
   let (handed, said) = claim_handover_file(data + "/run")
   match said { Some(x) => io_eprintln(w, x); None => () }
+  notices.stops_handed(handed.chat_stops)
   let site_instructions = launch_site_instructions(fn(name : String) -> Option[String] { env_get(w, name) })
   if host_runtime::cancelled(stop) {
     let _ = db.stop_off()
