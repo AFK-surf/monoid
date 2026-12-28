@@ -313,6 +313,7 @@ fn TranscriptState::clear_anew(self : TranscriptState) -> Unit {
 }
 
 fn TranscriptState::drop_anew_stations(self : TranscriptState, of : (String) -> Bool) -> Unit {
+  self.anew_pending_loaded_db = None
   for k in self.anew_known.keys() { if of(k) { self.anew_known.remove(k) } }
   for k in self.stale_anew_retries.keys() { if of(k) { self.stale_anew_retries.remove(k) } }
   for k in self.anew_waiters.keys() {
