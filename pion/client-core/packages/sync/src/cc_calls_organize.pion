@@ -65,15 +65,20 @@ fn organize_in_scope(row : base_codec::Json, sources : Array[String], unclassifi
 /// `organizeAsk`: the workspace's chats the list shows first in no folder (`include_classified`: or in one no member
 /// put them in), at most ORGANIZE_CHATS_MOST (store's `sql_chat_organize`), each by its station's id, thread, title
 /// and tags.
-fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false, unclassified~ : Bool = true, sources~ : Option[Array[String]] = None) -> Array[base_codec::Json] {
+fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false, unclassified~ : Bool = true, sources~ : Option[Array[String]] = None, loose_only~ : Array[String] = []) -> Array[base_codec::Json] {
   let stations : Array[String] = []
   for st in self.choose_ws_stations(ws) {
     let id = organize_str(st, "id")
     let mode = organize_str(st, "mode")
-    if id != "" && mode != "tasks" && mode != "rig" && (!personal || (self.can_read_station(ws + "/" + id) && self.folders_enabled(ws + "/" + id))) { stations.push(ws + "/" + id) }
+    let station = ws + "/" + id
+    if id == "" || mode == "tasks" || mode == "rig" { continue }
+    if personal && (!self.can_read_station(station) || !self.folders_enabled(station)) { continue }
+    if personal && sources is Some(ids) && !ids.is_empty() && !self.folder_reorganize_enabled(station) {
+      loose_only.push(station)
+    } else { stations.push(station) }
   }
   let out : Array[base_codec::Json] = []
-  let found = match store::query_chat_organize_rows(self.db, stations, include_classified, ORGANIZE_CHATS_MOST, personal~, unclassified~, sources~) {
+  let found = match store::query_chat_organize_rows(self.db, stations, include_classified, ORGANIZE_CHATS_MOST, personal~, unclassified~, sources~, loose_only~) {
     sql::SqlResult::Ok(f) => f
     sql::SqlResult::Err(_) => return out
   }
@@ -81,7 +86,7 @@ fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified
   for w in found {
     let (station, _, raw_json) = w
     let row = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
-    if personal && !organize_in_scope(row, folders, unclassified) { continue }
+    if personal && !organize_in_scope(row, if loose_only.contains(station) { [] } else { folders }, unclassified) { continue }
     let thread = match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => n; _ => continue }
     let title = organize_title(row)
     let snippet = organize_snippet(row)

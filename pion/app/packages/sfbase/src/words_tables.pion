@@ -1195,11 +1195,13 @@ let words_keys : String =
 "web-main.folders.icon_label\u{1e}" +
 "web-main.folders.keep\u{1e}" +
 "web-main.folders.merge_into\u{1e}" +
+"web-main.folders.missing_count\u{1e}" +
 "web-main.folders.more\u{1e}" +
 "web-main.folders.move_chat\u{1e}" +
 "web-main.folders.move_down\u{1e}" +
 "web-main.folders.move_failed\u{1e}" +
 "web-main.folders.move_group\u{1e}" +
+"web-main.folders.move_short\u{1e}" +
 "web-main.folders.move_to\u{1e}" +
 "web-main.folders.move_up\u{1e}" +
 "web-main.folders.name_conflict\u{1e}" +
@@ -1234,6 +1236,7 @@ let words_keys : String =
 "web-main.folders.save\u{1e}" +
 "web-main.folders.saved\u{1e}" +
 "web-main.folders.scope\u{1e}" +
+"web-main.folders.selection_summary\u{1e}" +
 "web-main.folders.skipped_deleted\u{1e}" +
 "web-main.folders.sort\u{1e}" +
 "web-main.folders.sort_asc\u{1e}" +
@@ -1254,6 +1257,7 @@ let words_keys : String =
 "web-main.folders.targets\u{1e}" +
 "web-main.folders.undo\u{1e}" +
 "web-main.folders.undo_hint\u{1e}" +
+"web-main.folders.upgrade\u{1e}" +
 "web-main.folders.view_folders\u{1e}" +
 "web-main.folders.view_switch\u{1e}" +
 "web-main.folders.view_time\u{1e}" +
@@ -6987,11 +6991,13 @@ let zh_packed : String =
 "图标\u{1e}" +
 "不新建文件夹，不匹配的对话保持原位。\u{1e}" +
 "移至 {name}\u{1e}" +
+"已删除 {n} 个文件夹，请重选\u{1e}" +
 "更多文件夹操作\u{1e}" +
 "将这条对话移至已有文件夹\u{1e}" +
 "下移\u{1e}" +
 "未能移动对话，请重试\u{1e}" +
 "将整组移至已有文件夹\u{1e}" +
+"改选\u{1e}" +
 "移至文件夹…\u{1e}" +
 "上移\u{1e}" +
 "已有同名文件夹，请改名或直接选择目标文件夹。\u{1e}" +
@@ -7026,6 +7032,7 @@ let zh_packed : String =
 "保存\u{1e}" +
 "已保存\u{1e}" +
 "整理范围\u{1e}" +
+"{name} 等 {n} 个\u{1e}" +
 "文件夹已删除，已跳过 {n} 个对话。\u{1e}" +
 "文件夹内排序\u{1e}" +
 "升序（最早在前）\u{1e}" +
@@ -7046,6 +7053,7 @@ let zh_packed : String =
 "选择目标文件夹\u{1e}" +
 "撤销\u{1e}" +
 "撤销会恢复未被再次移动的对话，保留新文件夹。\u{1e}" +
+"部分站点版本过旧，已跳过其中的文件夹内对话。请更新站点后重试。\u{1e}" +
 "文件夹\u{1e}" +
 "切换文件夹或时间视图\u{1e}" +
 "时间\u{1e}" +
@@ -12779,11 +12787,13 @@ let zh_tw_packed : String =
 "圖示\u{1e}" +
 "不新增資料夾，不符合的對話保留在原處。\u{1e}" +
 "移至 {name}\u{1e}" +
+"已刪除 {n} 個資料夾，請重選\u{1e}" +
 "更多資料夾操作\u{1e}" +
 "將這則對話移至現有資料夾\u{1e}" +
 "下移\u{1e}" +
 "無法移動對話，請重試\u{1e}" +
 "將整組移至現有資料夾\u{1e}" +
+"改選\u{1e}" +
 "移至資料夾…\u{1e}" +
 "上移\u{1e}" +
 "已有同名資料夾，請重新命名或直接選取目標資料夾。\u{1e}" +
@@ -12818,6 +12828,7 @@ let zh_tw_packed : String =
 "儲存\u{1e}" +
 "已儲存\u{1e}" +
 "整理範圍\u{1e}" +
+"{name} 等 {n} 個\u{1e}" +
 "資料夾已刪除，已略過 {n} 個對話。\u{1e}" +
 "資料夾內排序\u{1e}" +
 "升序（最早在前）\u{1e}" +
@@ -12838,6 +12849,7 @@ let zh_tw_packed : String =
 "選擇目標資料夾\u{1e}" +
 "復原\u{1e}" +
 "復原會還原未被再次移動的對話，並保留新資料夾。\u{1e}" +
+"部分站點版本過舊，已略過其中資料夾內的對話。請更新站點後重試。\u{1e}" +
 "資料夾\u{1e}" +
 "切換資料夾或時間檢視\u{1e}" +
 "時間\u{1e}" +
@@ -18571,11 +18583,13 @@ let en_packed : String =
 "Icon\u{1e}" +
 "Do not create folders. Leave unmatched chats in place.\u{1e}" +
 "Move to {name}\u{1e}" +
+"{n} deleted. Choose folders again.\u{1e}" +
 "More folder actions\u{1e}" +
 "Move this chat to a folder\u{1e}" +
 "Move down\u{1e}" +
 "Couldn’t move chats. Try again.\u{1e}" +
 "Move this group to a folder\u{1e}" +
+"Move\u{1e}" +
 "Move to folder…\u{1e}" +
 "Move up\u{1e}" +
 "A folder already has this name. Rename the draft or choose a destination folder.\u{1e}" +
@@ -18610,6 +18624,7 @@ let en_packed : String =
 "Save\u{1e}" +
 "Saved\u{1e}" +
 "Chats to organize\u{1e}" +
+"{name} ({n} selected)\u{1e}" +
 "Skipped {n} chats because their folders were deleted.\u{1e}" +
 "Sort in folders\u{1e}" +
 "Oldest first\u{1e}" +
@@ -18630,6 +18645,7 @@ let en_packed : String =
 "Choose destination folders\u{1e}" +
 "Undo\u{1e}" +
 "Undo restores chats that haven’t moved again and keeps new folders.\u{1e}" +
+"Chats in folders on older stations were skipped. Update those stations and try again.\u{1e}" +
 "Folders\u{1e}" +
 "Switch between folders and time\u{1e}" +
 "Time\u{1e}" +
@@ -24363,11 +24379,13 @@ let ja_packed : String =
 "アイコン\u{1e}" +
 "新規作成はせず、該当しないチャットは移動しません。\u{1e}" +
 "{name} に移動\u{1e}" +
+"削除済みのフォルダが {n} 件あります。選び直してください。\u{1e}" +
 "フォルダのその他の操作\u{1e}" +
 "このチャットの移動先を選択\u{1e}" +
 "下へ移動\u{1e}" +
 "チャットを移動できませんでした。再試行してください。\u{1e}" +
 "グループの移動先を選択\u{1e}" +
+"変更\u{1e}" +
 "フォルダへ移動…\u{1e}" +
 "上へ移動\u{1e}" +
 "同名のフォルダがあります。名前を変更するか、移動先を選択してください。\u{1e}" +
@@ -24402,6 +24420,7 @@ let ja_packed : String =
 "保存\u{1e}" +
 "保存しました\u{1e}" +
 "整理するチャット\u{1e}" +
+"{name} など計 {n} 件\u{1e}" +
 "フォルダが削除されたため、{n} 件のチャットをスキップしました。\u{1e}" +
 "フォルダ内の並べ替え\u{1e}" +
 "古い順\u{1e}" +
@@ -24422,6 +24441,7 @@ let ja_packed : String =
 "整理先を選択\u{1e}" +
 "元に戻す\u{1e}" +
 "元に戻すと、その後移動していないチャットが元の場所に戻ります。新しいフォルダは残ります。\u{1e}" +
+"旧バージョンのステーションではフォルダ内のチャットを除外しました。ステーションを更新してから再試行してください。\u{1e}" +
 "フォルダ\u{1e}" +
 "フォルダ表示と時間表示を切り替え\u{1e}" +
 "時間\u{1e}" +
@@ -30155,11 +30175,13 @@ let ko_packed : String =
 "아이콘\u{1e}" +
 "폴더를 만들지 않고 맞지 않는 대화는 그대로 둡니다.\u{1e}" +
 "{name}(으)로 이동\u{1e}" +
+"폴더 {n}개가 삭제되었습니다. 다시 선택하세요.\u{1e}" +
 "폴더 작업 더 보기\u{1e}" +
 "이 대화를 기존 폴더로 이동\u{1e}" +
 "아래로 이동\u{1e}" +
 "대화를 이동하지 못했습니다. 다시 시도하세요.\u{1e}" +
 "그룹을 기존 폴더로 이동\u{1e}" +
+"변경\u{1e}" +
 "폴더로 이동…\u{1e}" +
 "위로 이동\u{1e}" +
 "같은 이름의 폴더가 있습니다. 이름을 바꾸거나 대상 폴더를 선택하세요.\u{1e}" +
@@ -30194,6 +30216,7 @@ let ko_packed : String =
 "저장\u{1e}" +
 "저장했습니다\u{1e}" +
 "정리할 대화\u{1e}" +
+"{name} 등 {n}개\u{1e}" +
 "폴더가 삭제되어 대화 {n}개를 건너뛰었습니다.\u{1e}" +
 "폴더 내 정렬\u{1e}" +
 "오래된순\u{1e}" +
@@ -30214,6 +30237,7 @@ let ko_packed : String =
 "대상 폴더 선택\u{1e}" +
 "실행 취소\u{1e}" +
 "실행 취소 시 다시 이동하지 않은 대화는 원래 위치로 돌아가고 새 폴더는 유지됩니다.\u{1e}" +
+"이전 버전 스테이션의 폴더 안에 있는 대화를 건너뛰었습니다. 스테이션을 업데이트하고 다시 시도하세요.\u{1e}" +
 "폴더\u{1e}" +
 "폴더 보기와 시간 보기 전환\u{1e}" +
 "시간\u{1e}" +

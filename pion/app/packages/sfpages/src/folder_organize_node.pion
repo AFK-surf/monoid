@@ -27,6 +27,7 @@ pub enum OrganizeStage {
 struct OrgHistory {
   mut skipped : Int
   mut deleted : Int
+  mut upgrade : Bool
   mut restore : () -> Unit
   mut undo : () -> Unit
   back : Array[codec::Json]
@@ -34,7 +35,7 @@ struct OrgHistory {
 
 ///|
 fn org_history() -> OrgHistory {
-  OrgHistory::{ skipped: 0, deleted: 0, restore: fn() { }, undo: fn() { }, back: [] }
+  OrgHistory::{ skipped: 0, deleted: 0, upgrade: false, restore: fn() { }, undo: fn() { }, back: [] }
 }
 
 ///|
@@ -63,6 +64,7 @@ struct OrgState {
   left_folders : signals::Signal[Array[String]]
   left_moves : signals::Signal[Array[Int]]
   rows : collections::OrderedMap[String, (String, String)]
+  known : collections::OrderedMap[String, String]
   merges : collections::OrderedMap[String, String]
   options : signals::Ref[(Bool, Array[String], Array[String], Bool)]
   serial : signals::Ref[Int]
@@ -88,6 +90,7 @@ fn org_state_new() -> OrgState {
     left_folders: signals::signal([]),
     left_moves: signals::signal([]),
     rows: collections::ordered_map_new(),
+    known: collections::ordered_map_new(),
     merges: collections::ordered_map_new(),
     options: signals::ref_new((true, [], [], false)),
     serial: signals::ref_new(0),
@@ -128,6 +131,7 @@ pub fn organize_reset() -> Unit {
   og().left_moves.set([])
   og().rows.clear()
   og().merges.clear()
+  og().known.clear()
   og().options.v = (true, [], [], false)
 }
 
@@ -230,15 +234,16 @@ pub fn organize_start(src : sfbase::Source, ws : String, from~ : sf::Anchor = .U
     sfbase::toast_later(sf::t("web-main.folders.organizing"))
     og().progress.v = sfbase::app.toast.untracked().n
   }
-  sfbase::folders_organize_plan(src, ws, loose, sources, targets, only, fn(r) {
+  sfbase::folders_organize_plan(src, ws, loose, sources, targets, only, fn(r, upgrade) {
     guard og().serial.v == serial else { return }
+    og().history.v.upgrade = upgrade
     organize_stop_progress()
     if !organize_here(src, ws) || (sf::last_presented() != mark && sf::presenting()) {
       organize_close()
       return
     }
     match r {
-      Ok(plan) if plan.moves.is_empty() && plan.new_folders.is_empty() => og().stage.set(.Refused(sf::t("web-main.folders.organize_none")))
+      Ok(plan) if plan.moves.is_empty() && plan.new_folders.is_empty() => og().stage.set(.Refused(if upgrade { sf::t("web-main.folders.upgrade") } else { sf::t("web-main.folders.organize_none") }))
       Ok(plan) => {
         org_note_rows(src, ws)
         organize_load(plan)
@@ -281,7 +286,8 @@ pub fn organize_close() -> Unit {
 }
 
 ///|
-fn organize_deleted(message : String, deleted : Int) -> String {
+fn organize_notice(text : String, deleted : Int, upgrade : Bool) -> String {
+  let message = if upgrade { text + "\n" + sf::t("web-main.folders.upgrade") } else { text }
   if deleted == 0 { message } else { message + " " + sf::t("web-main.folders.skipped_deleted", args=[("n", deleted.to_string())]) }
 }
 
@@ -293,7 +299,7 @@ fn organize_result_words(history : OrgHistory, failed : Int) -> String {
   } else {
     sf::t("web-main.folders.applied", args=[("n", n)])
   }
-  organize_deleted(words, history.deleted)
+  organize_notice(words, history.deleted, history.upgrade)
 }
 
 // Only a person's edit can bind a draft to a directory entry. Later directory
@@ -418,7 +424,7 @@ pub fn organize_apply(src : sfbase::Source, v : view::View, ws : String) -> Unit
       sfbase::folders_organize_undo(src, ws, back, fn(result) {
         match result {
           Ok(res) if res.failed + res.skipped == 0 => { if organize_here(src, ws) { restore() } }
-          Ok(res) => sfbase::toast_later(organize_deleted(sf::t("web-main.folders.applied_partly", args=[("n", res.applied.to_string()), ("m", (res.failed + res.skipped).to_string())]), res.deleted))
+          Ok(res) => sfbase::toast_later(organize_notice(sf::t("web-main.folders.applied_partly", args=[("n", res.applied.to_string()), ("m", (res.failed + res.skipped).to_string())]), res.deleted, res.upgrade))
           Err(e) => sfbase::toast_later(e)
         }
       })
@@ -446,6 +452,7 @@ pub fn organize_apply(src : sfbase::Source, v : view::View, ws : String) -> Unit
       Ok(res) => {
         history.skipped += res.skipped
         history.deleted += res.deleted
+        history.upgrade = history.upgrade || res.upgrade
         for item in res.undo { history.back.push(item) }
         if history.skipped + res.failed > 0 { flip_disarm() }
         let words = organize_result_words(history, res.failed)
@@ -567,13 +574,16 @@ fn organize_redirect(key : String, index : Option[Int], folder : sfbase::FolderR
 fn organize_redirect_button(parent : view::View, src : sfbase::Source, ws : String, key : () -> String, index : () -> Option[Int]) -> Unit {
   let at = signals::ref_new(parent)
   let title = fn() { if index().is_some() { sf::t("web-main.folders.move_chat") } else { sf::t("web-main.folders.move_group") } }
-  at.v = sf::icon_button_node(parent, "folder-open", title, fn() {
+  let disabled = fn() { !(og().stage.get() is .Plan) }
+  at.v = sf::button_node(parent, fn() { sf::t("web-main.folders.move_short") }, fn() {
     let group = signals::untracked(key)
     let row = signals::untracked(index)
     organize_picker(src, ws, at.v, signals::untracked(title), fn(id) { group == "id:" + id }, fn(folder) {
       organize_redirect(group, row, folder)
     })
-  }, size=40.0, icon_size=15.0, disabled=fn() { !(og().stage.get() is .Plan) }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  }, tone=.Ghost, pad_x=6.0, min_width=40.0, disabled=disabled, loc="src/sfpages/folder_organize_node.pion@stillfail")
+  .min_height(.Is(Some(40.0)), loc="src/sfpages/folder_organize_node.pion@stillfail")
+  .says(.By(fn() { Some(view::said(.Button, label=title(), disabled=disabled())) }), loc="src/sfpages/folder_organize_node.pion@stillfail")
 }
 
 ///|
@@ -590,7 +600,7 @@ fn organize_plan_node(k : view::View, src : sfbase::Source, ws : String) -> Unit
   }
   k.box(fn(body) {
     sf::style_node(body, fn() { if sf::layout(body.window_w()) is sf::Layout::Small { ui::css("w=Full gap=S3") } else { ui::css("w=Full gap=S3 px=S4") } }, loc="src/sfpages/folder_organize_node.pion@stillfail")
-    sf::words_node(body, fn() { if og().retry.get() != "" { og().retry.get() } else { summary() + "\n" + sf::t("web-main.folders.undo_hint") } }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
+    sf::words_node(body, fn() { if og().retry.get() != "" { og().retry.get() } else { organize_notice(summary() + "\n" + sf::t("web-main.folders.undo_hint"), 0, og().history.v.upgrade) } }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
     body.show(at_once=true, fn() { og().retry.get() != "" && org_can_undo(og().history.v) }, fn(slot) {
       sf::button_node(slot, fn() { sf::t("web-main.folders.undo") }, fn() { (og().history.v.undo)() }, tone=.Plain, disabled=fn() { og().stage.get() is .Applying }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/folder_organize_node.pion@stillfail")
@@ -652,8 +662,9 @@ fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::S
           if group.is_empty() { return "" }
           let m = group[0].1
           if m.folder == "" { return name() }
-          for row in directory().items { if row.id == m.folder { return row.name } }
-          name()
+          let page = directory()
+          for row in page.items { if row.id == m.folder { return organize_label(page, row) } }
+          og().known.get(m.folder).unwrap_or(name())
         }
         sf::words_node(slot, label, fn() { org_folder_words }, loc="src/sfpages/folder_organize_node.pion@stillfail")
         .cuts(.Is(true), loc="src/sfpages/folder_organize_node.pion@stillfail")
@@ -691,13 +702,12 @@ fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::S
     }
     for row in page.items {
       if row.id == id {
-        if is_new() { return sf::t("web-main.folders.merge_into", args=[("name", row.name)]) + " · " + id }
-        if collections::arr_iter(page.items).any(fn(other) { other.id != id && other.name == row.name }) { return id }
+        if is_new() { return sf::t("web-main.folders.merge_into", args=[("name", organize_label(page, row))]) }
         return ""
       }
     }
     if page.loading || page.has_more || page.error.is_some() { return "" }
-    sf::t("web-main.folders.target_deleted") + " · " + id
+    organize_missing_words([id])
   }
   g.show(at_once=true, fn() { !left() }, fn(rows) {
     sf::style_node(rows, fn() { ui::css("w=Full gap=S0_5") }, loc="src/sfpages/folder_organize_node.pion@stillfail")

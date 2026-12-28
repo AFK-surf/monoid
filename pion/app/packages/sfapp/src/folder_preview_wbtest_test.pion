@@ -190,10 +190,10 @@ test "organize mixed sources through retry, explicit redirect, partial success a
   let click = fn(label : String) { t.click(.Button, label=label); t.run_for(ui::move_most_ms) }
   let tick = fn(label : String) { t.click(.Checkbox, label=label); t.run_for(ui::move_most_ms) }
   click("一键整理")
-  click("重整已有文件夹 (0)")
+  click("重整已有文件夹")
   tick("board")
   click(sf::t("common.done"))
-  click("选择目标文件夹 (0)")
+  click("选择目标文件夹")
   tick("release-qa")
   click(sf::t("common.done"))
   tick("仅限所选文件夹")
@@ -202,7 +202,7 @@ test "organize mixed sources through retry, explicit redirect, partial success a
     click("开始整理")
     t.run_for(1200.0)
     click("重试")
-    if t.find("重整已有文件夹 (1)") is None || t.find("选择目标文件夹 (1)") is None { panic("retry reset the selection") }
+    if t.find("board") is None || t.find("release-qa") is None { panic("retry reset the selection") }
   }
   sffixture::fx_arc_plan_says.v = "partial"
   click("开始整理")
@@ -234,4 +234,38 @@ test "organize mixed sources through retry, explicit redirect, partial success a
     if settings::text(Some(m), "expectFolder") != "design-review" || !settings::flag(Some(m), "expectPinned") { panic("undo CAS") }
   }
   for m in plan.moves { if folder_of_title(src, m.title) != m.origin { panic("wrong origin: " + m.title) } }
+}
+
+test "organize picker numbers only real duplicates across pages, selection and search" {
+  let (t, _) = folder_desk("projects-arc-paged")
+  let settle = fn() {
+    t.run_for(ui::move_most_ms)
+    for word in t.words() { if word.0.contains("f_paged_") { panic("internal id in picker") } }
+  }
+  let click = fn(label : String) { t.click(.Button, label=label); settle() }
+  click("一键整理")
+  click("选择目标文件夹")
+  let check = fn(label : String) { t.get(.Checkbox, label=label) |> ignore }
+  check("monoid")
+  check("#1 · Design")
+  check("Release")
+  click(sf::t("web-pages.projects.load_more"))
+  check("Research")
+  check("#1 · Design")
+  check("#2 · Design")
+  t.click(.Checkbox, label="#2 · Design")
+  settle()
+  click(sf::t("common.done"))
+  if t.find("#2 · Design") is None { panic("selected name missing") }
+  click("选择目标文件夹")
+  t.click(.TextField, label=sf::t("common.search"))
+  t.type_text("des")
+  settle()
+  check("#1 · Design")
+  check("#2 · Design")
+  if t.find("Release") is Some(_) { panic("query not applied") }
+  t.click(.Checkbox, label="#1 · Design")
+  settle()
+  click(sf::t("common.done"))
+  if t.find("#2 · Design 等 2 个") is None { panic("multiple names lost") }
 }

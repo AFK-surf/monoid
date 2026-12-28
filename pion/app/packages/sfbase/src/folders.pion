@@ -29,6 +29,7 @@ pub struct OrganizeApplied {
   pub failed_moves : Array[OrganizeMove]
   pub skipped : Int
   pub deleted : Int
+  pub upgrade : Bool
   pub undo : Array[codec::Json]
 }
 
@@ -110,6 +111,7 @@ pub fn organize_applied_of(v : codec::Json) -> OrganizeApplied {
     failed_moves: collections::arr_filter_map(settings::items(s, "failedMoves"), organize_move_of),
     failed: settings::number(s, "failed").to_int(),
     skipped: settings::number(s, "skipped").to_int(),
+    upgrade: settings::flag(s, "upgrade"),
     deleted: settings::number(s, "deleted").to_int(),
     undo: settings::items(s, "undo"),
   }
@@ -133,8 +135,8 @@ fn organize_plan_json(ws : String, plan : OrganizePlan) -> codec::Json {
 }
 
 ///|
-pub fn folders_organize_plan(src : Source, ws : String, unclassified : Bool, sources : Array[String], targets : Array[String], only : Bool, on_done : (Result[OrganizePlan, String]) -> Unit) -> Unit {
-  if only && targets.is_empty() { on_done(Err(sf::t("web-main.folders.target_required"))); return }
+pub fn folders_organize_plan(src : Source, ws : String, unclassified : Bool, sources : Array[String], targets : Array[String], only : Bool, on_done : (Result[OrganizePlan, String], Bool) -> Unit) -> Unit {
+  if only && targets.is_empty() { on_done(Err(sf::t("web-main.folders.target_required")), false); return }
   let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
   body.set("unclassified", if unclassified { codec::Json::True } else { codec::Json::False })
   body.set("sourceFolders", codec::Json::Array(collections::arr_map(sources, fn(id) { codec::Json::String(id) })))
@@ -142,8 +144,8 @@ pub fn folders_organize_plan(src : Source, ws : String, unclassified : Bool, sou
   body.set("targetMode", codec::Json::String(if targets.is_empty() { "auto" } else if only { "only_selected" } else { "prefer_selected" }))
   (src.call)("folders.organizePlan", codec::Json::Object(body), fn(res) {
     match res {
-      Ok(v) => on_done(Ok(organize_plan_of(v)))
-      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.folders.organize_failed"))))
+      Ok(v) => on_done(Ok(organize_plan_of(v)), settings::flag(Some(v), "upgrade"))
+      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.folders.organize_failed"))), false)
     }
   })
 }

@@ -18,6 +18,18 @@ struct FolderBatch {
   failed_moves : Array[b::Json]
   mut skipped : Int
   mut deleted : Int
+  undoing : Bool
+  mut upgrade : Bool
+}
+
+fn ClientCore::folder_reorganize_enabled(self : ClientCore, st : String) -> Bool {
+  self.choose_overview(st) is Some(ov) && store::station_has_capability(ov,"batchPinSkipsDeletedFolders")
+}
+
+// An unclassified chat can still move on older stations, and its undo
+// only removes a pin. Restoring a folder needs the station-side check.
+fn needs_folder_guard(m : b::Json, undoing : Bool) -> Bool {
+  if undoing { j_bool(m,"pinned") && j_str(m,"folder") != "" } else { j_str(m,"originFolder") != "" }
 }
 
 fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) -> Unit {
@@ -26,7 +38,7 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
     return
   }
   if i >= run.stations.length() {
-    let answer = b::json_obj([("applied",b::json_int(run.undo.length())),("failed",b::json_int(run.failed_moves.length())),("failedMoves",b::json_arr(run.failed_moves)),("skipped",b::json_int(run.skipped)),("deleted",b::json_int(run.deleted)),("undo",b::json_arr(run.undo))])
+    let answer = b::json_obj([("applied",b::json_int(run.undo.length())),("failed",b::json_int(run.failed_moves.length())),("failedMoves",b::json_arr(run.failed_moves)),("skipped",b::json_int(run.skipped)),("deleted",b::json_int(run.deleted)),("upgrade",b::json_bool(run.upgrade)),("undo",b::json_arr(run.undo))])
     self.reply_later(protocol::CoreEvent::Ok(run.id,answer,None))
     return
   }
@@ -37,11 +49,17 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
   let originals : Array[b::Json] = []
   let before = run.originals.get(st).unwrap_or([])
   let pending = run.items.get(st).unwrap_or([])
+  let safe = self.folder_reorganize_enabled(st)
   for n in 0..<pending.length() {
     let fid = j_str(pending[n],"folder")
     if fid != "" && !live_folder(doc,fid) {
       run.skipped += 1
       run.deleted += 1
+      continue
+    }
+    if !safe && needs_folder_guard(before[n],run.undoing) {
+      run.skipped += 1
+      run.upgrade = true
       continue
     }
     items.push(pending[n])
@@ -150,19 +168,21 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     if mode != "auto" && selected.length() != targets.length() { return Some(protocol::CoreEvent::Err(id,folder_missing(self.lang))) }
     let count = selected.length()
     for f in others { selected.push(f) }
-    let body = organize_fitted(selected,self.organize_chats(ws,false,personal=true,unclassified=loose,sources=if scoped { Some(sources) } else { None }),mode~)
+    let loose_only : Array[String] = []
+    let body = organize_fitted(selected,self.organize_chats(ws,false,personal=true,unclassified=loose,loose_only~,sources=if scoped { Some(sources) } else { None }),mode~)
     if present::cj_arr(body,"folders").length() < count {
       return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.smaller_pool",[]))))
     }
     let chats = present::cj_arr(body,"chats")
-    if chats.length() == 0 { return Some(protocol::CoreEvent::Ok(id,organize_plan_of(ws,b::json_obj([]),[]),None)) }
+    let notice = fn(plan : b::Json) { if loose_only.is_empty() { plan } else { j_set_field(plan,"upgrade",b::json_bool(true)) } }
+    if chats.length() == 0 { return Some(protocol::CoreEvent::Ok(id,notice(organize_plan_of(ws,b::json_obj([]),[])),None)) }
     let preferred = j_opt_str(p,"station")
     if preferred is Some(st) && choose_scope_of(st) != ws { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"station"))) }
     if preferred is Some(st) && !self.folders_enabled(st) { return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.station_unsupported",[])))) }
     self.organize_ask_ws(ws,preferred,"POST","/folders/organize-plan",body,fn(r) {
       match r {
         Err(e) => self.reply_later(protocol::CoreEvent::Err(id,e))
-        Ok((_,res)) => self.reply_later(protocol::CoreEvent::Ok(id,self.personal_plan(ws,body,res),None))
+        Ok((_,res)) => self.reply_later(protocol::CoreEvent::Ok(id,notice(self.personal_plan(ws,body,res)),None))
       }
     })
     return None
@@ -181,11 +201,31 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     let label = j_str(f,"name")
     names.set(label,if names.contains(label) { "" } else { j_str(f,"id") })
   }
-  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0,deleted:0}
+  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0,deleted:0,undoing,upgrade:false}
+  let allowed : Array[b::Json] = []
+  for m in moves {
+    if undoing && j_str(m,"folder") != "" && !live_folder(doc,j_str(m,"folder")) {
+      run.skipped += 1
+      run.deleted += 1
+      continue
+    }
+    let st = j_str(m,"station")
+    if needs_folder_guard(m,undoing) && choose_scope_of(st) == ws && self.can_read_station(st) && !self.folder_reorganize_enabled(st) {
+      run.skipped += 1
+      run.upgrade = true
+      continue
+    }
+    allowed.push(m)
+  }
   let added : Array[(String,b::Json)] = []
   if !undoing {
     for f in present::cj_arr(p,"newFolders") {
       let label = j_str(f,"name").trim()
+      if run.upgrade {
+        let mut used = false
+        for m in allowed { if j_str(m,"project") == label { used = true; break } }
+        if !used { continue }
+      }
       if names.contains(label) {
         if j_str(f,"draftId") == "" { continue }
         return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.name_conflict",[]))))
@@ -202,14 +242,9 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
       names.set(label,fid)
     }
   }
-  for m in moves {
+  for m in allowed {
     let st = j_str(m,"station")
     let fid = if undoing || j_has(m,"folder") { j_str(m,"folder") } else { names.get(j_str(m,"project")).unwrap_or("") }
-    if undoing && fid != "" && !live_folder(doc,fid) {
-      run.skipped += 1
-      run.deleted += 1
-      continue
-    }
     // New folders exist on retry, even if the station or thread was unavailable locally.
     let original = if !undoing && fid != "" {
       let label = if live_folder(doc,fid) { shared_field(shared_field(shared_field(doc,"folders"),fid),"name") } else { shared_field(m,"project") }

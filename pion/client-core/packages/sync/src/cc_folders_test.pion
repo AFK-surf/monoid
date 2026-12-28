@@ -932,7 +932,7 @@ test "personal folders: selected sources precede the limit, old stations cannot 
   }
   let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr(chats))]))
   let _ = core.db.run("UPDATE chat SET pinned_at=99 WHERE id='c-84'")
-  ch_overview(core,"st1","{\"features\":[\"folders\"]}")
+  ch_overview(core,"st1","{\"features\":[\"folders\",\"batchPinSkipsDeletedFolders\"]}")
   let ws = "{\"scope\":\"" + CH_WS + "\""
   for id in ["first","second","outside","dest"] {
     let label = if id == "dest" || id == "outside" { "Same" } else { id }
@@ -1062,7 +1062,7 @@ test "personal folders: organize checks the actual source before sending a chat 
     chats.push(row)
   }
   let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr(chats))]))
-  ch_overview(core,"st1","{\"features\":[\"folders\"]}")
+  ch_overview(core,"st1","{\"features\":[\"folders\",\"batchPinSkipsDeletedFolders\"]}")
   for id in ["A","B"] {
     let made = gp_call(core,300,"folder.create",ws + ",\"id\":\"" + id + "\",\"name\":\"" + id + "\"}")
     gp_must(j_has(made,"ok"),b::json_stringify(made))
@@ -1089,6 +1089,80 @@ test "personal folders: organize checks the actual source before sending a chat 
     let _ = rt.run_ready()
     gp_must(j_has(ch_later(core,choice.0),"ok"),"valid plan")
   }
+  db.close()
+  shell.dispose()
+}
+
+test "personal folders: organize checks each destination station before selection, apply, retry and undo" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell,"organize-versions")
+  let db = cfd_ok(store::open_account_db(shell.sh,"organize-versions")).db
+  let core = ch_core_db(rt,st,db)
+  tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"}]")
+  let ws = "{\"scope\":\"" + CH_WS + "\""
+  let old = "{\"features\":[\"folders\"]}"
+  let current = "{\"features\":[\"folders\",\"batchPinSkipsDeletedFolders\"]}"
+  let chats : Array[b::Json] = []
+  for i in 1..<180 {
+    let row = og_chat(i,"Chat","",false)
+    chats.push(if i == 2 { row } else { j_set_field(row,"pinFolder",b::json_str("A")) })
+  }
+  let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr(chats))]))
+  let _ = cfd_ok(db.run("UPDATE chat SET station=?1 WHERE thread=1",params=[b::json_str(ch_st("st2"))]))
+  ch_overview(core,"st1",old)
+  ch_overview(core,"st2",current)
+  for id in ["A","B"] { let _ = ch_ok(core,401,"folder.create",ws + ",\"id\":\"" + id + "\",\"name\":\"" + id + "\"}") }
+  let rows = core.organize_chats(CH_WS,false,personal=true,sources=Some(["A"]))
+  gp_must(rows.length() == 2 && j_opt_int64(rows[0],"thread") == Some(2L) && j_opt_int64(rows[1],"thread") == Some(1L),"exclude old station folders before limiting")
+  ch_start(core,402,"folders.organizePlan",ws + ",\"sourceFolders\":[\"A\"]}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST","/folders/organize-plan",200,"{\"moves\":[{\"station\":\"st2\",\"thread\":1,\"folder\":\"B\"}]}")
+  let _ = rt.run_ready()
+  let plan = shared_field(ch_later(core,402),"ok")
+  gp_must(j_bool(plan,"upgrade") && present::cj_arr(plan,"moves").length() == 1,"mixed version notice")
+  ch_overview(core,"st2",old)
+  let request = b::json_stringify(j_set_field(plan,"scope",b::json_str(CH_WS)))
+  let path = "/sessions/batch-pin"
+  let skipped = fn(id : Int, name : String, params : String) {
+    ch_start(core,id,name,params)
+    let _ = rt.run_ready()
+    let answer = shared_field(ch_later(core,id),"ok")
+    gp_must(j_bool(answer,"upgrade") && j_opt_int64(answer,"skipped") == Some(1L) && j_opt_int64(answer,"applied") == Some(0L),b::json_stringify(answer))
+  }
+  skipped(403,"folders.organizeApply",request)
+  let proposed = "{\"station\":\"" + ch_st("st2") + "\",\"session\":\"c-1\",\"originFolder\":\"A\",\"project\":\"New\"}"
+  skipped(404,"folders.organizeApply",ws + ",\"newFolders\":[{\"name\":\"New\",\"draftId\":\"f_guard\"}],\"moves\":[" + proposed + "]}")
+  gp_must(!live_folder(core.folder_doc(CH_WS),"f_guard"),"no empty folder on downgrade")
+  let restore = "{\"station\":\"" + ch_st("st2") + "\",\"session\":\"c-1\",\"pinned\":true,\"folder\":\"A\",\"expectPinned\":true,\"expectFolder\":\"B\"}"
+  skipped(405,"folders.organizeUndo",ws + ",\"undo\":[" + restore + "]}")
+  // An unclassified chat and its unpin undo still work on a station with only folders.
+  let loose = "{\"station\":\"" + ch_st("st1") + "\",\"session\":\"c-2\",\"folder\":\"B\"}"
+  ch_start(core,406,"folders.organizeApply",ws + ",\"moves\":[" + loose + "]}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":false,\"folder\":null}]}")
+  let _ = rt.run_ready()
+  let applied = shared_field(ch_later(core,406),"ok")
+  ch_start(core,407,"folders.organizeUndo",b::json_stringify(j_set_field(applied,"scope",b::json_str(CH_WS))))
+  let _ = rt.run_ready()
+  let unpin = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":true,\"folder\":\"B\"}]}")
+  gp_must(unpin.contains("\"pinned\":false") && unpin.contains("\"expectFolder\":\"B\""),unpin)
+  let _ = rt.run_ready()
+  gp_must(j_opt_int64(shared_field(ch_later(core,407),"ok"),"applied") == Some(1L),"old station undo")
+  ch_overview(core,"st2",current)
+  let retry = "{\"station\":\"" + ch_st("st2") + "\",\"session\":\"c-1\",\"originFolder\":\"A\",\"folder\":\"B\"}"
+  ch_start(core,408,"folders.organizeApply",ws + ",\"moves\":[" + loose + "," + retry + "]}")
+  let _ = rt.run_ready()
+  ch_overview(core,"st2",old)
+  let _ = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":false,\"folder\":null}]}")
+  let _ = rt.run_ready()
+  let partial = shared_field(ch_later(core,408),"ok")
+  gp_must(j_bool(partial,"upgrade") && j_opt_int64(partial,"applied") == Some(1L) && j_opt_int64(partial,"skipped") == Some(1L),"check again between stations")
+  let _ = ch_ok(core,409,"folder.delete",ws + ",\"id\":\"A\"}")
+  ch_start(core,410,"folders.organizeUndo",ws + ",\"undo\":[" + restore + "]}")
+  let _ = rt.run_ready()
+  gp_must(j_opt_int64(shared_field(ch_later(core,410),"ok"),"deleted") == Some(1L),"known deletion takes precedence")
   db.close()
   shell.dispose()
 }

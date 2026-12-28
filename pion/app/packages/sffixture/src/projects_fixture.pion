@@ -843,6 +843,20 @@ fn fx_projects_topic(name : String, params : collections::OrderedMap[String, cod
     let id = settings::text(p, "id")
     return if fx_arc_exists(id) || id == fx_stress_project_80 { Some(record(id)) } else { None }
   }
+  if fx_arc_plan_says.v == "paged" {
+    let q = utf16::to_lower(settings::text(p, "q"))
+    let first = q == "" && settings::text(p, "cursor") == ""
+    let rows : Array[codec::Json] = []
+    for i, label in ["monoid", "Design", "Release", "Research", "Design", "Roadmap"] {
+      if q == "" {
+        if first != (i < 3) { continue }
+      } else if !utf16::to_lower(label).contains(q) { continue }
+      rows.push(settings::obj([("name", codec::Json::String(label)), ("id", codec::Json::String("f_paged_" + i.to_string()))]))
+    }
+    let data = [("items", codec::Json::Array(rows))]
+    if first { data.push(("nextCursor", codec::Json::String("next"))) }
+    return Some(settings::obj(data))
+  }
   let ids = if fx_arc_zero.v { [] } else { ["board", "monoid", fx_stress_project_80] }
   for id in fx_arc_empty(ids, params) { ids.push(id) }
   let q = utf16::to_lower(settings::text(p, "q"))

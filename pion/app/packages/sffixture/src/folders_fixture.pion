@@ -83,6 +83,7 @@ pub fn fx_folders_reset() -> Unit {
 pub fn fx_folders_mode(mode : String) -> Unit {
   guard mode.starts_with("projects-arc") else { return }
   fx_arc_on.v = true
+  if mode == "projects-arc-paged" { fx_arc_plan_says.v = "paged" }
   if mode == "projects-arc-scroll" { return }
   fx_arc_zero.v = mode.starts_with("projects-arc-zero")
   fx_arc_bare.v = mode.starts_with("projects-arc-bare")

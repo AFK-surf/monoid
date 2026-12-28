@@ -88,25 +88,17 @@ fn organize_before(a : ChatWindowRow, b : ChatWindowRow) -> Bool {
   a.id < b.id
 }
 
-fn organize_sources(db : sql::Sql, stations : Array[String], sources : Array[String], loose : Bool, limit : Int) -> sql::SqlResult[Array[(String, String, String)]] {
-  if !organize_sources_ready(db) { return sql::SqlResult::Err(shell::ShellError::{ message: "organize sources not ready" }) }
+// Both station groups feed the same bounded merge. An older station only
+// contributes its unclassified window, before the global limit is applied.
+fn organize_window(db : sql::Sql, stations : Array[String], ids : Array[base_codec::Json], limit : Int, top : Array[ChatWindowRow]) -> sql::SqlResult[Unit] {
+  if stations.is_empty() || ids.is_empty() { return sql::SqlResult::Ok(()) }
   let addresses : Array[base_codec::Json] = []
   for st in stations { addresses.push(base_codec::json_str(st)) }
-  let ids : Array[base_codec::Json] = []
-  if loose { ids.push(base_codec::json_null()) }
-  let seen : Map[String, Bool] = Map::new()
-  for id in sources {
-    if id == "" || seen.contains(id) { continue }
-    seen.set(id, true)
-    ids.push(base_codec::json_str(id))
-  }
-  if ids.is_empty() { return sql::SqlResult::Ok([]) }
   let params = [
     sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addresses))),
     sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))),
     sql::SqlParam::Int(limit),
   ]
-  let top : Array[ChatWindowRow] = []
   match db.query_each(sql_organize_selected(), params, fn(r : sql::SqlRow) -> Bool {
     let row = window_row(r)
     if top.length() == limit && !organize_before(row, top[limit - 1]) { return true }
@@ -121,13 +113,29 @@ fn organize_sources(db : sql::Sql, stations : Array[String], sources : Array[Str
     true
   }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => organize_payloads(db, top)
+    _ => sql::SqlResult::Ok(())
   }
 }
 
+fn organize_sources(db : sql::Sql, stations : Array[String], loose_only : Array[String], sources : Array[String], loose : Bool, limit : Int) -> sql::SqlResult[Array[(String, String, String)]] {
+  if !organize_sources_ready(db) { return sql::SqlResult::Err(shell::ShellError::{ message: "organize sources not ready" }) }
+  let ids : Array[base_codec::Json] = []
+  if loose { ids.push(base_codec::json_null()) }
+  let seen : Map[String, Bool] = Map::new()
+  for id in sources {
+    if id == "" || seen.contains(id) { continue }
+    seen.set(id, true)
+    ids.push(base_codec::json_str(id))
+  }
+  let top : Array[ChatWindowRow] = []
+  if organize_window(db, stations, ids, limit, top) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if loose && organize_window(db, loose_only, [base_codec::json_null()], limit, top) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  organize_payloads(db, top)
+}
+
 /// The chats a one-step tidy asks to sort, each with its station, id and raw `json`.
-pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false, unclassified~ : Bool = true, sources~ : Option[Array[String]] = None) -> sql::SqlResult[Array[(String, String, String)]] {
-  if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
+pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false, unclassified~ : Bool = true, sources~ : Option[Array[String]] = None, loose_only~ : Array[String] = []) -> sql::SqlResult[Array[(String, String, String)]] {
+  if (stations.is_empty() && loose_only.is_empty()) || limit <= 0 { return sql::SqlResult::Ok([]) }
   let place : Map[String, Int] = Map::new()
   let uniq : Array[String] = []
   for i in 0..<stations.length() {
@@ -138,7 +146,7 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
   }
   // New clients always specify the scope, including [] for unclassified
   // alone. Older calls without the field keep their original tie ordering.
-  if personal && sources is Some(ids) { return organize_sources(db, uniq, ids, unclassified, limit) }
+  if personal && sources is Some(ids) { return organize_sources(db, uniq, loose_only, ids, unclassified, limit) }
   let set = in_order(uniq)
   if personal || include_classified {
     let from_json = personal && (db.indexes_later.contains("chat_pin_folder") || !folder_columns_ready(db))
