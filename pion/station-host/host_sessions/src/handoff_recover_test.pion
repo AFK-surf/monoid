@@ -626,15 +626,15 @@ test "handoff_recover: a late word of a move is none of the one that brings the 
       })
       debug_assert(shown.is_ok(), now + ": it begins")
     }
-    let mut began = at != "here as that is read"
     if by == "with its files" {
       lr_run(b, "UPDATE sessions SET ws='coming:ws-1' WHERE key=?1")
       if at == "here" { begins() }
-      b.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
-        if !began && sql.contains("FROM handed_in WHERE handoff=?1") { began = true; begins() }
-      }))
     }
     let row = hn_has(b)
+    let mut began = at != "here as that is read"
+    b.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+      if !began && sql.contains("FROM handed_in WHERE handoff=?1") { began = true; begins() }
+    }))
     for _ in 0..<2 {
       debug_assert(hrc_told(w, b, id, said).is_ok() && began, now + ": told late")
       let has = hn_has(b)
