@@ -67,14 +67,53 @@ pub fn codex_features_wants_host(output : String) -> Bool {
   false
 }
 
+fn codex_host_name(os : String) -> String {
+  if os == "win32" { CODEX_CODE_MODE_HOST + ".exe" } else { CODEX_CODE_MODE_HOST }
+}
+
+fn codex_host_is_usable(path : String, os : String) -> Bool {
+  match station_sys::stat_raw_err(path) {
+    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(path)) => true
+    _ => false
+  }
+}
+
+// ChatGPT's bundled Codex keeps its main executable in CodexCLI.app, while the code mode host lives in the
+// sibling bin directory of codex-cli. The codex-package.json marker prevents this fallback from changing the
+// companion layout of ordinary native and npm installations.
+fn codex_bundled_host(binary : String, os : String) -> Option[String] {
+  let mut dir = parent_of(binary)
+  while true {
+    let host = dir + "/bin/" + codex_host_name(os)
+    match station_sys::stat_raw_err(dir + "/codex-package.json") {
+      Ok(raw) if raw.starts_with("file|") => return Some(host)
+      _ => ()
+    }
+    let parent = parent_of(dir)
+    if parent == dir || parent == "" { return None }
+    dir = parent
+  }
+  None
+}
+
+/// The executable used by Codex code mode, where the bundled ChatGPT layout puts it beside the app bundle.
+pub fn codex_host_path(binary : String, os : String) -> Option[String] {
+  let sibling = parent_of(binary) + "/" + codex_host_name(os)
+  if codex_host_is_usable(sibling, os) { return Some(sibling) }
+  match codex_bundled_host(binary, os) {
+    Some(host) if codex_host_is_usable(host, os) => Some(host)
+    _ => None
+  }
+}
+
 /// Where Codex at `real` misses its code mode host; None where it has it, does not use it, or cannot be told
 /// (`features`: what its `features list` says, asked only where the program is not there).
 pub fn codex_missing_host_with(real : String, os : String, features : () -> Result[String, String]) -> Option[String] {
   let binary = match codex_binary_path(real) { Some(b) => b; None => return None }
-  let helper = parent_of(binary) + "/" + (if os == "win32" { CODEX_CODE_MODE_HOST + ".exe" } else { CODEX_CODE_MODE_HOST })
-  match station_sys::stat_raw_err(helper) {
-    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(helper)) => return None
-    _ => ()
+  if codex_host_path(binary, os) is Some(_) { return None }
+  let helper = match codex_bundled_host(binary, os) {
+    Some(host) => host
+    None => parent_of(binary) + "/" + codex_host_name(os)
   }
   match features() {
     Ok(out) if codex_features_wants_host(out) => Some(helper)
