@@ -393,6 +393,7 @@ test "owed_ends: a turn cut off that met a locked store is offered to be taken u
     debug_assert(text_column(row, "outcome") == "aborted" && text_column(row, "detail") == "other: cut off by restart", text_column(row, "outcome"))
     debug_assert(int_column(row, "about_n") > 0L && r.notices() == "1", "told once, on its turn: " + r.notices())
     debug_assert(r.owner.interrupted.contains("s") && r.told == ["t:failed"], "to be taken up: " + r.told.join(","))
+    debug_assert(r.engine.owed.telling.length() == 0, "written: nothing of it kept in memory")
     r.close()
   }
 }
