@@ -260,6 +260,7 @@ fn InboxNotices::ahead_in_tx(self : InboxNotices, t : sql_db::Db, key : String, 
   if self.store.is_none() || text == "" || !notices_live(t, key)? { return Ok(()) }
   let k = self.kept_new()
   k.row = kept_put(t, key, InboxNotice::{ id: 0L, at: self.told_since(key, at), text, run, owes: None, kept: None }, k)?
+  self.stop_row_with(t, key)
   self.ahead = Some((key, text, k))
   Ok(())
 }
@@ -323,7 +324,7 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
     let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
-        for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
+        for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?); self.stop_row_with(t, u.0) } }
         Ok(())
       })
     }, wait_ms=wait_ms.to_int())

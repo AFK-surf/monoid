@@ -162,25 +162,43 @@ test "notices rest: what a leader is told after a stop begins a turn there, what
 
 test "notices rest: what another station tells a stopped leader begins a turn there though the store has yet to take that stop" (w : World) {
   station_sys::set_world(w)
-  // ("session.notice.owed": told on by the station that chat's leader was on)
-  for method in ["session.notice", "session.notice.owed"] {
+  // ("session.notice.owed": told on by the station that chat's leader was on. "killed": the store takes the stop by then,
+  // but not the end of the turn that it stopped)
+  for method in ["session.notice", "session.notice.owed"] { for next in ["handed over", "killed"] {
     let b = oo_station(w, "st-b").next(w)
     b.chat("p")
     b.opened("st-a", "c", "", "p")
     nt_refuses(b.db, "")
-    b.owner.notices.rest("p", remote_now() + 3600000L)
+    b.owner.notices.rest("p", remote_now() + 3600000L, turn="p1")
+    if next == "killed" { jno_must_run(b.db, "DROP TRIGGER no_stop", []) }
     let ask = base_codec::json_obj([
       ("method", base_codec::json_str(method)), ("session", base_codec::json_str("c")), ("to", base_codec::json_str("p")),
       ("state", base_codec::json_str("all_done")), ("words", base_codec::json_str("words of t1")), ("id", base_codec::json_str("t1:all_done")),
     ])
     let cloud = b.remote.cloud_state()
     let said = if method == "session.notice" { peer_notice(b.remote, cloud, OO_WS, "st-a", ask) } else { peer_owed(b.remote, cloud, OO_WS, ask) }
-    debug_assert(said.is_ok() && b.heard("p").length() == 1 && b.owner.notices.rouses("p"), method)
-    jno_must_run(b.db, "DROP TRIGGER no_stop", [])
-    let c = b.next(w, stops=b.owner.notices.stops_to_hand())
-    debug_assert(c.heard("p").length() == 1 && c.owner.notices.rouses("p"), method + ", in the next process")
+    debug_assert(said.is_ok() && b.heard("p").length() == 1 && b.owner.notices.rouses("p"), method + ", " + next)
+    if next != "killed" { jno_must_run(b.db, "DROP TRIGGER no_stop", []) }
+    let c = b.next(w, stops=if next == "killed" { [] } else { b.owner.notices.stops_to_hand() })
+    if next == "killed" { c.owner.notices.rest("p", remote_now() + 7200000L, turn="p1") }
+    debug_assert(c.heard("p").length() == 1 && c.owner.notices.rouses("p"), method + ", " + next + ", in the next process")
     c.close()
-  }
+  } }
+}
+
+test "notices rest: what tells of a job's end after a stop is kept with that stop, where the store had yet to take it" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_push(db, n, "before")
+  nt_refuses(db, "")
+  n.rest("live", 2000L, turn="t1")
+  jno_must_run(db, "DROP TRIGGER no_stop", [])
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { n.ahead_in_tx(t, "live", "a job ended", "", 2100L) }).is_ok(), "ahead")
+  // (killed before it is told: the next process finds that turn open)
+  let next = nk_open(db)
+  next.rest("live", 3000L, turn="t1")
+  ns_rouses(db, next, "a job ended", "since")
+  db.close()
 }
 
 test "notices rest: a stop of a turn held as another station is asked for an account counts once" (w : World) {

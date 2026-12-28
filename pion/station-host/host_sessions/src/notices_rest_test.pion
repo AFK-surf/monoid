@@ -711,9 +711,8 @@ test "notices rest: a chat whose stop the store refused goes on with all of them
 test "notices rest: a stop whose store took or gave nothing just then leaves them resting all the same, here and in the next process" (w : World) {
   // (its turns "not read" as the turn under way ends; "suspended": the stop of one that waits for its account's login is not
   // written; "locked": the end of its turn is not, and before the store is asked for what it did not take a turn "had" them
-  // that did not read them, or its station is killed and that turn "found open". The other ways of a locked store:
-  // notices_rest_refused_test.pion)
-  for c in [("not read", "here"), ("suspended", "here"), ("suspended", "handed"), ("locked", "had"), ("locked", "found open")] {
+  // that did not read them. The other ways of a locked store: notices_rest_refused_test.pion)
+  for c in [("not read", "here"), ("suspended", "here"), ("suspended", "handed"), ("locked", "had")] {
     let (how, next) = c
     let at = how + ", " + next
     nr_run(w, at, fn(s : Scope, chat : NrChat) -> Unit {
@@ -744,14 +743,6 @@ test "notices rest: a stop whose store took or gave nothing just then leaves the
         }
       }
       sched_must(hcr_told(db) == "", at + ", told: " + hcr_told(db))
-      if next == "found open" {
-        owner.notices.save_stops(due=true)
-        chat.next()
-        chat.owner.active_put("chat", nr_steerable())
-        chat.turn_over(s, "done")
-        chat.begins(s, "", at)
-        return
-      }
       settle_owed_ends(Some(w), chat.engine, db, owner, chat.clock.now_mono(), all=true)
       if next == "had" {
         chat.says(20L, "from lin")
@@ -764,8 +755,9 @@ test "notices rest: a stop whose store took or gave nothing just then leaves the
       }
       if next == "handed" { chat.next(handed=true) } else { owner.notices.save_kept(due=true); owner.notices.save_stops(due=true) }
       chat.begins(s, "", at)
-      // (the end of one not read is not written, so the next process takes it for one cut off)
-      if how != "not read" { chat.next(); chat.begins(s, "", at + ", after that") }
+      // (the end of one not read is not written: the next process ends it)
+      chat.restarts(s, false, fn() -> Unit {})
+      chat.begins(s, "", at + ", after that")
       chat.says(20L, "from lin")
       chat.begins(s, "1: the build, words of c1, from lin", at + ", with the message")
     })

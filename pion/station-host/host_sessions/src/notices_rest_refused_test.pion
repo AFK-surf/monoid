@@ -78,10 +78,11 @@ fn NrChat::restarts(self : NrChat, s : Scope, handed : Bool, starts : () -> Unit
   let engine = SessionEngine::{ ..self.engine, owed: OwedEnds::new() }
   engine.owed.notices = Some(owner.notices)
   self.engine = engine
+  let (stops, _, _, _) = prepare_adopt_stop_intents(db, from.stop_requested, false, false, fn(why : String) -> Unit { panic(why) })
   owner.failover.owed = engine.owed
   engine.owed.take_up(from.owed_ends)
   settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms())
-  adopt_left_turns(w, s, engine, db, owner, from.turns, stop_requested=from.stop_requested, has_snapshot=from.has_snapshot)
+  adopt_left_turns(w, s, engine, db, owner, from.turns, stop_requested=stops, has_snapshot=from.has_snapshot)
   settle_and_restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
   let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
   owner.inbox_changed = true
@@ -231,6 +232,31 @@ test "notices rest: a store that refuses every change for a while, whenever that
       let _ = lock.other.close()
     })
   }
+}
+
+test "notices rest: a turn that a person stopped, found open by the next process, ends by that stop there: what was told till that turn was over rests, and nothing told since" (w : World) {
+  // (killed as it was "at work", or once it was "over", the store taking nothing as it ended: "stopped again" after that)
+  for has in ["at work", "over", "over, stopped again"] { for told in ["the tests", "words of c2"] {
+    let at = has + ", " + told
+    nr_run(w, "found open " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      chat.has(s, "beside", false, "the build", fn() -> Unit { chat.told("the build", "") })
+      chat.stops(s, "pressed")
+      if has != "at work" {
+        let lock = chat.locks(1, 3)
+        chat.goes(s, lock)
+        lock.step(3)
+        let _ = lock.other.close()
+        if has.ends_with("again") { chat.stops(s, "pressed") }
+      }
+      chat.clock.advance(1L)
+      if told == "the tests" { chat.told(told, "") } else { chat.told("", "c2") }
+      chat.restarts(s, false, fn() -> Unit {})
+      let end = text_column(ma_row(chat.db, "SELECT outcome||'|'||detail AS v FROM turns WHERE id='t1'"), "v")
+      sched_must(end == "aborted|" + STOPPED_DETAIL && hcr_told(chat.db) == "station.notice.stopped", at + ": " + end + ", told: " + hcr_told(chat.db))
+      if has == "at work" { chat.begins(s, "", at); chat.says(30L, "from lin") }
+      chat.begins(s, "1: the build, " + told + (if has == "at work" { ", from lin" } else { "" }), at + ", then")
+    })
+  } }
 }
 
 test "notices rest: what rings again after a stop begins a turn, once, though it was given to a turn that did nothing with it" (w : World) {
