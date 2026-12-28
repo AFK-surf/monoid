@@ -20,6 +20,9 @@ pub let TRANSCRIPT_ANEW_CHUNK : Int = 256
 /// The wall-clock budget for one cooperative `transcript_anew` drain step (half of a 16ms frame).
 pub let TRANSCRIPT_ANEW_STEP_MS : Int64 = 8L
 
+/// Consecutive zero-step `by="yield"` deferrals before one unbudgeted single-row step prevents starvation.
+pub let TRANSCRIPT_ANEW_YIELD_STARVE : Int = 8
+
 /// Budget for one cooperative `transcript_anew` drain step: native gives way to waiting foreground work.
 pub fn transcript_anew_budget(web : Bool) -> sql::Budget {
   sql::budget(steps=Some(MAINT_STEP_STEPS), ms=Some(TRANSCRIPT_ANEW_STEP_MS), give_way=!web)
@@ -118,9 +121,11 @@ pub fn transcript_anew_drop_chunk(
 }
 
 /// Delete at most `limit` lowest-numbered items of a transcript in one budgeted step (`within_step`), marking
-/// `log_use.evicted = 1` and persisting `TRANSCRIPT_ANEW_DRAIN` first. When `b` is `None` (anti-livelock fallback at
-/// `chunk == 1`), checks `read_only` and flushes pending `soon` writes before running unbudgeted via `maint_within`.
-/// When `b` is `Some(_)`, `within_step` performs those checks and `maint_within` falls back to `None` on `MAINT_NO_BUDGETS`.
+/// `log_use.evicted = 1` and persisting `TRANSCRIPT_ANEW_DRAIN` first. Like `sql::Sql::within_step`, callers must invoke
+/// this on a top-level turn with no active `in_soon_tx`, savepoint, or outer transaction. When `b` is `None`
+/// (anti-livelock or anti-starvation single-row fallback), checks `read_only` and flushes pending `soon` writes before
+/// running unbudgeted via `maint_within`. When `b` is `Some(_)`, `within_step` performs those checks and `maint_within`
+/// falls back to `None` on `MAINT_NO_BUDGETS`.
 pub fn transcript_anew_drop_chunk_step(
   db : sql::Sql,
   b : Option[sql::Budget],
