@@ -847,9 +847,9 @@ fn fx_projects_topic(name : String, params : collections::OrderedMap[String, cod
     let q = utf16::to_lower(settings::text(p, "q"))
     let first = q == "" && settings::text(p, "cursor") == ""
     let rows : Array[codec::Json] = []
-    for i, label in ["monoid", "Design", "Release", "Research", "Design", "Roadmap"] {
+    for i, label in ["monoid", "Same", fx_stress_project_80, "Release", "Research", "Same", "Roadmap"] {
       if q == "" {
-        if first != (i < 3) { continue }
+        if first != (i < 4) { continue }
       } else if !utf16::to_lower(label).contains(q) { continue }
       rows.push(settings::obj([("name", codec::Json::String(label)), ("id", codec::Json::String("f_paged_" + i.to_string()))]))
     }

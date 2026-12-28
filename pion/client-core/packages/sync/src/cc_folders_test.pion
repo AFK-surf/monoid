@@ -1166,3 +1166,110 @@ test "personal folders: organize checks each destination station before selectio
   db.close()
   shell.dispose()
 }
+
+test "personal folders: organize rebuilds queued moves and undo after downgrade or deletion" {
+  let path = "/sessions/batch-pin"
+  for undo in [false,true] {
+    for deleted in [false,true] {
+      let rt = effect::Runtime::new()
+      let st = ChStation::new()
+      let shell = sqlite_shell::SqliteShell::new(rt)
+      seed_empty_account(shell,"organize-queued")
+      let db = cfd_ok(store::open_account_db(shell.sh,"organize-queued")).db
+      let core = ch_core_db(rt,st,db)
+      core.attach_station_transport(ch_st("st2"),st.transport(),workspace=CH_WS)
+      tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"}]")
+      let ws = "{\"scope\":\"" + CH_WS + "\""
+      for sid in ["st1","st2"] { ch_overview(core,sid,"{\"features\":[\"folders\",\"batchPinSkipsDeletedFolders\"]}") }
+      for id in ["A","B"] { let _ = ch_ok(core,501,"folder.create",ws + ",\"id\":\"" + id + "\",\"name\":\"" + id + "\"}") }
+      let safe = if undo { "\"pinned\":false,\"folder\":null,\"expectPinned\":true,\"expectFolder\":\"B\"" } else { "\"folder\":\"B\"" }
+      let filed = if undo { "\"pinned\":true,\"folder\":\"A\",\"expectPinned\":true,\"expectFolder\":\"B\"" } else { "\"folder\":\"A\",\"originFolder\":\"B\"" }
+      let entry = fn(sid : String,key : String,fields : String) { "{\"station\":\"" + ch_st(sid) + "\",\"session\":\"" + key + "\"," + fields + "}" }
+      let items = [entry("st1","first",safe),entry("st2","unsafe",filed),entry("st2","second",safe)]
+      ch_start(core,502,if undo { "folders.organizeUndo" } else { "folders.organizeApply" },ws + ",\"moves\":[" + items.join(",") + "]}")
+      let _ = rt.run_ready()
+      gp_must(st.asked.length() > 0,"first not queued")
+      let first = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"first\"}]}")
+      gp_must(first.contains("first"),first)
+      // The first answer queued station two. Its task has yet to run.
+      if deleted {
+        let _ = ch_ok(core,503,"folder.delete",ws + ",\"id\":\"A\"}")
+      } else { ch_overview(core,"st2","{\"features\":[\"folders\"]}") }
+      let _ = rt.run_ready()
+      let second = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"second\"}]}")
+      gp_must(second.contains("second") && !second.contains("unsafe") && !second.contains("first"),second)
+      gp_must(second.contains(if undo { "\"pinned\":false" } else { "\"expectPinned\":false" }),second)
+      let _ = rt.run_ready()
+      let result = shared_field(ch_later(core,502),"ok")
+      gp_must(j_opt_int64(result,"applied") == Some(2L) && j_opt_int64(result,"skipped") == Some(1L) && j_opt_int64(result,"failed") == Some(0L),b::json_stringify(result))
+      gp_must(j_bool(result,"upgrade") == !deleted && j_opt_int64(result,"deleted") == Some(if deleted { 1L } else { 0L }),"reason")
+      gp_must(st.count("POST",path) == 2,"only one send per station")
+      db.close()
+      shell.dispose()
+    }
+  }
+}
+
+test "personal folders: organize creates a shared draft only on dispatch and retries by ID" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell,"organize-draft")
+  let db = cfd_ok(store::open_account_db(shell.sh,"organize-draft")).db
+  let core = ch_core_db(rt,st,db)
+  core.attach_station_transport(ch_st("st2"),st.transport(),workspace=CH_WS)
+  tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"}]")
+  let ws = "{\"scope\":\"" + CH_WS + "\""
+  let current = "{\"features\":[\"folders\",\"batchPinSkipsDeletedFolders\"]}"
+  for sid in ["st1","st2"] { ch_overview(core,sid,current) }
+  let path = "/sessions/batch-pin"
+  let draft = ws + ",\"newFolders\":[{\"name\":\"New\",\"draftId\":\"f_pending\"}],\"moves\":["
+  let entry = fn(sid : String) { "{\"station\":\"" + ch_st(sid) + "\",\"session\":\"chat\",\"originFolder\":\"A\",\"project\":\"New\"}" }
+  let one = draft + entry("st1") + "]}"
+  let apply = "folders.organizeApply"
+  ch_start(core,511,apply,one)
+  gp_must(!live_folder(core.folder_doc(CH_WS),"f_pending"),"no draft before dispatch")
+  ch_overview(core,"st1","{\"features\":[\"folders\"]}")
+  let _ = rt.run_ready()
+  gp_must(j_bool(shared_field(ch_later(core,511),"ok"),"upgrade") && !live_folder(core.folder_doc(CH_WS),"f_pending"),"downgrade left an empty draft")
+  ch_overview(core,"st1",current)
+  ch_start(core,512,apply,draft + entry("st1").replace("\"session\":\"chat\"","\"thread\":999") + "]}")
+  let _ = rt.run_ready()
+  let missed = present::cj_arr(shared_field(ch_later(core,512),"ok"),"failedMoves")
+  gp_must(missed.length() == 1 && j_str(missed[0],"project") == "New" && !j_has(missed[0],"folder") && !live_folder(core.folder_doc(CH_WS),"f_pending"),"unsent draft stays editable")
+  ch_start(core,513,apply,draft + entry("st1") + "," + entry("st2") + "]}")
+  let _ = rt.run_ready()
+  let created = core.folder_doc(CH_WS)
+  gp_must(live_folder(created,"f_pending"),"first station creates the draft")
+  let _ = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"chat\"}]}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,503,"{}")
+  let _ = rt.run_ready()
+  let failed = present::cj_arr(shared_field(ch_later(core,513),"ok"),"failedMoves")
+  gp_must(failed.length() == 1 && j_str(failed[0],"folder") == "f_pending" && !j_has(failed[0],"project"),"created draft retries by ID")
+  ch_start(core,514,apply,ws + ",\"moves\":" + b::json_stringify(b::json_arr(failed)) + "}")
+  let _ = rt.run_ready()
+  let sent = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"chat\"}]}")
+  let _ = rt.run_ready()
+  gp_must(sent.contains("f_pending") && j_has(ch_later(core,514),"ok") && present::cj_eq(created,core.folder_doc(CH_WS)),"reuse shared draft")
+  // A new ID, a conflicting name, or revoked auth can arrive in the queue gap.
+  let queued = one.replace("f_pending","f_late").replace("New","Late")
+  ch_start(core,515,apply,queued)
+  let _ = core.auth.bump_workspace(CH_WS)
+  let _ = rt.run_ready()
+  let dropped = shared_field(ch_later(core,515),"ok")
+  gp_must(j_opt_int64(dropped,"failed") == Some(1L) && !j_bool(dropped,"upgrade") && !live_folder(core.folder_doc(CH_WS),"f_late"),"auth drop cannot rebuild")
+  ch_start(core,516,apply,queued)
+  let _ = ch_ok(core,517,"folder.create",ws + ",\"id\":\"other\",\"name\":\"Late\"}")
+  let _ = rt.run_ready()
+  let clash = present::cj_arr(shared_field(ch_later(core,516),"ok"),"failedMoves")
+  gp_must(clash.length() == 1 && j_str(clash[0],"project") == "Late" && !live_folder(core.folder_doc(CH_WS),"f_late"),"do not reuse a name that appeared while queued")
+  ch_start(core,518,apply,queued.replace("Late","Different"))
+  let _ = ch_ok(core,519,"folder.create",ws + ",\"id\":\"f_late\",\"name\":\"Other device\"}")
+  let _ = rt.run_ready()
+  let collision = shared_field(ch_later(core,518),"ok")
+  gp_must(j_opt_int64(collision,"failed") == Some(1L) && st.count("POST",path) == 3,"ID collision or auth drop sent a batch")
+  gp_must(j_str(shared_field(shared_field(core.folder_doc(CH_WS),"folders"),"f_late"),"name") == "Other device","overwrote concurrent folder")
+  db.close()
+  shell.dispose()
+}

@@ -91,7 +91,7 @@ fn organize_missing(page : sfbase::FoldersSnapshot, ids : Array[String]) -> Arra
 
 fn organize_scope_row(body : view::View, src : sfbase::Source, ws : String, title : () -> String, selection : signals::Signal[Array[String]], missing : () -> Array[String], page : () -> sfbase::FoldersSnapshot) -> Unit {
   body.box(fn(row) {
-    sf::style_node(row, fn() { ui::css("row w=Full gap=S2 align=ACenter") }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    sf::style_node(row, fn() { ui::css("w=Full gap=S1") }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
     let at = signals::ref_new(row)
     let link = sf::link_node(row, title, fn() {
       // Resizing the parent while the picker is open moves its anchor under the pointer.
@@ -105,7 +105,7 @@ fn organize_scope_row(body : view::View, src : sfbase::Source, ws : String, titl
     at.v = link
     let summary = fn() {
       let ids = selection.get()
-      if ids.is_empty() { return "" }
+      if ids.is_empty() { return sf::t("web-main.folders.none_selected") }
       let directory = page()
       for f in directory.items {
         if f.id != ids[0] { continue }
@@ -113,9 +113,10 @@ fn organize_scope_row(body : view::View, src : sfbase::Source, ws : String, titl
         if ids.length() == 1 { return label }
         return sf::t("web-main.folders.selection_summary", args=[("name", label), ("n", ids.length().to_string())])
       }
-      ""
+      og().known.get(ids[0]).unwrap_or(sf::t("web-main.folders.reading"))
     }
-    sf::words_node(row, summary, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    // Reserve the same line before and after Done, even at large text sizes.
+    sf::words_node(row, summary, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_organize_picker.pion@stillfail")
     .cuts(.Is(true), loc="src/sfpages/folder_organize_picker.pion@stillfail")
     .allow_ellipsis(.Is(true), loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore

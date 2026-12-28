@@ -179,7 +179,11 @@ test "folders: Comma preview footer keeps its corners in light and dark" {
     if t.get(.Button, label="应用整理").rect.3 != 32.0 { panic("changed Comma button height") }
     if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
     t.click(.Button, label="应用整理")
-    t.run_for(900.0)
+    let pressed = t.time()
+    while t.time() - pressed < 900.0 {
+      t.frame()
+      if t.find(sf::t("web-main.folders.name_conflict")) is Some(_) { panic("successful apply conflicts with its own draft") }
+    }
     t.click(.Button, label="撤销")
     t.run_for(1000.0)
   }
@@ -247,25 +251,25 @@ test "organize picker numbers only real duplicates across pages, selection and s
   click("选择目标文件夹")
   let check = fn(label : String) { t.get(.Checkbox, label=label) |> ignore }
   check("monoid")
-  check("#1 · Design")
+  check("#1 · Same")
   check("Release")
   click(sf::t("web-pages.projects.load_more"))
   check("Research")
-  check("#1 · Design")
-  check("#2 · Design")
-  t.click(.Checkbox, label="#2 · Design")
+  check("#1 · Same")
+  check("#2 · Same")
+  t.click(.Checkbox, label="#2 · Same")
   settle()
   click(sf::t("common.done"))
-  if t.find("#2 · Design") is None { panic("selected name missing") }
+  if t.find("#2 · Same") is None { panic("selected name missing") }
   click("选择目标文件夹")
   t.click(.TextField, label=sf::t("common.search"))
-  t.type_text("des")
+  t.type_text("same")
   settle()
-  check("#1 · Design")
-  check("#2 · Design")
+  check("#1 · Same")
+  check("#2 · Same")
   if t.find("Release") is Some(_) { panic("query not applied") }
-  t.click(.Checkbox, label="#1 · Design")
+  t.click(.Checkbox, label="#1 · Same")
   settle()
   click(sf::t("common.done"))
-  if t.find("#2 · Design 等 2 个") is None { panic("multiple names lost") }
+  if t.find("#2 · Same 等 2 个") is None { panic("multiple names lost") }
 }

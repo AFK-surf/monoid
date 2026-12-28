@@ -683,7 +683,8 @@ fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::S
     }, loc="src/sfpages/folder_organize_node.pion@stillfail")
   }, loc="src/sfpages/folder_organize_node.pion@stillfail")
   |> ignore
-  // Separate from the ellipsized name so a long label never hides the ID or warning.
+  // Freeze the detail on apply so a newly synced draft cannot conflict with itself.
+  let shown = signals::ref_new("")
   let detail = fn() {
     let group = moves()
     if group.is_empty() { return "" }
@@ -717,8 +718,8 @@ fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::S
     }
     sf::words_node(rows, fn() {
       let count = sf::t("web-main.folders.preview_moves", args=[("n", kept().to_string())])
-      let info = detail()
-      if info == "" { count } else { info + "\n" + count }
+      if og().stage.get() is .Plan { shown.v = detail() }
+      if shown.v == "" { count } else { shown.v + "\n" + count }
     }, fn() { org_count_words }, loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore
     let target = fn() {
       og().edit.get() |> ignore

@@ -18,6 +18,7 @@ struct FolderBatch {
   failed_moves : Array[b::Json]
   mut skipped : Int
   mut deleted : Int
+  drafts : Map[String,b::Json]
   undoing : Bool
   mut upgrade : Bool
 }
@@ -32,43 +33,110 @@ fn needs_folder_guard(m : b::Json, undoing : Bool) -> Bool {
   if undoing { j_bool(m,"pinned") && j_str(m,"folder") != "" } else { j_str(m,"originFolder") != "" }
 }
 
+// The transport serializes the body before queuing it. If anything changed,
+// retain only unsent, eligible rows and let the caller serialize them again.
+fn ClientCore::folder_batch_ready(self : ClientCore,run : FolderBatch,st : String,dispatch : Bool) -> Bool {
+  let ws = choose_scope_of(st)
+  let doc = self.folder_doc(ws)
+  let safe = self.folder_reorganize_enabled(st)
+  let items = run.items.get(st).unwrap_or([])
+  let originals = run.originals.get(st).unwrap_or([])
+  let kept : Array[b::Json] = []
+  let before : Array[b::Json] = []
+  let create : Array[(String,b::Json)] = []
+  let checked : Map[String,Bool] = Map::new()
+  let taken : Map[String,Bool] = Map::new()
+  let mut count = -1
+  for n in 0..<items.length() {
+    let fid = j_str(items[n],"folder")
+    let draft = run.drafts.get(fid)
+    if fid != "" && draft.is_none() && !live_folder(doc,fid) {
+      run.skipped += 1
+      run.deleted += 1
+      continue
+    }
+    if !safe && needs_folder_guard(originals[n],run.undoing) {
+      run.skipped += 1
+      run.upgrade = true
+      continue
+    }
+    if dispatch && draft is Some(row) {
+      if !checked.contains(fid) {
+        if count < 0 {
+          let folders = folder_summaries(doc,"")
+          count = folders.length()
+          for f in folders { taken.set(j_str(f,"name"),true) }
+        }
+        let available = !j_has(shared_field(doc,"folders"),fid) && !taken.contains(j_str(row,"name")) && count + create.length() < 200
+        checked.set(fid,available)
+        if available { create.push((fid,folder_versioned(row,b::json_null(),self.choose_now()))) }
+      }
+      if !checked.get(fid).unwrap_or(false) {
+        run.failed_moves.push(originals[n])
+        continue
+      }
+    }
+    kept.push(items[n])
+    before.push(originals[n])
+  }
+  if kept.length() != items.length() {
+    run.items.set(st,kept)
+    run.originals.set(st,before)
+    return false
+  }
+  // Only a body about to leave may create its destinations. A second
+  // station sharing a draft will see an ordinary folder with the same ID.
+  if create.length() > 0 {
+    if self.folder_take(ws,b::json_obj([("folders",b::json_obj(create))])).is_none() {
+      for original in originals { run.failed_moves.push(original) }
+      run.items.set(st,[])
+      run.originals.set(st,[])
+      return false
+    }
+    for pair in create { run.drafts.remove(pair.0) }
+    self.folders_carry_all(ws,None)
+  }
+  true
+}
+
 fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) -> Unit {
   if self.account_epoch != run.epoch {
     self.reply_later(protocol::CoreEvent::Err(run.id,signed_out_error(self.lang)))
     return
   }
   if i >= run.stations.length() {
+    // Resolve retries at the end: a later station can create a draft
+    // that an earlier one could not send. Uncreated drafts stay editable.
+    if !run.undoing {
+      for n in 0..<run.failed_moves.length() {
+        let m = run.failed_moves[n]
+        if run.drafts.get(j_str(m,"folder")) is Some(row) {
+          run.failed_moves[n] = j_set_field(j_without_keys(m,["folder","name"]),"project",shared_field(row,"name"))
+        }
+      }
+    }
     let answer = b::json_obj([("applied",b::json_int(run.undo.length())),("failed",b::json_int(run.failed_moves.length())),("failedMoves",b::json_arr(run.failed_moves)),("skipped",b::json_int(run.skipped)),("deleted",b::json_int(run.deleted)),("upgrade",b::json_bool(run.upgrade)),("undo",b::json_arr(run.undo))])
     self.reply_later(protocol::CoreEvent::Ok(run.id,answer,None))
     return
   }
   let st = run.stations[i]
-  // A previous station may have been in flight when the directory changed.
-  let doc = self.folder_doc(choose_scope_of(st))
-  let items : Array[b::Json] = []
-  let originals : Array[b::Json] = []
-  let before = run.originals.get(st).unwrap_or([])
-  let pending = run.items.get(st).unwrap_or([])
-  let safe = self.folder_reorganize_enabled(st)
-  for n in 0..<pending.length() {
-    let fid = j_str(pending[n],"folder")
-    if fid != "" && !live_folder(doc,fid) {
-      run.skipped += 1
-      run.deleted += 1
-      continue
-    }
-    if !safe && needs_folder_guard(before[n],run.undoing) {
-      run.skipped += 1
-      run.upgrade = true
-      continue
-    }
-    items.push(pending[n])
-    originals.push(before[n])
-  }
+  let _ = self.folder_batch_ready(run,st,false)
+  let items = run.items.get(st).unwrap_or([])
+  let originals = run.originals.get(st).unwrap_or([])
   if items.is_empty() { self.folder_batch_step(run,i+1); return }
   let failed = fn() {
     for original in originals { run.failed_moves.push(original) }
     self.folder_batch_step(run,i+1)
+  }
+  // Only a refusal by this guard may rebuild. Auth, transport and
+  // post-send drops still follow the ordinary failure path.
+  let mut rebuild = false
+  let may = fn() {
+    rebuild = !self.folder_batch_ready(run,st,true)
+    !rebuild
+  }
+  let dropped = fn() {
+    if rebuild { self.folder_batch_step(run,i) } else { failed() }
   }
   let sent = self.station_send_k(st,"POST","/sessions/batch-pin",b::json_obj([("items",b::json_arr(items))]),"folder-batch",fn(got) {
     guard got is StationGot::Answered(200,result) && b::json_get(result,"previous") is Some(Arr(previous)) && previous.length() == items.length() else { failed(); return }
@@ -82,7 +150,7 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
       run.undo.push(j_set_field(j_set_field(old,"expectPinned",shared_field(items[n],"pinned")),"expectFolder",shared_field(items[n],"folder")))
     }
     self.folder_batch_step(run,i+1)
-  },on_drop=failed,reads=true,require_json=true)
+  },may=may,on_drop=dropped,reads=true,require_json=true)
   if !sent { failed() }
 }
 
@@ -201,7 +269,7 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     let label = j_str(f,"name")
     names.set(label,if names.contains(label) { "" } else { j_str(f,"id") })
   }
-  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0,deleted:0,undoing,upgrade:false}
+  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0,deleted:0,drafts:Map::new(),undoing,upgrade:false}
   let allowed : Array[b::Json] = []
   for m in moves {
     if undoing && j_str(m,"folder") != "" && !live_folder(doc,j_str(m,"folder")) {
@@ -217,7 +285,7 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     }
     allowed.push(m)
   }
-  let added : Array[(String,b::Json)] = []
+  let mut count = 0
   if !undoing {
     for f in present::cj_arr(p,"newFolders") {
       let label = j_str(f,"name").trim()
@@ -230,22 +298,23 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
         if j_str(f,"draftId") == "" { continue }
         return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.name_conflict",[]))))
       }
-      if summaries.length() + added.length() >= 200 {
+      if summaries.length() + count >= 200 {
         return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.limit",[]))))
       }
       let draft = j_str(f,"draftId")
-      let fid = if draft == "" { "f_" + b::hex_encode(self.db.shell.random(12)) + "_" + added.length().to_string() } else { draft }
+      let fid = if draft == "" { "f_" + b::hex_encode(self.db.shell.random(12)) + "_" + count.to_string() } else { draft }
       if !fid.starts_with("f_") || !ws_records::folder_id(fid) || j_has(shared_field(doc,"folders"),fid) { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"draftId"))) }
-      for pair in added { if pair.0 == fid { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"draftId"))) } }
+      if run.drafts.contains(fid) { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"draftId"))) }
       let row = b::json_obj([("id",b::json_str(fid)),("name",b::json_str(label)),("prompt",b::json_str(j_str(f,"note")))])
-      added.push((fid,folder_versioned(row,b::json_null(),self.choose_now())))
+      run.drafts.set(fid,row)
+      count += 1
       names.set(label,fid)
     }
   }
   for m in allowed {
     let st = j_str(m,"station")
     let fid = if undoing || j_has(m,"folder") { j_str(m,"folder") } else { names.get(j_str(m,"project")).unwrap_or("") }
-    // New folders exist on retry, even if the station or thread was unavailable locally.
+    // Preserve the intended ID even if the station or thread is unavailable locally.
     let original = if !undoing && fid != "" {
       let label = if live_folder(doc,fid) { shared_field(shared_field(shared_field(doc,"folders"),fid),"name") } else { shared_field(m,"project") }
       j_set_field(j_set_field(present::cj_without(m,"project"),"folder",b::json_str(fid)),"name",label)
@@ -271,10 +340,6 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     if !run.items.contains(st) { run.items.set(st,[]); run.originals.set(st,[]); run.stations.push(st) }
     run.items.get(st).unwrap_or([]).push(item)
     run.originals.get(st).unwrap_or([]).push(original)
-  }
-  if added.length() > 0 {
-    if self.folder_take(ws,b::json_obj([("folders",b::json_obj(added))])).is_none() { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"newFolders"))) }
-    self.folders_carry_all(ws,None)
   }
   self.folder_batch_step(run,0)
   None
