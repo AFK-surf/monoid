@@ -431,12 +431,21 @@ test "Garden's cards fit the narrowest phone, larger words and every language" {
         base.run_for(ui::move_most_ms)
         base.audit()
       }
-      for case in [("home-garden-ask", "web-main.gardenAsk.files.title"), ("home-garden-ask-suggest", "web-main.gardenAsk.suggest.title")] {
+      for case in [("home-garden-ask", "web-main.gardenAsk.files.title", "web-main.gardenAsk.files.yes"), ("home-garden-ask-suggest", "web-main.gardenAsk.suggest.title", "web-main.gardenAsk.suggest.yes")] {
         let at = lang + " x" + dmath::format_double_shortest(scale) + " " + case.0
         let t = wide_tester([], mode=case.0, w=320.0, h=568.0, platform=2, before=say)
         t.set_font_scale(scale)
         t.run_for(ui::move_most_ms)
         if !(t.find(sf::t(case.1)) is Some(_)) { panic("the card shows: " + at) }
+        // (a card taller than the room over the bar: its answers brought up clear of the bar, as they are to be pressed)
+        let yes = sf::t(case.2)
+        let bar = t.get(.Tab, label=sf::t("android-misc.bar.place.chats")).rect.1
+        let under = fn() { let r = t.get(.Button, label=yes).rect; r.1 + r.3 - bar }
+        if under() > 0.0 {
+          t.drag(160.0, 400.0, 160.0, 400.0 - under() - 40.0)
+          t.run_for(ui::move_most_ms)
+          if under() > 0.0 { panic("the card's answers stay under the bar: " + at) }
+        }
         let faults = new_faults(t, known)
         if !(faults.is_empty()) { panic("no new fault: " + at + ": " + faults.join(" | ")) }
       }

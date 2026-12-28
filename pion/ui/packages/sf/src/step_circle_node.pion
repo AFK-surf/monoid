@@ -14,7 +14,7 @@ import "view"
 
 ///|
 /// How a step's circle looks: `Step` (a guide's step: the neutral ground, its number muted, semibold); `Pin` (a mark's
-/// numbered pin: the accent's disc 2 in from its edge, a ring of the words on the accent round it, raised, its number
+/// numbered pin: the accent's disc, deepened till its small number reads on it, 2 in from its edge, a ring of the words on the accent round it, raised, its number
 /// bold on the accent).
 
 #derive(Eq)
@@ -74,7 +74,7 @@ fn step_circle_look(c : view::View, n : () -> String, look : StepLook, loc~ : St
       style_node(c, fn() { step_pin() }, loc="src/controls/step_circle_node.pion@ui")
       c.shadow(.Is((pin_raised.sigma, pin_raised.dy, pin_raised.color)), loc="src/controls/step_circle_node.pion@ui") |> ignore
       c.box(made_for=loc, fn(i) {
-        style_node(i, fn() { step_pin_in() }, loc="src/controls/step_circle_node.pion@ui")
+        style_node(i, fn() { step_pin_in().then(ui::style(bg=.Exact(prominent_accent_fill(theme().p.accent, high_contrast=true)))) }, loc="src/controls/step_circle_node.pion@ui")
         mark_words_node(i, n, fn() { step_pin_words }, loc="src/controls/step_circle_node.pion@ui") |> ignore
       }, loc="src/controls/step_circle_node.pion@ui")
       |> ignore

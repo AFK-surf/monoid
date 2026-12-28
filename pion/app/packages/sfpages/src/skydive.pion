@@ -648,9 +648,9 @@ let sd_picker_row_in : Double = sf::panel_pad + comma_tokens::space_sm
 /// counts one at before it is laid out, so the picker opens as tall as the rows it holds (sf::panel_list_node).
 fn sd_picker_row_h(v : view::View) -> Double {
   comma_tokens::space_xs * 2.0 +
-  sf::node_sp(v, comma_tokens::type_small.line) +
+  sf::node_sp_line(v, comma_tokens::type_small.size, comma_tokens::type_small.line) +
   comma_tokens::space_xxs +
-  sf::node_sp(v, comma_tokens::type_mini.line)
+  sf::node_sp_line(v, comma_tokens::type_mini.size, comma_tokens::type_mini.line)
 }
 
 /// The corner of a row's ground: concentric with the popover's, as far in as the rows stand; in Comma's look that
@@ -969,7 +969,7 @@ fn sd_open_account_picker(
             est_of=fn(key) {
               if !key.starts_with("w:") { return Option::None }
               let (_, top, _, foot) = heading_pad(key)
-              Some(top + sf::node_sp(list_box, comma_tokens::type_mini.line) + foot + sd_picker_row_gap)
+              Some(top + sf::node_sp_line(list_box, comma_tokens::type_mini.size, comma_tokens::type_mini.line) + foot + sd_picker_row_gap)
             },
             gap=sd_picker_row_gap,
             most=fn() { sd_picker_list_h },

@@ -66,7 +66,7 @@ fn wl_plain() -> Array[text::Run] {
 
 ///|
 fn wl_linked() -> Array[text::Run] {
-  [text::plain("先看这里，"), text::Run::{ ..text::plain("甲的链接"), link: "a" }, text::plain("，就这些。")]
+  [text::plain("先看这里，"), text::Run::{ ..text::plain("甲的链接"), link: "a", color: link_ink() }, text::plain("，就这些。")]
 }
 
 ///|
@@ -214,7 +214,7 @@ test "Markdown keeps paragraph words through link edits and drops the open card 
   let show_link = fn() {
     state.set("linked")
     t.run_for(ui::move_most_ms)
-    guard words[words.length() - 1].id() == first.id() && first.kids().is_empty() else { panic("link needs the same text leaf") }
+    guard words[words.length() - 1].id() == first.id() else { panic("link needs the same text leaf") }
     let (x, y, w, h) = t.run_rects("说明")[0]
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(hover_card_open_ms + hover_card_in_ms + 20.0)

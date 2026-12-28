@@ -565,7 +565,8 @@ pub fn empty_node(parent : view::View, body : (view::View) -> Unit, loc~ : Strin
 /// title's first line itself where none) stands for its middle to be the middle of the first line of a title of words
 /// `size` in node `v`'s tree (followed across the theme and the size of words): a title of one line and what stands
 /// beside it as they stood centred in the row, a title of several lines with them still on its first (the user,
-/// 2026-11-27: 「这种不应该对标题居中」).
+/// 2026-11-27: 「这种不应该对标题居中」). In a row of a height said, what stands beside the title keeps its place at any
+/// size of words (a key in its dialog's corner): a line higher than the row goes as far over it as under it (below 0).
 fn head_line_drop(v : view::View, size : ui::TextSize, leading? : ui::Leading, h? : Double, row? : Double) -> Double {
   let leading = match leading { Some(x) => x, None => .Font }
   let row = match row { Some(x) => x, None => 0.0 }
@@ -574,8 +575,8 @@ fn head_line_drop(v : view::View, size : ui::TextSize, leading? : ui::Leading, h
     Some(l) => l
     Option::None => ui::tree_theme().text_size(size).1
   }
-  let line = node_sp(v, base_line)
-  dmax(0.0, (dmax(row, line) - h.unwrap_or(line)) / 2.0)
+  let line = node_sp_line(v, ui::tree_theme().text_size(size).0, base_line)
+  ((if row > 0.0 { row } else { line }) - h.unwrap_or(line)) / 2.0
 }
 
 ///|

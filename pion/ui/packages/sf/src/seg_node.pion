@@ -376,7 +376,8 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
             let (size, line) = if k == 1.0 {
               (size, line)
             } else {
-              (node_sp_of(w, node_sp(w, size) * k), node_sp_of(w, node_sp(w, line) * k))
+              let less = node_sp_of(w, node_sp(w, size) * k)
+              (less, line * less / size)
             }
             view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/controls/seg_node.pion@ui")
@@ -526,7 +527,7 @@ pub fn segmented_node(slot : view::View, labels : () -> Array[String], chosen : 
 
 fn seg_opt_h_at(v : view::View, seg_base_h : Double) -> Double {
   v.words_redone() |> ignore
-  dmax(seg_base_h, node_sp(v, theme().t.ui * ui::tree_theme().text_line).ceil() + 2.0 * 2.0)
+  node_control_h(v, seg_base_h, (theme().t.ui, theme().t.ui * ui::tree_theme().text_line))
 }
 
 fn seg_track_h_at(v : view::View, seg_base_h : Double, seg_pad : Double) -> Double {
@@ -546,8 +547,8 @@ pub fn segmented_node_height(look : Look) -> Double {
 
 fn seg_fill_track_h_at(v : view::View) -> Double {
   v.words_redone() |> ignore
-  let (_, line) = ui::tree_theme().text_size(if in_small_panel_node(v) { .Ui } else { .Base })
-  dmax(segmented_narrow_h, node_sp(v, line).ceil() + 2.0 * seg_inset)
+  let said = ui::tree_theme().text_size(if in_small_panel_node(v) { .Ui } else { .Base })
+  dmax(segmented_narrow_h, node_line(v, said).ceil() + 2.0 * seg_inset)
 }
 
 ///|

@@ -33,7 +33,7 @@ fn console_managed_row_node(g : view::View, icon_size : Double) -> Unit {
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_list.pion@stillfail")
       .min_height(.By(fn() {
         l.words_redone() |> ignore
-        Some(sf::node_sp(l, ui::tree_theme().text_size(.Body).1))
+        Some(sf::node_line(l, ui::tree_theme().text_size(.Body)))
       }), loc="src/sfpages/profiles_list.pion@stillfail")
       |> ignore
       sf::icon_node(l, "info", icon_size, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore

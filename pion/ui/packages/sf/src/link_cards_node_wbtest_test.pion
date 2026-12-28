@@ -34,7 +34,7 @@ fn link_rig(platform? : Int, bare_b? : Bool) -> LinkRig {
   t.check_looks(false)
   let held : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let reads : Array[(String, Bool)] = []
-  let runs : signals::Signal[Array[text::Run]] = signals::signal([text::plain("先看 "), text::Run::{ ..text::plain("甲的链接"), link: "a" }, text::plain("，再看 "), text::Run::{ ..text::plain("乙的链接"), link: "b" }, text::plain("，就这些。")])
+  let runs : signals::Signal[Array[text::Run]] = signals::signal([text::plain("先看 "), text::Run::{ ..text::plain("甲的链接"), link: "a", color: link_ink() }, text::plain("，再看 "), text::Run::{ ..text::plain("乙的链接"), link: "b", color: link_ink() }, text::plain("，就这些。")])
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     let layer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -203,7 +203,7 @@ test "a link said again without it: its card let go, its hand gone; the other's 
   r.t.move_to(x, y)
   r.t.run_for(hover_card_open_ms + hover_card_in_ms + 20.0)
   if !(r.open(3)) { panic("assertion failed at link_cards_node_wbtest.mbt:207: expected true") }
-  r.runs.set([text::plain("先看 "), text::Run::{ ..text::plain("甲的链接"), link: "a" }, text::plain("，就这些。")])
+  r.runs.set([text::plain("先看 "), text::Run::{ ..text::plain("甲的链接"), link: "a", color: link_ink() }, text::plain("，就这些。")])
   r.t.run_for(hover_card_out_ms + 20.0)
   if !(collections::ordered_map_contains_mapkey(r.hands, 1)) { panic("assertion failed at link_cards_node_wbtest.mbt:210: 甲's kept") }
   if collections::ordered_map_contains_mapkey(r.hands, 3) { panic("assertion failed at link_cards_node_wbtest.mbt:211: 乙's let go") }

@@ -374,7 +374,7 @@ fn station_move_now_node(b : view::View, moving : () -> Option[core_bus::TypedMo
       .padding(.Is((sf::text_in, ui::Space::S3.px(), sf::text_in, ui::Space::S3.px())), loc="src/sfpages/station_move_node.pion@stillfail")
       |> ignore
       content.box(fn(lead) {
-        lead.height(.By(fn() { Some(ui::sp_at(lead.words_scale(), sf::theme().t.meta_line)) }), loc="src/sfpages/station_move_node.pion@stillfail")
+        lead.height(.By(fn() { Some(sf::node_sp_line(lead, sf::theme().t.meta, sf::theme().t.meta_line)) }), loc="src/sfpages/station_move_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_move_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
         lead.show(paused, at_once=true, fn(icon) {
           sf::icon_node(icon, "pause", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore

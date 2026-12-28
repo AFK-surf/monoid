@@ -14,6 +14,18 @@ fn cull_drawn(t : ui::Tester) -> (Int, Int) {
 }
 
 ///|
+/// How many instances the last frame drew in the window (`h` high): a list kept holds rows below it too, drawn or not.
+fn cull_in_window(t : ui::Tester, h : Double) -> Int {
+  let mut n = 0
+  for d in t.drawn_instances() {
+    if d[1] < h {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
 /// A phone's chat with a picture (or a film) opened whole over it, its pixels unchecked: the page under the viewer not
 /// drawn from the frame after the one that drew its ground whole (invar's overlay occlusion), drawn again as it closes.
 fn cull_faults(film : Bool, most : Int) -> Array[String] {
@@ -21,6 +33,7 @@ fn cull_faults(film : Bool, most : Int) -> Array[String] {
   t.check_looks(false)
   t.draw()
   let (page, _) = cull_drawn(t)
+  let seen = cull_in_window(t, 844.0)
   let faults : Array[String] = []
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
@@ -40,9 +53,9 @@ fn cull_faults(film : Bool, most : Int) -> Array[String] {
     film_frame_answered(t)
   }
   t.run_for(ui::move_most_ms)
-  let (n, _) = cull_drawn(t)
-  if n < page {
-    faults.push("closed: \{n} instances, the page's \{page}")
+  let n = cull_in_window(t, 844.0)
+  if n < seen {
+    faults.push("closed: \{n} instances in the window, the page's \{seen}")
   }
   faults
 }

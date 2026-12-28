@@ -305,7 +305,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
 fn choice_first_line(v : view::View, narrow : Bool) -> Double {
   v.words_redone() |> ignore
   let th = ui::tree_theme()
-  node_sp(v, if narrow { th.text_size(.Body).1 } else { th.leading(.L6).unwrap_or(th.text_size(.Ui).1) })
+  node_sp_line(v, th.text_size(if narrow { .Body } else { .Ui }).0, if narrow { th.text_size(.Body).1 } else { th.leading(.L6).unwrap_or(th.text_size(.Ui).1) })
 }
 
 ///|
@@ -321,7 +321,7 @@ pub fn compact_choice_height(v : view::View, noted : Bool) -> Double {
   let narrow = look_node(v) is .Narrow
   let th = ui::tree_theme()
   let note = if noted {
-    ui::Space::S0_5.px() + node_sp(v, if narrow { th.text_size(.Meta).1 } else { th.leading(.L5).unwrap_or(th.text_size(.Meta).1) })
+    ui::Space::S0_5.px() + node_sp_line(v, th.text_size(.Meta).0, if narrow { th.text_size(.Meta).1 } else { th.leading(.L5).unwrap_or(th.text_size(.Meta).1) })
   } else {
     0.0
   }

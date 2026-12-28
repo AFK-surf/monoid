@@ -378,7 +378,7 @@ fn download_key(place : MessageFilesAt, a : () -> sfbase::Attachment) -> String 
 /// it as said, its words over its foot.
 fn coming_pill_high(scale : Double) -> Double {
   let look = ui::style_words(coming_words)
-  let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
+  let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_line_at(scale, look.size, look.line) }
   if line > coming_pill_h {
     line
   } else {

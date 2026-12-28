@@ -313,7 +313,10 @@ test "小屏顶栏：大字号(1.3x)且标题缩短为短标题时自动收起�
   if !(bar_extra_target(bar_ref) == 0.0) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:276") }
   let short_hits = collections::arr_filter(t.words(), fn(w) { w.0 == "短" && w.5 > 0.5 })
   if !(short_hits.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:278") }
-  if chat_title_alpha(t, short_hits[0].2 + short_hits[0].4) < 0.4 { panic("large collapsed title shows the chat underneath") }
+  // (at the foot of a line as high as the size's curve alone makes the title's, 22.4 at 16, about the words' middle:
+  // their line is higher than that at larger words, its room under the letters no part of what is read)
+  let short_foot = short_hits[0].2 + (short_hits[0].4 + ui::sp_at(1.3, 22.4)) / 2.0
+  if chat_title_alpha(t, short_foot) < 0.4 { panic("large collapsed title shows the chat underneath") }
   if !(short_hits[0].2 < 50.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:279: expected true") }
   if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:280") }
 }

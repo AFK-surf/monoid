@@ -236,7 +236,8 @@ fn option_row_node(
         .lines_up(.Is(Some(.Middle)), loc="src/controls/options_card_node.pion@ui")
         .min_height(.By(fn() {
           lead.words_redone() |> ignore
-          Some(node_sp(lead, option_type().label_line))
+          let said = option_type()
+          Some(node_sp_line(lead, said.label, said.label_line))
         }), loc="src/controls/options_card_node.pion@ui")
         |> ignore
         make_disc(lead)

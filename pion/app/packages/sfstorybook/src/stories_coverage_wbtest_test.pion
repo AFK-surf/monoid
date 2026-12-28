@@ -179,7 +179,8 @@ test "wave3 overlays (hover-panel, beside-panel, confirm-dialog, ask-dialog) ope
     if !(ta.find("修改工作区名称") is Some(_)) { panic("assertion failed at stories_coverage_wbtest.mbt:174: ask-dialog opened at \{dmath::format_double_shortest(w)}") }
     let ta_open = page_faults(ta)
     if !(ta_open.is_empty()) { panic("assertion failed at stories_coverage_wbtest.mbt:176: ask-dialog open at \{dmath::format_double_shortest(w)}: " + ta_open.join("\n")) }
-    ta.type_text("-v3")
+    // (on a computer the name there is picked as the dialog opens: what is typed takes its place)
+    ta.type_text("sfstorybook-v3")
     ta.run_for(ui::move_most_ms)
     ta.click(.Button, label="保存名称")
     ta.run_for(ui::move_most_ms)

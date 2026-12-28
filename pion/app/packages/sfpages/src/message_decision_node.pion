@@ -939,7 +939,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
     b.words_redone() |> ignore
     sf::dmax(28.0, (b.words_scale() * 18.0).ceil() + 4.0)
   }
-  let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
+  let meta_line = fn(b : view::View) { sf::node_sp_line(b, sf::theme().t.meta, sf::theme().t.meta_line) }
   let head = fn(b : view::View) { sf::dmax(meta_line(b), chooser_h(b)) }
   v.box(fn(card) {
     sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -1107,7 +1107,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   // The core can undo an archive that is still queued, as it does from the archive list.
   let off = fn() { (row.moving)() || src.read_only }
   let failed = fn() { composing.restore_errors.get(key).unwrap_or("") }
-  let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
+  let meta_line = fn(b : view::View) { sf::node_sp_line(b, sf::theme().t.meta, sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
   v.box(fn(card) {
     sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -1173,7 +1173,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// The still.fail team's reply on a bug report sent from this chat, as an inline card at the foot of its list
 /// (in a message_row_frame_node, matching chat_cache_cold_node): heading + latest reply, 查看 and × dismiss.
 fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, to : Option[sfbase::ChatRef], report : () -> Option[core_bus::TypedChatFeedbackReport]) -> Unit {
-  let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
+  let meta_line = fn(b : view::View) { sf::node_sp_line(b, sf::theme().t.meta, sf::theme().t.meta_line) }
   let head = fn(b : view::View) { sf::dmax(meta_line(b), 28.0) }
   let said = fn() {
     match report() {

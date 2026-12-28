@@ -171,7 +171,7 @@ test "textarea_node: command_sends submits on Cmd+Enter while Enter stays a newl
 }
 
 ///|
-test "input_node in a layer that gives it the focus as it opens: opened, its; closed, back on what had it; opened again with the same Field, its again" {
+test "input_node in a layer that gives it the focus as it opens: opened, its; closed, back on what had it; opened again with the same Field, its again, what it holds picked" {
   let open = signals::signal(false)
   let f = ui::Field::new()
   let t = field_node_case(fn(b) {
@@ -193,7 +193,7 @@ test "input_node in a layer that gives it the focus as it opens: opened, its; cl
     t.draw()
     got.push((inside, collections::opt_map(t.focused(), fn(s) { s.label })))
   }
-  if !((got, f.text()) == ([(Some("名字"), Some("别处")), (Some("名字"), Some("别处"))], "字字")) { panic("assert_eq failed at field_node_wbtest.mbt:133") }
+  if !((got, f.text()) == ([(Some("名字"), Some("别处")), (Some("名字"), Some("别处"))], "字")) { panic("assert_eq failed at field_node_wbtest.mbt:133") }
 }
 
 ///|

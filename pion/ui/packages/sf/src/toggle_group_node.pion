@@ -77,7 +77,7 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
   let h_in = fn(track : view::View) {
     if has_words {
       track.words_redone() |> ignore
-      dmax(h, node_sp(track, theme().t.ui_line).ceil() + 2.0)
+      node_control_h(track, h, (theme().t.ui, theme().t.ui_line))
     } else {
       h
     }

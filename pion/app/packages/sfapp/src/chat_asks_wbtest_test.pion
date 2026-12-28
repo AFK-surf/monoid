@@ -62,6 +62,8 @@ test "the chat page can rename a chat missing from the sidebar" {
       if action == "clear" {
         t.drive("clear\n") |> ignore
       } else {
+        // (its words picked whole as it opens: the caret put at their end)
+        t.key(9)
         t.type_text(" v2")
       }
       t.draw()

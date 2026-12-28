@@ -2256,7 +2256,7 @@ fn sidebar_words_line(style : ui::TextStyle, scale : Double) -> Double {
   if look.line < 0.0 {
     -look.line * ui::sp_at(scale, look.size)
   } else {
-    ui::sp_at(scale, look.line)
+    ui::sp_line_at(scale, look.size, look.line)
   }
 }
 

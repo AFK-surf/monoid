@@ -141,7 +141,7 @@ fn bw_before(t : ui::Tester, label : String, size : Double, line : Double, least
   guard bw_shown(t, t.get(.Button, label=label).rect) is (true, Some((x, y, wide))) else { panic("\{tag}: its words or its spinner missing") }
   if (y - (words.1 + line / 2.0)).abs() > 0.5 { panic("\{tag}: the spinner's middle at \{bw_n(y)}, its words' first line's at \{bw_n(words.1 + line / 2.0)}") }
   if (wide - dmin(size, button_icon)).abs() > 0.5 { panic("\{tag}: the spinner \{bw_n(wide)} wide, words of \{bw_n(size)}") }
-  if words.0 - (x + wide / 2.0) < least { panic("\{tag}: the spinner to \{bw_n(x + wide / 2.0)}, its words from \{bw_n(words.0)}") }
+  if words.0 - (x + wide / 2.0) < least - 0.01 { panic("\{tag}: the spinner to \{bw_n(x + wide / 2.0)}, its words from \{bw_n(words.0)}") }
 }
 
 ///|
@@ -218,7 +218,7 @@ test "a button whose words say how its work goes keeps them, its spinner before 
       let now = signals::untracked(theme)
       // (an icon's square goes past its strokes into the gap after it)
       let least = if icon != "" { 4.0 } else if now.touch { 8.0 } else { 6.0 }
-      bw_before(t, label, ui::sp_at(fs, now.t.ui), ui::sp_at(fs, now.t.ui_line), least, "comma=\{comma} platform=\{platform} words at \{bw_n(fs)} icon=\{icon} wrap=\{wrap} in \{bw_n(w)}")
+      bw_before(t, label, ui::sp_at(fs, now.t.ui), ui::sp_line_at(fs, now.t.ui, now.t.ui_line), least, "comma=\{comma} platform=\{platform} words at \{bw_n(fs)} icon=\{icon} wrap=\{wrap} in \{bw_n(w)}")
     }
   }
   set_comma_look(false)

@@ -993,9 +993,11 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
       ("jobsNote", codec::Json::String("1 个在盯着")),
       ("allText", codec::Json::String("全部 2 个")),
     ]))
+    // (each with a time of its own: a message's time is its key in the list)
     let rig_msg = codec::Json::Object(collections::ordered_map_from_array([
       ("seq", codec::Json::Number(12.0, Option::None)),
       ("role", codec::Json::String("agent")),
+      ("ts", codec::Json::String("ts-rig-12")),
       ("text", codec::Json::String("申请设备")),
       ("card", codec::Json::Object(collections::ordered_map_from_array([
         ("type", codec::Json::String("rig")),
@@ -1014,6 +1016,7 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
     let phone_msg = codec::Json::Object(collections::ordered_map_from_array([
       ("seq", codec::Json::Number(13.0, Option::None)),
       ("role", codec::Json::String("agent")),
+      ("ts", codec::Json::String("ts-phone-13")),
       ("text", codec::Json::String("申请手机")),
       ("card", codec::Json::Object(collections::ordered_map_from_array([
         ("type", codec::Json::String("phone")),
@@ -1028,6 +1031,7 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
     let enroll_msg = codec::Json::Object(collections::ordered_map_from_array([
       ("seq", codec::Json::Number(14.0, Option::None)),
       ("role", codec::Json::String("agent")),
+      ("ts", codec::Json::String("ts-enroll-14")),
       ("text", codec::Json::String("申请接入机器")),
       ("card", codec::Json::Object(collections::ordered_map_from_array([
         ("type", codec::Json::String("enroll")),
@@ -1044,6 +1048,7 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
     let signin_msg = codec::Json::Object(collections::ordered_map_from_array([
       ("seq", codec::Json::Number(15.0, Option::None)),
       ("role", codec::Json::String("agent")),
+      ("ts", codec::Json::String("ts-signin-15")),
       ("text", codec::Json::String("要登录 github.com")),
       ("card", codec::Json::Object(collections::ordered_map_from_array([
         ("type", codec::Json::String("options")),

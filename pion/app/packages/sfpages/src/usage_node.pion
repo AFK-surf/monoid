@@ -1142,7 +1142,7 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
     .gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail")
     .wraps(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail")
     .padding(.By(fn() {
-      let scaled_h = sf::node_sp(chips, 18.0) + 4.0
+      let scaled_h = sf::node_sp_line(chips, ui::tree_theme().text_size(.Meta).0, 18.0) + 4.0
       let chip_h = if scaled_h > 30.0 { scaled_h } else { 30.0 }
       let inset = sf::card_foot_in(chip_h)
       let foot = if inset > 0.0 { inset } else { 0.0 }
@@ -1151,7 +1151,7 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
     .margin(.By(fn() {
       // chip_node has min_height 30 and vertical padding 4 over an 18pt scaled line;
       // keep its concentric horizontal inset reactive without negative vertical margin so leaving is monotonic.
-      let scaled_h = sf::node_sp(chips, 18.0) + 4.0
+      let scaled_h = sf::node_sp_line(chips, ui::tree_theme().text_size(.Meta).0, 18.0) + 4.0
       let chip_h = if scaled_h > 30.0 { scaled_h } else { 30.0 }
       let inset = sf::card_foot_in(chip_h)
       let out = (if inset > 0.0 { inset } else { 0.0 }) - sf::card_pad_now()

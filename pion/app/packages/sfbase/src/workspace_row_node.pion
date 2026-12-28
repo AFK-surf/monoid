@@ -194,7 +194,7 @@ pub fn invitation_line_node(parent : view::View, words : () -> String, account :
     // lines: the shorter of the two put down by half of what it lacks of the other, from the line's top)
     let first = fn() {
       let th = ui::tree_theme()
-      sf::node_sp(line, th.text_size(.Body).1)
+      sf::node_line(line, th.text_size(.Body))
     }
     line.box(fn(w) {
       w

@@ -186,7 +186,7 @@ pub fn station_mark_node(parent : view::View, emoji : () -> String, icon : () ->
       .offset(.By(fn() {
         if ui::web_lines_on() {
           e.words_redone() |> ignore
-          let (line, words) = (node_sp(e, size), node_sp(e, size * 0.9))
+          let (line, words) = (node_sp_line(e, size * 0.9, size), node_sp(e, size * 0.9))
           (0.0, ui::line_baseline(line, size=words, em=mark_em) - ui::line_baseline(line, size=words))
         } else {
           (0.0, 0.0)

@@ -750,7 +750,7 @@ fn classic_stage_instant_reply(stage : view::View, on : () -> Bool) -> Unit {
 
 fn classic_stage_model_instant(stage : view::View, on : () -> Bool) -> Unit {
   stage.padding(.Is((12.0, 10.0, 12.0, 10.0)), loc="src/sfpages/classic.pion@stillfail")
-  .gap(.Is(8.0), loc="src/sfpages/classic.pion@stillfail")
+  .gap(.Is(6.0), loc="src/sfpages/classic.pion@stillfail")
   .lies_along(.Is(.Middle), loc="src/sfpages/classic.pion@stillfail") |> ignore
   stage.box(fn(row) {
     row.row(.Is(true), loc="src/sfpages/classic.pion@stillfail")

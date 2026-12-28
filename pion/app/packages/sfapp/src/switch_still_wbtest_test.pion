@@ -4,6 +4,7 @@ import "dmath"
 import "halt"
 import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
 import "signals"
@@ -136,11 +137,15 @@ fn still_after(t : ui::Tester, act : () -> Unit, anims? : Array[String]) -> Arra
 }
 
 ///|
-/// A row of the sidebar's list named `title` pressed.
+/// A row of the sidebar's list named `title` pressed (a link in a message may say the same words: the row is the one
+/// that begins in the sidebar's column).
 fn still_pick(t : ui::Tester, title : String) -> Unit {
-  match t.try_click(.Link, label=title) {
-    Ok(_) => ()
-    Err(e) => halt::saying("no row 「\{title}」: \{e}", loc="src/sfapp/switch_still_wbtest.mbt:137:15-137:54@stillfail")
+  let row = collections::arr_iter(t.semantics()).find_first(fn(s) {
+    !s.hidden && (match s.role { .Link => true, _ => false }) && s.label == title && s.rect.0 < sfdesk::wide.side_w.get()
+  })
+  match row {
+    Some(s) => t.tap(s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
+    Option::None => halt::saying("no row 「\{title}」", loc="src/sfapp/switch_still_wbtest.mbt:137:15-137:54@stillfail")
   }
 }
 

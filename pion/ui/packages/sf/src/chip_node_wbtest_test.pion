@@ -86,7 +86,9 @@ test "radio_chip_group/item and check_chip_node: Radio arrows & sticky selected,
   t.draw()
   if !(lead.get() == "a") { panic("assert_eq failed at chip_node_wbtest.mbt:100: re-pressing chosen Radio stays selected") }
   if !(lead_changes == []) { panic("assert_eq failed at chip_node_wbtest.mbt:101: re-pressing chosen Radio does not fire choose") }
-  // Tab focuses the chosen Radio, Right/Left arrow keys move selection within the group.
+  // Tab goes on from what was pressed to the chip after the group, then round to the group's chosen Radio; Right/Left
+  // arrow keys move selection within the group.
+  t.tab()
   t.tab()
   t.draw()
   if !(collections::opt_map(t.focused(), fn(s) { s.label }) == Some("Alpha")) { panic("assert_eq failed at chip_node_wbtest.mbt:105: Tab stops on chosen Radio") }

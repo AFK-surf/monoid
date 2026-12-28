@@ -116,7 +116,7 @@ pub fn ask_history_trigger_node(parent : view::View, words : () -> Array[text::R
     }, loc="src/controls/ask_line_node.pion@ui")
     |> ignore
     b.box(fn(m) {
-      style_node(m, fn() { ask_history_mark().then(ui::style(h=.Fixed(node_sp(m, line)))) }, loc="src/controls/ask_line_node.pion@ui")
+      style_node(m, fn() { ask_history_mark().then(ui::style(h=.Fixed(node_sp_line(m, ui::style_words(style()).size, line)))) }, loc="src/controls/ask_line_node.pion@ui")
       icon_node(m, "chevron-right", 12.0, .By(fn() {
         let p = theme().p
         mix(p.text, lit.shown(m), p.muted)

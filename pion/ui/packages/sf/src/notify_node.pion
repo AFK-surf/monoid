@@ -454,14 +454,21 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
     t.pick(fn() { action() != "" }, fn(s, first) {
       if first {
         s.box(fn(btn) {
+          let high = fn() {
+            let w = ui::style_words(notify_action_words)
+            node_control_h(btn, notify_action_h, (w.size, w.line))
+          }
           btn
           .row(.Is(true), loc="src/controls/notify_node.pion@ui")
-          .height(.Is(Some(notify_action_h)), loc="src/controls/notify_node.pion@ui")
-          .margin(.Is((card_foot_in(notify_action_h) - notify_tile_x, notify_tile_gap, card_foot_in(notify_action_h) - notify_tile_x, 0.0)), loc="src/controls/notify_node.pion@ui")
+          .height(.By(fn() { Some(high()) }), loc="src/controls/notify_node.pion@ui")
+          .margin(.By(fn() {
+            let side = card_foot_in(high()) - notify_tile_x
+            (side, notify_tile_gap, side, 0.0)
+          }), loc="src/controls/notify_node.pion@ui")
           .padding(.Is((notify_action_x, 0.0, notify_action_x, 0.0)), loc="src/controls/notify_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
-          .radius(.Is(word_key_corner(notify_action_h)), loc="src/controls/notify_node.pion@ui")
+          .radius(.By(fn() { word_key_corner(high()) }), loc="src/controls/notify_node.pion@ui")
           .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
           |> ignore
           let said = btn.box(fn(k) {

@@ -602,8 +602,8 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
       0.0
     } else {
       let t = ui::tree_theme()
-      let main_h = node_sp(node, t.text_size(ui::TextSize::Title).1)
-      let sub_h = if small() != "" { node_sp(node, t.text_size(.Caption).1) } else { 0.0 }
+      let main_h = node_line(node, t.text_size(ui::TextSize::Title))
+      let sub_h = if small() != "" { node_line(node, t.text_size(.Caption)) } else { 0.0 }
       main_h + sub_h
     }
     let (top_pad, _) = narrow_back_bar_pads(frame().top)
@@ -1103,7 +1103,7 @@ pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::Vi
         .row(.Is(true), loc="src/controls/page_node.pion@ui")
         .gap(.Is(8.0), loc="src/controls/page_node.pion@ui")
         .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
-        .height(.By(fn() { Some(node_sp(e, ui::tree_theme().text_size(.Body).1)) }), loc="src/controls/page_node.pion@ui")
+        .height(.By(fn() { Some(node_line(e, ui::tree_theme().text_size(.Body))) }), loc="src/controls/page_node.pion@ui")
         |> ignore
         make(e)
       }, loc="src/controls/page_node.pion@ui")
@@ -1158,12 +1158,12 @@ fn line_end_while_node(parent : view::View, on : () -> Bool, make : (view::View)
 /// touch, where a wide row's title is the body's too; else the list's.
 fn line_end_height(v : view::View) -> Double {
   let th = ui::tree_theme()
-  let line = if theme().touch || look_node(v) is .Narrow {
-    th.text_size(.Body).1
+  if theme().touch || look_node(v) is .Narrow {
+    node_line(v, th.text_size(.Body))
   } else {
-    th.leading(.L6).unwrap_or(th.text_size(.Ui).1)
+    let (size, line) = th.text_size(.Ui)
+    node_sp_line(v, size, th.leading(.L6).unwrap_or(line))
   }
-  node_sp(v, line)
 }
 
 ///|
@@ -1172,7 +1172,7 @@ fn line_end_height(v : view::View) -> Double {
 fn row_title_line(v : view::View) -> Double {
   v.words_redone() |> ignore
   let w = ui::style_words(theme().rows.title)
-  node_sp(v, if w.line > 0.0 { w.line } else { -w.line * w.size })
+  node_sp_line(v, w.size, if w.line > 0.0 { w.line } else { -w.line * w.size })
 }
 
 ///|
@@ -1514,7 +1514,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let tall = signals::signal(0.0)
   let tall_held : signals::Ref[Array[Double]] = signals::ref_new([])
   let control_over = fn(v : view::View) {
-    let line = node_sp(v, ui::tree_theme().text_size(.Body).1)
+    let line = node_line(v, ui::tree_theme().text_size(.Body))
     if under() { dmax(0.0, (tall.get() - line) / 2.0) } else { 0.0 }
   }
   parent.box(made_for=loc, fn(r) {
@@ -1568,7 +1568,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
         .min_height(.By(fn() {
           if under() {
             l.words_redone() |> ignore
-            Some(node_sp(l, ui::tree_theme().text_size(.Body).1))
+            Some(node_line(l, ui::tree_theme().text_size(.Body)))
           } else {
             Option::None
           }
@@ -1608,7 +1608,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
         // (where what it says may go under its title, its first line may be two: what is after them stands on the
         // first of them, each as tall as that line and across its middle, never across the middle of both)
         let may_wrap = fn() { under() && value() != "" }
-        let line = fn() { node_sp(first, ui::tree_theme().text_size(.Body).1) }
+        let line = fn() { node_line(first, ui::tree_theme().text_size(.Body)) }
         let on_line = fn(side : Double) {
           if may_wrap() {
             (0.0, dmax(0.0, (line() - side) / 2.0), 0.0, 0.0)
@@ -1929,9 +1929,9 @@ pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
   let th = fn() { ui::tree_theme() }
   let line = fn() {
     if narrow {
-      node_sp(k, th().text_size(.Body).1)
+      node_line(k, th().text_size(.Body))
     } else {
-      node_sp(k, th().leading(.L6).unwrap_or(th().text_size(.Ui).1))
+      node_sp_line(k, th().text_size(.Ui).0, th().leading(.L6).unwrap_or(th().text_size(.Ui).1))
     }
   }
   // (how far it grows over and under, how far past its end, and how round)
@@ -2289,7 +2289,7 @@ pub fn control_row_node(parent : view::View, title : () -> String, control : (vi
           // (with a note or without: a row of a title alone is as high as the card's other such rows, never as its
           // switch's room for the hand, which reaches past the line)
           end.words_redone() |> ignore
-          let line = node_sp(end, ui::tree_theme().text_size(.Body).1)
+          let line = node_line(end, ui::tree_theme().text_size(.Body))
           let track = switch_size(.Narrow).1
           Some(dmax(line, track))
         }), loc="src/controls/page_node.pion@ui")
@@ -2759,14 +2759,21 @@ pub fn disc_key_node(parent : view::View, label : () -> String, press : () -> Un
 ///|
 /// A top bar's title (`look`: top_bar_title_look, Home's workspace name's its own; in the tree theme's ink), on one line,
 /// giving way in its row where it has not the room (the line then ends in an ellipsis, as every one-line words' do).
+/// `most`: the highest its line is drawn, in a bar that stays as high at larger words (the room round them gives way).
 
-pub fn top_bar_title_node(parent : view::View, words : () -> String, look? : view::WordsLook, loc~ : String = "") -> view::View {
+pub fn top_bar_title_node(parent : view::View, words : () -> String, look? : view::WordsLook, most? : Double, loc~ : String = "") -> view::View {
   let look = match look { Some(v) => v, None => if touch_input() { top_bar_title_look } else { top_bar_title_desktop_look } }
 
   parent.box(made_for=loc, fn(w) {
     w
     .words(.By(words), loc="src/controls/page_node.pion@ui")
-    .words_look(.Is(look), loc="src/controls/page_node.pion@ui")
+    .words_look(match most {
+      Some(most) => .By(fn() {
+        let high = node_sp_line(w, look.size, look.line)
+        if high <= most { look } else { view::WordsLook::{ ..look, line: look.line * most / high } }
+      })
+      None => .Is(look)
+    }, loc="src/controls/page_node.pion@ui")
     .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/page_node.pion@ui")
     .cuts(.Is(true), loc="src/controls/page_node.pion@ui")
     .min_width(.Is(Some(0.0)), loc="src/controls/page_node.pion@ui")
@@ -2850,7 +2857,7 @@ pub fn first_line_node(parent : view::View, size : ui::TextSize, make : (view::V
         Some(d) => th.leading(d).unwrap_or(th.text_size(size).1)
         Option::None => th.text_size(size).1
       }
-      Some(node_sp(l, line))
+      Some(node_sp_line(l, th.text_size(size).0, line))
     }), loc="src/controls/page_node.pion@ui")
     |> ignore
     make(l)
@@ -2877,8 +2884,8 @@ pub fn baseline_drop(v : view::View, primary : ui::TextSize, own : ui::TextSize,
     Some(l) => th.leading(l).unwrap_or(o_ln0)
     Option::None => o_ln0
   }
-  let p_base = ui::line_baseline(node_sp(v, p_ln), size=node_sp(v, p_sz), weight=weight)
-  let o_base = ui::line_baseline(node_sp(v, o_ln), size=node_sp(v, o_sz), weight=own_weight)
+  let p_base = ui::line_baseline(node_sp_line(v, p_sz, p_ln), size=node_sp(v, p_sz), weight=weight)
+  let o_base = ui::line_baseline(node_sp_line(v, o_sz, o_ln), size=node_sp(v, o_sz), weight=own_weight)
   dmax(0.0, p_base - o_base)
 }
 

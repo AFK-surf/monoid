@@ -885,7 +885,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
         r
         .padding(.Is((12.0, 8.0, 12.0, 8.0)), loc="src/sfpages/profiles_overview.pion@stillfail")
         .radius(.By(ug_row_corner), loc="src/sfpages/profiles_overview.pion@stillfail")
-        .height(.By(fn() { Some(collections::cmp_maximum(sf::theme().items.least, sf::node_sp(r, 20.0) + 16.0)) }), loc="src/sfpages/profiles_overview.pion@stillfail")
+        .height(.By(fn() { Some(collections::cmp_maximum(sf::theme().items.least, sf::node_sp_line(r, ui::tree_theme().text_size(.Ui).0, 20.0) + 16.0)) }), loc="src/sfpages/profiles_overview.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/profiles_overview.pion@stillfail")
         .says(.By(fn() { Some(view::said(view::Role::Link, label=ov_account_name(kev()) + " " + bal())) }), loc="src/sfpages/profiles_overview.pion@stillfail")
         |> ignore

@@ -1729,9 +1729,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // as it is made (no frame of what it holds laid out short of it))
                 let head_cover = fn() -> Double {
                   if has_end {
-                    dmax(sheet_compact_head_end_h, node_sp(page, ui::tree_theme().leading.l6)) + ui::Space::S1.px() - 10.0
+                    dmax(sheet_compact_head_end_h, node_sp_line(page, ui::style_words(sheet_title_words_one_line).size, ui::tree_theme().leading.l6)) + ui::Space::S1.px() - 10.0
                   } else {
-                    node_sp(page, ui::tree_theme().leading.l7) + ui::Space::S2_5.px() - 8.0
+                    node_sp_line(page, ui::style_words(sheet_title_words).size, ui::tree_theme().leading.l7) + ui::Space::S2_5.px() - 8.0
                   }
                 }
                 let head_line = fn(r : view::View) { if has_end { title_row(r) } else { bar_row(r, false) } }
@@ -2428,7 +2428,7 @@ fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool, co
   if compact.unwrap_or(false) {
     return ui::style(row=true, w=.Full, align=.ACenter, gap=if has_custom_end { .S2 } else { .S0 }, px=room(sheet_panel_sides), pb=.S2_5, mt=room(-8.0))
   }
-  let line = node_sp(v, ui::tree_theme().leading.l7)
+  let line = node_sp_line(v, ui::style_words(sheet_title_words).size, ui::tree_theme().leading.l7)
   let raw_over = sheet_step_key_at - sheet_grab_h - dmax(0.0, (line - sheet_step_back_side) / 2.0)
   let (align, over) = if raw_over < -sheet_stack_over {
     (ui::Align::AStart, sheet_step_key_at - sheet_grab_h)
