@@ -1235,57 +1235,92 @@ fn screen_row_keys(mac : Bool) -> Array[RowKey] {
 /// when no pointer press is active, replacing their node IDs via `pick(contents=true)` while keeping the rest of the
 /// row mounted so painted keycaps, hit boxes, accessibility nodes, and tap bindings stay strictly coherent across
 /// dynamic OS switches and same-frame rapid taps. A key pressed takes nothing from the keyboard.
-fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
+fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool, max_w? : () -> Option[Double]) -> Unit {
   let mouse = match mouse { Some(v) => v, None => true }
 
   let s = pg.s
   let u = pg.u
-  let src = s.src
   let station = s.station
+  let stations_sig = screen_stations_sig(s.src, station)
   let held_mods = u.held
+  let os_mac_now = fn() { combos_mac(screen_os_in(stations_sig.get().value, station)) }
 
   // (the row gone, however it went (its button, the system's own back or swipe, another look of the page): no modifier
   // locked on where nothing shows it. One for the next click is kept: upright, 左键 is on the foot once the row has gone.)
   parent.owns(fn() { held_mods.unlock() }) |> ignore
-  let init_mac = signals::untracked(fn() { combos_mac(screen_os(src, station)) })
+  let init_mac = signals::untracked(os_mac_now)
   let shown_mac = signals::signal(init_mac, same=fn(a, b) { a == b })
+  let scroll = view::Scroll::across()
+  let keep_end = signals::ref_new(false)
   parent.box(fn(host) {
     host.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-    // Apply OS switches only at the start of a real painted frame (`on_before_frame`) while no press is active:
-    // between-frame input dispatch never mutates hit boxes or accessibility bindings ahead of what the user last saw.
+    if max_w is Some(mw) {
+      host.max_width(.By(mw), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    }
+    // Apply OS switches only at the start of a real presented frame (`on_before_frame`) while the window is visible
+    // and no press is active: between-frame input dispatch and hidden/unpresented frames never mutate hit boxes or
+    // accessibility bindings ahead of what the user last saw.
     let win_id = ui::current_window_id()
     let hook = ui::on_before_frame(fn() {
-      if ui::current_window_id() == win_id && host.alive() && !signals::untracked(fn() { host.window_held() }) {
-        let latest = signals::untracked(fn() { combos_mac(screen_os(src, station)) })
+      if ui::current_window_id() == win_id &&
+      host.alive() &&
+      signals::untracked(fn() { ui::window_visible_of(win_id) }) &&
+      !hostapi::frame_unpresented() &&
+      !signals::untracked(fn() { host.window_held() }) {
+        let latest = signals::untracked(os_mac_now)
         if latest != shown_mac.untracked() {
+          let old_most = scroll.most()
+          keep_end.v = old_most > 0.5 && scroll.drawn_now() >= old_most - 1.0
           shown_mac.set(latest)
         }
       }
     }, owner="screen.keys_row", loc="src/sfpages/screen_bars_node.pion@stillfail")
     host.owns(fn() { ui::remove_before_frame(hook) }) |> ignore
-    host.reacts(fn() { (combos_mac(screen_os(src, station)), host.window_held()) }, fn(now) {
-      let (want_mac, held) = now
-      if !held && want_mac != shown_mac.untracked() {
+    host.reacts(fn() { (os_mac_now(), host.window_held(), ui::window_visible_of(win_id)) }, fn(now) {
+      let (want_mac, held, visible) = now
+      if visible && !hostapi::frame_unpresented() && !held && want_mac != shown_mac.untracked() {
         hostapi::request_frame()
       }
     })
-    host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
+    host.scrolls(scroll, slop=ui::touch_slop(), fn(row) {
       sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      row.on_layout(fn(_, _, _, _) {
+        if keep_end.v {
+          keep_end.v = false
+          let now_most = scroll.most()
+          if now_most > 0.0 {
+            scroll.put(now_most)
+          }
+        }
+      })
+      |> ignore
       // (a finger slid off a key up or down: its press called off; across, the row scrolls)
       row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
       let keys = screen_row_keys(true)
-      let mut mods_added = false
+      let mut tail_added = false
       for k in keys {
-        if k.mod_ != 0 {
-          if !mods_added {
-            mods_added = true
-            row.pick(at_once=true, contents=true, fn() { shown_mac.get() }, fn(mods, is_mac) {
+        if k.mod_ != 0 || k.icon.starts_with("arrow-") {
+          if !tail_added {
+            tail_added = true
+            // Swap the 4 modifier keys together with the trailing arrow keys in one `pick` branch so modifier width
+            // changes between macOS (`⌘ ⌃ ⌥ ⇧`) and Windows/Linux (`Ctrl Win Alt Shift`) never jump existing arrow
+            // nodes horizontally (`sizes_across`) and always replace modifier node IDs cleanly on OS swap.
+            row.pick(at_once=true, contents=true, fn() { shown_mac.get() }, fn(tail, is_mac) {
               for idx in 0..<4 {
-                mods.box(fn(slot) {
+                tail.box(fn(slot) {
                   slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
                   row_mod_key_node(slot, held_mods, screen_row_mod(is_mac, idx))
                 }, loc="src/sfpages/screen_bars_node.pion@stillfail")
                 |> ignore
+              }
+              for tk in keys {
+                if tk.icon.starts_with("arrow-") {
+                  tail.box(fn(slot) {
+                    slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+                    row_key_node(slot, s, u, tk)
+                  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+                  |> ignore
+                }
               }
             }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           }
@@ -1739,35 +1774,50 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
       // and never moved for it, leaves it the room (sideways); else over the row's end)
       screen_minimap_node(place, pg, row=false, lifted=true, under=keys_over_clear + ui::Space::S2.px(), shown=over_row, start=over_start)
       // (as wide as its keys, no wider than the frame: the row scrolls then)
-      place.box(fn(line) {
-        sf::style_node(line, fn() { keys_capsule_line() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        line.box(fn(cap) {
-          sf::style_node(cap, fn() { keys_capsule_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          cap.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-          u.keys_cap = Some(cap)
-          cap_ready.set(true)
-          floats_capsule_node(cap)
-          keys_row_node(cap, pg)
-          // Pinned dismiss-keyboard key separated from the scrollable keys strip so phone landscape and 全屏 always
-          // keep a one-tap dismiss action even when the system keyboard has none (iPhone).
-          cap.box(fn(sep) {
-            sep
-            .width(.Is(Some(1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
-            .height(.Is(Some(20.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
-            .shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail")
-            .ground(.By(fn() { ui::tree_theme().color(.Line) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+      let row_room = place.by_room(fn(line_host, room) {
+        line_host.box(fn(line) {
+          sf::style_node(line, fn() { keys_capsule_line() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          line.box(fn(cap) {
+            sf::style_node(cap, fn() { keys_capsule_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            cap.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            u.keys_cap = Some(cap)
+            cap_ready.set(true)
+            floats_capsule_node(cap)
+            // Bound the scrollable keys strip by the capsule's available width minus its padding, separator, gaps, and
+            // pinned dismiss key so horizontal Scroll::across() pre-measure never sees an inflated AtMost width and
+            // transiently clamps scroll.x during OS modifier swaps.
+            let strip_max_w = fn() {
+              let w = room.width()
+              if w > 0.0 {
+                let reserve = ui::Space::S1.px() * 4.0 + 1.0 + ui::Space::S10.px()
+                Some(sf::dmax(0.0, w - reserve))
+              } else {
+                Option::None
+              }
+            }
+            keys_row_node(cap, pg, max_w=strip_max_w)
+            // Pinned dismiss-keyboard key separated from the scrollable keys strip so phone landscape and 全屏 always
+            // keep a one-tap dismiss action even when the system keyboard has none (iPhone).
+            cap.box(fn(sep) {
+              sep
+              .width(.Is(Some(1.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+              .height(.Is(Some(20.0)), loc="src/sfpages/screen_bars_node.pion@stillfail")
+              .shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail")
+              .ground(.By(fn() { ui::tree_theme().color(.Line) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          |> ignore
-          cap.box(fn(slot) {
-            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-            sf::key_cap_node(slot, "", fn() { sf::t("web-pages.terminal.hideKeyboard") }, fn() { keyboard_dismiss(pg) }, icon="chevron-down", look=.Pill, steals_focus=false, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            cap.box(fn(slot) {
+              slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+              sf::key_cap_node(slot, "", fn() { sf::t("web-pages.terminal.hideKeyboard") }, fn() { keyboard_dismiss(pg) }, icon="chevron-down", look=.Pill, steals_focus=false, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      |> ignore
+      sf::style_node(row_room, fn() { keys_capsule_line() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
     // (made after the row, whose width it is shown by)

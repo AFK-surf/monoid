@@ -366,6 +366,152 @@ test "17984-A: queued a11y_channel Activate for stale Control node ID never exec
 }
 
 ///|
+test "17984-A: hidden or unpresented frames never swap keys_row before the first presented frame after visibility restore" {
+  for fps in [120.0, 60.0, 24.0, 7.0] {
+    for by_unpresented in [true, false] {
+      let (w, h, kb) = (600.0, 678.0, 266.0)
+      let os_sig = signals::signal("Windows 11 Pro")
+      let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+      r.t.set_frame_period(1000.0 / fps)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      let ctrl = collections::opt_unwrap(r.labelled(tr("android-misc.screen.key.control")))
+      let tab = collections::opt_unwrap(r.labelled("Tab"))
+      let hidden = signals::ref_new(true)
+      let host = hostapi::host()
+      if by_unpresented {
+        host.frame_unpresented = Some(fn() { hidden.v })
+      } else {
+        r.t.app_state(false, false)
+      }
+      // OS flips while window is occluded/hidden and multiple frames build unpresented:
+      // shown_mac must stay Windows until a real presented visible frame draws.
+      os_sig.set("macOS 26.6.2")
+      r.t.draw()
+      r.t.draw()
+      if r.t.find("⌘") is Some(_) {
+        host.frame_unpresented = None
+        r.t.app_state(true, true)
+        panic("keys_row swapped to macOS during hidden/unpresented frame (unpresented=\{by_unpresented}) at \{fps} fps")
+      }
+      // Visibility restored:
+      // - when unpresented frames end before a presented frame renders, a touch landing on last-visible Ctrl must
+      //   still emit Ctrl+Tab (mod_ctrl), never Meta+Tab (mod_meta);
+      // - when Tester::app_state(true, true) restores visibility (and renders the first presented frame), the pending
+      //   OS change must commit automatically on that presented frame.
+      if by_unpresented {
+        hidden.v = false
+        host.frame_unpresented = None
+        let from = r.inputs().length()
+        r.t.touch(0, ctrl.0, ctrl.1)
+        r.t.touch(2, ctrl.0, ctrl.1)
+        if !(r.ui().held.held_now() == mod_ctrl && !r.ui().held.holds(mod_meta)) {
+          panic("first touch after visibility restore misbound Ctrl at \{fps} fps: held=\{r.ui().held.held_now()}")
+        }
+        r.t.touch(0, tab.0, tab.1)
+        r.t.touch(2, tab.0, tab.1)
+        let keys = r.keys_since(from)
+        let mut tab_mods = -1
+        for k in keys {
+          if k.0 == "down" && k.1 == "Tab" {
+            tab_mods = k.2
+          }
+        }
+        if tab_mods != mod_ctrl {
+          panic("first Ctrl+Tab after visibility restore sent mods=\{tab_mods} instead of mod_ctrl at \{fps} fps")
+        }
+        r.t.run_for(ui::move_most_ms)
+      } else {
+        r.t.app_state(true, true)
+        r.t.run_for(ui::move_most_ms)
+      }
+      // Once the first presented visible frame renders, keys_row catches up to macOS cleanly.
+      if r.t.find("⌘") is Option::None || r.t.find("⌃") is Option::None {
+        panic("keys_row did not catch up to macOS on first presented frame after visibility restore (unpresented=\{by_unpresented}) at \{fps} fps")
+      }
+      r.press_key(tr("android-misc.screen.key.command"))
+      if r.ui().held.held_now() != mod_meta {
+        panic("post-restore Command did not arm mod_meta at \{fps} fps: held=\{r.ui().held.held_now()}")
+      }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984-A: OS switch preserves horizontal end-scroll position and trailing key alignment across 480/620/654 landscape widths" {
+  for w in [480.0, 620.0, 654.0] {
+    for fps in [120.0, 60.0] {
+      let (h, kb) = (390.0, 190.0)
+      let os_sig = signals::signal("Windows 11 Pro")
+      let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+      r.t.set_frame_period(1000.0 / fps)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      // Scroll all the way to the right end so ArrowRight sits cleanly left of the pinned dismiss button.
+      let right_label = tr("android-misc.screen.key.right")
+      let _ = r.key_to(right_label)
+      r.t.run_for(ui::move_most_ms)
+      let hide_rect = r.label_rect(tr("web-pages.terminal.hideKeyboard"))
+      let right_win = r.label_rect(right_label)
+      if !(right_win.0 + right_win.2 <= hide_rect.0 + 0.5) {
+        panic("ArrowRight not visible left of dismiss button before switch at \{w}×390 \{fps} fps")
+      }
+      // Switch Windows -> macOS: stable modifier slot widths keep scroll end and ArrowRight position intact.
+      os_sig.set("macOS 26.6.2")
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("⌘") is Option::None {
+        panic("missing ⌘ after Win->Mac switch at \{w}×390 \{fps} fps")
+      }
+      let right_mac = r.label_rect(right_label)
+      if (right_mac.0 - right_win.0).abs() > 0.5 || !(right_mac.0 + right_mac.2 <= hide_rect.0 + 0.5) {
+        panic("Win->Mac switch shifted end-scrolled ArrowRight at \{w}×390 \{fps} fps: \{right_win.0} -> \{right_mac.0} (hide=\{hide_rect.0})")
+      }
+      // Switch macOS -> Windows: end-scroll position remains intact.
+      os_sig.set("Windows 11 Pro")
+      r.t.run_for(ui::move_most_ms)
+      if r.t.find("Ctrl") is Option::None {
+        panic("missing Ctrl after Mac->Win switch at \{w}×390 \{fps} fps")
+      }
+      let right_win2 = r.label_rect(right_label)
+      if (right_win2.0 - right_win.0).abs() > 0.5 || !(right_win2.0 + right_win2.2 <= hide_rect.0 + 0.5) {
+        panic("Mac->Win switch shifted end-scrolled ArrowRight at \{w}×390 \{fps} fps: \{right_win.0} -> \{right_win2.0} (hide=\{hide_rect.0})")
+      }
+      { let f = r.t.words_over_now(); if f != [] { panic("\{w}×390 words_over: " + f.join("; ")) } }
+      { let f = r.t.squeeze_faults(); if f != [] { panic("\{w}×390 squeeze: " + f.join("; ")) } }
+      { let f = r.t.audit(); if f != [] { panic("\{w}×390 audit: " + f.join("; ")) } }
+      screen_done(r.t)
+    }
+  }
+  // Wide centered capsule (951×669 unfolded Duo): Win↔Mac OS switch stays steady with zero audit/layout faults.
+  for fps in [120.0, 60.0] {
+    let (w, h, kb) = (951.0, 669.0, 220.0)
+    let os_sig = signals::signal("Windows 11 Pro")
+    let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+    r.t.set_frame_period(1000.0 / fps)
+    desktop_live(r)
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    os_sig.set("macOS 26.6.2")
+    r.t.run_for(ui::move_most_ms)
+    if r.t.find("⌘") is Option::None { panic("missing ⌘ at 951×669 \{fps} fps") }
+    os_sig.set("Windows 11 Pro")
+    r.t.run_for(ui::move_most_ms)
+    if r.t.find("Ctrl") is Option::None { panic("missing Ctrl at 951×669 \{fps} fps") }
+    { let f = r.t.audit(); if f != [] { panic("951×669 audit: " + f.join("; ")) } }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "17984-A: full keyboard deck auto-hides on IME inset, defers mount while IME is up, and cancels pending request on Back" {
   // 1) Deck open -> soft keyboard inset rises without pg.typing_on -> closes permanently (stays closed after IME dismiss)
   for pose in [(466.0, 678.0), (951.0, 669.0)] {
