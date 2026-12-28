@@ -2742,8 +2742,7 @@ fn sr_night(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen
   }
   let hi = fn(name : String) -> (String, text::Run) { (name, hero_hi(sr_arg(args(), name), nite_white, scale=nite_hi_scale)) }
   sr_box(c, flat, nite_ground, fn(c) {
-    sr_art(c, "f1-roka-night", sf::share_w_most, nite_art_h, at=nite_art_at) |> ignore
-    hero_gap(c, nite_rest_h)
+    c.box(left=hero_zero, top=hero_zero, fn(c) { sr_art(c, "f1-roka-night", sf::share_w_most, nite_art_h, at=nite_art_at) }) |> ignore
     c.box(left=hero_zero, right=hero_zero, top=nite_shade_top, fn(c) { hero_fade(c, nite_ground, nite_shade_h, nite_shade) })
     |> ignore
     c.box(style=nite_sign(), left=nite_edge, top=nite_edge, fn(c) {
@@ -2753,31 +2752,37 @@ fn sr_night(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen
     })
     |> ignore
     c.box(right=nite_brand_r, top=nite_brand_t, fn(c) { sr_brand(c, nite_brand) }) |> ignore
-    c.box(style=nite_panel(), left=nite_x, right=nite_panel_r, top=nite_panel_t, fn(c) {
-      sr_words(c, fn() {
-        let day = hero_but_last(parts())
-        when() + " " + clock() + (if day != "" { " · " + day } else { "" })
-      }, nite_kick)
-      sr_rich(c, fn() { hero_said(if night() { "night.big" } else { "night.bigDay" }, [], [("chats", hero_hi(sr_arg(args(), "chats"), nite_amber, scale=nite_big_scale))], scale=nite_big_words) }, nite_big)
-      c.box(style=nite_rows(), fn(c) {
-        sr_rich(c, fn() { hero_said("night.rev", [], [hi("weekCost"), hi("todayCost")]) }, nite_row)
-        sr_rich(c, fn() { hero_said("night.top", [("model", sr_arg(args(), "model"))], [hi("tokens"), hi("cost")]) }, nite_row)
-      })
-      |> ignore
-      c.box(style=nite_say(), fn(c) {
-        c.box(style=nite_bar(), fn(_) { }) |> ignore
-        c.box(style=nite_say_words(), fn(c) {
-          sr_words(c, fn() { hero_t("night.who") }, nite_who)
-          sr_words(c, fn() { hero_t("night.say", args=[("chats", sr_arg(args(), "chats"))]) }, nite_line)
+    // (what is said of the night takes its turn in the card from here down, the foot under it: words that take more lines
+    // make the card taller, never run over the foot)
+    hero_gap(c, nite_panel_t)
+    c.box(style=nite_under(), fn(c) {
+      c.box(style=nite_panel(), fn(c) {
+        sr_words(c, fn() {
+          let day = hero_but_last(parts())
+          when() + " " + clock() + (if day != "" { " · " + day } else { "" })
+        }, nite_kick)
+        sr_rich(c, fn() { hero_said(if night() { "night.big" } else { "night.bigDay" }, [], [("chats", hero_hi(sr_arg(args(), "chats"), nite_amber, scale=nite_big_scale))], scale=nite_big_words) }, nite_big)
+        c.box(style=nite_rows(), fn(c) {
+          sr_rich(c, fn() { hero_said("night.rev", [], [hi("weekCost"), hi("todayCost")]) }, nite_row)
+          sr_rich(c, fn() { hero_said("night.top", [("model", sr_arg(args(), "model"))], [hi("tokens"), hi("cost")]) }, nite_row)
+        })
+        |> ignore
+        c.box(style=nite_say(), fn(c) {
+          c.box(style=nite_bar(), fn(_) { }) |> ignore
+          c.box(style=nite_say_words(), fn(c) {
+            sr_words(c, fn() { hero_t("night.who") }, nite_who)
+            sr_words(c, fn() { hero_t("night.say", args=[("chats", sr_arg(args(), "chats"))]) }, nite_line)
+          })
+          |> ignore
         })
         |> ignore
       })
       |> ignore
-    })
-    |> ignore
-    c.box(style=nite_foot(), left=nite_x, right=nite_x, bottom=nite_foot_b, fn(c) {
-      c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, nite_small) }) |> ignore
-      sr_words(c, fn() { hero_t("night.adult") }, nite_small)
+      c.box(style=nite_foot(), fn(c) {
+        c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, nite_small) }) |> ignore
+        sr_words(c, fn() { hero_t("night.adult") }, nite_small)
+      })
+      |> ignore
     })
     |> ignore
   })
@@ -2793,7 +2798,7 @@ fn sr_night(c : Pen, fleet : () -> core_bus::TypedFleetView, flat : Bool) -> Pen
 // moved to 00_init_order.pion: nite_art_at
 
 ///|
-/// The card under the picture: 704 in all.
+/// The card under the picture: 704 in all, more where what is said of the night takes more lines.
 // moved to 00_init_order.pion: nite_rest_h
 
 ///|
