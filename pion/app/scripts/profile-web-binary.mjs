@@ -144,7 +144,7 @@ export function smallBranches(wat, measured, sizes) {
   const wrappers = new Map();
   for (let id = 0; id < bodies.length; id++) {
     const body = bodies[id];
-    if (body.length > 600) continue;
+    if (body.length > 1500) continue;
     const paramBlock = /^\(func \$\d+ \(type \$\d+\)((?:\(param \$\w+ (?:i32|i64|f32|f64)\))+)/.exec(body)?.[1];
     if (!paramBlock) continue;
     const params = [...paramBlock.matchAll(/\(param \$(\w+) (i32|i64|f32|f64)\)/g)].map(m => ({ name: m[1], type: m[2] }));
@@ -155,6 +155,13 @@ export function smallBranches(wat, measured, sizes) {
       if (tagPos < 0 || slotPos < 0) continue;
       if (!wrappers.has(id)) wrappers.set(id, []);
       wrappers.get(id).push({ tagPos, slotPos });
+    }
+    for (const match of body.matchAll(/\(call \$(\d+)\(i32\.const (\d+)\)\(local\.get \$(\w+)\)/g)) {
+      if (!allocators.has(Number(match[1])) || (Number(match[2]) & 31) !== 6) continue;
+      const slotPos = params.findIndex(p => p.name === match[3] && p.type === "i64");
+      if (slotPos < 0) continue;
+      if (!wrappers.has(id)) wrappers.set(id, []);
+      wrappers.get(id).push({ slotPos });
     }
   }
   const hot = new Set(measured);
@@ -178,9 +185,9 @@ export function smallBranches(wat, measured, sizes) {
       if (forwarded) {
         const args = callArgs(text, call.index + call[0].length);
         for (const { tagPos, slotPos } of forwarded) {
-          const tag = /^\(i32\.const (\d+)\)$/.exec(args[tagPos] ?? "")?.[1];
+          const tag = tagPos === undefined ? undefined : /^\(i32\.const (\d+)\)$/.exec(args[tagPos] ?? "")?.[1];
           const slot = /^\(i64\.const (\d+)\)$/.exec(args[slotPos] ?? "")?.[1];
-          if (tag !== undefined && slot !== undefined && (Number(tag) & 31) === 6) {
+          if ((tagPos === undefined || tag !== undefined && (Number(tag) & 31) === 6) && slot !== undefined) {
             const closure = table[Number(slot)];
             if (closure !== undefined && sizes[closure] <= maxBodyBytes) hot.add(closure);
           }
