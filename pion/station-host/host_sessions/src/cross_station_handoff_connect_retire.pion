@@ -11,10 +11,13 @@ let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliv
 let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 
 /// Retires connect session `key` of workspace `ws` in one transaction: every thread binding of it left, the
-/// conversation's anchor passed to its oldest live sibling, the session hidden as `handed:<ws>` and its pending
-/// messages and letters marked taken. Answers the siblings whose `conv` changed.
-fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Array[String], String] {
+/// conversation's anchor passed to its oldest live sibling (with any pins on `key` migrated to that sibling), the
+/// session hidden as `handed:<ws>` and its pending messages and letters marked taken. Answers the siblings whose `conv`
+/// changed, the new anchor (empty when none), and whether any pin moved.
+fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[(Array[String], String, Bool), String] {
   let moved : Array[String] = []
+  let mut next_anchor = ""
+  let mut moved_pins = false
   let k = base_codec::json_str(key)
   let now = sql_db::int64_to_json(now_ms)
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
@@ -32,16 +35,37 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
       Err(e) => return Err(e.message)
     }
     if heir != "" {
+      next_anchor = heir
+      let h = base_codec::json_str(heir)
       match t.all("SELECT key FROM sessions WHERE conv=?1 AND key<>?1", [k]) {
         Ok(rs) => { for r in rs { moved.push(text_column(r, "key")) } }
         Err(e) => return Err(e.message)
       }
-      match t.run("UPDATE sessions SET conv=NULL WHERE key=?1", [base_codec::json_str(heir)]) {
+      match t.run("UPDATE sessions SET conv=NULL WHERE key=?1", [h]) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
-      match t.run("UPDATE sessions SET conv=?1 WHERE conv=?2 AND key<>?2 AND key<>?1", [base_codec::json_str(heir), k]) {
+      match t.run("UPDATE sessions SET conv=?1 WHERE conv=?2 AND key<>?2 AND key<>?1", [h, k]) {
         Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match t.first("SELECT 1 FROM pins WHERE session=?1 LIMIT 1", [k]) {
+        Ok(Some(_)) => {
+          // Earlier `at` wins (matching viewerrows.pion and chatmarks.pion).
+          match t.run(
+            "INSERT INTO pins(viewer,session,at,folder) SELECT viewer,?1,at,folder FROM pins WHERE session=?2 ON CONFLICT(viewer,session) DO UPDATE SET folder=CASE WHEN excluded.at < pins.at THEN excluded.folder ELSE pins.folder END, at=CASE WHEN excluded.at < pins.at THEN excluded.at ELSE pins.at END",
+            [h, k],
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          match t.run("DELETE FROM pins WHERE session=?1", [k]) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          moved_pins = true
+        }
+        Ok(None) => ()
         Err(e) => return Err(e.message)
       }
     }
@@ -67,7 +91,7 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
-  Ok(moved)
+  Ok((moved, next_anchor, moved_pins))
 }
 
 /// Formats a skipped handoff refusal log line without message bodies, secrets, or personal addresses.
@@ -100,11 +124,11 @@ fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : Str
     Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
     Err(_) => ()
   }
-  let moved = match handoff_connect_finalize_source_db(db, key, ws, now_ms) {
+  let (moved, heir, moved_pins) = match handoff_connect_finalize_source_db(db, key, ws, now_ms) {
     Ok(m) => m
     Err(e) => {
       match w_opt { Some(w) => io_eprintln(w, "handoff: session " + key + " was not retired here: " + e); None => () }
-      []
+      ([], "", false)
     }
   }
   detach_warm_for_retry(owner, key)
@@ -113,5 +137,8 @@ fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : Str
   let rows = [comma_session_row(key)]
   for tid in tids { rows.push(comma_thread_row(sql_db::int64_to_json(tid))) }
   for sib in moved { rows.push(comma_session_row(sib)) }
+  if heir != "" && moved_pins {
+    for ev in handoff_pin_events(db, heir) { rows.push(ev) }
+  }
   told_rows(owner, rows)
 }

@@ -16,7 +16,10 @@ fn ClientCore::folders_changed(self : ClientCore, ws : String, notify_grouped~ :
   } else {
     self.touch_grouped_chats(ws)
   }
-  self.push_subs_where(fn(t : protocol::Topic) { (t.name == "folder" || t.name == "folders") && (topic_text(t,"scope") == ws || topic_text(t,"scope") == "") })
+  self.push_subs_where(fn(t : protocol::Topic) {
+    ((t.name == "folder" || t.name == "folders") && (topic_text(t,"scope") == ws || topic_text(t,"scope") == "")) ||
+    (notify_grouped && t.name == "chat" && self.membership.station_workspace(topic_text(t,"station")) == ws)
+  })
 }
 
 /// A later successful batch cannot restore an earlier failed write. Remove all

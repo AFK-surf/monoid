@@ -361,12 +361,14 @@ fn window_cut(rows : Array[ProjectedItem], limit : Int, arc : (Map[String, Bool]
   let mut open = false
   for i in 0..<rows.length() {
     let item = rows[i]
-    let filed = match folders { Some(fs) => live_pin_row(item.row, fs).pin_folder.is_some(); None => false }
+    let live = match folders { Some(fs) => live_pin_row(item.row, fs); None => item.row }
+    let filed = match folders { Some(_) => live.pin_folder.is_some(); None => false }
+    let is_pinned = item.pinned_at.is_some() || live.pinned == Some(true)
     let is_open = match pg { Some(p) => p.is_open(item.row); None => false }
-    if !filed && !(item.pinned_at.is_some() && arc_extra_in(arc.0, arc.1, item.station, item.id, item.row)) {
+    if !filed && !(is_pinned && arc_extra_in(arc.0, arc.1, item.station, item.id, item.row)) {
       if placed < limit {
         placed += 1
-        if item.pinned_at.is_none() { loose = true }
+        if !is_pinned { loose = true }
       } else {
         if kept.is_none() {
           let first : Array[ProjectedItem] = []

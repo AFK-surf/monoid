@@ -394,3 +394,96 @@ test "cross_station_handoff_connect_retire: hops back and forth keep one thread,
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "cross_station_handoff_connect_retire: pins migrate to heir preserving folders and earlier timestamp" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("connect-retire-pins")
+  csh_write_config(dir, true)
+  let db = conv_db()
+  let told : Array[base_codec::Json] = []
+  let owner = wt_test_owner(dir, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { told.push(r) } }))
+  let now = 1700000000000L
+
+  let tid = chr_seed_live(db, owner, "p-old", "om_pins")
+  chr_must(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws, conv) VALUES('p-heir','feishu-1','thread','claude','prof-1',0,'/tmp/ws-a','tok-p-heir',1100,1100,'ws-1','p-old')",
+      [],
+    ).is_ok(),
+    "heir session",
+  )
+  chr_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,'p-heir','feishu-1',1100,NULL)", [sql_db::int64_to_json(tid)]).is_ok(), "bind heir")
+
+  // 1) Only old_key pinned (with folder)
+  chr_must(db.run("INSERT INTO pins(viewer,session,at,folder) VALUES('only-old@example.com','p-old',100,'f_alpha')", []).is_ok(), "only-old pin")
+  // 1b) Only old_key pinned (top-level, no folder)
+  chr_must(db.run("INSERT INTO pins(viewer,session,at,folder) VALUES('top-old@example.com','p-old',75,NULL)", []).is_ok(), "top-old pin")
+  // 2) Only heir pinned
+  chr_must(db.run("INSERT INTO pins(viewer,session,at,folder) VALUES('only-heir@example.com','p-heir',200,'f_beta')", []).is_ok(), "only-heir pin")
+  // 3a) Both pinned, old_key earlier -> old_key wins
+  chr_must(db.run("INSERT INTO pins(viewer,session,at,folder) VALUES('both-old-wins@example.com','p-old',50,'f_old'),('both-old-wins@example.com','p-heir',90,'f_heir')", []).is_ok(), "both old wins")
+  // 3b) Both pinned, heir earlier -> heir wins
+  chr_must(db.run("INSERT INTO pins(viewer,session,at,folder) VALUES('both-heir-wins@example.com','p-old',150,'f_old2'),('both-heir-wins@example.com','p-heir',80,'f_heir2')", []).is_ok(), "both heir wins")
+
+  handoff_connect_retire_in_actor(db, owner, "p-old", "ws-1", now)
+
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM pins WHERE session='p-old'", []) == 0L, "old_key pins removed")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM archive_pin_rows WHERE session='p-old'", []) == 0L, "archive_pin_rows dropped old_key")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM archive_pin_rows WHERE session='p-heir'", []) == 5L, "archive_pin_rows tracks all 5 heir pins")
+
+  chr_must(chr_int(db, "SELECT at AS c FROM pins WHERE viewer='only-old@example.com' AND session='p-heir'", []) == 100L, "only-old at migrated")
+  chr_must(chr_text(db, "SELECT COALESCE(folder,'') AS v FROM pins WHERE viewer='only-old@example.com' AND session='p-heir'", []) == "f_alpha", "only-old folder migrated")
+  chr_must(chr_int(db, "SELECT at AS c FROM pins WHERE viewer='top-old@example.com' AND session='p-heir'", []) == 75L, "top-old at migrated")
+  chr_must(chr_text(db, "SELECT COALESCE(folder,'') AS v FROM pins WHERE viewer='top-old@example.com' AND session='p-heir'", []) == "", "top-old stays top-level")
+  chr_must(chr_int(db, "SELECT at AS c FROM pins WHERE viewer='only-heir@example.com' AND session='p-heir'", []) == 200L, "only-heir at kept")
+  chr_must(chr_text(db, "SELECT COALESCE(folder,'') AS v FROM pins WHERE viewer='only-heir@example.com' AND session='p-heir'", []) == "f_beta", "only-heir folder kept")
+  chr_must(chr_int(db, "SELECT at AS c FROM pins WHERE viewer='both-old-wins@example.com' AND session='p-heir'", []) == 50L, "both-old-wins at")
+  chr_must(chr_text(db, "SELECT COALESCE(folder,'') AS v FROM pins WHERE viewer='both-old-wins@example.com' AND session='p-heir'", []) == "f_old", "both-old-wins folder")
+  chr_must(chr_int(db, "SELECT at AS c FROM pins WHERE viewer='both-heir-wins@example.com' AND session='p-heir'", []) == 80L, "both-heir-wins at")
+  chr_must(chr_text(db, "SELECT COALESCE(folder,'') AS v FROM pins WHERE viewer='both-heir-wins@example.com' AND session='p-heir'", []) == "f_heir2", "both-heir-wins folder")
+
+  let mut saw_heir_pin_event = false
+  for row in told {
+    if field(row, "type") == "pins" && field(row, "viewer") == "only-old@example.com" && field(row, "session") == "p-heir" && field(row, "folder") == "f_alpha" {
+      saw_heir_pin_event = true
+    }
+  }
+  chr_must(saw_heir_pin_event, "told emits pins event for migrated heir pin")
+
+  // Verify /marks (`chatMarks`) sees `p-heir` pinned with its folder, and `p-old` gone.
+  let folder_viewer = base_codec::json_obj([
+    ("email", base_codec::json_str("only-old@example.com")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("home", base_codec::json_bool(true)),
+  ])
+  let marks = conv_read(db, "chatMarks", [("viewer", folder_viewer)])
+  let pf = prop(prop(marks, "pinFolders"), "p-heir")
+  chr_must(field(pf, "folder") == "f_alpha" && json_count(prop(pf, "at"), 0L) == Some(100L), "chatMarks sees p-heir pinFolder: " + base_codec::json_stringify(marks))
+  chr_must(base_codec::json_get(prop(marks, "pins"), "p-old").is_none() && base_codec::json_get(prop(marks, "pinFolders"), "p-old").is_none(), "chatMarks hides p-old")
+
+  // Verify viewerrows (`chats`) sees top-level pin on `p-heir` and hides retired `p-old`.
+  let top_viewer = base_codec::json_obj([
+    ("email", base_codec::json_str("top-old@example.com")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("home", base_codec::json_bool(true)),
+  ])
+  let top_marks = conv_read(db, "chatMarks", [("viewer", top_viewer)])
+  chr_must(json_count(prop(prop(top_marks, "pins"), "p-heir"), 0L) == Some(75L), "chatMarks sees top-level p-heir pin: " + base_codec::json_stringify(top_marks))
+  let listed = conv_read(db, "chats", [("viewer", top_viewer), ("archived", base_codec::json_bool(false))])
+  let rows = match listed {
+    Arr(rs) => rs
+    _ => match prop(listed, "rows") { Arr(rs) => rs; _ => [] }
+  }
+  let mut saw_heir_row = false
+  for r in rows {
+    if field(r, "id") == "p-heir" {
+      saw_heir_row = true
+      chr_must(json_count(prop(r, "pinned"), 0L) == Some(75L), "viewerrows sees p-heir pinned=75: " + base_codec::json_stringify(r))
+    }
+    chr_must(field(r, "id") != "p-old", "viewerrows hides retired p-old")
+  }
+  chr_must(saw_heir_row, "viewerrows lists p-heir: " + base_codec::json_stringify(listed))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
