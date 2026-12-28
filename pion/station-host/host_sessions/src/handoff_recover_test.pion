@@ -372,6 +372,8 @@ test "handoff_recover: a chat on its way here is deleted by nobody till it began
     let gone = deleted()
     debug_assert(gone == "deleted" && lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") == "none", begun + " there: " + gone)
     debug_assert(station_store::handed_in_last(b.db, LR_KEY) is Ok(None) && hn_stands(b, id) == "whole", begun + ": nothing is kept of it but that it began")
+    let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 12000L)
+    debug_assert(handoff_record(handoff_in_path(b.dir, LR_KEY)) is Ok(None), begun + ": nor its file, once that is looked at")
     let owner = hs_owner(a.dir)
     let engine = r2_test_engine(a.dir, owner.events)
     let found = hrc_recovered(w, engine, a, owner, b)
