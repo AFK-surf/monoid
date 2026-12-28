@@ -32,7 +32,7 @@ fn OoStation::ends_so(self : OoStation, at : Int64) -> Unit {
   let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "c", "t1", None, self.data, at, 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
     let switched = self.owner.switching.get("c") == Some("t1")
     let _ = self.owner.switching.remove("c")
-    let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, say=!switched, owner=Some(self.owner))
+    let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, say=!switched, owner=if switched { None } else { Some(self.owner) })
   })
 }
 
@@ -77,8 +77,8 @@ fn OoStation::settles(self : OoStation) -> Unit {
 
 test "opener_owed: a leader hears once that its chat was stopped as the store took nothing, and as told when it was" (w : World) {
   // (`then`, before the store takes it: that turn's station hands over, or its chat's next turn begins; the stop came by a
-  // hub, and is done again; the leader is stopped)
-  for then in ["", "handed over", "next turn", "stopped again", "stopped again, next turn"] { for order in ["", "leader stopped", "leader stopped before", "leader stopped before and after"] {
+  // hub, and is done again; the leader is stopped, and a turn of its begins "since")
+  for then in ["", "handed over", "next turn", "stopped again", "stopped again, next turn"] { for order in ["", "leader stopped", "leader stopped before", "leader stopped before and after", "leader stopped, a turn since"] {
     let how = then + ", " + order
     let mut a = or_station(w)
     let at = remote_now()
@@ -87,7 +87,8 @@ test "opener_owed: a leader hears once that its chat was stopped as the store to
     if then.starts_with("stopped again") { a.asked_by_hub() }
     a.stopped(at)
     debug_assert(a.heard("p").length() == 0, how + ": not told yet")
-    if order == "leader stopped" || order.ends_with("after") { a.owner.notices.rest("p", at + 10L) }
+    if order != "" && !order.ends_with("before") { a.owner.notices.rest("p", at + 10L) }
+    if order.ends_with("since") { a.owner.notices.rest_over("p", turn="p1") }
     match then {
       "handed over" => {
         let (ends, stops) = (a.engine.owed.hand_on(), a.owner.notices.stops_to_hand())
@@ -101,7 +102,7 @@ test "opener_owed: a leader hears once that its chat was stopped as the store to
       debug_assert(a.stops_again(w) == 1, how + ": to be done till the store has it")
       if then.ends_with("next turn") { a.goes_on(at + 20L) }
     }
-    let rouses = order == "" || order == "leader stopped before"
+    let rouses = order == "" || order.ends_with("before") || order.ends_with("since")
     let once = fn(b : OoStation, when : String) -> Unit {
       let heard = b.heard("p")
       debug_assert(heard.length() == 1 && heard[0].contains("was stopped by a person") && heard[0].contains("Notice " + opener_owed_number("t1:stopped")), how + ", " + when + ": " + heard.join("|"))
@@ -180,6 +181,16 @@ test "opener_owed: a leader hears once of a stop that its chat's station ends as
   } }
 }
 
+test "opener_owed: a leader hears once of a turn stopped that its chat is told nothing of, its station killed as the end of that was written" (w : World) {
+  // (at its account's hour, which it waits for: the actor says so itself)
+  let a = or_station(w)
+  a.stopping()
+  debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now(), say=false, owner=Some(a.owner)).is_ok(), "ended")
+  let then = a.next(w)
+  debug_assert(then.heard("p").length() == 1 && then.heard("p")[0].contains("was stopped by a person"), then.heard("p").join("|"))
+  then.close()
+}
+
 test "opener_owed: a stop that ends no turn, or one held for another station's account, or one that goes on by itself keeps nothing for a leader" (w : World) {
   // ("over": the store has that turn as over by then, and its leader is told as its runner goes. Of one held none is told,
   // nor of one that a change of its run stopped)
@@ -229,10 +240,12 @@ test "opener_owed: what the store takes of an end and of what its leader is told
 }
 
 test "opener_owed: what no write is to keep for a leader is told from memory, once" (w : World) {
-  // ("compaction": it failed after a turn whose end is still owed; "no table": its store was locked as the station opened it)
-  for how in ["compaction", "no table"] {
+  // ("compaction": it failed after a turn whose end is still owed; "no table": its store was locked as the station opened it,
+  // and has none till that end is written, or "till then")
+  for how in ["compaction", "no table", "no table till then"] {
     let a = or_station(w)
-    if how == "no table" {
+    if how != "compaction" {
+      a.remote.owed_ready = false
       jno_must_run(a.db, "DROP TRIGGER opener_owed_let_go", [])
       jno_must_run(a.db, "DROP TABLE opener_owed", [])
     }
@@ -241,6 +254,11 @@ test "opener_owed: what no write is to keep for a leader is told from memory, on
     let words = if how == "compaction" { "could not be compacted" } else { "was stopped by a person" }
     let heard = fn() -> Int { count_occurrences(a.heard("p").join("|"), words) }
     debug_assert(heard() == 1, how + ": " + a.heard("p").join("|"))
+    if how.ends_with("then") {
+      a.owner.notices.look = true
+      a.remote.tell_owed()
+      debug_assert(a.db.has_schema("table", "opener_owed") is Ok(true), "made")
+    }
     a.settles()
     a.owner.notices.look = true
     a.settles()

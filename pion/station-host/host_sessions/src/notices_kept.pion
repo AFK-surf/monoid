@@ -328,7 +328,7 @@ fn notes_less(of : Map[String, Array[InboxNotice]], key : String, gone : Array[I
 /// `turn` of `key` is over (`gone`: its agent went) or was looked for in what its agent kept (`found`): what it was handed
 /// is read, or told again.
 fn InboxNotices::kept_turn_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, gone~ : Bool = false, found~ : Map[String, Bool] = Map::new()) -> Unit {
-  let _ = self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver {
+  self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver {
     if turn == "" || k.written || k.turn != turn { return GivenWaits }
     if !gone { return GivenRead }
     match found.get(k.name) { Some(true) => GivenRead; Some(false) => GivenUnread(false); None => owed_unsure(db, key, kept_given_json(k)) }
@@ -477,10 +477,8 @@ fn InboxNotices::blocked_from(self : InboxNotices, key : String) -> Option[Int64
 /// told after it goes behind them, or it would count as given with them, and never be told.
 fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db, active~ : Map[String, Running] = Map::new()) -> Bool {
   let mut waits = false
-  let keys = self.given.keys()
-  for key in self.pending.keys() { if !self.given.contains(key) { keys.push(key) } }
-  for key in keys {
-    if self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver { owed_given_over(db, self, key, base_codec::json_obj([(if k.written { "written" } else { "given" }, kept_given_json(k))])) }) { waits = true }
+  for key in self.given.keys() {
+    self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver { owed_given_over(db, self, key, base_codec::json_obj([(if k.written { "written" } else { "given" }, kept_given_json(k))])) })
     let back : Array[InboxNotice] = []
     for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.turn == "" { back.push(n) } }
     if back.length() == 0 { continue }
@@ -506,15 +504,13 @@ fn kept_given_json(k : KeptNotice) -> base_codec::Json {
 }
 
 // What came of each of `key`'s that a turn has, by `went` (whether it waits here since). One told again that does not wait
-// here does once it is looked at (`kept_look`), held with what its turn failed where that `failed` (`owed_look`). True: one
-// that does is told again, and may begin a turn now (notices_rest.pion).
-fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNotice, Bool) -> GivenOver, failed~ : Bool = false) -> Bool {
-  if self.store.is_none() { return false }
+// here does once it is looked at (`kept_look`), held with what its turn failed where that `failed` (`owed_look`).
+fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNotice, Bool) -> GivenOver, failed~ : Bool = false) -> Unit {
+  if self.store.is_none() { return }
   let over : Array[InboxNotice] = []
   let back : Array[InboxNotice] = []
   let unsure : Array[InboxNotice] = []
   let mut away = false
-  let mut here = false
   for held in [false, true] {
     for n in (if held { self.pending } else { self.given }).get(key).unwrap_or([]) {
       let k = match n.kept { Some(k) if k.turn != "" => k; _ => continue }
@@ -529,13 +525,13 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
         GivenUnread(true) => unsure.push(n)
         GivenUnread(false) => back.push(n)
       }
-      if held { here = true } else { away = true }
+      if !held { away = true }
     }
   }
-  if over.length() + back.length() + unsure.length() == 0 { return false }
+  if over.length() + back.length() + unsure.length() == 0 { return }
   for n in unsure { if n.kept is Some(k) { k.again = true } }
   for n in back { unsure.push(n) }
-  for n in unsure { if n.kept is Some(k) { n.at = self.told_unread(key, n.at, k.given_at); k.from(); self.owe_save(key, n) } }
+  for n in unsure { if n.kept is Some(k) { k.from(); self.owe_save(key, n) } }
   self.drop_notes(over)
   for of in [self.given, self.pending] { notes_less(of, key, over) }
   if away {
@@ -546,7 +542,6 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
       self.mark_failed(key, max_id)
     }
   }
-  here
 }
 
 /// Session `key` is gone from here: nothing is kept for it.

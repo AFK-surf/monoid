@@ -563,24 +563,21 @@ test "notices rest: with the words of what a failed turn had not read as its cha
 }
 
 test "notices rest: a chat they are alone in goes on by itself all the same, and they go along with that" (w : World) {
-  // (its turn with them met its account's limit, and what was said to it is taken back. It goes on as that is over ("its
-  // limit"), or, that turn over too, as the wait it said is ("its wait"): there is "room" for it by then, "none" for a while,
-  // or a person asks for it as it waits for that ("pressed"), at its account's cap of sessions too ("let in"))
+  // (its turn with them met its account's limit, and what was said to it is taken back. It goes on as that is over: there is
+  // "room" for it by then, "none" for a while, or a person asks for it as it waits for that ("pressed"), at its account's cap
+  // of sessions too ("let in"))
   for c in [
-    ("its limit", "room", "here"),
-    ("its limit", "room", "killed"),
-    ("its limit", "pressed", "here"),
-    ("its limit", "pressed", "handed"),
-    ("its limit", "let in", "here"),
-    ("its wait", "room", "here"),
-    ("its wait", "room", "handed"),
-    ("its wait", "none", "here"),
-    ("its wait", "none", "killed"),
-    ("its wait", "none", "handed"),
-    ("its wait", "pressed", "killed"),
+    ("room", "here"),
+    ("room", "killed"),
+    ("none", "here"),
+    ("none", "killed"),
+    ("none", "handed"),
+    ("pressed", "here"),
+    ("pressed", "handed"),
+    ("let in", "here"),
   ] {
-    let (waits, room, next) = c
-    let at = waits + ", " + room + ", " + next
+    let (room, next) = c
+    let at = room + ", " + next
     let hourly = room != "let in"
     nr_run(w, "goes on " + at, hourly~, fn(s : Scope, chat : NrChat) -> Unit {
       let (db, clock) = (chat.db, chat.clock)
@@ -590,11 +587,6 @@ test "notices rest: a chat they are alone in goes on by itself all the same, and
       chat.says(20L, "from lin")
       chat.begins(s, "1: the build, words of c1, from lin", at + ", with the message")
       chat.limit_over(s, at)
-      if waits == "its wait" {
-        chat.begins(s, "1: ", at + ", its limit over")
-        chat.turn_over(s, "waits")
-        clock.advance(60000L)
-      }
       if room != "room" {
         cr_rounds(w, s, chat.engine, db, chat.owner, clock, hourly, true)
         sched_must(chat.owner.failover.cap_queue.is_queued("chat"), at + ", no room: " + cr_stands(db, chat.owner))
@@ -603,13 +595,28 @@ test "notices rest: a chat they are alone in goes on by itself all the same, and
       let pressed = room == "pressed" || room == "let in"
       if pressed { cr_pressed(w, s, chat.engine, db, chat.owner, at + ", ") }
       // (held for its limit with that message, they are what a person asks for there; the next process goes on with it first)
-      let asked = pressed && waits == "its limit" && next == "here"
+      let asked = pressed && next == "here"
       chat.begins(s, if asked { "1: the build, words of c1" } else { "1: " }, at)
       if asked { return }
       let line = chat.written_in(s, at)
       sched_must(line.contains("the build") && line.contains("words of c1"), at + ", with it: " + line)
     })
   }
+}
+
+test "notices rest: a turn that its chat went on with by itself is one since the stop: what that was not given begins the next" (w : World) {
+  // (nothing is written into it as it works)
+  nr_run(w, "not given", fn(s : Scope, chat : NrChat) -> Unit {
+    chat.was_over()
+    chat.told("the build", "c1")
+    chat.stops(s, "pressed")
+    chat.says(20L, "from lin")
+    chat.begins(s, "1: the build, words of c1, from lin", "with the message")
+    chat.limit_over(s, "its limit")
+    chat.begins(s, "1: ", "by itself")
+    chat.turn_over(s, "done")
+    chat.begins(s, "1: the build, words of c1", "that over")
+  })
 }
 
 test "notices rest: a letter whose try a person called off is theirs to give still, whatever was told as it waited" (w : World) {

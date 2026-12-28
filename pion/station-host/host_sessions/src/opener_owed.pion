@@ -149,11 +149,9 @@ fn Remoting::owed_standing(self : Remoting, parent : String, child : String, her
         let why = "its agent went " + OWED_HANDED_MOST.to_string() + " times before it read this"
         if here { self.opener_not_told(owed_turn(id),child,why) } else { io_eprintln(self.world(),"the leader of " + child + " is not told of its turn " + owed_turn(id) + ": " + why) }
       }
-      GivenUnread(again) => {
-        let back = self.notices.owed_back(on,parent,child,o,again)
-        // (one that waits here already may begin a turn now: notices_rest.pion)
-        if self.notices.holds(parent,id) { self.notified = true }
-        match back { Ok(back) => out.push(back); Err(e) => io_eprintln(self.world(),"what the leader of " + child + " did not read is not told again: " + e.message) }
+      GivenUnread(again) => match job_runs::opener_owed_unread(on,parent,child,id,again) {
+        Ok(_) => out.push(owed_ungiven(o,again))
+        Err(e) => io_eprintln(self.world(),"what the leader of " + child + " did not read is not told again: " + e.message)
       }
       GivenNone => out.push(o)
     }
@@ -178,17 +176,12 @@ fn owed_handed_out(owed : base_codec::Json) -> Bool { owed_count(owed,"tries") >
 
 fn owed_again_said(owed : base_codec::Json) -> Bool { prop(owed,"again") is Num(_,_) }
 
-// The turn of `parent` that `owed` was handed to is over and did not read it, or may not have (`again`): as it is kept from
-// here on, and where it waits here, whether or not the store takes that now.
-fn InboxNotices::owed_back(self : InboxNotices, on : job_runs::RunsDb, parent : String, child : String, owed : base_codec::Json, again : Bool) -> Result[base_codec::Json,sql_db::SqlError] {
-  let at = self.told_unread(parent,owed_at(owed),owed_given_at(owed))
+// `owed` as it is kept once it is not handed to a turn any more.
+fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
-  for name in ["id","parent","state","words","at","more","tries","over"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,if name == "at" { sql_db::int64_to_json(at) } else { v })) } }
+  for name in ["id","parent","state","words","at","more","tries","over"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
   if again || owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
-  let back = base_codec::json_obj(out)
-  self.held_back(parent,back,again)
-  let _ = job_runs::opener_owed_unread(on,parent,child,job_runs::opener_owed_id_of(owed),again,at~)?
-  Ok(back)
+  base_codec::json_obj(out)
 }
 
 fn owed_given_over(db : sql_db::Db, notices : InboxNotices, parent : String, owed : base_codec::Json) -> GivenOver {
@@ -239,7 +232,7 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
     let went = if !gone { GivenRead } else { match found.get(field(given,"name")) { Some(true) => GivenRead; Some(false) => GivenUnread(false); None => owed_unsure(db,parent,given) } }
     match went {
       GivenUnread(again) => {
-        let _ = notices.owed_back(on,parent,child,o,again)?
+        let _ = job_runs::opener_owed_unread(on,parent,child,id,again)?
         if !again { notices.unread.set(id,true) }
         notices.look = true
       }
@@ -251,7 +244,7 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
 
 // Whether leader `parent` here is owed anything still that begins a turn there by itself.
 fn leader_owed(db : sql_db::Db, notices : InboxNotices, parent : String) -> Result[Bool,sql_db::SqlError] {
-  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)? { if !notices.rests(parent,notices.told_unread(parent,owed_at(r.1),owed_given_at(r.1))) { return Ok(true) } }
+  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)? { if !notices.rests(parent,owed_at(r.1)) { return Ok(true) } }
   Ok(false)
 }
 

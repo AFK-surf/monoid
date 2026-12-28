@@ -675,18 +675,19 @@ fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64) ->
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
 // `owe`: what the store does not take is owed (owed_ends.pion); not where the turn is handed on as one to stop.
 // `owner`: whose notices are the chat's here, which begin nothing there by themselves any more (notices_rest.pion): the store
-// has that before it says that the turn is over. None where that was so from when the stop was asked for (`stop_session_at`):
-// a compaction's, or a turn's held for another station's account.
+// has that before it says that the turn is over. Its leader is told of that, whoever stopped it. None where the turn goes on
+// after it, and where all that was so from when the stop was asked for (`stop_session_at`): a compaction's, or a turn's held
+// for another station's account.
 fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true, owner~ : Option[TurnOwner] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
-  if say && owner is Some(o) && !stopped_for_else(o,key,turn) { o.notices.rest(key,now_ms) }
+  if say && owner is Some(o) && !stopped_for_else(o,key,turn) { o.notices.rest(key,now_ms,turn~) }
   let has_open_turn = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     Ok(None) => false
     Err(err) => return Err(err.message)
   }
-  // (its leader is told as its chat is, kept with its end; not of an archived chat's, told as that was archived)
-  if say && has_open_turn && owner is Some(_) && !session_archived(db,key) { let (state,words) = stopped_opener_state(db,key,turn); e.owed.tells(key,turn,state,words,now_ms) }
+  // (kept with its end; not of an archived chat's, told as that was archived)
+  if has_open_turn && owner is Some(_) && !session_archived(db,key) { let (state,words) = stopped_opener_state(db,key,turn); e.owed.tells(key,turn,state,words,now_ms) }
   // Commit the stopped notice before marking the turn aborted or the session idle so readers never observe the gap.
   if say {
     let said = match w_opt {

@@ -603,6 +603,7 @@ fn requeue_zero_output_failed_turn(
               }
             }
             l.batches.clear()
+            owner.notices.rest_again(key, turn)
             deliveries = d
             letters = lt
             notices = n

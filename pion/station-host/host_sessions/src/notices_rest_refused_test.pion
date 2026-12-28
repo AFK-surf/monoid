@@ -6,9 +6,9 @@ import "base_codec"
 import "sql_db"
 import "sqlite_ffi"
 
-// Another process holds the store from step `from` till step `to`: -1 what it was told goes into its turn, 0 its runner says
-// so, 1 its agent goes, 2 its turn is over, 3 to 5 the actor goes on, 6 the station stops, 7 its next process starts, 8 to 10
-// that goes on, 11 it is let go of.
+// Another process holds the store from step `from` till step `to`: -2 its turn has its prompt, -1 what it was told goes into
+// that, 0 its runner says so, 1 its agent goes, 2 its turn is over, 3 to 5 the actor goes on, 6 the station stops, 7 its next
+// process starts, 8 to 10 that goes on, 11 it is let go of.
 struct NrLock {
   other : sqlite_ffi::Db
   from : Int
@@ -107,7 +107,8 @@ fn NrChat::has(self : NrChat, s : Scope, had : String, rested : Bool, words : St
   if state != "" { jno_must_run(db, "UPDATE turns SET declared='" + state + "' WHERE id='t1'", []) }
   sched_must(written_ids_begin(db, "chat", "t1").is_ok(), "its names")
   let run = if had == "beside" { r2_make_run("p1", "t1", ["p1"]) } else { nr_steerable() }
-  self.owner.active.set("chat", run)
+  if let Some(l) = lock { l.step(-2) }
+  self.owner.active_put("chat", run)
   if !rested { tell() }
   if had == "beside" { return }
   if let Some(l) = lock { l.step(-1) }
@@ -129,7 +130,7 @@ fn NrChat::has(self : NrChat, s : Scope, had : String, rested : Bool, words : St
   self.goes_by(next)
   let resumed = nr_steerable()
   sched_must(written_steers_taken_up(db, next.notices, "chat", resumed, resumed.input).is_ok(), "taken up")
-  next.active.set("chat", resumed)
+  next.active_put("chat", resumed)
   take_up_notices(db, next, handed, now)
   // (where the store has no word of that nobody is asked: it is told anew)
   let unsaid = lock is Some(l) && l.from < 0 && l.to > 0
@@ -181,6 +182,11 @@ test "notices rest: a store that refuses every change for a while, whenever that
     ("job", "adopted", true, "done", "here", 0, 0),
     ("job", "adopted", false, "done", "here", 1, 3),
     ("both", "adopted", false, "done", "here", 1, 3),
+    ("ended", "written", true, "done", "here", -2, -1),
+    ("both", "written", true, "done", "here", -2, 5),
+    ("job", "adopted", true, "done", "here", -2, 0),
+    ("job", "written", true, "done", "handed", -2, 7),
+    ("both", "written", true, "stopped", "handed", -2, 1),
     ("ended", "written", true, "done", "here", -1, 0),
     ("ended", "written", true, "done", "here", -1, 1),
     ("ended", "written", true, "done", "here", -1, 4),

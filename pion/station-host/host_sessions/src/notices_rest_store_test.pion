@@ -105,22 +105,25 @@ test "notices rest: what a process tells as it starts comes after a stop that it
   db.close()
 }
 
-test "notices rest: one that a turn since the stop has, the store not saying so as the station hands over, begins one in the next process" (w : World) {
+test "notices rest: that a turn since the stop has its prompt is written with what it had, where the store refused that alone" (w : World) {
   station_sys::set_world(w)
-  for how in ["given", "written"] {
-    let db = hr_open_db(fo_temp("stops-had-" + how))
+  // (`refuses`: that row again, which holds up none of what is written with it)
+  for refuses in [false, true] {
+    let db = hr_open_db(fo_temp("stops-had"))
     dreg_seed_base(db, "live", "t1")
     let n = nk_open(db)
     nk_push(db, n, "before")
     n.rest("live", 2000L)
     insert_turn(db, "t2", 2100L)
-    let _ = nk_locked(db, fn() -> Unit {
-      if how == "written" { debug_assert(n.written_into(db, "live", n.serial, 0L, "t2", "u1", 2200L).is_ok(), how); return }
-      let notes = n.snapshot_through("live", n.serial)
-      n.handed("live", notes, "t2", "u1", 2200L, saved=false)
-    })
-    debug_assert(ns_rouse(nk_open(db)) == "", how + ": its row")
-    debug_assert(ns_rouse(nk_open(db, stops=n.stops_to_hand())) == "before", how + ", handed on")
+    let _ = nk_locked(db, fn() -> Unit { n.rest_over("live", turn="t2") })
+    debug_assert(ns_rouse(nk_open(db)) == "" && ns_rouse(n) == "before", "refused")
+    if refuses { nt_refuses(db, "") }
+    let pending = PendingInput::{ deliveries: [], notices_upto: n.serial, choices: [], widgets: [], moved: true, newest: "", deferred_marks: [] }
+    debug_assert(commit_pending_input(db, n, "live", pending, 2200L, turn="t2", name="u1").is_ok(), "given")
+    let next = nk_open(db)
+    ns_unread(db, next, "t2")
+    debug_assert(next.waits_for("live") && ns_rouse(next) == (if refuses { "" } else { "before" }), refuses.to_string() + ": " + ns_rouse(next))
+    debug_assert(n.stops_delay(5000L) >= 0L, "written by itself still")
     db.close()
   }
 }

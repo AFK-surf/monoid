@@ -182,14 +182,11 @@ pub fn opener_owed_given(on : RunsDb, parent : String, child : String, id : Stri
   done(on, "UPDATE opener_owed SET tries=tries+(written=1 OR turn<>?4),turn=?4,name=?5,given_at=?6,written=0" + ITS_OWED, args)
 }
 
-/// The turn `id` was handed to is over and its leader did not read it, or may not have (`again`): to be told once more, as
-/// told at `at` where that is later. `counted` false: that turn failed before it was read, and is none of those it was
-/// handed to.
-pub fn opener_owed_unread(on : RunsDb, parent : String, child : String, id : String, again : Bool, counted~ : Bool = true, at~ : Int64 = 0L) -> Result[Int, sql_db::SqlError] {
+/// The turn `id` was handed to is over and its leader did not read it, or may not have (`again`): to be told once more.
+/// `counted` false: that turn failed before it was read, and is none of those it was handed to.
+pub fn opener_owed_unread(on : RunsDb, parent : String, child : String, id : String, again : Bool, counted~ : Bool = true) -> Result[Int, sql_db::SqlError] {
   let less = if counted { "" } else { "tries=MAX(tries-(turn<>'' AND written=0),0)," }
-  let args = named(parent, child, id)
-  args.push(sql_db::int64_to_json(at))
-  done(on, "UPDATE opener_owed SET " + less + (if again { "again=1," } else { "" }) + "at=MAX(at,?4),turn='',name='',written=0" + ITS_OWED, args)
+  done(on, "UPDATE opener_owed SET " + less + (if again { "again=1," } else { "" }) + "turn='',name='',written=0" + ITS_OWED, named(parent, child, id))
 }
 
 /// `owed`, taken as read before its leader's turn failed with nothing done, is owed again, where it was. Not where as many

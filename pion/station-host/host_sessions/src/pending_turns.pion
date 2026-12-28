@@ -458,6 +458,8 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   let first = run.opening
   run.opening = false
   let had_read_back = owner.read_back.contains(key)
+  // (a turn begun since a person stopped the chat: notices_rest.pion)
+  if !run.compact { owner.notices.rest_over(key, turn=run.turn) }
   match run.pending {
     Some(pending) => {
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
@@ -574,7 +576,6 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let notes = if read { held } else { [] }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
-  let noted = notices.told_since(key,at)
   let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
@@ -590,18 +591,19 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
-    for o in owes { o.taken(t, turn, name, noted)? }
-    if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, noted)? }
+    for o in owes { o.taken(t, turn, name, at)? }
+    if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
       station_store::mark_left_files_told(t, key, at)?
     }
+    notices.stop_row_with(t, key)
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?
-  if read { notices.handed(key,notes,turn,name,noted,saved=writes) } else { notices.left_with(key,held) }
+  if read { notices.handed(key,notes,turn,name,at,saved=writes) } else { notices.left_with(key,held) }
   notices.ack(key,pending.notices_upto,after~)
   Ok(left)
 }
