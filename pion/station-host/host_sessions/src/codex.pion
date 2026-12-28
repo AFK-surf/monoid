@@ -281,11 +281,7 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   }
   let original = UserInput::from_json(turn.request.prompt)?
   let preface = if turn.fresh { codex_fresh_preface(state,turn) } else { "" }
-  let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+prompt_text(original.message)))])
-  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text])),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))]
-  match base_codec::json_parse(turn.request.service_tier) { Ok(t) => fields.push(("serviceTier",t)); Err(_) => () }
-  codex_mark(state,input.mark,preface+prompt_text(original.message))
-  codex_send(write,state,"turn/start",base_codec::json_obj(fields),Answer::Started(turn))
+  codex_start(write,state,turn,preface+prompt_text(original.message),mark=input.mark)
 }
 
 // Whether a renewal of its login was asked of its app-server and is not answered yet.
@@ -344,7 +340,7 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
       }
       codex_finish(state,turn,Some(err),fail_kind=gave_kind)
-    } else {
+    } else if !codex_ends_anew(state,turn,field(final_turn,"status")) {
       if codex_diag_should_log_end(turn, "failed", now) {
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
       }
@@ -384,6 +380,8 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
   let tid = field(params, "threadId")
   let remote = field(params, "turnId")
   if tid == "" || remote == "" { return }
+  let named = codex_echo_of(field(prop(params, "item"), "clientId"))
+  if codex_start_read(state, named.unwrap_or(-1)) { return }
   let text = match prop(prop(params, "item"), "content") {
     Arr(parts) if parts.length() == 1 => field(parts[0], "text")
     _ => ""
@@ -391,7 +389,6 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
   if text == "" { return }
   // By the request it says it is of. One from a Codex that names none is by its text, for equal text the earliest
   // unmatched steer's, even when its RPC answer is still in flight.
-  let named = codex_echo_of(field(prop(params, "item"), "clientId"))
   let mut first = -1
   for id in state.pending.keys() {
     if named.is_some() && named != Some(id) { continue }
@@ -502,7 +499,7 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json, on_lo
         }
         // Older handovers can lack the turn id. Learn it from the next live item
         // on a followed thread only. A new turn waits for its own turn/start.
-        if is_item_lifecycle && notif_turn_id != "" && t.turn_id == "" && t.request.options == "" {
+        if is_item_lifecycle && notif_turn_id != "" && t.turn_id == "" && t.request.options == "" && !t.wait.quiet.begun {
           t.turn_id = notif_turn_id
         }
         if matched_live_turn.is_none() && notif_turn_id != "" && t.turn_id != "" && t.turn_id == notif_turn_id {
@@ -828,7 +825,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     codex_interrupt_strays(io.write,state)?
     for key in state.turns.keys() {
       let turn = state.turns[key]
-      if codex_end_missed(io.write,state,turn,on_log)? { continue }
+      if codex_end_missed(io.write,state,turn,on_log)? || codex_ask_anew(io.write,state,run,turn,on_log,now_ms)? { continue }
       if codex_wait_over(io.write,state,turn,on_log)? {
         // (nobody else is on it: another app-server answers better than one this quiet)
         if state.turns.length() == 0 { return Err(CODEX_LET_GO) }

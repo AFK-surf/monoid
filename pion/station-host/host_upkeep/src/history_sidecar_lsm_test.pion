@@ -1,7 +1,7 @@
-// Real-SQLite two-layer LSM chunk rollover (`>4096` blocks, `SIDECAR_CHUNK_SHIFT = 12`),
-// `0x01 -> 0x02` 517-byte bitmap promotion, dead-`bid` exclusion on seal, hybrid query across
-// `postings` + `active_postings`, seal fast-verify round-trip, URI rejection, and isolated
-// full-chain suspect/corruption rejection tests for `history_sidecar`.
+// Real-SQLite two-layer LSM chunk rollover (`>1024` blocks across 3 chunks, `HISTORY_CHUNK_SHIFT = 9`),
+// `0x01 -> 0x02` 69-byte bitmap promotion, dead-`bid` exclusion on seal, hybrid query across
+// `postings` + `active_postings`, seal fast-verify round-trip, `sync_off` -> `NORMAL` restore on
+// `write_seal()`, URI rejection, and isolated full-chain suspect/corruption rejection tests.
 
 import "builders_search"
 import "host_shim"
@@ -11,9 +11,11 @@ import "station_sys"
 fn hslsm_build_rollover_db(w : World, dir : String, sub : String) -> (String, String, String, builders_search::HistorySidecarMetaSnapshot) {
   let sub_dir = dir + "/" + sub
   hssc_assert(station_sys::mkdir_p(sub_dir), "mkdir " + sub_dir)
-  let db_path = sub_dir + "/history-v1-1.db"
+  let db_path = sub_dir + "/history-v2-1.db"
   let main_db = sub_dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer " + sub)
+  hssc_ok_str(writer.set_synchronous_off(), "enable sync_off during cold build")
+  hssc_assert(writer.is_sync_off(), "writer reports sync_off")
 
   // Seed and rebuild a file first so tombstoned `bid`s with `dead_tok` sit in `active_postings`
   // of chunk 0 before chunk 0 seals; sealing must exclude them from `postings`.
@@ -30,10 +32,10 @@ fn hslsm_build_rollover_db(w : World, dir : String, sub : String) -> (String, St
   let normal_line = "{\"type\":\"assistant\",\"message\":{\"content\":\"n\"}}\n"
   let bm_line = "{\"type\":\"assistant\",\"message\":{\"content\":\"shared_bm\"}}\n"
   let hyb_line = "{\"type\":\"assistant\",\"message\":{\"content\":\"hybrid_tok\"}}\n"
-  for blk in 0..<4100 {
-    let first = if blk == 50 || blk == 4098 {
+  for blk in 0..<1150 {
+    let first = if blk == 50 || blk == 600 || blk == 1140 {
       hyb_line
-    } else if blk < 400 {
+    } else if blk < 70 {
       bm_line
     } else {
       normal_line
@@ -45,8 +47,10 @@ fn hslsm_build_rollover_db(w : World, dir : String, sub : String) -> (String, St
   }
   hssc_write_text(fp, sb.to_string())
   let fp_w = hssc_file_stable_wall(w, fp)
-  let _ = hssc_ok_str(writer.index_file(fp, "claude", now_ms=1000L, world=Some(w), wall_ms=fp_w), "index 4100 blocks")
+  let _ = hssc_ok_str(writer.index_file(fp, "claude", now_ms=1000L, world=Some(w), wall_ms=fp_w), "index 1150 blocks")
   let snap = hssc_ok_str(writer.meta_snapshot(), "meta snapshot")
+  hssc_ok_str(writer.write_seal(), "write_seal restores sync normal")
+  hssc_assert(!writer.is_sync_off(), "write_seal cleared sync_off flag")
   writer.close()
   (db_path, main_db, fp, snap)
 }
@@ -76,7 +80,7 @@ fn hslsm_assert_suspect_locked_out(db_path : String, main_db : String, writer : 
   }
 }
 
-test "history_sidecar_lsm: 4100-block rollover, 517B bitmap, dead-bid seal exclusion & hybrid query" (w : World) {
+test "history_sidecar_lsm: 1150-block 2+ chunk rollover, 69B bitmap, dead-bid exclusion & hybrid query" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("lsm-roll")
   let uri_main = dir + "/stillfail.db"
@@ -93,18 +97,18 @@ test "history_sidecar_lsm: 4100-block rollover, 517B bitmap, dead-bid seal exclu
   let fp_w = hssc_file_stable_wall(w, fp)
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "reopen ok")
   hssc_assert(snap.ready, "sidecar ready")
-  hssc_assert(snap.blocks_count == 4101L, "blocks_count == 4101 got=" + snap.blocks_count.to_string())
-  hssc_assert(snap.next_bid == 4103L, "next_bid == 4103 (bid 1 tombstoned) got=" + snap.next_bid.to_string())
-  hssc_assert(snap.sealed_max_chunk == 0L, "chunk 0 sealed got=" + snap.sealed_max_chunk.to_string())
+  hssc_assert(snap.blocks_count == 1151L, "blocks_count == 1151 got=" + snap.blocks_count.to_string())
+  hssc_assert(snap.next_bid == 1153L, "next_bid == 1153 (bid 1 tombstoned) got=" + snap.next_bid.to_string())
+  hssc_assert(snap.sealed_max_chunk == 1L, "chunks 0 and 1 sealed got=" + snap.sealed_max_chunk.to_string())
   hssc_assert(snap.postings_count > 0L, "sealed postings populated")
-  hssc_assert(snap.active_postings_count > 0L, "active postings populated for chunk 1")
+  hssc_assert(snap.active_postings_count > 0L, "active postings populated for chunk 2")
 
   let raw_chk = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk")
   let mut bitmap_rows = 0
-  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*) FROM postings WHERE length(data) = 517", [], fn(c : sql_db::RowCursor) -> Unit {
+  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*) FROM postings WHERE length(data) = 69", [], fn(c : sql_db::RowCursor) -> Unit {
     bitmap_rows = c.raw_i64(0).to_int()
   }), "count bitmaps")
-  hssc_assert(bitmap_rows > 0, "expected >=1 517-byte bitmap row in sealed postings")
+  hssc_assert(bitmap_rows > 0, "expected >=1 69-byte bitmap row in sealed postings")
 
   // Dead `bid = 1` containing `dead_tok` was excluded during sealing (not present in sealed `postings`).
   match writer.query(["dead_tok"]) {
@@ -123,20 +127,20 @@ test "history_sidecar_lsm: 4100-block rollover, 517B bitmap, dead-bid seal exclu
 
   hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify lsm integrity"), "integrity ok after rollover + dead bid")
 
-  // Hybrid query across chunk 1 (active_postings) + chunk 0 (sealed postings), strict bid DESC
+  // Hybrid query across chunk 2 (active_postings) + chunks 1 & 0 (sealed postings), strict bid DESC
   match writer.query(["hybrid_tok"]) {
     Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
-      hssc_assert(h.candidate_blocks() == 2, "expected 2 hybrid hits got=" + h.candidate_blocks().to_string())
+      hssc_assert(h.candidate_blocks() == 3, "expected 3 hybrid hits got=" + h.candidate_blocks().to_string())
       let fid = h.fids()[0]
       let spans = h.spans_for(fid)
-      hssc_assert(spans.length() == 2 && spans[0].bid > spans[1].bid, "spans strictly ordered bid DESC")
-      hssc_assert(spans[0].bid == 4101L && spans[1].bid == 53L, "exact sealed + active bids")
+      hssc_assert(spans.length() == 3 && spans[0].bid > spans[1].bid && spans[1].bid > spans[2].bid, "spans strictly ordered bid DESC")
+      hssc_assert(spans[0].bid == 1143L && spans[1].bid == 603L && spans[2].bid == 53L, "exact sealed + active bids")
     }
     _ => panic("expected hybrid Hits")
   }
   match writer.collect_file(w, fp, "claude", ["hybrid_tok"], 10, wall_ms=fp_w) {
     builders_search::HistorySidecarCollectResult::Collected(got, st) => {
-      hssc_assert(got.length() == 2 && got[0].index == 4098 * 32 && got[1].index == 50 * 32, "exact entry indices across rollover")
+      hssc_assert(got.length() == 3 && got[0].index == 1140 * 32 && got[1].index == 600 * 32 && got[2].index == 50 * 32, "exact entry indices across 2+ chunk rollover")
       hssc_assert(st.sql_queries > 0, "sql_queries populated")
     }
     builders_search::HistorySidecarCollectResult::Fallback(r) => panic("hybrid collect fallback: " + r)
@@ -164,7 +168,7 @@ test "history_sidecar_lsm: isolated DB corruption checks lock out writer, query,
   let mut t_gram = 0L
   let mut t_chunk = 0L
   let mut t_blob = Bytes::new(0)
-  hssc_ok_db(raw1.each_row_args("SELECT gram, chunk, data FROM postings WHERE length(data) = 517 LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+  hssc_ok_db(raw1.each_row_args("SELECT gram, chunk, data FROM postings WHERE length(data) = 69 LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
     t_gram = c.raw_i64(0)
     t_chunk = c.raw_i64(1)
     t_blob = c.blob(2)

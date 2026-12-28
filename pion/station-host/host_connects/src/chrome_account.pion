@@ -347,6 +347,8 @@ fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : Acco
 
 /// Zero-CDP X11 + netns pool sign-in in `home`'s own profile (never launches CDP Chrome).
 fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : String, profile : String, binary : String, ask : LoginPageAsk, engine : String) -> Result[String,String] {
+  let data_root = x11_pool_resolve_data_root(self.data)?
+  let suffix = station_sys::random_hex(4)?
   let browser = PoolBrowserHandle::new()?
   if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
   self.pool_browsers.set(ask.id,browser)
@@ -361,9 +363,9 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
   ask.life.prefix.set(account_screen_prefix(acct.seq))
   self.accounts.set(home,acct)
   let ready : Channel[Result[String,String]] = Channel::new(1)
-  let run_dir = self.data + "/browser/pool-x11-" + self.account_seq.to_string() + "-" + station_sys::random_hex(4).unwrap_or("0")
+  let run_dir = data_root + "/browser/pool-x11-" + self.account_seq.to_string() + "-" + suffix
   let own = LoginPageAsk::{..ask,home}
-  spawn(s,fn() -> Unit { run_pool_x11(w,s,own,home,profile,binary,run_dir,browser,ready,done,engine=engine) })
+  spawn(s,fn() -> Unit { run_pool_x11(w,s,own,data_root,binary,run_dir,browser,ready,done,engine=engine) })
   match ready.recv_timeout(30000L) {
     Ok(Some(Ok(screen))) => {
       acct.target = screen.slice(8,screen.length())

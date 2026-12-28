@@ -1,15 +1,15 @@
 // End-to-end tests for `history_sidecar` integration into `ReadIndexBuilder`, `SearchReadConn`,
 // `local_search`, and `HistoriesStepper`:
 // 1. Priority ordering, strict filename/artifact parsers, 6-tuple wake, auto-build of
-//    `history-v1-1.db` + `history-current` + `.seal`, idle writer close, zero writes to `stillfail.db`.
+//    `history-v2-1.db` + `history-current` + `.seal`, idle writer close, zero writes to `stillfail.db`.
 // 2. Real `run_local_search_with` + `SearchReadConn` + `HistoriesStepper` parity vs baseline
 //    (disabled sidecar) for exact `key`, `index`, `entry`, `tool`, `at`, `text`:
 //    - mixed multi-file session (indexed `.jsonl.zst` + unindexed/racy active `.jsonl` fallback)
 //      proving sibling `.zst` stays skipped without rescanning/decompressing
 //    - rare miss with 0 B source read
 //    - 1-char CJK, 3-char ASCII, 2-char ASCII `no_grams` fallback, append active tail, >4 MiB overflow line
-// 3. Corruption & generation rotation recovery: corrupt `history-v1-1.db` -> fail-open 0-FN search,
-//    resident reader invalidated, builder rotates to `history-v1-2.db` and atomically switches
+// 3. Corruption & generation rotation recovery: corrupt `history-v2-1.db` -> fail-open 0-FN search,
+//    resident reader invalidated, builder rotates to `history-v2-2.db` and atomically switches
 //    `history-current` -> subsequent search hits gen 2 with `histIdxStatus == "ok"`.
 // 4. Resident reader crossing `ReadIndexBuilder`'s `write_seal()` and subsequent commits with zero false errors.
 
@@ -36,6 +36,19 @@ fn rhs_cleanup(dir : String) -> Unit {
   builders_search::clear_history_sidecar_urgent_queue()
   builders_search::clear_history_prefilter_warm_queue()
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn rhs_seed_real_v1_db(v1_db : String, main_db : String, w : World) -> Unit {
+  let wall = host_shim::wall_ms() + 10000L
+  let tmp_fp = v1_db + ".seed.jsonl"
+  rhs_write(tmp_fp, rhs_make_line("2026-10-18T08:00:00Z", "legacy_v1_seed_tok"))
+  let wr = match builders_search::HistorySidecarWriter::open(v1_db, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  let _ = match wr.index_file(tmp_fp, "claude", world=Some(w), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  wr.close()
+  let _ = station_sys::unlink(tmp_fp)
+  let raw = match sql_db::Db::attach_isolated(v1_db, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(raw.run("UPDATE meta SET value = '1' WHERE key = 'format_version'", []).is_ok(), "set legacy fv=1")
+  raw.close()
 }
 
 fn rhs_write(path : String, body : String) -> Unit {
@@ -314,17 +327,31 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   b.finish_work(ReadIndexWork::HistorySidecar)
   debug_assert(b.next_work() is ReadIndexWork::HistoryPrefilter, "HistoryPrefilter third")
 
-  // Strict parsers reject traversal, gen=0, leading zero, and other sidecars.
-  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-1.db") == Some(1L), "valid gen 1")
-  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-0.db").is_none(), "reject gen 0")
-  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-01.db").is_none(), "reject leading 0")
-  debug_assert(builders_search::parse_history_sidecar_gen_filename("../history-v1-1.db").is_none(), "reject traversal")
+  // Strict parsers reject traversal, gen=0, leading zero, legacy v1, and other sidecars.
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v2-1.db") == Some(1L), "valid gen 1")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v1-1.db").is_none(), "reject legacy v1")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v2-0.db").is_none(), "reject gen 0")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v2-01.db").is_none(), "reject leading 0")
+  debug_assert(builders_search::parse_history_sidecar_gen_filename("../history-v2-1.db").is_none(), "reject traversal")
   debug_assert(builders_search::parse_history_sidecar_gen_filename("jobs-v1-1.db").is_none(), "reject jobs")
   debug_assert(builders_search::parse_history_sidecar_gen_filename("v1-1.db").is_none(), "reject entries")
-  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v1-3.seal") == Some(3L), "valid seal")
-  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v1-3.db-wal") == Some(3L), "valid wal")
-  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v1-3.seal.tmp.abc") == Some(3L), "valid seal tmp")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v2-3.seal") == Some(3L), "valid seal")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v2-3.db-wal") == Some(3L), "valid wal")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v2-3.seal.tmp.1234.5") == Some(3L), "valid seal tmp")
+  debug_assert(builders_search::parse_history_sidecar_gen_artifact("history-v2-3.seal.tmp.abc").is_none(), "reject non-digit seal tmp")
   debug_assert(builders_search::parse_history_sidecar_gen_artifact("jobs-v1-3.seal").is_none(), "reject jobs seal")
+
+  // Legacy history-v1-* artifacts are cleaned on publish/orphan sweep while sibling sidecars stay intact.
+  let sidx_dir = builders_search::history_sidecar_dir(dir)
+  debug_assert(station_sys::mkdir_p(sidx_dir), "mkdir search-index")
+  rhs_seed_real_v1_db(sidx_dir + "/history-v1-1.db", db_path, w)
+  let v1_fid = sql_db::file_id_of(sidx_dir + "/history-v1-1.db").unwrap_or("")
+  rhs_write(sidx_dir + "/history-v1-1.db-wal", "legacy")
+  rhs_write(sidx_dir + "/history-v1-1.db-shm", "legacy")
+  rhs_write(sidx_dir + "/history-v1-1.seal", "v=1\nfile_id=" + v1_fid + "\nfile_size=0\nmtime_ns=0\nmeta_crc=0\n")
+  rhs_write(sidx_dir + "/v1-1.db", "keep-entries")
+  rhs_write(sidx_dir + "/jobs-v1-1.db", "keep-jobs")
+  rhs_write(sidx_dir + "/history-bloom-v1.db", "keep-bloom")
 
   // 6-tuple wake routes KEY_HISTORY_SIDECAR.
   register_search_index_enqueuer_for(b)
@@ -344,8 +371,15 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   debug_assert(dv_after == dv_before, "stillfail.db data_version must not change")
   debug_assert(st.writer.is_none(), "writer must be closed when idle")
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "history-current points to gen 1")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "history-v1-1.db exists")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(dir, 1L)).is_some(), "history-v1-1.seal exists")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "history-v2-1.db exists")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_seal_path(dir, 1L)).is_some(), "history-v2-1.seal exists")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db").is_none(), "legacy history-v1-1.db removed")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db-wal").is_none(), "legacy history-v1-1.db-wal removed")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.db-shm").is_none(), "legacy history-v1-1.db-shm removed")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.seal").is_none(), "legacy history-v1-1.seal removed")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/v1-1.db").is_some(), "entries v1-1.db preserved")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/jobs-v1-1.db").is_some(), "jobs-v1-1.db preserved")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-bloom-v1.db").is_some(), "history-bloom-v1.db preserved")
   for l in logs {
     debug_assert(!l.contains("rs1.jsonl") && !l.contains(dir) && !l.contains("alpha"), "log must be zero-PII: " + l)
   }
@@ -498,8 +532,8 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   debug_assert(rhs_hs_num(hs_mix, "hsZstFrames") == 0L, "mixed_unindexed must NOT decompress rs1a.zst")
   debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "unindexed active file enqueued urgently")
 
-  // Corruption & generation rotation recovery: corrupt history-v1-1.db -> live search fails open
-  // (0-FN), invalidates reader, builder rotates to history-v1-2.db -> subsequent search hits gen 2.
+  // Corruption & generation rotation recovery: corrupt history-v2-1.db -> live search fails open
+  // (0-FN), invalidates reader, builder rotates to history-v2-2.db -> subsequent search hits gen 2.
   let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
   rhs_write(gen1_path, "CORRUPTED_NOT_A_SQLITE_DATABASE_PAYLOAD")
   let (got_corrupt, status_corrupt, _) = rhs_run_search(db, dir, "zstneedle42", Some(rc), wall_stable + 10000L, w)
@@ -509,7 +543,8 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
 
   rhs_run_builder_to_idle(b, db, st, w, wall_stable + 20000L, logs)
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "rotated to gen 2")
-  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_none(), "old gen 1 cleaned up")
+  // Unverified non-SQLite file at gen 1 cannot be proven history-owned and is preserved on rotation.
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "unverified gen 1 preserved")
   let (got_gen2, status_gen2, hs_gen2) = rhs_run_search(db, dir, "unindexed_active_only_553", Some(rc), wall_stable + 20000L, w)
   rhs_assert_parity("gen2_hit", got_gen2, base_mix)
   debug_assert(status_gen2 == "ok", "gen2 status ok, got " + status_gen2)

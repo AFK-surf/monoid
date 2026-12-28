@@ -498,11 +498,13 @@ fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : hos
   simulator_debug_response(words,result)
 }
 
-fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,String]) -> host_http::Reply {
+// (`failed`: what a command that failed is said by)
+fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,String], failed~ : String = "station.screen.notDone") -> host_http::Reply {
   match result {
     Ok(body) => simulator_response(200,body)
+    Err(e) if e == SIMULATOR_FOR_DEVICES => screen_admin_error(400,words.tr("station.screen.notForSimulator",[]))
     // (a command that failed, or is not there, says no more than where its program is)
-    Err(e) if e.ends_with(" failed or was cancelled") || e.starts_with("ENOENT: ") => screen_admin_error(502,words.tr("station.screen.notDone",[]))
+    Err(e) if e.ends_with(" failed or was cancelled") || e.starts_with("ENOENT: ") => screen_admin_error(502,words.tr(failed,[]))
     Err(e) => screen_admin_error(502,words.tr("station.screen.debugFailed",[("said",e)]))
   }
 }
@@ -539,11 +541,12 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
         let apps = match device.listed(run) { Ok(raw) => parse_simulator_apps(raw,""); Err(e) => Err(e) }
         match apps {
           Ok(apps) => match simulator_app_shown(apps,args) {
-            Some(true) => done(simulator_empty(match verb {
-              "relaunch" => run([SIMCTL,"launch","--terminate-running-process",device.udid,app],15000)
-              "uninstall" => run([SIMCTL,"uninstall",device.udid,app],15000)
-              _ => device.push(w,app,text,run)
-            }))
+            Some(true) => match verb {
+              "relaunch" => done(simulator_empty(run([SIMCTL,"launch","--terminate-running-process",device.udid,app],15000)))
+              "uninstall" => done(simulator_empty(run([SIMCTL,"uninstall",device.udid,app],15000)))
+              // (an app that is there takes any it may show)
+              _ => simulator_debug_response(words,simulator_empty(device.push(w,app,text,run)),failed="station.screen.pushNotAllowed")
+            }
             Some(false) => screen_admin_error(409,words.tr("station.screen.appReplaced",[]))
             None => screen_admin_error(404,words.tr("station.screen.noApp",[]))
           }
@@ -569,7 +572,10 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
     ("POST","open-url") => {
       let address = tab_string(args,"url")
       if !simulator_url(address) { return screen_admin_error(400,words.tr("station.screen.badUrl",[])) }
-      done(simulator_empty(device.command(w,stop,"openurl",[address])))
+      let opened = simulator_empty(run([SIMCTL,"openurl",device.udid,address],15000))
+      // (a page of the web always has the browser there)
+      if ["http","https"].contains(station_common::ascii_lower(address).split(":")[0]) { return done(opened) }
+      simulator_debug_response(words,opened,failed="station.screen.urlNotOpened")
     }
     ("POST","status-bar") => {
       let bar = if base_codec::json_get(args,"tidy") is Some(Bool(true)) {

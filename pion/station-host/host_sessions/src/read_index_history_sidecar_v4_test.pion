@@ -1,0 +1,525 @@
+// Consolidated v4 regression tests covering:
+// - Same-inode mutation between pause and resume (never deleted, rotates cleanly)
+// - Hot racy file + cold stable file full drain without dropping work key
+// - Pause after final file auto-resumes & publishes; pointer drift resets scan cursor
+// - Untruncated WAL legacy v1 cleanup and preserved foreign DB settlement
+// - Corrupt meta_crc .seal self-heal without trusting unverified mtime
+// - Unreadable highest-gen jobs/entries sidecar protection & preserve_files rebuild
+// - Reason-code completeness and transient pointer-error backoff wake
+
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+test "read_index_history_sidecar_v4: same-inode mutation on paused gen preserves data and rotates" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let dir = rhs_tmp("v4-mut")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "shell")
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(dir + "/prof/projects/-w/s1.jsonl", rhsext_asst("v4_mut_needle_1", 1))
+  let db = rhsext_seed_store(dir, "s1", "s1")
+  let b = ReadIndexBuilder::new(dir + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let _ = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let fid1 = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(st.active_gen == 1L && fid1 != "", "gen 1 opened")
+  // Pause via low disk, then mutate the SAME inode to carry a foreign table.
+  let _ = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
+  let mut_db = match sql_db::Db::attach_isolated(g1, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mut_db.exec("CREATE TABLE user_data(k TEXT PRIMARY KEY, v TEXT); INSERT INTO user_data VALUES('keep','same_ino');").is_ok(), "add foreign table same inode")
+  mut_db.close()
+  debug_assert(sql_db::file_id_of(g1) == Some(fid1), "inode unchanged")
+  st.backoff_until_ms = 0L
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "rotated to gen 2")
+  debug_assert(sql_db::file_stat_of(g1).is_some(), "mutated same-inode gen 1 preserved")
+  let chk = match sql_db::Db::attach(g1, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut kept = ""
+  debug_assert(chk.each_row_args("SELECT v FROM user_data WHERE k = 'keep'", [], fn(c : sql_db::RowCursor) -> Unit { kept = c.opt_str(0).unwrap_or("") }).is_ok(), "read user_data")
+  chk.close()
+  debug_assert(kept == "same_ino", "same-inode foreign data untouched")
+  db.close(); host_native::release_shell(); rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v4: hot racy A plus cold stable B drains cleanly without premature idle" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v4-hot-cold")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "shell")
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let hot_p = dir + "/prof/projects/-w/hot.jsonl"
+  let cold_p = dir + "/prof/projects/-w/cold.jsonl"
+  rhs_write(hot_p, rhsext_asst("hot_a_tok", 1))
+  rhs_write(cold_p, rhsext_asst("cold_b_tok_77", 2))
+  let mt_hot = match sql_db::file_stat_of(hot_p) { Some(s) => s.2 / 1000000L; None => panic("stat hot") }
+  let db = rhsext_seed_store(dir, "cold", "cold")
+  let b = ReadIndexBuilder::new(dir + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let mut clock = 1000L
+  let now_fn = fn() -> Int64 { clock }
+  // Make hot_p appear racy via a wall clock right after hot_p mtime; put cold_p in scan (older via wall_fn offset -> use due retry for hot).
+  let wall_racy = mt_hot + 500L
+  st.enqueue_racy_retry(hot_p, "claude", clock - 5000L, force_rebuild=false, attempts=0)
+  // Step 1 while !scan_done: hot retry is due and still racy -> MUST return Ok(false), NOT Ok(true).
+  let step0 = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=Some(fn() -> Int64 { wall_racy }), w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs.push(l) }))
+  match step0 {
+    Ok(false) => ()
+    Ok(true) => panic("racy retry must NOT report idle while !scan_done")
+    Err(_) => panic("unexpected step err")
+  }
+  // Finish scanning cold_p with quiet wall (cold file drains & publishes).
+  clock = clock + 10000L
+  let wall_quiet = host_shim::wall_ms() + 3600000L
+  rhs_run_builder_to_idle(b, db, st, w, wall_quiet, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "cold B published")
+  let r = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir, 1L), wall_ms=wall_quiet) { Ok(x) => x; Err(e) => panic(e) }
+  match r.query(["cold_b_tok_77"], wall_ms=wall_quiet) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "cold B hit"); _ => panic("cold B missing") }
+  r.close(); db.close(); host_native::release_shell(); rhs_cleanup(dir)
+}
+
+test "read_index_history_sidecar_v4: pause after final file resumes to publish and pointer error resets cursor" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // Case A: single file indexed, paused right before scan_done by low disk -> wakes & publishes.
+  let d1 = rhs_tmp("v4-pause-last")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w"), "mkdir p1")
+  rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d1 + "/prof/projects/-w/only.jsonl", rhsext_asst("pause_last_needle", 1))
+  let db1 = rhsext_seed_store(d1, "only", "only")
+  let b1 = ReadIndexBuilder::new(d1 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  let mut clock = 1000L
+  let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clock }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
+  debug_assert(st1.active_gen == 1L && st1.active_is_new, "gen 1 started")
+  let _ = b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clock }, wall_override=wall_fn, disk_free_fn=fn(_p : String) -> Option[Int64] { Some(1024L) }, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) }))
+  debug_assert(st1.writer.is_none() && st1.active_gen == 1L && st1.next_racy_retry_wait_ms(clock).is_some(), "paused with backoff wake")
+  clock = clock + 35000L
+  let mut done = false
+  for _ in 0..<8 {
+    match b1.step_history_sidecar(Some(db1), st1, now_ms=fn() -> Int64 { clock }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs1.push(l) })) {
+      Ok(true) => { done = true; break }
+      Ok(false) => ()
+      Err(_) => panic("unexpected resume step err")
+    }
+  }
+  debug_assert(done && builders_search::read_history_sidecar_current(d1) == Some(1L), "resumed and published gen 1")
+  db1.close(); host_native::release_shell(); rhs_cleanup(d1)
+
+  // Case B: corrupt pointer mid-scan abandons & resets cursor so restoring pointer indexes ALL sessions.
+  let d2 = rhs_tmp("v4-ptr-reset")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w"), "mkdir p2")
+  rhs_write(d2 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d2 + "/prof/projects/-w/a.jsonl", rhsext_asst("ptr_reset_a", 1))
+  rhs_write(d2 + "/prof/projects/-w/b.jsonl", rhsext_asst("ptr_reset_b", 2))
+  let db2 = rhsext_seed_store(d2, "a", "a")
+  debug_assert(db2.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('b','ember','t','claude','cc','/w/s','tok2',2,20,'b','W');").is_ok(), "seed b")
+  let b2 = ReadIndexBuilder::new(d2 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st2 = HistorySidecarWorkerState::new()
+  let logs2 : Array[String] = []
+  let mut c2 = 1000L
+  let _ = b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { c2 }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
+  rhs_write(builders_search::history_sidecar_current_path(d2), "CORRUPT_PTR")
+  let _ = b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { c2 }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
+  debug_assert(st2.next_racy_retry_wait_ms(c2).unwrap_or(0L) > 0L, "corrupt pointer schedules backoff wake")
+  let _ = station_sys::unlink(builders_search::history_sidecar_current_path(d2))
+  c2 = c2 + 35000L
+  for _ in 0..<12 {
+    match b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { c2 }, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) })) { Ok(true) => break; _ => () }
+  }
+  let pg = match builders_search::read_history_sidecar_current(d2) { Some(g) => g; None => panic("expected published after recovery") }
+  let r2 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(d2, pg), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match r2.query(["ptr_reset_a"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "a covered"); _ => panic("a missing") }
+  match r2.query(["ptr_reset_b"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "b covered"); _ => panic("b missing") }
+  r2.close(); db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+}
+
+test "read_index_history_sidecar_v4: untruncated WAL v1 cleanup, corrupt meta_crc self-heal, unreadable sidecar, and reason codes" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+
+  // 1. Real v1 DB whose format_version='1' resides in untruncated WAL is cleaned in one pass.
+  let d1 = rhs_tmp("v4-wal-v1")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  let db1 = rhsext_seed_store(d1, "", "")
+  let sdir1 = builders_search::history_sidecar_dir(d1)
+  debug_assert(station_sys::mkdir_p(sdir1), "mkdir sdir1")
+  let v1_p = sdir1 + "/history-v1-1.db"
+  let v1_base = builders_search::HistorySidecarWriter::open(v1_p, d1 + "/stillfail.db")
+  match v1_base {
+    Ok(wr) => {
+      let fp_v1 = d1 + "/v1_src.jsonl"
+      rhs_write(fp_v1, rhsext_asst("wal_v1_cleanup_needle", 1))
+      let _ = match wr.index_file(fp_v1, "claude", world=Some(w), wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+      match wr.wal_checkpoint_truncate_checked() { Ok(()) => (); Err(e) => panic(e) }
+      wr.close()
+    }
+    Err(e) => panic(e)
+  }
+  // Keep a WAL frame active (no truncate) so format_version='1' lives solely in WAL.
+  let w_keep = match sql_db::Db::attach_isolated(v1_p, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w_keep.set_no_ckpt_on_close(true), "no_ckpt")
+  debug_assert(match w_keep.run("UPDATE meta SET value = '1' WHERE key = 'format_version'", []) { Ok(1) => true; _ => false }, "wal fv=1 updated 1 row")
+  w_keep.close()
+  let wal_sz_v1 = match sql_db::file_stat_of(v1_p + "-wal") { Some(s) => s.1; None => 0L }
+  debug_assert(wal_sz_v1 > 0L, "v1 WAL must be > 0 before cleanup")
+  let (all_rm, had_retry) = cleanup_legacy_history_v1_detailed(d1)
+  debug_assert(all_rm && !had_retry, "wal v1 cleaned cleanly")
+  debug_assert(sql_db::file_stat_of(v1_p).is_none() && sql_db::file_stat_of(v1_p + "-wal").is_none() && sql_db::file_stat_of(v1_p + "-shm").is_none(), "no v1 or wal/shm leftover")
+  db1.close(); host_native::release_shell(); rhs_cleanup(d1)
+
+  // 2. Corrupt meta_crc in .seal is rejected by zero-open fast path and self-healed by worker.
+  let d2 = rhs_tmp("v4-bad-crc-seal")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w"), "mkdir p2")
+  rhs_write(d2 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d2 + "/prof/projects/-w/s1.jsonl", rhsext_asst("seal_heal_needle_44", 1))
+  let db2 = rhsext_seed_store(d2, "s1", "s1")
+  let b2 = ReadIndexBuilder::new(d2 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st2 = HistorySidecarWorkerState::new()
+  let logs2 : Array[String] = []
+  rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
+  let g1 = builders_search::history_sidecar_db_path(d2, 1L)
+  let (fid, sz, mt) = match sql_db::file_stat_of(g1) { Some(s) => s; None => panic("stat g1") }
+  let rr_live = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) { Ok(x) => x; Err(e) => panic("resident open_fast: " + e) }
+  rhs_write(builders_search::history_sidecar_seal_path(d2, 1L), "v=1\nfile_id=" + fid + "\nfile_size=" + sz.to_string() + "\nmtime_ns=" + mt.to_string() + "\nmeta_crc=999999\n")
+  debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid, wall_ms=wall), "bad meta_crc seal rejected")
+  rhs_run_builder_to_idle(b2, db2, st2, w, wall, logs2)
+  let seal_raw = match sql_db::read_small_file(builders_search::history_sidecar_seal_path(d2, 1L), 512) { Some(s) => s; None => panic("healed seal missing") }
+  debug_assert(!seal_raw.contains("meta_crc=999999"), "disk .seal meta_crc must be rewritten")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid, wall_ms=wall), "healed seal valid in fast path")
+  let r_cnt0 = st2.open_reader_count
+  for _ in 0..<3 {
+    let _ = b2.step_history_sidecar(Some(db2), st2, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(l : String) -> Unit { logs2.push(l) }))
+  }
+  debug_assert(st2.open_reader_count == r_cnt0, "3 idle ticks after heal open 0 readers")
+  match rr_live.query(["seal_heal_needle_44"], wall_ms=wall) { Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "healed hit"); _ => panic("healed miss") }
+  rr_live.close(); db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+
+  // 3. Reason codes cover all new error labels and normalized prefixes.
+  for code in [
+    "readdir_failed",
+    "gen_overflow",
+    "pointer_changed",
+    "db_fsync_failed",
+    "sidecar_file_replaced",
+    "sidecar_unreadable",
+    "seal_file_changed",
+    "seal_checkpoint_not_wal",
+    "post_seal_checkpoint_not_wal",
+    "load_sessions_error",
+    "mkdir_failed",
+    "current_read_error",
+  ] {
+    debug_assert(builders_search::history_sidecar_reason_code(code) == code, "reason code preserved: " + code)
+  }
+  debug_assert(builders_search::history_sidecar_reason_code("seal_checkpoint_failed:5") == "seal_checkpoint_failed", "seal_checkpoint_failed normalized")
+  debug_assert(builders_search::history_sidecar_reason_code("post_seal_checkpoint_failed:5") == "post_seal_checkpoint_failed", "post_seal_checkpoint_failed normalized")
+}
+
+test "read_index_history_sidecar_v4: missing index rejected on full verify and zst racy precheck avoids writer open" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+
+  // P2-2: Valid v2 DB with `DROP INDEX blocks_fid` and removed `.seal` is rejected by Reader::open(verify=true)
+  // and by an already-open Writer on write_seal().
+  let d1 = rhs_tmp("v4-drop-idx")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  let (main_p, main_db) = rhs_open_db(d1)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(d1)), "mkdir sdir1")
+  let hp = builders_search::history_sidecar_db_path(d1, 1L)
+  let fp = d1 + "/src.jsonl"
+  rhs_write(fp, rhsext_asst("drop_idx_needle_91", 1))
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr.index_file(fp, "claude", world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, 1, _)) => ()
+    _ => panic("expected IndexedFull")
+  }
+  match wr.write_seal(wall_ms=wall) { Ok(()) => (); Err(e) => panic(e) }
+  let (hp_fid, hp_sz, hp_mt) = match sql_db::file_stat_of(hp) { Some(s) => s; None => panic("stat hp") }
+  let raw = match sql_db::Db::attach_isolated(hp, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(raw.exec("DROP INDEX blocks_fid").is_ok(), "drop blocks_fid")
+  let _ = raw.wal_checkpoint_truncate()
+  raw.close()
+  // P2-2 (sealed fast-path): keep original `.seal`, restore exact original mtime, verify size unchanged, pass stability window.
+  let py_ut = "import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], ns=(t,t))"
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ut, hp, hp_mt.to_string()], 15000).is_ok(), "restore hp mtime")
+  match sql_db::file_stat_of(hp) {
+    Some(s) => debug_assert(s.0 == hp_fid && s.1 == hp_sz && s.2 == hp_mt, "same fid/size/mtime with stale seal")
+    None => panic("hp missing")
+  }
+  debug_assert(!builders_search::try_verify_history_sidecar_seal(hp, hp_fid, wall_ms=wall + 10000L), "sealed fast-path must reject DB missing blocks_fid")
+  debug_assert(!wr.has_valid_seal(wall_ms=wall + 10000L), "writer has_valid_seal must reject DB missing blocks_fid")
+  // Unsealed Reader::open(verify=true) also rejects DB missing blocks_fid.
+  let _ = station_sys::unlink(builders_search::history_sidecar_seal_path(d1, 1L))
+  match builders_search::HistorySidecarReader::open(hp, verify=true) {
+    Err("sidecar_corrupt") => ()
+    Ok(_) => panic("reader must reject DB missing blocks_fid index")
+    Err(e) => panic("unexpected reader err: " + e)
+  }
+  wr.close()
+  main_db.close()
+  host_native::release_shell()
+  rhs_cleanup(d1)
+
+  // P2-2 (independent DB): writer write_seal fails on full 9-object check without Reader marking suspect first.
+  let d1b = rhs_tmp("v4-drop-idx-w")
+  debug_assert(host_native::acquire_shell(d1b + "/shell"), "shell d1b")
+  let (main_pb, main_dbb) = rhs_open_db(d1b)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(d1b)), "mkdir sdir b")
+  let hpb = builders_search::history_sidecar_db_path(d1b, 1L)
+  let fpb = d1b + "/src.jsonl"
+  rhs_write(fpb, rhsext_asst("drop_idx_writer_92", 1))
+  let wrb = match builders_search::HistorySidecarWriter::open(hpb, main_pb) { Ok(x) => x; Err(e) => panic(e) }
+  match wrb.index_file(fpb, "claude", world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, 1, _)) => ()
+    _ => panic("expected IndexedFull b")
+  }
+  match wrb.write_seal(wall_ms=wall) { Ok(()) => (); Err(e) => panic(e) }
+  let rawb = match sql_db::Db::attach_isolated(hpb, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(rawb.exec("DROP INDEX blocks_fid").is_ok(), "drop blocks_fid b")
+  rawb.close()
+  debug_assert(match wrb.write_seal(wall_ms=wall) { Err("sidecar_corrupt") => true; _ => false }, "fresh writer write_seal must reject missing blocks_fid")
+  wrb.close()
+  main_dbb.close()
+  host_native::release_shell()
+  rhs_cleanup(d1b)
+
+  // P2-4: both scan_done=true and scan_done=false fall back to `<path>.zst` when plaintext path is ENOENT,
+  // re-enqueueing at attempts+1 without opening a writer.
+  let d2 = rhs_tmp("v4-zst-racy")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  debug_assert(station_sys::mkdir_p(d2 + "/prof/projects/-w"), "mkdir p2")
+  rhs_write(d2 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let plain_p = d2 + "/prof/projects/-w/x.jsonl"
+  let zst_p = plain_p + ".zst"
+  rhs_write(zst_p, "zst_placeholder")
+  let hot_wall = host_shim::wall_ms()
+  let db2 = rhsext_seed_store(d2, "x", "x")
+  let b2 = ReadIndexBuilder::new(d2 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  for scan_flag in [true, false] {
+    let st2 = HistorySidecarWorkerState::new()
+    st2.rebuild_fid = sql_db::file_id_of(d2 + "/stillfail.db").unwrap_or("")
+    st2.scan_done = scan_flag
+    st2.enqueue_racy_retry(plain_p, "claude", 0L, attempts=1)
+    let opens0 = st2.open_writer_count
+    let _ = b2.step_history_sidecar(Some(db2), st2, now_ms=fn() -> Int64 { 10000L }, wall_override=Some(fn() -> Int64 { hot_wall }), w_opt=Some(w))
+    debug_assert(st2.open_writer_count == opens0, "zst racy precheck must not open writer scan_done=" + scan_flag.to_string())
+    debug_assert(st2.racy_retry.length() == 1 && st2.racy_retry[0].0 == plain_p && st2.racy_retry[0].4 == 2, "zst racy item re-enqueued at attempts+1 scan_done=" + scan_flag.to_string())
+  }
+  db2.close()
+  host_native::release_shell()
+  rhs_cleanup(d2)
+
+  // P1-3 (main DB ctime): clean v1 DB (no WAL/SHM) mutated + truncated + exact mtime restored is rejected by shared post-close check.
+  let d3 = rhs_tmp("v4-main-ctime")
+  debug_assert(host_native::acquire_shell(d3 + "/shell"), "shell d3")
+  let (main_p3, main_db3) = rhs_open_db(d3)
+  let sdir3 = builders_search::history_sidecar_dir(d3)
+  debug_assert(station_sys::mkdir_p(sdir3), "mkdir sdir3")
+  let v1_p = sdir3 + "/history-v1-1.db"
+  rhs_seed_real_v1_db(v1_p, main_p3, w)
+  let _ = station_sys::unlink(v1_p + "-wal")
+  let _ = station_sys::unlink(v1_p + "-shm")
+  debug_assert(sql_db::file_stat_of(v1_p + "-wal").is_none() && sql_db::file_stat_of(v1_p + "-shm").is_none(), "clean v1 no wal/shm")
+  let pre_st3 = match sql_db::file_stat_of(v1_p) { Some(s) => s; None => panic("stat v1") }
+  let pre_ct3 = match builders_search::history_file_ctime_of(v1_p) { Ok(c) => c; Err(e) => panic(e) }
+  let snap3 = match builders_search::probe_history_sidecar_ownership_snapshot(v1_p, allow_v1=true) { Ok(s) => s; Err(e) => panic("probe v1: " + e) }
+  debug_assert(snap3.owned && snap3.wal_size == 0L, "probe v1 owned with zero wal")
+  let mut_db = match sql_db::Db::attach_isolated(v1_p, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mut_db.exec("UPDATE meta SET value = '9' WHERE key = 'format_version'").is_ok(), "mutate v1 fv=9")
+  let _ = mut_db.wal_checkpoint_truncate()
+  mut_db.close()
+  debug_assert(sql_db::file_stat_of(v1_p + "-wal").is_none() && sql_db::file_stat_of(v1_p + "-shm").is_none(), "wal/shm gone after truncate close")
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ut, v1_p, pre_st3.2.to_string()], 15000).is_ok(), "restore v1 main mtime")
+  debug_assert(sql_db::file_stat_of(v1_p) == Some(pre_st3), "main db same fid/size/mtime")
+  let post_ct3 = match builders_search::history_file_ctime_of(v1_p) { Ok(c) => c; Err(e) => panic(e) }
+  // HFS+ RAM disks have 1-second ctime granularity (nsec == 0); offset baseline by 1s only when coarse FS ctime did not tick.
+  let coarse_ct3 = post_ct3 == pre_ct3 && pre_ct3.1 == 0 && post_ct3.1 == 0
+  debug_assert(post_ct3 != pre_ct3 || coarse_ct3, "main db ctime changed")
+  let eff_pre_ct3 = if coarse_ct3 { (pre_ct3.0 - 1000L, 0) } else { pre_ct3 }
+  let eff_snap3 = if coarse_ct3 { rhsv4_snap_with_db_ctime(snap3, eff_pre_ct3.0, 0) } else { snap3 }
+  let pre_state3 = HistoryPreProbeState::{ wal_missing: true, shm_missing: true, wal_stat: None }
+  let atts3 : Array[(String, String)] = []
+  let out3 = history_verify_post_close_state(v1_p, pre_st3.0, pre_st3, eff_pre_ct3, v1_p + ".seal", pre_state3, eff_snap3, atts3, fn() { true })
+  debug_assert(out3 is Some(RemoveGenOutcome::RetryableError), "post-close check rejects main DB ctime change")
+  debug_assert(sql_db::file_id_of(v1_p) == Some(pre_st3.0), "v1 db preserved")
+  main_db3.close()
+  host_native::release_shell()
+  rhs_cleanup(d3)
+}
+
+test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold writer open and pre-probe wal ctime change allows cleanup" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  // P1-2: recoverable_drop during active_is_new && !scan_done keeps writer open (0 reopen, 0 full verify).
+  let d1 = rhs_tmp("v4-recdrop-keep")
+  debug_assert(host_native::acquire_shell(d1 + "/shell"), "shell d1")
+  debug_assert(station_sys::mkdir_p(d1 + "/prof/projects/-w"), "mkdir p1")
+  rhs_write(d1 + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d1 + "/prof/projects/-w/a.jsonl", rhsext_asst("recdrop_cold_a_1", 1))
+  rhs_write(d1 + "/prof/projects/-w/b.jsonl", rhsext_asst("recdrop_cold_b_2", 1))
+  let db1 = rhsext_seed_store(d1, "a", "a")
+  let b1 = ReadIndexBuilder::new(d1 + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  let _ = b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w))
+  debug_assert(st1.writer.is_some() && st1.active_is_new && !st1.scan_done, "cold build active mid-scan with open writer")
+  let before_fv = builders_search::history_sidecar_full_verify_count()
+  let before_opens = st1.open_writer_count
+  st1.flush_and_close(d1 + "/stillfail.db", wall_ms=wall, reason="recoverable_drop")
+  debug_assert(st1.writer.is_some() && st1.active_is_new && !st1.scan_done, "recoverable_drop keeps unpublished cold writer open")
+  for _ in 0..<8 {
+    match b1.step_history_sidecar(Some(db1), st1, wall_override=wall_fn, w_opt=Some(w)) { Ok(true) => break; _ => () }
+  }
+  debug_assert(builders_search::read_history_sidecar_current(d1) == Some(1L), "published V2(1) after recoverable_drop")
+  debug_assert(st1.open_writer_count == before_opens, "zero writer reopen after recoverable_drop")
+  debug_assert(builders_search::history_sidecar_full_verify_count() == before_fv, "zero full verify after recoverable_drop")
+  // Verify stop/low_disk still close an active unpublished writer.
+  let st1b = HistorySidecarWorkerState::new()
+  let d1b = rhs_tmp("v4-recdrop-close")
+  let _ = host_native::release_shell()
+  debug_assert(host_native::acquire_shell(d1b + "/shell"), "shell d1b")
+  debug_assert(station_sys::mkdir_p(d1b + "/prof/projects/-w"), "mkdir p1b")
+  rhs_write(d1b + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(d1b + "/prof/projects/-w/a.jsonl", rhsext_asst("stop_close_a", 1))
+  rhs_write(d1b + "/prof/projects/-w/b.jsonl", rhsext_asst("stop_close_b", 1))
+  let db1b = rhsext_seed_store(d1b, "a", "a")
+  let b1b = ReadIndexBuilder::new(d1b + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let _ = b1b.step_history_sidecar(Some(db1b), st1b, wall_override=wall_fn, w_opt=Some(w))
+  debug_assert(st1b.writer.is_some() && st1b.active_is_new && !st1b.scan_done, "b open mid-scan")
+  st1b.flush_and_close(d1b + "/stillfail.db", wall_ms=wall, reason="low_disk")
+  debug_assert(st1b.writer.is_none(), "low_disk closes unpublished writer")
+  let _ = b1b.step_history_sidecar(Some(db1b), st1b, wall_override=wall_fn, w_opt=Some(w))
+  debug_assert(st1b.writer.is_some(), "b reopened")
+  st1b.flush_and_close(d1b + "/stillfail.db", wall_ms=wall, reason="stop")
+  debug_assert(st1b.writer.is_none(), "stop closes unpublished writer")
+  db1b.close(); db1.close(); host_native::release_shell(); rhs_cleanup(d1b); rhs_cleanup(d1)
+
+  // P1-3: pre-probe WAL ctime change (e.g. root fchown on open) does not block cleanup when (fid,size,mtime_ns) match,
+  // while post-warmup WAL rewrite with restored mtime is still rejected by ctime.
+  let d2 = rhs_tmp("v4-preprobe-ctime")
+  debug_assert(host_native::acquire_shell(d2 + "/shell"), "shell d2")
+  let (main_p2, main_db2) = rhs_open_db(d2)
+  let sdir2 = builders_search::history_sidecar_dir(d2)
+  debug_assert(station_sys::mkdir_p(sdir2), "mkdir sdir2")
+  let v1_p2 = sdir2 + "/history-v1-1.db"
+  rhs_seed_real_v1_db(v1_p2, main_p2, w)
+  let w_keep2 = match sql_db::Db::attach_isolated(v1_p2, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w_keep2.set_no_ckpt_on_close(true), "no_ckpt2")
+  debug_assert(match w_keep2.run("UPDATE meta SET value = '1' WHERE key = 'format_version'", []) { Ok(1) => true; _ => false }, "wal fv=1")
+  w_keep2.close()
+  let wal_p2 = v1_p2 + "-wal"
+  let wal_st0 = match sql_db::file_stat_of(wal_p2) { Some(s) => s; None => panic("missing wal2") }
+  let wal_ct0 = match builders_search::history_file_ctime_of(wal_p2) { Ok(c) => c; Err(e) => panic(e) }
+  // Touch mode to bump WAL ctime while keeping (fid, size, mtime_ns) identical (simulating pre-warmup fchown).
+  let py_ch = "import os,sys; os.chmod(sys.argv[1], 0o640); os.chmod(sys.argv[1], 0o600)"
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ch, wal_p2], 15000).is_ok(), "bump wal ctime")
+  debug_assert(sql_db::file_stat_of(wal_p2) == Some(wal_st0), "wal fid/size/mtime unchanged after chmod")
+  let wal_ct1 = match builders_search::history_file_ctime_of(wal_p2) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(wal_ct1 != wal_ct0 || (wal_ct0.1 == 0 && wal_ct1.1 == 0), "wal ctime bumped before probe")
+  let (all_rm2, had_retry2) = cleanup_legacy_history_v1_detailed(d2)
+  debug_assert(all_rm2 && !had_retry2, "legacy v1 cleaned despite pre-probe wal ctime bump")
+  debug_assert(sql_db::file_stat_of(v1_p2).is_none() && sql_db::file_stat_of(wal_p2).is_none(), "v1 and wal removed")
+  main_db2.close(); host_native::release_shell(); rhs_cleanup(d2)
+
+  // Post-warmup ctime check: rewrite inside on_schema_checked with restored mtime must still fail.
+  let d3 = rhs_tmp("v4-postwarm-ctime")
+  debug_assert(host_native::acquire_shell(d3 + "/shell"), "shell d3")
+  let (main_p3, main_db3) = rhs_open_db(d3)
+  let sdir3 = builders_search::history_sidecar_dir(d3)
+  debug_assert(station_sys::mkdir_p(sdir3), "mkdir sdir3")
+  let v1_p3 = sdir3 + "/history-v1-1.db"
+  rhs_seed_real_v1_db(v1_p3, main_p3, w)
+  let w_keep3 = match sql_db::Db::attach_isolated(v1_p3, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w_keep3.set_no_ckpt_on_close(true), "no_ckpt3")
+  debug_assert(match w_keep3.run("UPDATE meta SET value = '2' WHERE key = 'format_version'", []) { Ok(1) => true; _ => false }, "wal fv=2")
+  let wal_p3 = v1_p3 + "-wal"
+  let wal_st3 = match sql_db::file_stat_of(wal_p3) { Some(s) => s; None => panic("missing wal3") }
+  let py_ut = "import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], ns=(t,t))"
+  let pr3 = builders_search::probe_history_sidecar_ownership_snapshot(
+    v1_p3,
+    on_schema_checked=Some(fn() -> Unit {
+      debug_assert(w_keep3.run("UPDATE meta SET value = '9' WHERE key = 'format_version'", []).is_ok(), "postwarm fv=9")
+      debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ut, wal_p3, wal_st3.2.to_string()], 15000).is_ok(), "postwarm restore mtime")
+    }),
+  )
+  debug_assert(match pr3 { Err("sidecar_wal_changed") => true; _ => false }, "post-warmup rewrite with restored mtime rejected")
+  w_keep3.close(); main_db3.close(); host_native::release_shell(); rhs_cleanup(d3)
+
+  // P1-1: verify real SQLite in DELETE journal mode returns (0, -1, -1) from wal_checkpoint_truncate().
+  let d4 = rhs_tmp("v4-delete-mode")
+  debug_assert(host_native::acquire_shell(d4 + "/shell"), "shell d4")
+  let db4 = match sql_db::Db::create_isolated(d4 + "/nonwal.db", 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut jm4 = ""
+  debug_assert(db4.each_row_args("PRAGMA journal_mode=DELETE", [], fn(c : sql_db::RowCursor) -> Unit { jm4 = c.str(0) }).is_ok() && jm4 == "delete", "journal_mode=delete")
+  let (rc4, log4, ckpt4) = db4.wal_checkpoint_truncate()
+  debug_assert(rc4 == 0 && log4 == -1 && ckpt4 == -1, "DELETE mode wal_checkpoint_truncate returns (0, -1, -1)")
+  db4.close(); host_native::release_shell(); rhs_cleanup(d4)
+}
+
+fn rhsv4_snap_with_db_ctime(
+  s : builders_search::HistoryProbeSnapshot,
+  ms : Int64,
+  ns : Int,
+) -> builders_search::HistoryProbeSnapshot {
+  builders_search::HistoryProbeSnapshot::{
+    owned: s.owned,
+    wal_present: s.wal_present,
+    wal_fid: s.wal_fid,
+    wal_size: s.wal_size,
+    wal_mtime_ns: s.wal_mtime_ns,
+    wal_ctime_ms: s.wal_ctime_ms,
+    wal_ctime_nsec: s.wal_ctime_nsec,
+    shm_fid: s.shm_fid,
+    db_size: s.db_size,
+    db_mtime_ns: s.db_mtime_ns,
+    db_ctime_ms: ms,
+    db_ctime_nsec: ns,
+    db_stamp: s.db_stamp,
+  }
+}
+
+fn rhsv4_snap_with_wal_ctime(
+  s : builders_search::HistoryProbeSnapshot,
+  ms : Int64,
+  ns : Int,
+) -> builders_search::HistoryProbeSnapshot {
+  builders_search::HistoryProbeSnapshot::{
+    owned: s.owned,
+    wal_present: s.wal_present,
+    wal_fid: s.wal_fid,
+    wal_size: s.wal_size,
+    wal_mtime_ns: s.wal_mtime_ns,
+    wal_ctime_ms: ms,
+    wal_ctime_nsec: ns,
+    shm_fid: s.shm_fid,
+    db_size: s.db_size,
+    db_mtime_ns: s.db_mtime_ns,
+    db_ctime_ms: s.db_ctime_ms,
+    db_ctime_nsec: s.db_ctime_nsec,
+    db_stamp: s.db_stamp,
+  }
+}

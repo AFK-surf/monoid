@@ -1,11 +1,22 @@
 // Generation pointer, strict filename validation, bounded urgent indexing queue, and
 // zero-PII status/reason classifiers for the persistent transcript `history_sidecar` index
-// (`<data>/search-index/history-v1-<gen>.db` with atomic `<data>/search-index/history-current`).
+// (`<data>/search-index/history-v2-<gen>.db` with atomic `<data>/search-index/history-current`).
 
+import "fs"
+import "host_shim"
+import "ioerr"
 import "sql_db"
 
+pub enum HistoryCurrentRead {
+  Missing
+  V2(Int64)
+  LegacyV1(Int64)
+  UnknownOrError(String)
+}
+
 pub let HISTORY_SIDECAR_CURRENT_FILE : String = "history-current"
-pub let HISTORY_SIDECAR_FILE_PREFIX : String = "history-v1-"
+pub let HISTORY_SIDECAR_FILE_PREFIX : String = "history-v2-"
+let HISTORY_SIDECAR_LEGACY_V1_PREFIX : String = "history-v1-"
 let HISTORY_SIDECAR_URGENT_CAP : Int = 256
 
 /// Sidecar directory for `data`: `<data>/search-index`.
@@ -13,12 +24,12 @@ pub fn history_sidecar_dir(data : String) -> String {
   data + "/search-index"
 }
 
-/// Generation database filename for `gen` (`>= 1`): `history-v1-<gen>.db`.
+/// Generation database filename for `gen` (`>= 1`): `history-v2-<gen>.db`.
 pub fn history_sidecar_gen_filename(gen : Int64) -> String {
   HISTORY_SIDECAR_FILE_PREFIX + gen.to_string() + ".db"
 }
 
-/// Full path to a history sidecar generation database: `<data>/search-index/history-v1-<gen>.db`.
+/// Full path to a history sidecar generation database: `<data>/search-index/history-v2-<gen>.db`.
 pub fn history_sidecar_db_path(data : String, gen : Int64) -> String {
   history_sidecar_dir(data) + "/" + history_sidecar_gen_filename(gen)
 }
@@ -28,12 +39,12 @@ pub fn history_sidecar_current_path(data : String) -> String {
   history_sidecar_dir(data) + "/" + HISTORY_SIDECAR_CURRENT_FILE
 }
 
-/// Clean-shutdown seal filename for `gen` (`>= 1`): `history-v1-<gen>.seal`.
+/// Clean-shutdown seal filename for `gen` (`>= 1`): `history-v2-<gen>.seal`.
 pub fn history_sidecar_seal_filename(gen : Int64) -> String {
   HISTORY_SIDECAR_FILE_PREFIX + gen.to_string() + ".seal"
 }
 
-/// Full path to a history sidecar clean-shutdown seal: `<data>/search-index/history-v1-<gen>.seal`.
+/// Full path to a history sidecar clean-shutdown seal: `<data>/search-index/history-v2-<gen>.seal`.
 pub fn history_sidecar_seal_path(data : String, gen : Int64) -> String {
   history_sidecar_dir(data) + "/" + history_sidecar_seal_filename(gen)
 }
@@ -51,12 +62,11 @@ fn has_unsafe_artifact_chars(s : String) -> Bool {
   false
 }
 
-/// Strictly parses `^history-v1-[0-9]+\.db$` with positive `Int64` generation (rejects `/`, `\`, `..`, NUL, leading zeros).
-pub fn parse_history_sidecar_gen_filename(name : String) -> Option[Int64] {
-  if !name.starts_with(HISTORY_SIDECAR_FILE_PREFIX) || !name.ends_with(".db") || name.length() <= 14 {
+fn parse_history_sidecar_gen_filename_with_prefix(name : String, prefix : String) -> Option[Int64] {
+  if !name.starts_with(prefix) || !name.ends_with(".db") || name.length() <= prefix.length() + 3 {
     return None
   }
-  let digits = name.slice(11, name.length() - 3)
+  let digits = name.slice(prefix.length(), name.length() - 3)
   if digits.length() == 0 || digits.length() > 19 || digits.code_unit_at(0) == 48 {
     return None
   }
@@ -76,51 +86,164 @@ pub fn parse_history_sidecar_gen_filename(name : String) -> Option[Int64] {
   if acc <= 0L { None } else { Some(acc) }
 }
 
-/// Parses `history-v1-<gen>.db`, `history-v1-<gen>.db-wal`, `history-v1-<gen>.db-shm`,
-/// `history-v1-<gen>.seal`, or `history-v1-<gen>.seal.tmp.<suffix>` strictly and returns `<gen>`.
-/// Rejects `/`, `\`, `..`, NUL, and never matches entries/jobs sidecar artifacts.
-pub fn parse_history_sidecar_gen_artifact(name : String) -> Option[Int64] {
+fn is_canonical_pos_u64(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 || n > 20 {
+    return false
+  }
+  if s.code_unit_at(0) == 48 {
+    return false
+  }
+  for i in 0..<n {
+    let cu = s.code_unit_at(i)
+    if cu < 48 || cu > 57 {
+      return false
+    }
+  }
+  if n == 20 {
+    return s <= "18446744073709551615"
+  }
+  true
+}
+
+fn is_valid_seal_tmp_suffix(suffix : String) -> Bool {
+  // Matches `station_sqlite.c`: `<prefix><gen>.seal.tmp.<pid>.<seq>` where both
+  // `pid` (`getpid()`) and `seq` (`++s_seq`) are canonical positive decimal uint64s (>= 1).
+  let mut dot = -1
+  for i in 0..<suffix.length() {
+    if suffix.code_unit_at(i) == 46 {
+      if dot >= 0 {
+        return false
+      }
+      dot = i
+    }
+  }
+  if dot <= 0 || dot + 1 >= suffix.length() {
+    return false
+  }
+  is_canonical_pos_u64(suffix.slice(0, dot)) && is_canonical_pos_u64(suffix.slice(dot + 1, suffix.length()))
+}
+
+fn parse_history_sidecar_gen_artifact_with_prefix(name : String, prefix : String) -> Option[Int64] {
   if has_unsafe_artifact_chars(name) {
     return None
   }
   if name.ends_with(".db-wal") || name.ends_with(".db-shm") {
-    return parse_history_sidecar_gen_filename(name.slice(0, name.length() - 4))
+    return parse_history_sidecar_gen_filename_with_prefix(name.slice(0, name.length() - 4), prefix)
   }
-  if name.ends_with(".seal") && name.length() > 16 {
-    return parse_history_sidecar_gen_filename(name.slice(0, name.length() - 5) + ".db")
+  if name.ends_with(".seal") && name.length() > prefix.length() + 5 {
+    return parse_history_sidecar_gen_filename_with_prefix(name.slice(0, name.length() - 5) + ".db", prefix)
   }
-  if name.starts_with(HISTORY_SIDECAR_FILE_PREFIX) && name.contains(".seal.tmp.") {
+  if name.starts_with(prefix) && name.contains(".seal.tmp.") {
+    let p_len = prefix.length()
     let mut dot = -1
-    for i in 11..<name.length() {
+    for i in p_len..<name.length() {
       if i + 10 <= name.length() && name.slice(i, i + 10) == ".seal.tmp." {
         dot = i
         break
       }
     }
-    if dot > 11 && dot + 10 < name.length() {
+    if dot > p_len && dot + 10 < name.length() {
       let suffix = name.slice(dot + 10, name.length())
-      if has_unsafe_artifact_chars(suffix) {
+      if !is_valid_seal_tmp_suffix(suffix) {
         return None
       }
-      return parse_history_sidecar_gen_filename(name.slice(0, dot) + ".db")
+      return parse_history_sidecar_gen_filename_with_prefix(name.slice(0, dot) + ".db", prefix)
     }
     return None
   }
-  parse_history_sidecar_gen_filename(name)
+  parse_history_sidecar_gen_filename_with_prefix(name, prefix)
 }
 
-/// Reads `<data>/search-index/history-current` strictly and parses its generation number.
-pub fn read_history_sidecar_current(data : String) -> Option[Int64] {
+/// Strictly parses `^history-v2-[0-9]+\.db$` with positive `Int64` generation (rejects `/`, `\`, `..`, NUL, leading zeros).
+pub fn parse_history_sidecar_gen_filename(name : String) -> Option[Int64] {
+  parse_history_sidecar_gen_filename_with_prefix(name, HISTORY_SIDECAR_FILE_PREFIX)
+}
+
+/// Parses `history-v2-<gen>.db`, `history-v2-<gen>.db-wal`, `history-v2-<gen>.db-shm`,
+/// `history-v2-<gen>.seal`, or `history-v2-<gen>.seal.tmp.<suffix>` strictly and returns `<gen>`.
+/// Rejects `/`, `\`, `..`, NUL, and never matches entries/jobs/legacy v1 sidecar artifacts.
+pub fn parse_history_sidecar_gen_artifact(name : String) -> Option[Int64] {
+  parse_history_sidecar_gen_artifact_with_prefix(name, HISTORY_SIDECAR_FILE_PREFIX)
+}
+
+/// Strictly matches superseded `history-v1-<pos-int>.(db|db-wal|db-shm|seal|seal.tmp.<safe>)`
+/// artifacts for cleanup. Never matches `v1-*`, `jobs-v1-*`, or `history-bloom-v1.db`.
+pub fn parse_legacy_history_v1_artifact(name : String) -> Option[Int64] {
+  parse_history_sidecar_gen_artifact_with_prefix(name, HISTORY_SIDECAR_LEGACY_V1_PREFIX)
+}
+
+pub fn history_v1_gen_filename(gen : Int64) -> String {
+  HISTORY_SIDECAR_LEGACY_V1_PREFIX + gen.to_string() + ".db"
+}
+
+/// Returns `true` strictly when `lstat(path)` reports `ErrorKind::NotFound` (never conflates
+/// permission errors, I/O errors, or `NotADirectory` with a missing file).
+pub fn history_path_is_missing(path : String) -> Bool {
+  match host_shim::world() {
+    Some(w) => match fs::lstat(w, path) {
+      Err(e) => ioerr::is_kind(e, ioerr::ErrorKind::NotFound)
+      Ok(_) => false
+    }
+    None => false
+  }
+}
+
+/// Reads `<data>/search-index/history-current` strictly, distinguishing missing files from
+/// symlinks, I/O errors, corrupt content, legacy v1 pointers, and active v2 pointers.
+pub fn read_history_sidecar_current_status(data : String) -> HistoryCurrentRead {
   if data == "" {
-    return None
+    return HistoryCurrentRead::UnknownOrError("empty_data_dir")
   }
-  match sql_db::read_small_file(history_sidecar_current_path(data), 128) {
-    Some(raw) => parse_history_sidecar_gen_filename(raw.trim())
-    None => None
+  let p = history_sidecar_current_path(data)
+  match host_shim::world() {
+    Some(w) => {
+      match fs::lstat(w, p) {
+        Ok(m) => {
+          if m.kind != fs::FileKind::File {
+            return HistoryCurrentRead::UnknownOrError("not_regular_file")
+          }
+        }
+        Err(e) => {
+          if e.kind is ioerr::ErrorKind::NotFound {
+            return HistoryCurrentRead::Missing
+          }
+          return HistoryCurrentRead::UnknownOrError("lstat_failed")
+        }
+      }
+    }
+    None => ()
+  }
+  match sql_db::read_small_file(p, 128) {
+    Some(raw) => {
+      let trimmed = raw.trim()
+      match parse_history_sidecar_gen_filename(trimmed) {
+        Some(g) => HistoryCurrentRead::V2(g)
+        None => match parse_history_sidecar_gen_filename_with_prefix(trimmed, HISTORY_SIDECAR_LEGACY_V1_PREFIX) {
+          Some(g) => HistoryCurrentRead::LegacyV1(g)
+          None => HistoryCurrentRead::UnknownOrError("invalid_current_pointer")
+        }
+      }
+    }
+    None => match host_shim::world() {
+      Some(w) => match fs::lstat(w, p) {
+        Err(e) if e.kind is ioerr::ErrorKind::NotFound => HistoryCurrentRead::Missing
+        _ => HistoryCurrentRead::UnknownOrError("read_failed")
+      }
+      None => HistoryCurrentRead::Missing
+    }
   }
 }
 
-/// Atomically writes `history-v1-<gen>.db` to `<data>/search-index/history-current`.
+/// Reads `<data>/search-index/history-current` strictly and returns `Some(gen)` only for v2 pointers.
+pub fn read_history_sidecar_current(data : String) -> Option[Int64] {
+  match read_history_sidecar_current_status(data) {
+    HistoryCurrentRead::V2(g) => Some(g)
+    _ => None
+  }
+}
+
+/// Atomically writes `history-v2-<gen>.db` to `<data>/search-index/history-current`.
 pub fn write_history_sidecar_current(data : String, gen : Int64) -> Result[Unit, String] {
   if data == "" || gen <= 0L {
     return Err("invalid_history_sidecar_current")
@@ -267,7 +390,7 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     }
     return "sidecar_corrupt"
   }
-  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") {
+  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") || reason.contains("not a database") {
     return "sidecar_corrupt"
   }
   if reason.starts_with("sidecar_error:") {
@@ -278,6 +401,12 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
   }
   if reason == "Invalid time value" || reason.contains("Invalid time") {
     return "invalid_entry_time"
+  }
+  if reason.starts_with("seal_checkpoint_failed:") {
+    return "seal_checkpoint_failed"
+  }
+  if reason.starts_with("post_seal_checkpoint_failed:") {
+    return "post_seal_checkpoint_failed"
   }
   match reason {
     "ok"
@@ -311,6 +440,18 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "invalid_file_stamp"
     | "invalid_entry_time"
     | "low_disk"
+    | "current_read_error"
+    | "readdir_failed"
+    | "gen_overflow"
+    | "pointer_changed"
+    | "db_fsync_failed"
+    | "sidecar_file_replaced"
+    | "sidecar_unreadable"
+    | "seal_file_changed"
+    | "foreign_seal"
+    | "seal_checkpoint_not_wal"
+    | "post_seal_checkpoint_not_wal"
+    | "load_sessions_error"
     | "mkdir_failed"
     | "backoff"
     | "empty"

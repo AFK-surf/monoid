@@ -136,6 +136,21 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         ]))
       }
     }
+  } else if stmt == store::sql_station_overview_by_ws_fallback() {
+    let exact = b3_p_str(p, 0)
+    let lo = b3_p_str(p, 1)
+    let hi = b3_p_str(p, 2)
+    for i in 0..<self.stations.length() {
+      let (addr, kind, json) = self.stations[i]
+      if kind == "overview" && (addr == exact || (addr >= lo && addr < hi)) {
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(addr),
+          base_codec::json_str(kind),
+          base_codec::json_str(json),
+          base_codec::json_null(),
+        ]))
+      }
+    }
   } else if stmt == store::sql_station_doc_one() {
     let want_addr = b3_p_str(p, 0)
     let want_kind = b3_p_str(p, 1)

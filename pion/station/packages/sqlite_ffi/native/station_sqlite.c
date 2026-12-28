@@ -177,9 +177,9 @@ int32_t stq_fsync_file(const char *path) {
 #endif
 }
 
+#ifdef _WIN32
 int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap) {
     if (!path || !path[0] || !buf || cap <= 0) return -1;
-#ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
     if (!n) return -1;
     WCHAR *wide = malloc((size_t)n * sizeof(*wide));
@@ -214,34 +214,10 @@ int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap) {
         }
         total += (int32_t)got;
     }
-#else
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)cap) {
-        close(fd);
-        return -1;
-    }
-    int32_t total = 0;
-    while (total < cap) {
-        ssize_t r = read(fd, buf + total, (size_t)(cap - total));
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return -1;
-        }
-        if (r == 0) {
-            close(fd);
-            return total;
-        }
-        total += (int32_t)r;
-    }
-    uint8_t extra = 0;
-    ssize_t r = read(fd, &extra, 1);
-    close(fd);
-    return (r == 0) ? total : -1;
-#endif
 }
+#else
+int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap);
+#endif
 
 int32_t stq_write_file_atomic(const char *path, const uint8_t *buf, int32_t len) {
     if (!path || !path[0] || (!buf && len > 0) || len < 0) return 0;
@@ -368,25 +344,37 @@ static uint32_t stq_be32(const uint8_t *p) {
 // drops every lock SQLite holds on that inode (.db or .db-shm), causing SIGBUS in
 // walFindFrame when another connection truncates -shm. Track open stq_open() handles
 // per (dev, ino) under a leaf mutex (never nested with g_table_lock) and read via
-// cached O_RDONLY fds + pread(), closing them only after open_dbs reaches 0.
+// cached O_RDONLY fds + pread(). Every cached FD keeps one pre-reserved slot in
+// g_opening_retired and is pushed there on release (zero realloc/OOM on close).
 typedef struct stq_stamp_inode {
     dev_t dev;
     ino_t ino;
     uint32_t open_dbs;
     int db_fd;
     int shm_fd;
+    int has_shm_id;
     dev_t shm_dev;
     ino_t shm_ino;
-    int *retired_fds;
-    size_t retired_len;
-    size_t retired_cap;
+    char *db_path;
 } stq_stamp_inode_t;
+
+typedef struct stq_deferred_fd {
+    int fd;
+    dev_t dev;
+    ino_t ino;
+    int has_id; /* 0 = unknown, 1 = plain small file, 2 = quarantined mismatched inode */
+} stq_deferred_fd_t;
 
 static stq_lock_t g_stamp_lock = STQ_LOCK_INIT;
 static int32_t g_stamp_opening = 0;
+static uint64_t g_stamp_open_gen = 0;
 static stq_stamp_inode_t *g_stamp_inodes = NULL;
 static size_t g_stamp_len = 0;
 static size_t g_stamp_cap = 0;
+static stq_deferred_fd_t *g_opening_retired = NULL;
+static size_t g_opening_retired_len = 0;
+static size_t g_opening_retired_reserved = 0;
+static size_t g_opening_retired_cap = 0;
 
 static int stq_stamp_path_eligible(const char *path) {
     return path != NULL && path[0] != '\0' && strcmp(path, ":memory:") != 0 && strncmp(path, "file:", 5u) != 0;
@@ -394,7 +382,11 @@ static int stq_stamp_path_eligible(const char *path) {
 
 static int stq_stamp_stat_reg(const char *path, dev_t *out_dev, ino_t *out_ino) {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_ino == 0) {
+    int rc;
+    do {
+        rc = stat(path, &st);
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0 || !S_ISREG(st.st_mode) || st.st_ino == 0) {
         return 0;
     }
     *out_dev = st.st_dev;
@@ -409,6 +401,77 @@ static size_t stq_stamp_find_locked(dev_t dev, ino_t ino) {
         }
     }
     return (size_t)-1;
+}
+
+static size_t stq_stamp_find_any_locked(dev_t dev, ino_t ino) {
+    for (size_t i = 0; i < g_stamp_len; i++) {
+        if (g_stamp_inodes[i].dev == dev && g_stamp_inodes[i].ino == ino) {
+            return i;
+        }
+        if (g_stamp_inodes[i].has_shm_id &&
+            g_stamp_inodes[i].shm_dev == dev &&
+            g_stamp_inodes[i].shm_ino == ino) {
+            return i;
+        }
+    }
+    return (size_t)-1;
+}
+
+static size_t stq_stamp_find_other_locked(size_t skip_idx, dev_t dev, ino_t ino) {
+    for (size_t i = 0; i < g_stamp_len; i++) {
+        if (i == skip_idx) continue;
+        if (g_stamp_inodes[i].dev == dev && g_stamp_inodes[i].ino == ino) {
+            return i;
+        }
+        if (g_stamp_inodes[i].has_shm_id &&
+            g_stamp_inodes[i].shm_dev == dev &&
+            g_stamp_inodes[i].shm_ino == ino) {
+            return i;
+        }
+    }
+    return (size_t)-1;
+}
+
+static int stq_stamp_note_shm_locked(size_t idx, const char *path, dev_t db_dev, ino_t db_ino) {
+    stq_stamp_inode_t *e = &g_stamp_inodes[idx];
+    if (e->db_path == NULL && path != NULL && path[0] != '\0') {
+        size_t len = strlen(path) + 1u;
+        char *copy = (char *)malloc(len);
+        if (copy != NULL) {
+            memcpy(copy, path, len);
+            e->db_path = copy;
+        }
+    }
+    if (e->has_shm_id) {
+        return 1;
+    }
+    if (e->db_path == NULL) {
+        return 0;
+    }
+    size_t plen = strlen(e->db_path);
+    char stack_shm[512];
+    char *shm_path = stack_shm;
+    int heap_shm = 0;
+    if (plen + 5u > sizeof(stack_shm)) {
+        shm_path = (char *)malloc(plen + 5u);
+        if (shm_path == NULL) return 0;
+        heap_shm = 1;
+    }
+    memcpy(shm_path, e->db_path, plen);
+    memcpy(shm_path + plen, "-shm", 5u);
+    dev_t s_dev = 0, p_dev = 0;
+    ino_t s_ino = 0, p_ino = 0;
+    int noted = 0;
+    if (stq_stamp_stat_reg(shm_path, &s_dev, &s_ino) &&
+        stq_stamp_stat_reg(e->db_path, &p_dev, &p_ino) &&
+        p_dev == db_dev && p_ino == db_ino) {
+        e->has_shm_id = 1;
+        e->shm_dev = s_dev;
+        e->shm_ino = s_ino;
+        noted = 1;
+    }
+    if (heap_shm) free(shm_path);
+    return noted;
 }
 
 static int stq_stamp_acquire_locked(dev_t dev, ino_t ino) {
@@ -432,30 +495,15 @@ static int stq_stamp_acquire_locked(dev_t dev, ino_t ino) {
     e->open_dbs = 1u;
     e->db_fd = -1;
     e->shm_fd = -1;
+    e->has_shm_id = 0;
     e->shm_dev = 0;
     e->shm_ino = 0;
-    e->retired_fds = NULL;
-    e->retired_len = 0u;
-    e->retired_cap = 0u;
+    e->db_path = NULL;
     return 1;
 }
 
-static int stq_stamp_retire_fd_locked(stq_stamp_inode_t *e, int fd) {
-    if (fd < 0) {
-        return 1;
-    }
-    if (e->retired_len == e->retired_cap) {
-        size_t next_cap = e->retired_cap == 0u ? 4u : e->retired_cap * 2u;
-        int *next = (int *)realloc(e->retired_fds, next_cap * sizeof(*next));
-        if (next == NULL) {
-            return 0;
-        }
-        e->retired_fds = next;
-        e->retired_cap = next_cap;
-    }
-    e->retired_fds[e->retired_len++] = fd;
-    return 1;
-}
+static void stq_push_opening_retired_from_reserved_locked(int fd, dev_t dev, ino_t ino, int has_id);
+static void stq_drain_opening_retired_locked(void);
 
 static void stq_stamp_release_locked(dev_t dev, ino_t ino) {
     size_t idx = stq_stamp_find_locked(dev, ino);
@@ -467,22 +515,250 @@ static void stq_stamp_release_locked(dev_t dev, ino_t ino) {
         e->open_dbs--;
         return;
     }
-    if (e->db_fd >= 0) {
-        close(e->db_fd);
-    }
-    if (e->shm_fd >= 0) {
-        close(e->shm_fd);
-    }
-    for (size_t i = 0; i < e->retired_len; i++) {
-        if (e->retired_fds[i] >= 0) {
-            close(e->retired_fds[i]);
-        }
-    }
-    free(e->retired_fds);
+    int old_db_fd = e->db_fd;
+    int old_shm_fd = e->shm_fd;
+    dev_t old_shm_dev = e->shm_dev;
+    ino_t old_shm_ino = e->shm_ino;
+    char *old_path = e->db_path;
     g_stamp_len--;
     if (idx < g_stamp_len) {
         g_stamp_inodes[idx] = g_stamp_inodes[g_stamp_len];
     }
+    free(old_path);
+    if (old_db_fd >= 0) {
+        stq_push_opening_retired_from_reserved_locked(old_db_fd, dev, ino, 1);
+    }
+    if (old_shm_fd >= 0) {
+        stq_push_opening_retired_from_reserved_locked(old_shm_fd, old_shm_dev, old_shm_ino, 1);
+    }
+    stq_drain_opening_retired_locked();
+}
+
+static int stq_reserve_opening_retired_locked(void) {
+    size_t used = g_opening_retired_len + g_opening_retired_reserved;
+    if (used < g_opening_retired_len) {
+        return 0;
+    }
+    size_t need = used + 1u;
+    if (need < used) {
+        return 0;
+    }
+    if (need <= g_opening_retired_cap) {
+        g_opening_retired_reserved++;
+        return 1;
+    }
+    size_t next_cap = g_opening_retired_cap == 0u ? 4u : g_opening_retired_cap;
+    while (next_cap < need) {
+        if (next_cap > SIZE_MAX / 2u) {
+            return 0;
+        }
+        next_cap *= 2u;
+    }
+    stq_deferred_fd_t *next = (stq_deferred_fd_t *)realloc(g_opening_retired, next_cap * sizeof(*next));
+    if (next == NULL) {
+        return 0;
+    }
+    g_opening_retired = next;
+    g_opening_retired_cap = next_cap;
+    g_opening_retired_reserved++;
+    return 1;
+}
+
+static void stq_unreserve_opening_retired_locked(void) {
+    if (g_opening_retired_reserved > 0u) {
+        g_opening_retired_reserved--;
+    }
+}
+
+static void stq_push_opening_retired_from_reserved_locked(int fd, dev_t dev, ino_t ino, int has_id) {
+    if (g_opening_retired_reserved > 0u) {
+        g_opening_retired_reserved--;
+    }
+    if (fd < 0 || g_opening_retired_len >= g_opening_retired_cap) {
+        return;
+    }
+    stq_deferred_fd_t *slot = &g_opening_retired[g_opening_retired_len++];
+    slot->fd = fd;
+    slot->dev = dev;
+    slot->ino = ino;
+    slot->has_id = has_id;
+}
+
+static int stq_opening_retired_has_inode_locked(dev_t dev, ino_t ino) {
+    for (size_t j = 0u; j < g_opening_retired_len; j++) {
+        if (g_opening_retired[j].has_id == 2 &&
+            g_opening_retired[j].dev == dev &&
+            g_opening_retired[j].ino == ino) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void stq_retire_mismatched_fd_from_reserved_locked(int fd, int fstat_ok, dev_t dev, ino_t ino) {
+    if (fd < 0) {
+        stq_unreserve_opening_retired_locked();
+        return;
+    }
+    if (fstat_ok) {
+        int has_id = (stq_stamp_find_any_locked(dev, ino) != (size_t)-1) ? 1 : 2;
+        stq_push_opening_retired_from_reserved_locked(fd, dev, ino, has_id);
+        return;
+    }
+    stq_push_opening_retired_from_reserved_locked(fd, 0, 0, 0);
+}
+
+static void stq_drain_opening_retired_locked(void) {
+    if (g_stamp_opening != 0 || g_opening_retired_len == 0u) {
+        return;
+    }
+    size_t keep = 0u;
+    for (size_t j = 0u; j < g_opening_retired_len; j++) {
+        stq_deferred_fd_t item = g_opening_retired[j];
+        if (item.has_id == 1) {
+            if (stq_stamp_find_any_locked(item.dev, item.ino) == (size_t)-1) {
+                close(item.fd);
+            } else {
+                g_opening_retired[keep++] = item;
+            }
+        } else if (g_stamp_len == 0u) {
+            close(item.fd);
+        } else {
+            g_opening_retired[keep++] = item;
+        }
+    }
+    g_opening_retired_len = keep;
+}
+
+int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap) {
+    if (!path || !path[0] || !buf || cap <= 0) return -1;
+    size_t plen = strlen(path);
+    if (plen >= 4u && strcmp(path + plen - 4u, "-shm") == 0) {
+        return -1;
+    }
+    struct stat lst;
+    int lrc;
+    do {
+        lrc = lstat(path, &lst);
+    } while (lrc != 0 && errno == EINTR);
+    if (lrc != 0 || !S_ISREG(lst.st_mode) || lst.st_size < 0 || lst.st_size > (off_t)cap || lst.st_nlink != 1) {
+        return -1;
+    }
+    stq_lock(&g_stamp_lock);
+    if (stq_stamp_find_any_locked(lst.st_dev, lst.st_ino) != (size_t)-1 ||
+        stq_opening_retired_has_inode_locked(lst.st_dev, lst.st_ino)) {
+        stq_unlock(&g_stamp_lock);
+        return -1;
+    }
+    if (!stq_reserve_opening_retired_locked()) {
+        stq_unlock(&g_stamp_lock);
+        return -1;
+    }
+    int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open(path, flags);
+    if (fd < 0) {
+        stq_unreserve_opening_retired_locked();
+        stq_drain_opening_retired_locked();
+        stq_unlock(&g_stamp_lock);
+        return -1;
+    }
+    struct stat st;
+    int fstat_rc;
+    do {
+        fstat_rc = fstat(fd, &st);
+    } while (fstat_rc != 0 && errno == EINTR);
+    int fstat_ok = (fstat_rc == 0);
+    size_t open_fidx = fstat_ok ? stq_stamp_find_any_locked(st.st_dev, st.st_ino) : (size_t)-1;
+    int open_quarantined = fstat_ok ? stq_opening_retired_has_inode_locked(st.st_dev, st.st_ino) : 0;
+    int is_plain_small = fstat_ok && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+                         st.st_size <= (off_t)cap && st.st_nlink == 1 &&
+                         open_fidx == (size_t)-1 && !open_quarantined;
+    int is_same_unlinked_small = fstat_ok && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+                                 st.st_size <= (off_t)cap && st.st_nlink == 0 &&
+                                 st.st_dev == lst.st_dev && st.st_ino == lst.st_ino &&
+                                 open_fidx == (size_t)-1 && !open_quarantined;
+    if (!is_plain_small) {
+        if (is_same_unlinked_small) {
+            if (g_stamp_opening == 0) {
+                close(fd);
+                stq_unreserve_opening_retired_locked();
+            } else {
+                stq_push_opening_retired_from_reserved_locked(fd, st.st_dev, st.st_ino, 1);
+            }
+        } else if (open_fidx != (size_t)-1) {
+            stq_push_opening_retired_from_reserved_locked(fd, st.st_dev, st.st_ino, 1);
+        } else if (g_stamp_len > 0u || g_stamp_opening > 0) {
+            stq_push_opening_retired_from_reserved_locked(fd, 0, 0, 0);
+        } else {
+            close(fd);
+            stq_unreserve_opening_retired_locked();
+        }
+        stq_drain_opening_retired_locked();
+        stq_unlock(&g_stamp_lock);
+        return -1;
+    }
+    if (st.st_dev != lst.st_dev || st.st_ino != lst.st_ino) {
+        if (g_stamp_opening == 0) {
+            close(fd);
+            stq_unreserve_opening_retired_locked();
+        } else {
+            stq_push_opening_retired_from_reserved_locked(fd, st.st_dev, st.st_ino, 1);
+        }
+        stq_drain_opening_retired_locked();
+        stq_unlock(&g_stamp_lock);
+        return -1;
+    }
+    uint64_t gen_before = g_stamp_open_gen;
+    stq_unlock(&g_stamp_lock);
+
+    int32_t total = 0;
+    int ok = 1;
+    while (total < cap) {
+        ssize_t r = read(fd, buf + total, (size_t)(cap - total));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+            break;
+        }
+        if (r == 0) {
+            break;
+        }
+        total += (int32_t)r;
+    }
+    if (ok && total == cap) {
+        uint8_t extra = 0;
+        ssize_t r;
+        do {
+            r = read(fd, &extra, 1);
+        } while (r < 0 && errno == EINTR);
+        if (r != 0) ok = 0;
+    }
+
+    stq_lock(&g_stamp_lock);
+    size_t close_fidx = stq_stamp_find_any_locked(st.st_dev, st.st_ino);
+    int close_quarantined = stq_opening_retired_has_inode_locked(st.st_dev, st.st_ino);
+    if (close_fidx == (size_t)-1 && !close_quarantined && g_stamp_opening == 0 && g_stamp_open_gen == gen_before) {
+        close(fd);
+        stq_unreserve_opening_retired_locked();
+    } else if (close_fidx != (size_t)-1) {
+        stq_push_opening_retired_from_reserved_locked(fd, st.st_dev, st.st_ino, 1);
+    } else if (close_quarantined) {
+        stq_push_opening_retired_from_reserved_locked(fd, st.st_dev, st.st_ino, 2);
+    } else if (g_stamp_opening > 0) {
+        stq_push_opening_retired_from_reserved_locked(fd, st.st_dev, st.st_ino, 1);
+    } else {
+        close(fd);
+        stq_unreserve_opening_retired_locked();
+    }
+    stq_drain_opening_retired_locked();
+    stq_unlock(&g_stamp_lock);
+    return ok ? total : -1;
 }
 
 static int stq_open_ro_cloexec(const char *path) {
@@ -508,6 +784,117 @@ static int stq_pread_head_exact(int fd, uint8_t *buf, size_t len) {
     }
     return 1;
 }
+
+static int stq_file_stamp_tracked_locked(
+    const char *path,
+    const char *shm_path,
+    dev_t db_dev,
+    ino_t db_ino,
+    int has_pre_hdr,
+    uint8_t hdr[100],
+    uint8_t shm[96]
+) {
+    static const char k_magic[16] = "SQLite format 3";
+    size_t idx = stq_stamp_find_locked(db_dev, db_ino);
+    if (idx == (size_t)-1 || g_stamp_inodes[idx].open_dbs == 0u) {
+        return 0;
+    }
+    stq_stamp_inode_t *e = &g_stamp_inodes[idx];
+    int have_hdr = 0;
+    if (has_pre_hdr) {
+        have_hdr = 1;
+    } else {
+        if (e->db_fd < 0) {
+            if (!stq_reserve_opening_retired_locked()) {
+                return 0;
+            }
+            int fd = stq_open_ro_cloexec(path);
+            if (fd < 0) {
+                stq_unreserve_opening_retired_locked();
+                return 0;
+            }
+            struct stat fst;
+            int frc;
+            do {
+                frc = fstat(fd, &fst);
+            } while (frc != 0 && errno == EINTR);
+            int fstat_ok = (frc == 0);
+            if (fstat_ok && S_ISREG(fst.st_mode) && fst.st_dev == db_dev && fst.st_ino == db_ino) {
+                e->db_fd = fd; /* Keeps its pre-reserved g_opening_retired slot until stq_stamp_release_locked. */
+            } else {
+                stq_retire_mismatched_fd_from_reserved_locked(fd, fstat_ok, fstat_ok ? fst.st_dev : 0, fstat_ok ? fst.st_ino : 0);
+                return 0;
+            }
+        }
+        if (e->db_fd >= 0 && stq_pread_head_exact(e->db_fd, hdr, 100u)) {
+            have_hdr = 1;
+        }
+    }
+    if (have_hdr && memcmp(hdr, k_magic, sizeof(k_magic)) == 0) {
+        uint8_t write_ver = hdr[18];
+        uint8_t read_ver = hdr[19];
+        if (write_ver == 1u && read_ver == 1u) {
+            return 1;
+        }
+        if (write_ver == 2u && read_ver == 2u) {
+            dev_t s_dev = 0;
+            ino_t s_ino = 0;
+            if (stq_stamp_stat_reg(shm_path, &s_dev, &s_ino)) {
+                /* Once recorded, (shm_dev, shm_ino) is immutable while open_dbs > 0; reject drift. */
+                if (e->has_shm_id && (e->shm_dev != s_dev || e->shm_ino != s_ino)) {
+                    return 0;
+                }
+                int shm_ready = 1;
+                if (e->shm_fd < 0) {
+                    if (stq_stamp_find_other_locked(idx, s_dev, s_ino) != (size_t)-1 ||
+                        stq_opening_retired_has_inode_locked(s_dev, s_ino)) {
+                        return 0;
+                    }
+                    if (!stq_reserve_opening_retired_locked()) {
+                        return 0;
+                    }
+                    int sfd = stq_open_ro_cloexec(shm_path);
+                    if (sfd < 0) {
+                        stq_unreserve_opening_retired_locked();
+                        shm_ready = 0;
+                    } else {
+                        struct stat sfst;
+                        int sfrc;
+                        do {
+                            sfrc = fstat(sfd, &sfst);
+                        } while (sfrc != 0 && errno == EINTR);
+                        int sfstat_ok = (sfrc == 0);
+                        if (sfstat_ok && S_ISREG(sfst.st_mode) &&
+                            sfst.st_dev == s_dev && sfst.st_ino == s_ino) {
+                            int other_after = (stq_stamp_find_other_locked(idx, s_dev, s_ino) != (size_t)-1);
+                            int shm_quarantined = stq_opening_retired_has_inode_locked(s_dev, s_ino);
+                            dev_t p_dev = 0;
+                            ino_t p_ino = 0;
+                            int path_ok = stq_stamp_stat_reg(path, &p_dev, &p_ino) &&
+                                          p_dev == db_dev && p_ino == db_ino;
+                            if (!other_after && !shm_quarantined && path_ok) {
+                                e->shm_fd = sfd; /* Keeps its pre-reserved g_opening_retired slot until stq_stamp_release_locked. */
+                                e->has_shm_id = 1;
+                                e->shm_dev = s_dev;
+                                e->shm_ino = s_ino;
+                            } else {
+                                stq_retire_mismatched_fd_from_reserved_locked(sfd, 1, sfst.st_dev, sfst.st_ino);
+                                shm_ready = 0;
+                            }
+                        } else {
+                            stq_retire_mismatched_fd_from_reserved_locked(sfd, sfstat_ok, sfstat_ok ? sfst.st_dev : 0, sfstat_ok ? sfst.st_ino : 0);
+                            shm_ready = 0;
+                        }
+                    }
+                }
+                if (shm_ready && e->shm_fd >= 0 && stq_pread_head_exact(e->shm_fd, shm, 96u)) {
+                    return 2;
+                }
+            }
+        }
+    }
+    return 0;
+}
 #endif
 
 static int stq_decode_file_stamp(
@@ -532,7 +919,9 @@ static int stq_decode_file_stamp(
         return 1;
     }
     if (mode == 2) {
-        if (memcmp(shm, shm + 48, 48u) != 0) return 0;
+        for (size_t i = 0; i < 48u; i++) {
+            if (shm[i] != shm[48u + i]) return 0;
+        }
         uint32_t i_version = 0, i_change = 0, mx_frame = 0, n_page = 0;
         uint32_t f_cksum0 = 0, f_cksum1 = 0, salt0 = 0, salt1 = 0;
         uint16_t sz_page = 0;
@@ -619,63 +1008,7 @@ int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64
     stq_lock(&g_stamp_lock);
     size_t idx = stq_stamp_find_locked(db_dev, db_ino);
     if (idx != (size_t)-1 && g_stamp_inodes[idx].open_dbs > 0u) {
-        stq_stamp_inode_t *e = &g_stamp_inodes[idx];
-        if (e->db_fd < 0) {
-            int fd = stq_open_ro_cloexec(path);
-            if (fd >= 0) {
-                struct stat fst;
-                if (fstat(fd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_dev == db_dev && fst.st_ino == db_ino) {
-                    e->db_fd = fd;
-                } else {
-                    (void)stq_stamp_retire_fd_locked(e, fd);
-                }
-            }
-        }
-        if (e->db_fd >= 0 && stq_pread_head_exact(e->db_fd, hdr, sizeof(hdr)) &&
-            memcmp(hdr, k_magic, sizeof(k_magic)) == 0) {
-            uint8_t write_ver = hdr[18];
-            uint8_t read_ver = hdr[19];
-            if (write_ver == 1u && read_ver == 1u) {
-                mode = 1;
-            } else if (write_ver == 2u && read_ver == 2u) {
-                dev_t s_dev = 0;
-                ino_t s_ino = 0;
-                if (stq_stamp_stat_reg(shm_path, &s_dev, &s_ino)) {
-                    int shm_ready = 1;
-                    if (e->shm_fd < 0 || e->shm_dev != s_dev || e->shm_ino != s_ino) {
-                        if (e->shm_fd >= 0) {
-                            if (!stq_stamp_retire_fd_locked(e, e->shm_fd)) {
-                                shm_ready = 0;
-                            } else {
-                                e->shm_fd = -1;
-                                e->shm_dev = 0;
-                                e->shm_ino = 0;
-                            }
-                        }
-                        if (shm_ready) {
-                            int sfd = stq_open_ro_cloexec(shm_path);
-                            if (sfd >= 0) {
-                                struct stat sfst;
-                                if (fstat(sfd, &sfst) == 0 && S_ISREG(sfst.st_mode) &&
-                                    sfst.st_dev == s_dev && sfst.st_ino == s_ino) {
-                                    e->shm_fd = sfd;
-                                    e->shm_dev = s_dev;
-                                    e->shm_ino = s_ino;
-                                } else {
-                                    (void)stq_stamp_retire_fd_locked(e, sfd);
-                                    shm_ready = 0;
-                                }
-                            } else {
-                                shm_ready = 0;
-                            }
-                        }
-                    }
-                    if (shm_ready && e->shm_fd >= 0 && stq_pread_head_exact(e->shm_fd, shm, sizeof(shm))) {
-                        mode = 2;
-                    }
-                }
-            }
-        }
+        mode = stq_file_stamp_tracked_locked(path, shm_path, db_dev, db_ino, 0, hdr, shm);
     } else if (g_stamp_opening == 0) {
         if (stq_read_head_exact(path, hdr, sizeof(hdr)) && memcmp(hdr, k_magic, sizeof(k_magic)) == 0) {
             uint8_t write_ver = hdr[18];
@@ -748,7 +1081,24 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
 extern int sqlite3_close_v2(sqlite3 *db);
 #ifndef STQ_USE_SF_SQLITE3
+typedef struct sqlite3_io_methods sqlite3_io_methods;
+typedef struct sqlite3_file sqlite3_file;
+struct sqlite3_file {
+    const sqlite3_io_methods *pMethods;
+};
+struct sqlite3_io_methods {
+    int iVersion;
+    int (*xClose)(sqlite3_file *);
+    int (*xRead)(sqlite3_file *, void *, int iAmt, int64_t iOfst);
+    int (*xWrite)(sqlite3_file *, const void *, int iAmt, int64_t iOfst);
+    int (*xTruncate)(sqlite3_file *, int64_t size);
+    int (*xSync)(sqlite3_file *, int flags);
+};
 extern int sqlite3_db_config(sqlite3 *db, int op, ...);
+extern int sqlite3_file_control(sqlite3 *db, const char *zDbName, int op, void *pArg);
+#define STQ_SQLITE_OK 0
+#define STQ_SQLITE_SYNC_NORMAL 0x00002
+#define STQ_SQLITE_FCNTL_FILE_POINTER 7
 #define STQ_SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE 1006
 #define STQ_SQLITE_DBCONFIG_ENABLE_QPSG 1007
 #endif
@@ -804,6 +1154,7 @@ extern void *sqlite3_vfs_find(const char *zVfsName);
 extern void *sqlite3_wal_hook(sqlite3 *db, int (*cb)(void *, sqlite3 *, const char *, int), void *arg);
 
 #define STQ_SQLITE_TRANSIENT ((void (*)(void *))-1)
+#define STQ_SQLITE_BUSY   5
 #define STQ_SQLITE_NOMEM  7
 #define STQ_SQLITE_MISUSE 21
 
@@ -843,7 +1194,8 @@ typedef struct stq_db_slot {
     uint32_t gen; // atomic (relaxed), written under g_table_lock
     int32_t busy_timeout_ms; // atomic (relaxed), written under g_table_lock
 #ifndef _WIN32
-    int stamp_tracked; // written/read only under g_table_lock
+    int stamp_tracked; // atomic (relaxed): set in stq_open before publishing gen/ptr, cleared in stq_close after gen bump
+    int shm_noted; // atomic (relaxed): 1 once this slot's inode entry has recorded its SHM (dev, ino)
     dev_t stamp_dev;
     ino_t stamp_ino;
 #endif
@@ -855,6 +1207,9 @@ typedef struct stq_stmt_slot {
     uint32_t gen; // atomic (relaxed), written under g_table_lock
     int64_t db; // atomic (relaxed), written under g_table_lock: the connection's handle it was prepared on
     uint32_t ddl; // atomic (relaxed), written under g_table_lock: it may change the schema (`stq_sql_ddl`)
+#ifndef _WIN32
+    int shm_stepped; // atomic (relaxed): cleared on prepare/reset, set on first step to note late SHM once
+#endif
     STQ_OWNER_FIELD
 } stq_stmt_slot_t;
 
@@ -2122,8 +2477,11 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         had_pre = stq_stamp_stat_reg(path, &pre_dev, &pre_ino);
         stq_lock(&g_stamp_lock);
         g_stamp_opening++;
-        if (had_pre) {
-            had_pre = stq_stamp_acquire_locked(pre_dev, pre_ino);
+        if (had_pre && !stq_stamp_acquire_locked(pre_dev, pre_ino)) {
+            g_stamp_opening--;
+            stq_drain_opening_retired_locked();
+            stq_unlock(&g_stamp_lock);
+            return -(int64_t)STQ_SQLITE_NOMEM;
         }
         stq_unlock(&g_stamp_lock);
     }
@@ -2141,6 +2499,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             if (had_pre) {
                 stq_stamp_release_locked(pre_dev, pre_ino);
             }
+            stq_drain_opening_retired_locked();
             stq_unlock(&g_stamp_lock);
         }
 #endif
@@ -2148,6 +2507,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
     }
 #ifndef _WIN32
     int stamp_tracked = 0;
+    int shm_noted = 0;
     dev_t stamp_dev = 0;
     ino_t stamp_ino = 0;
     if (stamp_eligible) {
@@ -2160,16 +2520,33 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             stamp_tracked = 1;
             stamp_dev = pre_dev;
             stamp_ino = pre_ino;
-        } else {
-            if (had_post) {
-                stamp_tracked = stq_stamp_acquire_locked(post_dev, post_ino);
-                stamp_dev = post_dev;
-                stamp_ino = post_ino;
+        } else if (!had_pre && had_post) {
+            if (!stq_stamp_acquire_locked(post_dev, post_ino)) {
+                stq_drain_opening_retired_locked();
+                stq_unlock(&g_stamp_lock);
+                sqlite3_close_v2(db);
+                return -(int64_t)STQ_SQLITE_NOMEM;
             }
+            stamp_tracked = 1;
+            stamp_dev = post_dev;
+            stamp_ino = post_ino;
+        } else {
             if (had_pre) {
                 stq_stamp_release_locked(pre_dev, pre_ino);
             }
+            stq_drain_opening_retired_locked();
+            stq_unlock(&g_stamp_lock);
+            sqlite3_close_v2(db);
+            return -(int64_t)STQ_SQLITE_BUSY;
         }
+        if (stamp_tracked) {
+            size_t sidx = stq_stamp_find_locked(stamp_dev, stamp_ino);
+            if (sidx != (size_t)-1) {
+                shm_noted = stq_stamp_note_shm_locked(sidx, path, stamp_dev, stamp_ino);
+            }
+            g_stamp_open_gen++;
+        }
+        stq_drain_opening_retired_locked();
         stq_unlock(&g_stamp_lock);
     }
 #endif
@@ -2187,6 +2564,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         if (stamp_tracked) {
             stq_lock(&g_stamp_lock);
             stq_stamp_release_locked(stamp_dev, stamp_ino);
+            stq_drain_opening_retired_locked();
             stq_unlock(&g_stamp_lock);
         }
 #endif
@@ -2200,9 +2578,10 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             uint32_t gen = bump_gen(STQ_LOAD(g_dbs[i].gen));
             STQ_STORE(g_dbs[i].busy_timeout_ms, busy_timeout_ms > 0 ? busy_timeout_ms : 0);
 #ifndef _WIN32
-            g_dbs[i].stamp_tracked = stamp_tracked;
-            g_dbs[i].stamp_dev = stamp_dev;
-            g_dbs[i].stamp_ino = stamp_ino;
+            STQ_STORE(g_dbs[i].stamp_tracked, stamp_tracked);
+            STQ_STORE(g_dbs[i].shm_noted, shm_noted);
+            STQ_STORE(g_dbs[i].stamp_dev, stamp_dev);
+            STQ_STORE(g_dbs[i].stamp_ino, stamp_ino);
 #endif
             STQ_OWNER_SET(g_dbs[i]);
             STQ_STORE(g_dbs[i].ptr, db);
@@ -2224,6 +2603,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         if (stamp_tracked) {
             stq_lock(&g_stamp_lock);
             stq_stamp_release_locked(stamp_dev, stamp_ino);
+            stq_drain_opening_retired_locked();
             stq_unlock(&g_stamp_lock);
         }
 #endif
@@ -2355,16 +2735,19 @@ int32_t stq_close(int64_t db_h) {
     if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
         db = STQ_LOAD(g_dbs[slot].ptr);
 #ifndef _WIN32
-        stamp_tracked = g_dbs[slot].stamp_tracked;
-        stamp_dev = g_dbs[slot].stamp_dev;
-        stamp_ino = g_dbs[slot].stamp_ino;
-        g_dbs[slot].stamp_tracked = 0;
-        g_dbs[slot].stamp_dev = 0;
-        g_dbs[slot].stamp_ino = 0;
+        stamp_tracked = STQ_LOAD(g_dbs[slot].stamp_tracked);
+        stamp_dev = STQ_LOAD(g_dbs[slot].stamp_dev);
+        stamp_ino = STQ_LOAD(g_dbs[slot].stamp_ino);
 #endif
         // (the generation first: a stale lookup from here on fails before it could read the pointer)
         STQ_STORE(g_dbs[slot].gen, bump_gen(gen));
         STQ_STORE(g_dbs[slot].ptr, (sqlite3 *)NULL);
+#ifndef _WIN32
+        STQ_STORE(g_dbs[slot].stamp_tracked, 0);
+        STQ_STORE(g_dbs[slot].shm_noted, 0);
+        STQ_STORE(g_dbs[slot].stamp_dev, (dev_t)0);
+        STQ_STORE(g_dbs[slot].stamp_ino, (ino_t)0);
+#endif
         STQ_STORE(g_dbs[slot].busy_timeout_ms, 0);
         STQ_STORE(g_db_mem_bytes[slot], (int64_t)0);
         STQ_STORE(g_db_schema_bytes[slot], (int64_t)0);
@@ -2387,10 +2770,99 @@ int32_t stq_close(int64_t db_h) {
     if (stamp_tracked) {
         stq_lock(&g_stamp_lock);
         stq_stamp_release_locked(stamp_dev, stamp_ino);
+        stq_drain_opening_retired_locked();
         stq_unlock(&g_stamp_lock);
     }
 #endif
     return close_rc;
+}
+
+int32_t stq_sync_main(int64_t db_h) {
+#ifdef STQ_USE_SF_SQLITE3
+    (void)db_h;
+    return 0;
+#else
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+    sqlite3_file *pFile = NULL;
+    int rc = sqlite3_file_control(db, "main", STQ_SQLITE_FCNTL_FILE_POINTER, &pFile);
+    if (rc != STQ_SQLITE_OK || pFile == NULL || pFile->pMethods == NULL || pFile->pMethods->xSync == NULL) {
+        return 0;
+    }
+    return pFile->pMethods->xSync(pFile, STQ_SQLITE_SYNC_NORMAL) == STQ_SQLITE_OK ? 1 : 0;
+#endif
+}
+
+int32_t stq_file_stamp_handle(
+    int64_t db_h,
+    const char *path,
+    int64_t *out_w0,
+    int64_t *out_w1,
+    int64_t *out_w2,
+    int64_t *out_w3
+) {
+    if (path == NULL || path[0] == '\0' || out_w0 == NULL || out_w1 == NULL || out_w2 == NULL || out_w3 == NULL) {
+        return 0;
+    }
+    uint32_t slot = 0, gen = 0;
+    if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
+        return 0;
+    }
+    // (no lock: the file's head says why; single-owner contract as lookup_db)
+    if (STQ_LOAD(g_dbs[slot].gen) != gen) {
+        return 0;
+    }
+    STQ_OWNER_CHECK_AT(g_dbs[slot], db_h);
+    sqlite3 *db = STQ_LOAD(g_dbs[slot].ptr);
+    if (db == NULL) {
+        return 0;
+    }
+#ifdef _WIN32
+    return stq_file_stamp(path, out_w0, out_w1, out_w2, out_w3);
+#else
+    if (!STQ_LOAD(g_dbs[slot].stamp_tracked)) {
+        return 0;
+    }
+    dev_t db_dev = STQ_LOAD(g_dbs[slot].stamp_dev);
+    ino_t db_ino = STQ_LOAD(g_dbs[slot].stamp_ino);
+    dev_t cur_dev = 0;
+    ino_t cur_ino = 0;
+    if (!stq_stamp_stat_reg(path, &cur_dev, &cur_ino) || cur_dev != db_dev || cur_ino != db_ino) {
+        return 0;
+    }
+    uint8_t hdr[100];
+    uint8_t shm[96];
+    int has_pre_hdr = 0;
+#ifndef STQ_USE_SF_SQLITE3
+    sqlite3_file *pFile = NULL;
+    if (sqlite3_file_control(db, "main", STQ_SQLITE_FCNTL_FILE_POINTER, &pFile) == STQ_SQLITE_OK &&
+        pFile != NULL && pFile->pMethods != NULL && pFile->pMethods->xRead != NULL) {
+        if (pFile->pMethods->xRead(pFile, hdr, (int)sizeof(hdr), 0) != STQ_SQLITE_OK) {
+            return 0;
+        }
+        has_pre_hdr = 1;
+    }
+#endif
+    size_t plen = strlen(path);
+    char stack_shm[512];
+    char *shm_path = stack_shm;
+    int heap_shm = 0;
+    if (plen + 5u > sizeof(stack_shm)) {
+        shm_path = (char *)malloc(plen + 5u);
+        if (shm_path == NULL) return 0;
+        heap_shm = 1;
+    }
+    memcpy(shm_path, path, plen);
+    memcpy(shm_path + plen, "-shm", 5u);
+
+    stq_lock(&g_stamp_lock);
+    int mode = stq_file_stamp_tracked_locked(path, shm_path, db_dev, db_ino, has_pre_hdr, hdr, shm);
+    stq_unlock(&g_stamp_lock);
+    if (heap_shm) free(shm_path);
+    return stq_decode_file_stamp(mode, hdr, shm, out_w0, out_w1, out_w2, out_w3);
+#endif
 }
 
 void *stq_errmsg(int64_t db_h, int64_t *out_len) {
@@ -2405,13 +2877,133 @@ void *stq_errstr(int32_t rc, int64_t *out_len) {
     return copy_cstr(sqlite3_errstr((int)rc), out_len);
 }
 
+static void stq_stamp_note_shm_for_slot(uint32_t slot) {
+#ifdef _WIN32
+    (void)slot;
+#else
+    if (!STQ_LOAD(g_dbs[slot].stamp_tracked) || STQ_LOAD(g_dbs[slot].shm_noted)) {
+        return;
+    }
+    dev_t db_dev = STQ_LOAD(g_dbs[slot].stamp_dev);
+    ino_t db_ino = STQ_LOAD(g_dbs[slot].stamp_ino);
+    stq_lock(&g_stamp_lock);
+    size_t idx = stq_stamp_find_locked(db_dev, db_ino);
+    int noted = 0;
+    if (idx != (size_t)-1) {
+        noted = stq_stamp_note_shm_locked(idx, NULL, db_dev, db_ino);
+    }
+    stq_unlock(&g_stamp_lock);
+    if (noted) {
+        STQ_STORE(g_dbs[slot].shm_noted, 1);
+    }
+#endif
+}
+
+static int stq_sql_sets_journal_mode(const char *sql, int64_t len) {
+    if (sql == NULL || len < 13) return 0;
+    const char *needle = "journal_mode";
+    for (int64_t i = 0; i + 12 < len; i++) {
+        int match = 1;
+        for (int j = 0; j < 12; j++) {
+            unsigned char c = (unsigned char)sql[i + j];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            if (c != (unsigned char)needle[j]) { match = 0; break; }
+        }
+        if (!match) continue;
+        int64_t k = i + 12;
+        while (k < len && (sql[k] == ' ' || sql[k] == '\t' || sql[k] == '\n' || sql[k] == '\r')) k++;
+        if (k < len && sql[k] == '=') return 1;
+    }
+    return 0;
+}
+
+static void stq_stamp_recheck_shm_for_slot(uint32_t slot, sqlite3 *db) {
+#if defined(_WIN32) || defined(STQ_USE_SF_SQLITE3)
+    (void)slot;
+    (void)db;
+#else
+    if (db == NULL || !STQ_LOAD(g_dbs[slot].stamp_tracked)) {
+        return;
+    }
+    // Only clear tracked SHM identity after confirming through the open handle that SQLite
+    // itself exited WAL mode (page 1 write/read versions reset to 1, 1 by sqlite3PagerCloseWal).
+    uint8_t hdr[100];
+    sqlite3_file *pFile = NULL;
+    if (sqlite3_file_control(db, "main", STQ_SQLITE_FCNTL_FILE_POINTER, &pFile) != STQ_SQLITE_OK ||
+        pFile == NULL || pFile->pMethods == NULL || pFile->pMethods->xRead == NULL) {
+        return;
+    }
+    if (pFile->pMethods->xRead(pFile, hdr, (int)sizeof(hdr), 0) != STQ_SQLITE_OK) {
+        return;
+    }
+    if (memcmp(hdr, "SQLite format 3", 16) != 0 || hdr[18] != 1u || hdr[19] != 1u) {
+        return;
+    }
+    dev_t db_dev = STQ_LOAD(g_dbs[slot].stamp_dev);
+    ino_t db_ino = STQ_LOAD(g_dbs[slot].stamp_ino);
+    int cleared = 0;
+    stq_lock(&g_stamp_lock);
+    size_t idx = stq_stamp_find_locked(db_dev, db_ino);
+    if (idx != (size_t)-1) {
+        stq_stamp_inode_t *e = &g_stamp_inodes[idx];
+        if (e->open_dbs == 1u && e->has_shm_id && e->db_path != NULL &&
+            stq_stamp_find_other_locked(idx, e->shm_dev, e->shm_ino) == (size_t)-1) {
+            dev_t cur_dev = 0;
+            ino_t cur_ino = 0;
+            if (stq_stamp_stat_reg(e->db_path, &cur_dev, &cur_ino) &&
+                cur_dev == db_dev && cur_ino == db_ino) {
+                size_t plen = strlen(e->db_path);
+                char stack_shm[512];
+                char *shm_path = stack_shm;
+                int heap_shm = 0;
+                if (plen + 5u > sizeof(stack_shm)) {
+                    shm_path = (char *)malloc(plen + 5u);
+                    heap_shm = (shm_path != NULL);
+                }
+                if (shm_path != NULL) {
+                    memcpy(shm_path, e->db_path, plen);
+                    memcpy(shm_path + plen, "-shm", 5u);
+                    dev_t s_dev = 0;
+                    ino_t s_ino = 0;
+                    if (!stq_stamp_stat_reg(shm_path, &s_dev, &s_ino)) {
+                        int old_shm_fd = e->shm_fd;
+                        dev_t old_shm_dev = e->shm_dev;
+                        ino_t old_shm_ino = e->shm_ino;
+                        e->shm_fd = -1;
+                        e->has_shm_id = 0;
+                        e->shm_dev = 0;
+                        e->shm_ino = 0;
+                        if (old_shm_fd >= 0) {
+                            stq_push_opening_retired_from_reserved_locked(old_shm_fd, old_shm_dev, old_shm_ino, 1);
+                        }
+                        stq_drain_opening_retired_locked();
+                        cleared = 1;
+                    }
+                    if (heap_shm) free(shm_path);
+                }
+            }
+        }
+    }
+    stq_unlock(&g_stamp_lock);
+    if (cleared) {
+        STQ_STORE(g_dbs[slot].shm_noted, 0);
+    }
+#endif
+}
+
 int32_t stq_exec(int64_t db_h, const char *sql) {
     sqlite3 *db = lookup_db(db_h, NULL);
     if (db == NULL || sql == NULL) {
         return STQ_SQLITE_MISUSE;
     }
+    int64_t sql_len = (int64_t)strlen(sql);
     int32_t rc = (int32_t)sqlite3_exec(db, sql, NULL, NULL, NULL);
-    stq_tick_db_mem(slot_of(db_h), db, stq_sql_ddl(sql, (int64_t)strlen(sql)));
+    uint32_t db_slot = slot_of(db_h);
+    if (stq_sql_sets_journal_mode(sql, sql_len)) {
+        stq_stamp_recheck_shm_for_slot(db_slot, db);
+    }
+    stq_stamp_note_shm_for_slot(db_slot);
+    stq_tick_db_mem(db_slot, db, stq_sql_ddl(sql, sql_len));
     return rc;
 }
 
@@ -2463,6 +3055,7 @@ int32_t stq_wal_checkpoint(int64_t db_h, int32_t mode, int32_t *out_log, int32_t
     int log_frames = -1;
     int ckpt_frames = -1;
     int rc = sqlite3_wal_checkpoint_v2(db, "main", (int)mode, &log_frames, &ckpt_frames);
+    stq_stamp_note_shm_for_slot(slot_of(db_h));
     if (out_log != NULL) {
         *out_log = (int32_t)log_frames;
     }
@@ -2546,7 +3139,11 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
     }
 
     // (a length below 0 reads to the terminating NUL, as SQLite does)
-    uint32_t ddl = (uint32_t)stq_sql_ddl(sql, sql_len >= 0 ? (int64_t)sql_len : (int64_t)strlen(sql));
+    int64_t eff_len = sql_len >= 0 ? (int64_t)sql_len : (int64_t)strlen(sql);
+    uint32_t ddl = (uint32_t)(stq_sql_ddl(sql, eff_len) ? 1u : 0u);
+    if (stq_sql_sets_journal_mode(sql, eff_len)) {
+        ddl |= 2u;
+    }
     int64_t handle = 0;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_STMTS; i++) {
@@ -2555,6 +3152,9 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
             STQ_OWNER_SET(g_stmts[i]);
             STQ_STORE(g_stmts[i].db, db_h);
             STQ_STORE(g_stmts[i].ddl, ddl);
+#ifndef _WIN32
+            STQ_STORE(g_stmts[i].shm_stepped, 0);
+#endif
             STQ_STORE(g_stmts[i].ptr, stmt);
             STQ_STORE(g_stmts[i].gen, gen);
             handle = encode_handle(i, gen);
@@ -2571,6 +3171,7 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
         }
         return 0;
     }
+    stq_stamp_note_shm_for_slot(slot_of(db_h));
     STQ_STORE(g_db_stmt_stale[slot_of(db_h)], 1u);
     if (out_rc != NULL) {
         *out_rc = 0;
@@ -2610,6 +3211,9 @@ int32_t stq_reset(int64_t stmt_h) {
     if (stmt == NULL) {
         return STQ_SQLITE_MISUSE;
     }
+#ifndef _WIN32
+    STQ_STORE(g_stmts[slot_of(stmt_h)].shm_stepped, 0);
+#endif
     return (int32_t)sqlite3_reset(stmt);
 }
 
@@ -2627,14 +3231,33 @@ int32_t stq_step(int64_t stmt_h) {
         return STQ_SQLITE_MISUSE;
     }
     int32_t rc = (int32_t)sqlite3_step(stmt);
-    if (rc == 101) { // SQLITE_DONE: a statement run whole, its connection's bytes paced as the meter's are
-        uint32_t slot = 0, gen = 0;
-        decode_handle(stmt_h, STQ_MAX_STMTS, &slot, &gen);
+    uint32_t slot = 0, gen = 0;
+    decode_handle(stmt_h, STQ_MAX_STMTS, &slot, &gen);
+#ifndef _WIN32
+    int need_shm_note = (STQ_LOAD(g_stmts[slot].shm_stepped) == 0);
+    if (need_shm_note) {
+        STQ_STORE(g_stmts[slot].shm_stepped, 1);
+    }
+#else
+    int need_shm_note = 0;
+#endif
+    uint32_t sddl = STQ_LOAD(g_stmts[slot].ddl);
+    int is_jm_set = ((sddl & 2u) != 0u) && (rc == 100 || rc == 101);
+    if (need_shm_note || is_jm_set || rc == 101) { // SQLITE_DONE: a statement run whole, its connection's bytes paced as the meter's are
         // (the connection it was prepared on, by its handle: one closed since, its slot another's, is not looked at)
         int64_t db_h = STQ_LOAD(g_stmts[slot].db);
         sqlite3 *db = lookup_db(db_h, NULL);
         if (db != NULL) {
-            stq_tick_db_mem(slot_of(db_h), db, STQ_LOAD(g_stmts[slot].ddl) != 0u);
+            uint32_t db_slot = slot_of(db_h);
+            if (is_jm_set) {
+                stq_stamp_recheck_shm_for_slot(db_slot, db);
+            }
+            if (need_shm_note) {
+                stq_stamp_note_shm_for_slot(db_slot);
+            }
+            if (rc == 101) {
+                stq_tick_db_mem(db_slot, db, (sddl & 1u) != 0u);
+            }
         }
     }
     return rc;

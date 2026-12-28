@@ -285,9 +285,7 @@ pub struct OverviewCache {
   mut db_id : Int
   mut db_gen : Int64
   mut scope_depth : Int
-  mut ws_locked_db : Int
-  mut ws_locked_gen : Int64
-  ws_locked : Map[String, Bool]
+  ws_locked : store::DbKeyedCache[Bool]
   full : Map[String, Option[base_codec::Json]]
   /// Each station's overview as last parsed (`overview_raw_cached`), kept across evaluations and taken again while its
   /// row reads the same text, whatever else is written or shown over it; let go of as its station leaves
@@ -368,9 +366,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     db_id: -1,
     db_gen: -1L,
     scope_depth: 0,
-    ws_locked_db: -1,
-    ws_locked_gen: -1L,
-    ws_locked: Map::new(),
+    ws_locked: store::DbKeyedCache::new(["workspace"], require_trusted=false),
     full: Map::new(),
     kept: Map::new(),
     kept_text: 0,

@@ -511,10 +511,32 @@ fn read_page_clean_rows(db : sql::Sql, page : String, workspace : String, cols :
   Some(parts)
 }
 
+pub fn sql_station_overview_by_ws_fallback() -> String {
+  "SELECT s.address, s.kind, s.json, s.confirmed" +
+  station_ws_from_sql(" ", 1, "s.address, s.kind, s.json, s.confirmed") +
+  " ORDER BY s.address"
+}
+
+fn fallback_station_overviews(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[StationDocRow]] {
+  if workspace == "" {
+    return list_stations(db, kind="overview")
+  }
+  let has_p = has_overview_profiles(db)
+  if has_p || has_overview_fields(db) {
+    let ps = if has_p { overview_profiles_sql(db) } else { "NULL" }
+    let cols = if has_p { "s.address, s.kind, s.json, s.confirmed, s.made" } else { "s.address, s.kind, s.json, s.confirmed" }
+    let stmt = "SELECT s.address, s.kind, s.json, s.confirmed, " + ps + ", " + overview_fields_json_sql(db) +
+    station_ws_from_sql(workspace, 1, cols) +
+    " ORDER BY s.address"
+    return rows_typed(db, stmt, station_ws_params(workspace), overview_row_of)
+  }
+  rows_typed(db, sql_station_overview_by_ws_fallback(), station_ws_params(workspace), station_doc_row_of)
+}
+
 /// Read the station fields a workspace page uses. On older account layouts
 /// without the verified projection tables, use the ordinary document reader.
 pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) -> sql::SqlResult[Array[StationDocRow]] {
-  if !db.verified_tables.contains("station_fit") { return list_stations(db, kind="overview") }
+  if !db.verified_tables.contains("station_fit") { return fallback_station_overviews(db, workspace) }
   let cache = if db.is_read_only() { "" } else {
     match page {
       "profiles" => ""
@@ -564,12 +586,12 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
       MISSING_STATIONS + " WHERE json_valid(s.json)"
     }, fn(r : sql::SqlRow) -> Unit {
       parts.push(read(r))
-    }) { return list_stations(db, kind="overview") }
+    }) { return fallback_station_overviews(db, workspace) }
     sql::SqlResult::Ok(parts)
   } else if use_clean {
     match read_page_clean_rows(db, page, workspace, cols, cache) {
       Some(parts) => sql::SqlResult::Ok(parts)
-      None => return list_stations(db, kind="overview")
+      None => return fallback_station_overviews(db, workspace)
     }
   } else {
     let ws_where = if workspace == "" { " WHERE s.kind='overview' AND json_valid(s.json)" } else { " WHERE json_valid(s.json)" }
@@ -579,7 +601,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     rows_typed(db, stmt, station_ws_params(workspace), read)
   }
   match rs {
-    sql::SqlResult::Err(_) => list_stations(db, kind="overview")
+    sql::SqlResult::Err(_) => fallback_station_overviews(db, workspace)
     sql::SqlResult::Ok(rs) => {
       if cache != "" {
         let after_gen = station_page_cache_gen(db)

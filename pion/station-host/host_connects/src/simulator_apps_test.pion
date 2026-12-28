@@ -9,6 +9,9 @@ import "station_sys"
 let SIM_TEST_UDID : String = "01234567-89AB-CDEF-0000-123456789ABC"
 let SIM_TEST_INSTALLED : String = "200 {\"app\":\"test.demo\"} unpack read install launch"
 let SIM_TEST_NOT_DONE : String = "502 {\"error\":\"It didn't work. Try again; if it still doesn't, restart this simulator\"}"
+let SIM_TEST_FOR_DEVICES : String = "400 {\"error\":\"Built for real devices: use a simulator build\"}"
+let SIM_TEST_NO_APP : String = "502 {\"error\":\"The link didn't open. There may be no app for it here: install one, then try again\"}"
+let SIM_TEST_NOT_ALLOWED : String = "502 {\"error\":\"The notification wasn't sent. That app may not allow notifications yet: open it, allow them, then try again\"}"
 let SIM_TEST_BUSY : String = "409 {\"error\":\"An app is being installed or uninstalled on this simulator; try again once that's done\"} "
 
 fn sim_test_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
@@ -17,14 +20,15 @@ fn sim_test_same(said : String, wanted : String, what : String) -> Unit { debug_
 
 // What `verb` of an app on `device` is answered, then what was run for it, `meanwhile` done as each is. What is run of
 // `fails` fails, or, with "no " before it, is not there. `copy`: which copy of Demo the device has, the next with each
-// install (0: it does not say). It has another app of that name, listed first: nothing is run for that one.
-fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScreen, copy : AtomicInt, verb : String, args : Array[(String,String)], fails : Array[String], meanwhile : () -> Unit) -> String {
+// install (0: it does not say). It has another app of that name, listed first: nothing is run for that one. `built`: what the
+// app sent here says it is built for.
+fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScreen, copy : AtomicInt, verb : String, args : Array[(String,String)], fails : Array[String], meanwhile : () -> Unit, built~ : String = "") -> String {
   let ran : Array[String] = []
   let run = fn(argv : Array[String], _ : Int) -> Result[String,String] {
     let step = match argv[0] { "/bin/sh" => "list"; "/usr/bin/tar" => "unpack"; "/usr/bin/plutil" => "read"; _ => argv[1] }
     ran.push(step)
     debug_assert(["unpack","read"].contains(step) || argv.contains(device.udid),"on that device: "+argv.join(" "))
-    debug_assert(["list","unpack","read","install"].contains(step) || argv.contains("test.demo"),"for that app: "+argv.join(" "))
+    debug_assert(["list","unpack","read","install"].contains(step) || argv.contains(if step == "openurl" { args[0].1 } else { "test.demo" }),"for that app, or that link: "+argv.join(" "))
     meanwhile()
     // (as a command says it here)
     let fail = fn(argv : Array[String]) -> Result[String,String] { host_upkeep::command(w,host_runtime::CancelToken::new(),argv,5000) }
@@ -34,7 +38,7 @@ fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScre
     match step {
       "list" => Ok("{\"test.another\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Demo\",\"Path\":\"/data/Containers/Bundle/Application/A1/Demo.app\"},\"test.demo\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Demo\",\"Path\":\""+at+"\"}}")
       "unpack" => { debug_assert(station_sys::mkdir_p(argv[4]+"/Demo.app"),"unpacked"); Ok("") }
-      "read" => Ok("{\"CFBundleIdentifier\":\"test.demo\"}")
+      "read" => Ok("{\"CFBundleIdentifier\":\"test.demo\""+(if built == "" { "" } else { ",\"CFBundleSupportedPlatforms\":"+built })+"}")
       "install" => { let _ = copy.fetch_add(1); Ok("") }
       _ => Ok("")
     }
@@ -52,12 +56,13 @@ test "CoreSimulator does to an app what is asked of the one shown, as the device
   let path = folder+"/Demo.zip"
   let device = SimulatorScreen::{..decode_simulator_screens(sim_test_booted_json(SIM_TEST_UDID,"iPhone"),1L)[0],install_folder:folder}
   let copy = AtomicInt::new(1)
-  let ask = fn(verb : String, args : Array[(String,String)], fails : Array[String]) -> String {
+  let ask_built = fn(verb : String, args : Array[(String,String)], fails : Array[String], built : String) -> String {
     if verb == "install" { debug_assert(write_atomic_bytes(path,"an app".to_bytes()),"send it here") }
-    let said = sim_test_app_asked(w,sims,device,copy,verb,args,fails,fn() { () })
+    let said = sim_test_app_asked(w,sims,device,copy,verb,args,fails,fn() { () },built=built)
     debug_assert(station_sys::lstat_raw(path).is_none(),"what was sent here is not kept, installed or not")
     said
   }
+  let ask = fn(verb : String, args : Array[(String,String)], fails : Array[String]) -> String { ask_built(verb,args,fails,"") }
   let (demo,name,first) = (("app","test.demo"),("name","Demo"),("copy","C1"))
   let (taken,other) = ("200 {} list uninstall","409 {\"error\":\"That app has been reinstalled; try again\"} list")
   sim_test_same(ask("uninstall",[demo,name,first],[]),taken,"the one shown")
@@ -71,12 +76,24 @@ test "CoreSimulator does to an app what is asked of the one shown, as the device
   sim_test_same(ask("uninstall",[demo],["list"]),SIM_TEST_NOT_DONE+" list","nothing is done where it does not say what is there")
   sim_test_same(ask("relaunch",[demo],[]),"200 {} list launch","started again")
   sim_test_same(ask("push",[demo,("text","hi")],[]),"200 {} list push","sent a notification")
+  sim_test_same(ask("push",[demo,("text","hi")],["push"]),SIM_TEST_NOT_ALLOWED+" list push","one it may not show")
   sim_test_same(ask("install",[("path",path)],["install"]),SIM_TEST_NOT_DONE+" unpack read install","not installed")
   sim_test_same(ask("install",[("path",path)],[]),SIM_TEST_INSTALLED,"one sent here")
   sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one of the same name, installed since, stays")
   sim_test_same(ask("uninstall",[demo,name,("copy","C2")],[]),taken,"that one as it is shown")
   copy.store(0)
   sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one stays where the device does not say which copy it has")
+  for one in [("",SIM_TEST_NOT_DONE),("[]",SIM_TEST_NOT_DONE),("[\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE),("[\"iPhoneOS\"]",SIM_TEST_FOR_DEVICES),("[\"iPhoneOS\",\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE)] {
+    let (built,said) = one
+    sim_test_same(ask_built("install",[("path",path)],["install"],built),said+" unpack read install","not installed, built for "+built)
+    sim_test_same(ask_built("install",[("path",path)],["launch"],built),said+" unpack read install launch","not started, built for "+built)
+    sim_test_same(ask_built("install",[("path",path)],[],built),SIM_TEST_INSTALLED,"one the simulator takes, built for "+built)
+  }
+  for one in [("demo://one",SIM_TEST_NO_APP),("httpdemo:one",SIM_TEST_NO_APP),("https://example.com",SIM_TEST_NOT_DONE),("HTTP://example.com",SIM_TEST_NOT_DONE)] {
+    let (link,said) = one
+    sim_test_same(ask("open-url",[("url",link)],[]),"200 {} openurl","opened: "+link)
+    sim_test_same(ask("open-url",[("url",link)],["openurl"]),said+" openurl","not opened: "+link)
+  }
   let why = simulator_debug_response(sim_test_words(),Err("no room left"))
   sim_test_same(why.status.to_string()+" "+why.body,"502 {\"error\":\"It didn't work: no room left\"}","what says why is said")
   let _ = station_sys::rmdir(folder)

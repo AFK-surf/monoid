@@ -419,3 +419,259 @@ test "r23_batch4: remember_focus_place keeps last_group on clean write and clear
   db.close()
   sh.dispose()
 }
+
+test "r23_batch5: remember_focus_place guards reject reuse in ROLLBACK observer when account_doc stepped +1" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = w2g_core(rt, sh, "r23b5-focus-rb", w2g_grouped_chats())
+  let db = core.db
+  let pref_guard = store::DbGuard::new(["workspace_pref"], require_trusted=false)
+  let doc_guard = store::DbGuard::new(["account_doc"], require_trusted=false)
+  let _ = pref_guard.settle(db)
+  let _ = doc_guard.settle(db)
+  let pref_gen0 = db.table_generation("workspace_pref")
+  let doc_gen0 = db.table_generation("account_doc")
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("DELETE FROM account_doc WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let pref_during = [-1L]
+  let doc_during = [-1L]
+  let pref_ok = [true]
+  let doc_ok = [true]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      pref_during[0] = db.table_generation("workspace_pref")
+      doc_during[0] = db.table_generation("account_doc")
+      pref_ok[0] = pref_guard.is_current(db)
+      doc_ok[0] = doc_guard.step(db, 1L)
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  r23b3_must(saw_rb[0], "observe_writes saw ROLLBACK")
+  r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
+  r23b3_must(pref_during[0] == pref_gen0, "workspace_pref unchanged during ROLLBACK observer")
+  r23b3_must(doc_during[0] == doc_gen0 + 1L, "account_doc stepped +1 during ROLLBACK observer")
+  r23b3_must(!pref_ok[0], "pref_guard must reject reuse during ROLLBACK observer")
+  r23b3_must(!doc_ok[0], "doc_guard.step(1L) must reject reuse during ROLLBACK observer")
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "r23_batch5: vault_held_kept rejects reuse in ROLLBACK observer, external write, read-only, and close" {
+  let w = vhk_open("r23b5-vhk")
+  let core = w.core
+  let db = core.db
+  vhk_put(core, "{\"keeps\":[\"one\"]}")
+  let h0 = vhk_held(core)
+  r23b3_must(h0.text() == "{\"keeps\":[\"one\"]}", "initial vault_held read")
+  let before_hit = w.sh.ran.length()
+  let h0_hit = vhk_held(core)
+  r23b3_must(h0_hit.text() == h0.text() && vhk_pref_reads(w, before_hit) == 0, "warm vault_held_kept hit runs 0 SQL")
+
+  // ROLLBACK callback window: soon_rollback_count has incremented while workspace_pref gen has not.
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let rb0 = db.soon_rollback_count()
+  let wp_gen0 = db.table_generation("workspace_pref")
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let wp_during = [-1L]
+  let reads_during = [0]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      wp_during[0] = db.table_generation("workspace_pref")
+      let mark = w.sh.ran.length()
+      // Clear store's row_cache so only held_kept's own guard can suppress the SQL read.
+      db.row_caches.clear()
+      let _ = vhk_held(core)
+      reads_during[0] = vhk_pref_reads(w, mark)
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  r23b3_must(saw_rb[0], "vault_held_kept observe_writes saw ROLLBACK")
+  r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
+  r23b3_must(wp_during[0] == wp_gen0, "workspace_pref gen unchanged during ROLLBACK observer")
+  r23b3_must(reads_during[0] >= 1, "vault_held_kept must miss and re-read during ROLLBACK observer")
+
+  // External write invalidates cached record.
+  vhk_put(core, "{\"keeps\":[\"two\"]}")
+  r23b3_must(vhk_held(core).text() == "{\"keeps\":[\"two\"]}", "external write invalidates vault_held_kept")
+
+  // Read-only refuses reuse.
+  db.set_read_only(true)
+  let ro_mark = w.sh.ran.length()
+  let _ = vhk_held(core)
+  r23b3_must(vhk_pref_reads(w, ro_mark) >= 1, "read-only handle must not reuse vault_held_kept")
+  db.set_read_only(false)
+
+  // Closed handle refuses reuse and returns Err.
+  db.close()
+  match core.vault_held(LW_WS) {
+    Err(_) => ()
+    Ok(_) => panic("r23_batch3_dbguard_test: closed handle reused vault_held_kept")
+  }
+  core.stop()
+  w.sh.dispose()
+}
+
+test "r23_batch5: vault_ws_locked guards ROLLBACK observer, read-only, close, and in-read workspace mutation" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("r23b5-ws-lock")
+  let mutate_on_read = [false]
+  let ws_reads = [0]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if (op == "sql.all" || op == "sql.query_each") && cj_string(args, "sql").unwrap_or("").contains("FROM workspace WHERE id = ?") {
+        ws_reads[0] += 1
+        if mutate_on_read[0] {
+          mutate_on_read[0] = false
+          match db_cell[0] {
+            Some(d) => { let _ = d.run("DELETE FROM workspace WHERE 0") }
+            None => ()
+          }
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(sh, "r23b5-ws-lock") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("r23_batch3_dbguard_test: open failed: " + e.message)
+  }
+  db_cell[0] = Some(db)
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = db.run(
+    "INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)",
+    params=[base_codec::json_str(OPS_WS), base_codec::json_str("{\"locked\":true}")],
+  )
+
+  // Baseline load and hot hit (0 SQL).
+  ws_reads[0] = 0
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] == 1, "initial vault_ws_locked read")
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] == 1, "hot vault_ws_locked hit runs 0 SQL")
+
+  // ROLLBACK callback window: soon_rollback_count incremented while workspace gen unchanged.
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let rb0 = db.soon_rollback_count()
+  let ws_gen0 = db.table_generation("workspace")
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let ws_during = [-1L]
+  let reads_during = [0]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      ws_during[0] = db.table_generation("workspace")
+      let mark = ws_reads[0]
+      let _ = core.vault_ws_locked(OPS_WS)
+      reads_during[0] = ws_reads[0] - mark
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  r23b3_must(saw_rb[0], "vault_ws_locked observe_writes saw ROLLBACK")
+  r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
+  r23b3_must(ws_during[0] == ws_gen0, "workspace gen unchanged during ROLLBACK observer")
+  r23b3_must(reads_during[0] >= 1, "vault_ws_locked must miss and re-read during ROLLBACK observer")
+
+  // In-read workspace mutation must refuse backfill.
+  core.overview_cache.ws_locked.clear()
+  mutate_on_read[0] = true
+  let r_mut = core.vault_ws_locked(OPS_WS)
+  r23b3_must(r_mut && !mutate_on_read[0], "in-read mutation fired")
+  r23b3_must(core.overview_cache.ws_locked.length() == 0, "in-read workspace mutation must not backfill ws_locked")
+
+  // Re-warm cleanly, then read-only and close must reject reuse.
+  let warm0 = ws_reads[0]
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] == warm0 + 1, "re-warm after mutation")
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] == warm0 + 1, "clean hit runs 0 SQL")
+  db.set_read_only(true)
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] == warm0 + 2, "read-only must not reuse ws_locked")
+  r23b3_must(core.overview_cache.ws_locked.length() == 0, "read-only must not fill ws_locked")
+  db.set_read_only(false)
+  let warm1 = ws_reads[0]
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] == warm1 + 1, "re-warm after read-only")
+  db.close()
+  r23b3_must(!core.vault_ws_locked(OPS_WS) && core.overview_cache.ws_locked.length() == 0, "closed handle must not reuse ws_locked")
+  core.stop()
+  s.dispose()
+}
+
+test "r23_batch5: screen_names hits 0 SQL, invalidates on chat/chat_agent writes, and rejects ROLLBACK observer reuse" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "r23b5-screen-names")
+  let db = c.db
+  let screens = owner_screens(["own"])
+  owner_put(c, "a", 1.25, "own", "{\"title\":\"One\"}")
+  let start = s.ran.length()
+  let m0 = c.screen_names(EMS_ST, screens)
+  r23b3_must(m0.get("own") == Some(Some(("a", Some("One")))) && s.ran.length() > start, "initial screen_names read")
+  let warm = s.ran.length()
+  let m1 = c.screen_names(EMS_ST, screens)
+  r23b3_must(m1.get("own") == Some(Some(("a", Some("One")))) && s.ran.length() == warm, "hot screen_names hit runs 0 SQL")
+
+  // chat write invalidates.
+  dob_run(db, "DELETE FROM chat WHERE 0")
+  let chat_mark = s.ran.length()
+  let _ = c.screen_names(EMS_ST, screens)
+  r23b3_must(s.ran.length() > chat_mark, "chat write invalidates screen_names")
+
+  // chat_agent write invalidates.
+  dob_run(db, "DELETE FROM chat_agent WHERE 0")
+  let agent_mark = s.ran.length()
+  let _ = c.screen_names(EMS_ST, screens)
+  r23b3_must(s.ran.length() > agent_mark, "chat_agent write invalidates screen_names")
+
+  // ROLLBACK callback window: soon_rollback_count incremented while chat/chat_agent gens unchanged.
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("DELETE FROM workspace_pref WHERE 0", params=[])
+  })
+  let rb0 = db.soon_rollback_count()
+  let chat_gen0 = db.table_generation("chat")
+  let agent_gen0 = db.table_generation("chat_agent")
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let chat_during = [-1L]
+  let agent_during = [-1L]
+  let ran_during = [0]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      chat_during[0] = db.table_generation("chat")
+      agent_during[0] = db.table_generation("chat_agent")
+      let mark = s.ran.length()
+      let _ = c.screen_names(EMS_ST, screens)
+      ran_during[0] = s.ran.length() - mark
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  r23b3_must(saw_rb[0], "screen_names observe_writes saw ROLLBACK")
+  r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
+  r23b3_must(chat_during[0] == chat_gen0 && agent_during[0] == agent_gen0, "chat/chat_agent gens unchanged during ROLLBACK observer")
+  r23b3_must(ran_during[0] > 0, "screen_names must miss and re-read during ROLLBACK observer")
+  c.stop()
+  db.close()
+  s.dispose()
+}

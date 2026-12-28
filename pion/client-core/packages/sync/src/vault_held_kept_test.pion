@@ -354,7 +354,10 @@ test "vault held kept: a record held of one database handle is never read of ano
   core.db = other
   vhk_put(core, "{\"keeps\":[\"two\"]}")
   // (what the first handle held, set as if it were of the other's generation)
-  core.vault.held_kept.set(LW_WS, VaultHeldKept::{ db: first, gen: other.table_generation("workspace_pref"), row: true, held: one })
+  let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
+  let _ = guard_.settle(first)
+  guard_.gens[0] = other.table_generation("workspace_pref")
+  core.vault.held_kept.set(LW_WS, VaultHeldKept::{ db: first, guard_, row: true, held: one })
   vt_must(vhk_held(core).text() == "{\"keeps\":[\"two\"]}", "the other handle's record read")
   core.db = first
   core.stop()

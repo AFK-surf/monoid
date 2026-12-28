@@ -394,7 +394,12 @@ fn file_stamp_read(path : String) -> Option[FileStamp] {
 /// Fallback for WAL file symlinks: SQLite resolves the symlink before creating `-shm`, so
 /// `stq_file_stamp(link_path)` misses `link_path-shm`. Retry tracked alias paths only after
 /// verifying each candidate still resolves to the exact same `file_id`.
-fn file_stamp_read_via_packed(key : String, skip_norm : String, packed : String) -> Option[FileStamp] {
+fn file_stamp_read_via_packed_with(
+  key : String,
+  skip_norm : String,
+  packed : String,
+  read_at : (String) -> Option[FileStamp],
+) -> Option[FileStamp] {
   let n = packed.length()
   if n < 3 {
     return None
@@ -411,7 +416,7 @@ fn file_stamp_read_via_packed(key : String, skip_norm : String, packed : String)
     if i > start {
       let cand = packed.slice(start, i)
       if cand != skip_norm && file_stamp_key_for_path(cand) == Some(key) {
-        match file_stamp_read(cand) {
+        match read_at(cand) {
           Some(s) => return Some(s)
           None => ()
         }
@@ -421,20 +426,34 @@ fn file_stamp_read_via_packed(key : String, skip_norm : String, packed : String)
   None
 }
 
+fn file_stamp_read_via_packed(key : String, skip_norm : String, packed : String) -> Option[FileStamp] {
+  file_stamp_read_via_packed_with(key, skip_norm, packed, file_stamp_read)
+}
+
+fn file_stamp_read_with_alias_reader(
+  key : String,
+  path : String,
+  norm : String,
+  st : FileStampState,
+  read_at : (String) -> Option[FileStamp],
+) -> Option[FileStamp] {
+  match read_at(path) {
+    Some(s) => Some(s)
+    None => if st.has_stamp && file_stamp_is_wal(file_stamp_from_state(st)) {
+      file_stamp_read_via_packed_with(key, norm, st.paths_packed, read_at)
+    } else {
+      None
+    }
+  }
+}
+
 fn file_stamp_read_with_alias(
   key : String,
   path : String,
   norm : String,
   st : FileStampState,
 ) -> Option[FileStamp] {
-  match file_stamp_read(path) {
-    Some(s) => Some(s)
-    None => if st.has_stamp && file_stamp_is_wal(file_stamp_from_state(st)) {
-      file_stamp_read_via_packed(key, norm, st.paths_packed)
-    } else {
-      None
-    }
-  }
+  file_stamp_read_with_alias_reader(key, path, norm, st, file_stamp_read)
 }
 
 fn file_stamp_eligible_path(path : String) -> Bool {
@@ -691,7 +710,7 @@ fn file_open_conns_begin_close(key : String, no_ckpt_on_close~ : Bool = false) -
           FileStampState::{
             ..st,
             closing_conns: if lost_dms { st.closing_conns + 1 } else { st.closing_conns },
-            post_truncate_salt_fresh: false,
+            post_truncate_salt_fresh: if lost_dms || st.wal_dms_lost || st.closing_conns > 0 || st.in_flight > 0 { false } else { st.post_truncate_salt_fresh },
             verify_pre_on_next_wave: true,
             wal_dms_lost: st.wal_dms_lost || lost_dms,
             wave_dirty: st.wave_dirty || (lost_dms && st.in_flight > 0),
@@ -724,7 +743,7 @@ fn file_open_conns_end_close(key : String, lost_dms : Bool) -> Unit {
           FileStampState::{
             ..st,
             closing_conns: if lost_dms && st.closing_conns > 0 { st.closing_conns - 1 } else { st.closing_conns },
-            post_truncate_salt_fresh: false,
+            post_truncate_salt_fresh: if risk || st.wal_dms_lost || st.closing_conns > 0 || st.in_flight > 0 { false } else { st.post_truncate_salt_fresh },
             verify_pre_on_next_wave: true,
             wal_dms_lost: st.wal_dms_lost || risk,
             wave_dirty: st.wave_dirty || (risk && st.in_flight > 0),
@@ -808,6 +827,117 @@ fn Db::can_check_external_stamp(self : Db) -> Bool {
 /// Captures a `(file_key, ext_gen)` token for `self` before a cache fill. Returns `None` for
 /// closed, write-transaction, `:memory:`/URI stores, unreadable stamps, or while an in-process
 /// commit on the file is in flight.
+fn Db::file_stamp_read_bound_at(self : Db, path : String) -> Option[FileStamp] {
+  if self.closed || !file_stamp_eligible_path(path) {
+    return None
+  }
+  match sqlite_ffi::file_stamp_handle(self.raw.handle, path) {
+    Some((w0, w1, w2, w3)) => Some(FileStamp::{ w0, w1, w2, w3 })
+    None => None
+  }
+}
+
+fn file_stamp_insert_fresh_locked(
+  m : Map[String, FileStampState],
+  file_key : String,
+  cur : FileStamp,
+  norm : String,
+  needle : String,
+) -> Int {
+  if m.length() >= FILE_STAMPS_MAX {
+    let mut victim : Option[(String, Int)] = None
+    for k in m.keys() {
+      let st = m[k]
+      if st.in_flight == 0 {
+        match victim {
+          Some((_, s)) if s <= st.seq => ()
+          _ => victim = Some((k, st.seq))
+        }
+      }
+    }
+    if victim is None {
+      for k in m.keys() {
+        let st = m[k]
+        match victim {
+          Some((_, s)) if s <= st.seq => ()
+          _ => victim = Some((k, st.seq))
+        }
+      }
+    }
+    match victim {
+      Some((k, _)) => {
+        let _ = m.remove(k)
+      }
+      None => ()
+    }
+  }
+  let seq = FILE_STAMPS_SEQ.fetch_add(1)
+  let fresh = next_file_stamp_ext_gen()
+  let next_paths = file_stamp_record_path("", norm, needle)
+  m.set(
+    schema_own_str(file_key),
+    FileStampState::{
+      seq,
+      ext_gen: fresh,
+      has_stamp: true,
+      w0: cur.w0,
+      w1: cur.w1,
+      w2: cur.w2,
+      w3: cur.w3,
+      in_flight: 0,
+      wave_has_pre: false,
+      wave_pre: file_stamp_zero(),
+      wave_pre_cause: MWAVE_CAUSE_NONE,
+      wave_pre_delta: 0,
+      wave_pre_non_main: false,
+      wave_expected_steps: 0,
+      wave_dirty: false,
+      wave_dirty_reason: EXT_REASON_NONE,
+      wave_had_overlap: false,
+      wave_had_truncate: false,
+      wave_hard_fail: false,
+      wave_untracked: false,
+      post_truncate_salt_fresh: false,
+      verify_pre_on_next_wave: true,
+      wal_dms_lost: false,
+      closing_conns: 0,
+      paths_packed: next_paths,
+    },
+  )
+  FILE_STAMPS_ACTIVE.store(m.length())
+  fresh
+}
+
+fn Db::ensure_file_stamp_registered(self : Db) -> Unit {
+  if !self.can_check_external_stamp() || !self.raw.autocommit() {
+    return
+  }
+  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
+  let file_key = match self.opened_file_key {
+    Some(k) if file_stamp_key_for_path(self.path) == Some(k) => k
+    _ => return
+  }
+  let mut already = false
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    already = m.contains(file_key)
+  })
+  if already {
+    return
+  }
+  let cur = match self.file_stamp_read_bound_at(self.path) {
+    Some(s) => s
+    None => return
+  }
+  let norm = self.norm_path
+  let needle = self.path_needle
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    if FILE_STAMPS_COMMIT_SEQ.load() != ver0 || m.contains(file_key) {
+      return
+    }
+    let _ = file_stamp_insert_fresh_locked(m, file_key, cur, norm, needle)
+  })
+}
+
 pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
   if !self.can_check_external_stamp() {
     return None
@@ -821,7 +951,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
   if !self.raw.autocommit() && self.in_read_snapshot {
     return self.read_snap_ext_token
   }
-  let cur = match file_stamp_read(self.path) {
+  let cur = match self.file_stamp_read_bound_at(self.path) {
     Some(s) => s
     None => return None
   }
@@ -832,12 +962,12 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
     if FILE_STAMPS_COMMIT_SEQ.load() != ver0 {
       return
     }
-    let seq = FILE_STAMPS_SEQ.fetch_add(1)
     match m.get(file_key) {
       Some(st) => {
         if st.in_flight > 0 {
           return
         }
+        let seq = FILE_STAMPS_SEQ.fetch_add(1)
         let same_cur = st.has_stamp && stamp_eq(file_stamp_from_state(st), cur)
         let next_gen = if st.has_stamp && !same_cur {
           let delta_kind = classify_stamp_delta(file_stamp_from_state(st), Some(cur))
@@ -880,66 +1010,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
         out = Some((file_key, next_gen))
       }
       None => {
-        if m.length() >= FILE_STAMPS_MAX {
-          let mut victim : Option[(String, Int)] = None
-          for k in m.keys() {
-            let st = m[k]
-            if st.in_flight == 0 {
-              match victim {
-                Some((_, s)) if s <= st.seq => ()
-                _ => victim = Some((k, st.seq))
-              }
-            }
-          }
-          if victim is None {
-            for k in m.keys() {
-              let st = m[k]
-              match victim {
-                Some((_, s)) if s <= st.seq => ()
-                _ => victim = Some((k, st.seq))
-              }
-            }
-          }
-          match victim {
-            Some((k, _)) => {
-              let _ = m.remove(k)
-            }
-            None => ()
-          }
-        }
-        let fresh = next_file_stamp_ext_gen()
-        let next_paths = file_stamp_record_path("", norm, needle)
-        m.set(
-          schema_own_str(file_key),
-          FileStampState::{
-            seq,
-            ext_gen: fresh,
-            has_stamp: true,
-            w0: cur.w0,
-            w1: cur.w1,
-            w2: cur.w2,
-            w3: cur.w3,
-            in_flight: 0,
-            wave_has_pre: false,
-            wave_pre: file_stamp_zero(),
-            wave_pre_cause: MWAVE_CAUSE_NONE,
-            wave_pre_delta: 0,
-            wave_pre_non_main: false,
-            wave_expected_steps: 0,
-            wave_dirty: false,
-            wave_dirty_reason: EXT_REASON_NONE,
-            wave_had_overlap: false,
-            wave_had_truncate: false,
-            wave_hard_fail: false,
-            wave_untracked: false,
-            post_truncate_salt_fresh: false,
-            verify_pre_on_next_wave: true,
-            wal_dms_lost: false,
-            closing_conns: 0,
-            paths_packed: next_paths,
-          },
-        )
-        FILE_STAMPS_ACTIVE.store(m.length())
+        let fresh = file_stamp_insert_fresh_locked(m, file_key, cur, norm, needle)
         out = Some((file_key, fresh))
       }
     }
@@ -1368,16 +1439,14 @@ pub fn Db::verify_tracked_write_base(self : Db) -> Unit {
   })
 }
 
-/// Brackets a raw `CKPT_TRUNCATE` checkpoint on `path` so a solo pure WAL header reset
-/// updates the tracked stamp without bumping `ext_gen`. Any concurrent overlap, external
-/// commit, or unexpected stamp change fails closed and bumps `ext_gen`.
-pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
-  if !file_stamp_eligible_path(path) || FILE_STAMPS_ACTIVE.load() == 0 {
+fn with_tracked_wal_truncate_with_reader[T](
+  key : String,
+  path : String,
+  read_at : (String) -> Option[FileStamp],
+  body : () -> T,
+) -> T {
+  if key == "" || !file_stamp_eligible_path(path) || FILE_STAMPS_ACTIVE.load() == 0 {
     return body()
-  }
-  let key = match file_stamp_key_for_path(path) {
-    Some(k) => k
-    None => return body()
   }
   let norm = normalize_db_path(path)
   let needle = file_stamp_path_needle(norm)
@@ -1398,7 +1467,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
             pre_stale = true
             pre_cause = MWAVE_CAUSE_DMS
           } else if st.has_stamp {
-            let live_pre_opt = file_stamp_read_with_alias(key, path, norm, st)
+            let live_pre_opt = file_stamp_read_with_alias_reader(key, path, norm, st, read_at)
             pre_stale = match live_pre_opt {
               Some(cur) => !stamp_eq(cur, pre)
               None => true
@@ -1445,7 +1514,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
     return body()
   }
   let res = body()
-  let observed = file_stamp_read(path)
+  let observed = read_at(path)
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let st = match m.get(key) {
       Some(s) if s.in_flight > 0 => s
@@ -1469,7 +1538,7 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
     let obs_opt = match observed {
       Some(v) => Some(v)
       None => if st.has_stamp && file_stamp_is_wal(pre) {
-        file_stamp_read_via_packed(key, norm, st.paths_packed)
+        file_stamp_read_via_packed_with(key, norm, st.paths_packed, read_at)
       } else {
         None
       }
@@ -1498,4 +1567,18 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
     )
   })
   res
+}
+
+/// Brackets a raw `CKPT_TRUNCATE` checkpoint on `path` so a solo pure WAL header reset
+/// updates the tracked stamp without bumping `ext_gen`. Any concurrent overlap, external
+/// commit, or unexpected stamp change fails closed and bumps `ext_gen`.
+pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
+  if !file_stamp_eligible_path(path) || FILE_STAMPS_ACTIVE.load() == 0 {
+    return body()
+  }
+  let key = match file_stamp_key_for_path(path) {
+    Some(k) => k
+    None => return body()
+  }
+  with_tracked_wal_truncate_with_reader(key, path, file_stamp_read, body)
 }

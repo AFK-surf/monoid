@@ -255,6 +255,10 @@ fn dcu_warm_delete_batch(
       cat.release_caches()
       return Err(e)
     }
+    if let Err(e) = catalog_s3(cat.fence.ensure_conditions_probed()) {
+      cat.release_caches()
+      return Err(e)
+    }
   }
   let (cached_heads, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, false) {
     Ok(h) => h
@@ -602,6 +606,10 @@ fn dcu_warm_compact(
   }
   if !arch.is_stopping() {
     if let Err(e) = cat.drain_unconfirmed_previous_unlocked() {
+      cat.release_caches()
+      return Err(e)
+    }
+    if let Err(e) = catalog_s3(cat.fence.ensure_conditions_probed()) {
       cat.release_caches()
       return Err(e)
     }

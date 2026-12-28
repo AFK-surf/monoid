@@ -56,7 +56,7 @@ fn ThreadTurn::unlisten(self : ThreadTurn) -> Unit {
 fn ThreadTurn::next_steer(self : ThreadTurn, poll : Option[CodexPoll], stopping : Bool, gave_up : Bool) -> Option[String] {
   if stopping { self.unlisten(); return None }
   let box = self.request.input.inbox
-  let ready = !gave_up && self.thread_id != "" && self.turn_id != ""
+  let ready = !gave_up && self.wait.quiet.asked < 0L && self.thread_id != "" && self.turn_id != ""
   let got = if ready { box.try_recv() } else { Ok(None) }
   if let Some(p) = poll {
     // A send or stop after the checks above is visible even if it raced registration.

@@ -1,0 +1,148 @@
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+
+// Words that wait for a model gone silent. As a person says more, Codex stops its model's answer and asks again with it,
+// but only once the model service began that answer (`response.created`), and then it waits for its end. On a connection
+// that went dead neither comes, and Codex waits 300 s for it. So a turn that took words and hears nothing for
+// `CODEX_QUIET_MS` is interrupted there and begun again at once with them, which opens a new connection. All within the
+// station's turn: its work goes on, and only its model is told, by a line of the station's.
+// - Codex drops what it took and did not read as it is interrupted, so the new start gives that, in its order. It is read
+//   once Codex echoes that start. Till then its names stand with the runner (codex_marks.pion), and a turn that ends first,
+//   or a station that goes, leaves it to the next one, as ever.
+// - Never before Codex echoed the start before, which would be dropped as well: hooks run first, for as long as they take.
+// - Only while its model alone is waited on. A tool or a hook under way would end with the turn, a person is not hurried,
+//   and a compaction or a connection Codex tries again itself is not begun anew. Codex's scripts that ran on in the
+//   background do end with it, which its model is told. The processes they began do not.
+// - `CODEX_QUIET_TRIES` times until something of its work is heard again, each after twice as long: a slow service is let
+//   answer, and one that is gone is left to the limits of codex_patience.pion.
+// - Of what the station before wrote only the name is known here, so that is waited for as before.
+let CODEX_QUIET_MS : Int64 = 12000L
+let CODEX_QUIET_TRIES : Int = 3
+
+struct CodexQuiet {
+  // The request that started its turn there, until that is echoed (-1: it was).
+  mut start : Int
+  // The hooks under way that Codex waits for, by their runs' ids.
+  hooks : Map[String,Bool]
+  // Since when words wait to be read (-1: none do).
+  mut since : Int64
+  // How often it was begun again since something of its work was heard, and whether it ever was: its own prompt was read before.
+  mut tries : Int
+  mut begun : Bool
+  // Since when it is interrupted for this (-1: it is not), and whether it was heard to end.
+  mut asked : Int64
+  mut ended : Bool
+  // What it had taken by then and not read: the request each went by, its text and its number (`BatchReceipt`).
+  words : Array[(Int,String,Int)]
+}
+
+fn CodexQuiet::new() -> CodexQuiet { CodexQuiet::{ start: -1, hooks: Map::new(), since: -1L, tries: 0, begun: false, asked: -1L, ended: false, words: [] } }
+
+fn CodexQuiet::hook(self : CodexQuiet, method : String, run : base_codec::Json) -> Unit {
+  let id = field(run, "id")
+  if method == "hook/completed" { let _ = self.hooks.remove(id) } else if field(run, "executionMode") != "async" { self.hooks.set(id, true) }
+}
+
+// `turn/start` with `text`, named to the runner by `mark`.
+fn codex_start(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, text : String, mark~ : String = "") -> Result[Unit,String] {
+  let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(text))])
+  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))]
+  match base_codec::json_parse(turn.request.service_tier) { Ok(t) => fields.push(("serviceTier",t)); Err(_) => () }
+  codex_mark(state, mark, text)
+  turn.wait.quiet.start = state.next_id
+  codex_send(write, state, "turn/start", base_codec::json_obj(fields), Answer::Started(turn))
+}
+
+// Whether its model alone is waited on.
+fn codex_on_model(turn : ThreadTurn) -> Bool {
+  let w = turn.wait
+  if turn.interrupt_sent || w.unknown || w.quiet.hooks.length() > 0 || w.on_person || w.auth_first >= 0L || w.net_first >= 0L || turn.overload_retries > 0 { return false }
+  for id in w.open.keys() { if w.open.get(id) == Some(false) { return false } }
+  true
+}
+
+// What Codex took for the turn and did not read, in its order. None where that is not known now: a request of the turn's is
+// unanswered, or some of it was written by the station before.
+fn codex_unread(state : CodexState, turn : ThreadTurn) -> Option[Array[(Int,String,Int)]] {
+  let ids : Array[Int] = []
+  for id in state.pending.keys() {
+    match state.pending[id] {
+      Accepted(t, text, _) if t.request.input.turn == turn.request.input.turn => { if text == codex_text_named(text) { return None }; ids.push(id) }
+      Started(t) | Steer(t, _, _, _) if t.request.input.turn == turn.request.input.turn => return None
+      _ => ()
+    }
+  }
+  ids.sort()
+  let out : Array[(Int,String,Int)] = []
+  for id in ids { if let Some(Accepted(_, text, seq)) = state.pending.get(id) { out.push((id, text, seq)) } }
+  Some(out)
+}
+
+// Looked at once a loop. True where the turn was begun again here, or ended.
+fn codex_ask_anew(write : (String) -> Result[Unit,String], state : CodexState, run : CodexRun, turn : ThreadTurn, on_log : (String) -> Unit, now_ms : () -> Int64) -> Result[Bool,String] {
+  let q = turn.wait.quiet
+  let clock = state.waits.clock
+  if q.ended { return codex_begin_anew(write, state, run, turn) }
+  if q.asked >= 0L {
+    // (not heard to end: Codex did not take it, so the turn goes on there, and takes words as before)
+    if clock.over(q.asked, CODEX_START_MS) { q.asked = -1L; q.tries = CODEX_QUIET_TRIES; turn.interrupt_sent = false }
+    return Ok(false)
+  }
+  let unread = match codex_unread(state, turn) { Some(u) => u; None => return Ok(false) }
+  if unread.length() == 0 || q.start >= 0 { q.since = -1L; return Ok(false) }
+  if q.since < 0L { q.since = clock.at }
+  let heard = if turn.wait.heard > q.since { turn.wait.heard } else { q.since }
+  if q.tries >= CODEX_QUIET_TRIES || !codex_on_model(turn) || !clock.over(heard, CODEX_QUIET_MS * (1 << q.tries).to_int64()) { return Ok(false) }
+  on_log("WARN agents::codex: words wait for a silent model, asked anew profile=" + state.profile + " thread=" + turn.thread_id + " turnId=" + turn.turn_id + " unread=" + unread.length().to_string() + " waitedMs=" + (clock.at - q.since).to_string() + " silentMs=" + (clock.at - turn.wait.heard).to_string() + " triesBefore=" + q.tries.to_string())
+  q.asked = clock.at
+  codex_interrupt(write, state, turn, on_log~, now_ms~)?
+  Ok(false)
+}
+
+// Its turn there ended as `status` says. True where that is what it was interrupted for here: the station's goes on.
+fn codex_ends_anew(state : CodexState, turn : ThreadTurn, status : String) -> Bool {
+  let q = turn.wait.quiet
+  if q.asked < 0L || status != "interrupted" { return false }
+  for one in codex_unread(state, turn).unwrap_or([]) { let _ = state.pending.remove(one.0); q.words.push(one) }
+  q.ended = true
+  true
+}
+
+fn codex_begin_anew(write : (String) -> Result[Unit,String], state : CodexState, run : CodexRun, turn : ThreadTurn) -> Result[Bool,String] {
+  let w = turn.wait
+  let q = w.quiet
+  if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")); return Ok(true) }
+  q.asked = -1L
+  q.ended = false
+  q.begun = true
+  q.tries += 1
+  turn.turn_id = ""
+  turn.interrupt_sent = false
+  for id in w.open.keys() { let _ = w.open.remove(id) }
+  for id in q.hooks.keys() { let _ = q.hooks.remove(id) }
+  // (what a crash reads again begins after the end just heard, or that would end the turn there)
+  run.from.set(turn.request.input.key, codex_from_now(run))
+  w.prompted(state.waits.clock.at)
+  let said = [station_drivers::MODEL_ASKED_ANEW]
+  for one in q.words { said.push(one.1) }
+  codex_start(write, state, turn, said.join("\n\n"))?
+  Ok(true)
+}
+
+// Codex echoed what request `id` gave it (-1: not known): whether that started a turn there. What waited is read with a new start.
+fn codex_start_read(state : CodexState, id : Int) -> Bool {
+  for key in state.turns.keys() {
+    let q = state.turns[key].wait.quiet
+    if id < 0 || q.start != id { continue }
+    q.start = -1
+    let input = state.turns[key].request.input
+    while q.words.length() > 0 {
+      let (steer, _, seq) = q.words.remove(0)
+      (state.waits.names.read)(input.turn, steer.to_string())
+      let _ = input.receipt(seq, BatchReceipt::Echo)
+    }
+    return true
+  }
+  false
+}

@@ -1,0 +1,95 @@
+import "collections"
+import "dmath"
+import "sfbase"
+import "sfdesk"
+import "signals"
+import "ui"
+
+///|
+/// Off the tape, the sidebar folded: from a bare place (用量, no sidebar of its own) to a chat, the pointer left on the
+/// rail all the while. Where the chat's words are drawn across once it has come, and as the sidebar is shown over it
+/// anew, the page at rest. In the first window, or (`beside`) in a workspace's own; `how`: a chat opened that was `read`
+/// already, one `asked` of the core as it is opened, or the chat before gone `back` to by the keys (its content let go
+/// of as it was left, asked again): what is asked comes as the core's message, the first window's shell in place then.
+fn peek_from_bare(beside : Bool, how : String, fps : Double) -> (Double, Double) {
+  new_run()
+  let answered = signals::signal(how != "asked")
+  let src = over_source(answered)
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=beside, loc="src/sfapp/pane_bare_peek_wbtest_test.pion:18@stillfail")
+  t.set_frame_period(1000.0 / fps)
+  if beside {
+    t.set_window_opens(true)
+    t.set_windows_in_process(true)
+    t.set_window_beside_size(1, 1280.0, 800.0)
+  }
+  t.run_for(ui::move_most_ms)
+  let wid = if beside {
+    sfbase::workspace_window_open("ws1") |> ignore
+    collections::opt_unwrap(sfbase::workspace_window_of("ws1"))
+  } else {
+    0
+  }
+  t.run_for(ui::move_most_ms)
+  let on_rail = fn(label : String, press : Bool) {
+    t.in_window(wid, fn() {
+      let (x, y, w, h) = collections::opt_unwrap(board_rail_rect(t, label))
+      t.move_to(x + w / 2.0, y + h / 2.0)
+      if press { t.tap(x + w / 2.0, y + h / 2.0) }
+    })
+    t.run_for(sfdesk::peek_enter_ms + ui::move_most_ms)
+  }
+  let words = fn() {
+    let at = signals::ref_new(-1.0)
+    t.in_window(wid, fn() {
+      if !(sfdesk::wide.peeking.untracked()) { panic("the sidebar is not shown a while") }
+      at.v = page_word_x(t, "好的，我来处理。")
+    })
+    at.v
+  }
+  t.in_window(wid, fn() {
+    t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+    if how == "back" { sfbase::open_page(.Chat(over_chat)) }
+  })
+  t.run_for(ui::move_most_ms)
+  on_rail("用量", true)
+  if how == "back" { answered.set(false) }
+  t.in_window(wid, fn() {
+    if how == "back" { t.key(ui::key_of_char('['), mods=ui::mod_cmd) } else { sfbase::open_page(.Chat(over_chat)) }
+  })
+  t.frame()
+  if how != "read" { re_message(t, fn() { answered.set(true) }) }
+  t.run_for(ui::move_most_ms * 2.0)
+  let come = words()
+  t.in_window(wid, fn() { t.move_to(1000.0, 400.0) })
+  t.run_for(sfdesk::peek_leave_ms + ui::move_most_ms * 2.0)
+  on_rail("对话", false)
+  (come, words())
+}
+
+///|
+/// What of peek_from_bare's stands elsewhere than at rest.
+fn peek_from_bare_off(beside : Bool) -> Array[String] {
+  let off : Array[String] = []
+  for how in ["read", "asked", "back"] {
+    for fps in [60.0, 120.0, 24.0, 7.0] {
+      let (come, rest) = peek_from_bare(beside, how, fps)
+      if !(rest > 0.0 && (come - rest).abs() < 1.0e-6) {
+        off.push("\{how} at \{dmath::format_double_shortest(fps)}: come \{dmath::format_double_shortest(come)}, at rest \{dmath::format_double_shortest(rest)}")
+      }
+    }
+  }
+  off
+}
+
+///|
+test "大屏: from a bare place to a chat, the pointer left on the rail: the chat moved aside as far as when the sidebar is shown over it at rest" {
+  let off = peek_from_bare_off(false)
+  if !(off.is_empty()) { panic(off.join("; ")) }
+}
+
+///|
+test "大屏: from a bare place to a chat in a workspace's own window, the pointer left on the rail: the chat moved aside as far as when the sidebar is shown over it at rest" {
+  let off = peek_from_bare_off(true)
+  if !(off.is_empty()) { panic(off.join("; ")) }
+}

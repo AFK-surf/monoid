@@ -29,12 +29,14 @@ fn chat_scorers() -> form::Json {
 }
 
 fn route_scorers() -> form::Json {
-  scorers_json([
-    ("prefer_prepaid_over_metered", 200.0),
-    ("account_locality", 50.0),
-    ("quota_urgency_pace", 40.0),
-    ("api_key_priority", 10.0),
-  ])
+  let xs : Array[(String, Double)] = []
+  let ds = compiled_turn_scorers()
+  let mut i = 0
+  while i < ds.length() {
+    xs.push((ds[i].name, ds[i].weight))
+    i = i + 1
+  }
+  scorers_json(xs)
 }
 
 fn scorers_json(xs : Array[(String, Double)]) -> form::Json {

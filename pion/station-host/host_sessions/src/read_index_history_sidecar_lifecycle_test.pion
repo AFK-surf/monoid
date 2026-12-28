@@ -4,6 +4,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_search"
+import "fs"
 import "host_native"
 import "host_runtime"
 import "host_shim"
@@ -316,10 +317,12 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
 
-  // 1. Corrupt existing `.seal` on disk -> fresh worker detects invalid seal and rewrites it.
+  // 1. Corrupt same-owner `.seal` on disk -> fresh worker detects invalid seal and rewrites it.
   let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
   let seal1_path = builders_search::history_sidecar_seal_path(dir, 1L)
-  rhs_write(seal1_path, "0 0 0\n")
+  let gen1_fid = sql_db::file_id_of(gen1_path).unwrap_or("")
+  debug_assert(gen1_fid != "", "gen1 fid")
+  rhs_write(seal1_path, "v=1\nfile_id=" + gen1_fid + "\nfile_size=0\nmtime_ns=0\nmeta_crc=0\n")
   let wr_check = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
     Ok(x) => x
     Err(e) => panic("open wr_check: " + e)
@@ -332,6 +335,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   builders_search::enqueue_history_sidecar_path(keep, runtime="claude")
   rhs_run_builder_to_idle(b, db, st_seal, w, wall, seal_logs)
   debug_assert(st_seal.seal_count >= 1, "corrupt .seal must be rewritten on close")
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "same-owner corrupt .seal rewritten in place on gen 1")
   match builders_search::HistorySidecarReader::open_fast(gen1_path, wall_ms=wall) {
     Ok(r) => r.close()
     Err(e) => panic("open_fast after corrupt .seal rewrite failed: " + e)
@@ -599,37 +603,51 @@ test "history_sidecar_lifecycle: racy_retry auto-wakes worker loop without new s
 
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
-  // Deterministic check: right after write, the file genuinely triggers SkippedRacy into racy_retry.
-  let st_probe = HistorySidecarWorkerState::new()
-  st_probe.scan_done = true
-  builders_search::enqueue_history_sidecar_path(racy_path, runtime="claude")
-  let _ = b.step_history_sidecar(Some(db), st_probe, w_opt=Some(w))
-  debug_assert(st_probe.cnt_skipped_racy == 1 && st_probe.racy_retry.length() == 1, "racy_auto must enter racy_retry initially")
-  st_probe.flush_and_close(db_path, wall_ms=host_shim::wall_ms() + 10000L, w_opt=Some(w))
-  builders_search::clear_history_sidecar_urgent_queue()
+  // Force `racy_path` mtime into the future (+60s) so the real worker deterministically hits SkippedRacy.
+  let wall_now = host_shim::wall_ms()
+  debug_assert(fs::set_times(w, racy_path, wall_now + 60000L, wall_now + 60000L).is_ok(), "set future mtime")
   let done_ch : Channel[Bool] = Channel::new(1)
   let ticker : Channel[Bool] = Channel::new(1)
-  let mut published = false
+  let mut published_gen : Option[Int64] = None
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       b.run_worker_loop(Some(w), None)
       let _ = done_ch.send(true)
     })
-    b.enqueue_keys([KEY_HISTORY_SIDECAR])
-    for _ in 0..<50 {
-      if builders_search::read_history_sidecar_current(dir) == Some(1L) {
-        published = true
+    let deadline = host_shim::now_ms() + 10000L
+    let wch = b.register_waiter(KEY_HISTORY_SIDECAR, host_runtime::CancelToken::new())
+    let first_wait = deadline - host_shim::now_ms()
+    match wch.recv_timeout(if first_wait > 0L { first_wait } else { 0L }) {
+      Ok(Some(Ok(()))) => ()
+      _ => panic("first waiter round for racy_auto must settle")
+    }
+    match builders_search::read_history_sidecar_current_status(dir) {
+      builders_search::HistoryCurrentRead::Missing => ()
+      builders_search::HistoryCurrentRead::UnknownOrError(e) => panic("history-current read error after first round: " + e)
+      _ => panic("future mtime must leave history-current missing after first round")
+    }
+    // Move mtime into the past (-10s); zero second enqueue, sharing the same 10s deadline.
+    debug_assert(fs::set_times(w, racy_path, wall_now - 10000L, wall_now - 10000L).is_ok(), "set past mtime")
+    while host_shim::now_ms() < deadline {
+      match builders_search::read_history_sidecar_current_status(dir) {
+        builders_search::HistoryCurrentRead::V2(g) => { published_gen = Some(g); break }
+        builders_search::HistoryCurrentRead::Missing => ()
+        builders_search::HistoryCurrentRead::UnknownOrError(e) => panic("history-current read error while waiting: " + e)
+        builders_search::HistoryCurrentRead::LegacyV1(_) => panic("unexpected legacy v1 history-current while waiting")
+      }
+      let rem = deadline - host_shim::now_ms()
+      if rem <= 0L {
         break
       }
-      let _ = ticker.recv_timeout(200L)
+      let _ = ticker.recv_timeout(if rem < 200L { rem } else { 200L })
     }
     b.stop()
     let _ = done_ch.recv_timeout(3000L)
   })
-  debug_assert(published, "racy_retry must auto-wake worker loop and publish gen 1 without a second enqueue")
+  debug_assert(published_gen is Some(_), "racy_retry must auto-wake worker loop and publish without a second enqueue")
   let rc = host_upkeep::SearchReadConn::new()
   let (got, st_s, _) = rhs_run_search(db, dir, "RACY_AUTOWAKE_TOKEN_77", Some(rc), host_shim::wall_ms() + 10000L, w)
-  debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen 1 must serve search hit")
+  debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen must serve search hit")
   rc.close()
   db.close()
   host_native::release_shell()

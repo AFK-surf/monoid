@@ -1201,9 +1201,28 @@ pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
 }
 
 /// Checkpoints and truncates the WAL file (`SQLITE_CHECKPOINT_TRUNCATE`).
+/// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`
+/// while concurrent or external changes fail closed without reopening replaced paths.
 pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
-  let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  let res = self.with_tracked_wal_truncate(fn() -> sqlite_ffi::CheckpointResult {
+    self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  })
   (res.rc, res.log_frames, res.checkpointed_frames)
+}
+
+/// Brackets `body` with handle-bound stamp reads for a tracked WAL truncate on this open handle.
+pub fn Db::with_tracked_wal_truncate[T](self : Db, body : () -> T) -> T {
+  let key = match self.opened_file_key {
+    Some(k) if !self.closed && file_stamp_eligible_path(self.path) => k
+    _ => return body()
+  }
+  self.ensure_file_stamp_registered()
+  with_tracked_wal_truncate_with_reader(
+    key,
+    self.path,
+    fn(p : String) -> Option[FileStamp] { self.file_stamp_read_bound_at(p) },
+    body,
+  )
 }
 
 /// Open an existing SQLite database (no OPEN_CREATE; missing file returns raw SQLite errstr).
@@ -1270,6 +1289,25 @@ pub fn unlink_file(path : String) -> Bool {
 /// Flushes a file's contents and metadata to durable storage.
 pub fn fsync_file(path : String) -> Bool {
   sqlite_ffi::fsync_file(path)
+}
+
+/// Flushes this connection's main database file through SQLite's open handle (`xSync`),
+/// without reopening the path (preserving POSIX `fcntl` locks).
+pub fn Db::sync_main(self : Db) -> Bool {
+  if self.closed {
+    return false
+  }
+  sqlite_ffi::sync_main(self.raw.handle)
+}
+
+/// Reads the 256-bit file stamp for this open connection. On POSIX, binds to the handle's `(dev, ino)`
+/// with no bare-path fallback (returning `None` if closed or replaced); on Windows, validates the handle
+/// is live and delegates to `stq_file_stamp(path)`.
+pub fn Db::file_stamp_bound(self : Db) -> Option[(Int64, Int64, Int64, Int64)] {
+  if self.closed || !file_stamp_eligible_path(self.path) {
+    return None
+  }
+  sqlite_ffi::file_stamp_handle(self.raw.handle, self.path)
 }
 
 /// Reads a small regular file up to `max_bytes`.
@@ -2377,10 +2415,10 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
 
 /// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.
 pub fn Db::set_journal_wal(self : Db) -> Result[Unit, SqlError] {
-  let pre = file_stamp_read(self.path)
+  let pre = self.file_stamp_read_bound_at(self.path)
   let out = self.conn_pragmas("PRAGMA journal_mode = WAL")
   if out is Ok(_) {
-    let post = file_stamp_read(self.path)
+    let post = self.file_stamp_read_bound_at(self.path)
     file_stamp_keep_wal_noop_or_forget(self.path, pre, post)
   }
   out

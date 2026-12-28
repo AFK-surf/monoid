@@ -350,14 +350,6 @@ fn live_same_page(cat : Catalog, key : String, pages : Map[String, String], hash
   pid != "" && cat.pages.get(bucket) == Some(pid)
 }
 
-fn live_init_page_same(cat : Catalog, init_pages : Map[String, String], key : String) -> Bool {
-  let b = cat.bucket(key)
-  match init_pages.get(b) {
-    Some(pid) if pid != "" => cat.pages.get(b) == Some(pid)
-    _ => false
-  }
-}
-
 // Verify Phase 1B-relied entries under the contended Phase 2 write lock without bulk S3 LIST/HEAD/verify_small.
 // Skips leaf reads whose content-addressed SHA-256 page ID is unchanged. Any path/locator change or
 // `cat.previous` hit returns `Ok(None)` even for non-required attachments; only genuinely absent
@@ -425,9 +417,7 @@ fn live_verify_contended_deps(
             if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
             continue
           }
-          if live_init_page_same(cat, plan.init_pages, "c:" + hash) &&
-          live_init_page_same(cat, plan.init_pages, "f:" + hash) &&
-          live_init_page_same(cat, plan.init_pages, "b:s:" + hash) {
+          if live_step_present_same(cat, plan.init_pages, hash) {
             inv.present.set(hash, true)
           } else {
             need_c_check.push(hash)

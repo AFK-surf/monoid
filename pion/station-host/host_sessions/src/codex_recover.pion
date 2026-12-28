@@ -134,7 +134,8 @@ fn codex_given(state : CodexState, turn : ThreadTurn) -> Unit {
       Started(t) if t.request.input.turn == input.turn => {
         let _ = state.pending.remove(id)
         (state.waits.names.read)(input.turn,id.to_string())
-        let _ = input.report(Request::Written(input.key,input.turn))
+        // (one begun again gave its own words before: codex_quiet.pion)
+        if !t.wait.quiet.begun { let _ = input.report(Request::Written(input.key,input.turn)) }
         return
       }
       _ => ()
@@ -143,10 +144,10 @@ fn codex_given(state : CodexState, turn : ThreadTurn) -> Unit {
 }
 
 // Codex refused a turn: a thread it no longer has loaded is resumed once and the turn given again there, never left
-// counted as loaded.
+// counted as loaded. (Not one that read its prompt before: codex_quiet.pion.)
 fn codex_start_refused(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, error : base_codec::Json) -> Result[Unit,String] {
   let _ = state.loaded.remove(turn.request.input.key)
-  if codex_thread_gone(error) && !turn.restarting && !host_runtime::cancelled(turn.request.stop) {
+  if codex_thread_gone(error) && !turn.restarting && !turn.wait.quiet.begun && !host_runtime::cancelled(turn.request.stop) {
     turn.restarting = true
     turn.turn_id = ""
     turn.wait.reopening(state.waits.clock.at)

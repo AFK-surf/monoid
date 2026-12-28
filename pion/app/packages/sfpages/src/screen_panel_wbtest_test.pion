@@ -3,6 +3,7 @@ import "collections"
 import "core_bus"
 import "dmath"
 import "halt"
+import "hostapi"
 import "motion"
 import "settings"
 import "sf"
@@ -1177,7 +1178,7 @@ test "日志 asks for what came since while it shows; a member who may not debug
 }
 
 ///|
-test "安装 App: offered where the state says; a file gone up asked to be installed by where it is" {
+test "安装 App: offered where the state says; a file gone up asked to be installed by where it is; one the device does not take says why alone, one not gone up that it did not" {
   let r = screen_rig()
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("install", codec::Json::String("/tmp/up"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
@@ -1197,6 +1198,16 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
   if !(d.state.get() == "done") { panic("assert_eq failed at screen_panel_wbtest.mbt:925") }
   if !(settings::text(Some(r.told("screen.install")[0]), "path") == "/tmp/up/Demo.ipa") { panic("assert_eq failed at screen_panel_wbtest.mbt:926") }
   s.drops.clear()
+  rs_shut(r)
+  let why = "built for a real device"
+  for one in [("screen.install", why), ("drive.upload.part", sf::t("android-misc.drive.upload.failed", args=[("error", why)]))] {
+    let (fails, says) = one
+    r.answer.v = fn(name, _) { if name == fails { Some(rs_no(why)) } else { None } }
+    s.send_files([hostapi::Picked::{ name: "Demo.ipa", bytes: "an app".to_bytes(), held: 0, size: 6.0, src: "" }], DropTo::{ folder: "/tmp/up", reveal: false, install: true })
+    r.t.run_for(sf::later_ms)
+    if !collections::arr_any(r.t.words_said(), fn(w) { w.0 == says }) { panic("\{fails} refused, not said: \{says}") }
+    s.dismiss(s.drops[0])
+  }
   screen_done(r.t)
 }
 

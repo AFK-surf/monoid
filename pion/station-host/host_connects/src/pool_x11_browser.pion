@@ -3,6 +3,7 @@
 // via `pool-netns` with no `--remote-debugging-port`, no CDP Fetch interception, and no JS hooks.
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 import "net"
 import "proc"
@@ -889,20 +890,40 @@ fn x11_pool_run_egress_preflight(
   )
 }
 
-fn x11_pool_remove_tree(w : World, path : String) -> Unit {
-  if path == "" || path == "/" { return }
-  match station_sys::read_dir(path) {
-    Some(names) => {
-      for name in names {
-        if name == "." || name == ".." { continue }
-        x11_pool_remove_tree(w, path + "/" + name)
-      }
-      let _ = station_sys::rmdir(path)
-    }
-    None => {
-      let _ = fs_remove(w, path)
-    }
+// Keep the root and the path we append to it valid for remove_tree_under_root.
+// realpath uses forward slashes on Windows too.
+fn x11_pool_valid_root(root : String) -> Bool {
+  if !station_sys::is_abs_path(root) || root.ends_with("/") || root.contains("//") || root.contains("\x00") { return false }
+  if station_sys::os_name() == "win32" && (root.starts_with("/") || root.contains("\\")) { return false }
+  let parts = root.split("/")
+  !parts.contains(".") && !parts.contains("..")
+}
+
+fn x11_pool_resolve_data_root(raw : String) -> Result[String, String] {
+  if raw == "" || raw.contains("\x00") { return Err("invalid X11 data directory") }
+  let root = station_sys::realpath(raw).unwrap_or("")
+  if !x11_pool_valid_root(root) { return Err("cannot resolve the X11 data directory") }
+  Ok(root)
+}
+
+fn x11_pool_create_run_dir(data_root : String, run_dir : String) -> Result[Unit, String] {
+  let prefix = data_root + "/browser/"
+  if !x11_pool_valid_root(data_root) || !run_dir.starts_with(prefix) { return Err("invalid X11 session path") }
+  let name = run_dir.slice(prefix.length(), run_dir.length())
+  if name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.contains("\x00") {
+    return Err("invalid X11 session name")
   }
+  if station_sys::ensure_dir_mode_under_nofollow(data_root, "browser").is_err() {
+    return Err("could not prepare the browser directory")
+  }
+  if !station_sys::mkdir_exclusive(run_dir) { return Err("could not create a new X11 session directory") }
+  Ok(())
+}
+
+fn x11_pool_cleanup_run_dir(w : World, data_root : String, run_dir : String, phase : String) -> Result[Unit, String] {
+  let result = host_upkeep::remove_tree_under_root(data_root, run_dir)
+  if let Err(e) = result { io_eprintln(w, "X11 session cleanup failed during " + phase + ": " + e) }
+  result
 }
 
 /// Builds Chromium arguments for zero-CDP X11 pool sign-in (never includes `--remote-debugging-port`).
@@ -2106,8 +2127,7 @@ fn run_pool_x11(
   w : World,
   s : Scope,
   ask : LoginPageAsk,
-  home : String,
-  profile : String,
+  data_root : String,
   binary : String,
   run_dir : String,
   browser : PoolBrowserHandle,
@@ -2115,68 +2135,66 @@ fn run_pool_x11(
   done : Channel[Bool],
   engine~ : String = "chrome",
 ) -> Unit {
-  let _ = home
-  run_pool_x11_in(w, s, ask, profile, binary, run_dir, browser, ready, engine)
+  let created = x11_pool_prepare_run(w, ask, data_root, run_dir)
+  let owned_run_dir = created.is_ok()
+  let outcome = match created {
+    Err(e) => Err(e)
+    Ok(_) => run_pool_x11_in(w, s, ask, binary, run_dir, browser, ready, engine)
+  }
+  let _ = x11_pool_finish(w, data_root, run_dir, owned_run_dir, outcome, browser, ready, done, fn() -> Unit { ask.life.notify_pool_browser() })
+}
+
+fn x11_pool_prepare_run(w : World, ask : LoginPageAsk, data_root : String, run_dir : String) -> Result[Unit, String] {
+  if !pool_request_allowed(ask.url, ask.pool_port) {
+    return Err("the sign-in did not give an allowed browser URL")
+  }
+  if let Some(proxy_url) = ask.egress_proxy_url {
+    if proxy_url.trim() != "" {
+      let _ = x11_pool_run_egress_preflight(w, ask.life.stop, proxy_url, ask.egress_expected_ip)?
+    }
+  }
+  x11_pool_create_run_dir(data_root, run_dir)
+}
+
+// All writers have stopped. A cleanup error must not replace the startup error or keep the worker open.
+fn x11_pool_finish(
+  w : World,
+  data_root : String,
+  run_dir : String,
+  owned_run_dir : Bool,
+  outcome : Result[Unit, String],
+  browser : PoolBrowserHandle,
+  ready : Channel[Result[String, String]],
+  done : Channel[Bool],
+  notify : () -> Unit,
+) -> Result[Unit, String] {
+  let cleanup = if owned_run_dir {
+    x11_pool_cleanup_run_dir(w, data_root, run_dir, if outcome.is_err() { "startup" } else { "shutdown" })
+  } else { Ok(()) }
+  if outcome.is_err() { browser.end("error") }
+  browser.commands.release(w)
+  match outcome { Err(e) => { let _ = ready.send(Err(e)) }; Ok(_) => notify() }
   done.close()
+  cleanup
 }
 
 fn run_pool_x11_in(
   w : World,
   s : Scope,
   ask : LoginPageAsk,
-  profile : String,
   binary : String,
   run_dir : String,
   browser : PoolBrowserHandle,
   ready : Channel[Result[String, String]],
   engine : String,
-) -> Unit {
-  if !pool_request_allowed(ask.url, ask.pool_port) {
-    browser.end("error")
-    browser.commands.release(w)
-    let _ = ready.send(Err("the sign-in did not give an allowed browser URL"))
-    return
-  }
-  if let Some(proxy_url) = ask.egress_proxy_url {
-    if proxy_url.trim() != "" {
-      match x11_pool_run_egress_preflight(w, ask.life.stop, proxy_url, ask.egress_expected_ip) {
-        Ok(_) => ()
-        Err(msg) => {
-          browser.end("error")
-          browser.commands.release(w)
-          let _ = ready.send(Err(msg))
-          return
-        }
-      }
-    }
-  }
-  let _ = station_sys::mkdir_p(run_dir)
-  let _ = station_sys::chmod(run_dir, 448)
+) -> Result[Unit, String] {
+  if !station_sys::chmod(run_dir, 448) { return Err("could not set X11 session directory permissions") }
   // Ephemeral profile and isolated session home/XDG/tmp inside run_dir so all state is destroyed on browser exit.
-  let _ = profile
   let ephemeral_profile = run_dir + "/profile"
   let _ = station_sys::mkdir_p(ephemeral_profile)
   let _ = station_sys::chmod(ephemeral_profile, 448)
-  let session_dirs = match x11_pool_prepare_session_dirs(run_dir) {
-    Ok(d) => d
-    Err(e) => {
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err(e))
-      return
-    }
-  }
-  let openbox_rc = match x11_pool_write_openbox_rc(run_dir) {
-    Ok(p) => p
-    Err(e) => {
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err(e))
-      return
-    }
-  }
+  let session_dirs = x11_pool_prepare_session_dirs(run_dir)?
+  let openbox_rc = x11_pool_write_openbox_rc(run_dir)?
   let egress_tz = ask.egress_timezone.unwrap_or("")
   let egress_lg = ask.egress_lang.unwrap_or("")
   let prefs_res = if engine == "firefox" {
@@ -2185,11 +2203,7 @@ fn run_pool_x11_in(
     x11_pool_write_preferences(ephemeral_profile, egress_lang=egress_lg)
   }
   if let Err(pref_err) = prefs_res {
-    x11_pool_remove_tree(w, run_dir)
-    browser.end("error")
-    browser.commands.release(w)
-    let _ = ready.send(Err(pref_err))
-    return
+    return Err(pref_err)
   }
   let base_env_list = x11_pool_env_list(w, "", "", session_dirs=Some(session_dirs))
   let base_env_map = x11_pool_env_map(w, "", "", session_dirs=Some(session_dirs))
@@ -2198,26 +2212,23 @@ fn run_pool_x11_in(
   let display_num = match x11_pool_reserve_display(w) {
     Some(n) => n
     None => {
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err("no free X11 display available for pool sign-in"))
-      return
+      return Err("no free X11 display available for pool sign-in")
     }
   }
   let display = ":" + display_num.to_string()
   let xauth_path = run_dir + "/xauth"
   let egress_sock = run_dir + "/egress.sock"
-  let cookie_hex = station_sys::random_hex(16).unwrap_or("0123456789abcdef0123456789abcdef")
-  let cookie = base_codec::hex_decode(cookie_hex).unwrap_or(Bytes::new(16))
+  let cookie = match station_sys::random_bytes(16) {
+    Ok(bytes) => bytes
+    Err(_) => {
+      x11_pool_release_display(display_num)
+      return Err("could not generate Xauthority cookie")
+    }
+  }
   let xauth_bytes = x11_pool_build_xauth("localhost", display_num, cookie)
   if station_sys::write_atomic_under_nofollow(run_dir, "xauth", xauth_bytes).is_err() {
     x11_pool_release_display(display_num)
-    x11_pool_remove_tree(w, run_dir)
-    browser.end("error")
-    browser.commands.release(w)
-    let _ = ready.send(Err("could not write pool Xauthority file"))
-    return
+    return Err("could not write pool Xauthority file")
   }
   let width = X11_POOL_FB_WIDTH
   let height = X11_POOL_FB_HEIGHT
@@ -2236,11 +2247,7 @@ fn run_pool_x11_in(
     Ok(c) => Some(c)
     Err(e) => {
       x11_pool_release_display(display_num)
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err("could not start Xvfb: " + e))
-      return
+      return Err("could not start Xvfb: " + e)
     }
   }
   let unix_sock = "/tmp/.X11-unix/X" + display_num.to_string()
@@ -2250,11 +2257,7 @@ fn run_pool_x11_in(
   if !fs_exists(w, unix_sock) {
     x11_pool_stop_child(w, xvfb, 500L)
     x11_pool_release_display(display_num)
-    x11_pool_remove_tree(w, run_dir)
-    browser.end("error")
-    browser.commands.release(w)
-    let _ = ready.send(Err("Xvfb did not create X11 display socket"))
-    return
+    return Err("Xvfb did not create X11 display socket")
   }
   let env_list = x11_pool_env_list(w, display, xauth_path, session_dirs=Some(session_dirs))
   let env_map = x11_pool_env_map(w, display, xauth_path, session_dirs=Some(session_dirs))
@@ -2285,11 +2288,7 @@ fn run_pool_x11_in(
         x11_pool_stop_child(w, openbox, 1000L)
         x11_pool_stop_child(w, xvfb, 1000L)
         x11_pool_release_display(display_num)
-        x11_pool_remove_tree(w, run_dir)
-        browser.end("error")
-        browser.commands.release(w)
-        let _ = ready.send(Err("could not start per-session dbus-daemon: " + e))
-        return
+        return Err("could not start per-session dbus-daemon: " + e)
       }
     }
     dbus_daemon = started
@@ -2303,11 +2302,7 @@ fn run_pool_x11_in(
       x11_pool_stop_child(w, openbox, 1000L)
       x11_pool_stop_child(w, xvfb, 1000L)
       x11_pool_release_display(display_num)
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err("per-session dbus-daemon did not create socket"))
-      return
+      return Err("per-session dbus-daemon did not create socket")
     }
   }
 
@@ -2319,11 +2314,7 @@ fn run_pool_x11_in(
       x11_pool_stop_child(w, openbox, 1000L)
       x11_pool_stop_child(w, xvfb, 1000L)
       x11_pool_release_display(display_num)
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err(e))
-      return
+      return Err(e)
     }
   }
 
@@ -2356,11 +2347,7 @@ fn run_pool_x11_in(
       x11_pool_stop_child(w, openbox, 1000L)
       x11_pool_stop_child(w, xvfb, 1000L)
       x11_pool_release_display(display_num)
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err("could not launch isolated " + engine + ": " + e))
-      return
+      return Err("could not launch isolated " + engine + ": " + e)
     }
   }
 
@@ -2394,11 +2381,7 @@ fn run_pool_x11_in(
     x11_pool_stop_child(w, openbox, 1000L)
     x11_pool_stop_child(w, xvfb, 1000L)
     x11_pool_release_display(display_num)
-    x11_pool_remove_tree(w, run_dir)
-    browser.end("error")
-    browser.commands.release(w)
-    let _ = ready.send(Err(err_msg))
-    return
+    return Err(err_msg)
   }
 
   let cap_wake_opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(4)
@@ -2411,11 +2394,7 @@ fn run_pool_x11_in(
       x11_pool_stop_child(w, xvfb, 1500L)
       proxy.close(w)
       x11_pool_release_display(display_num)
-      x11_pool_remove_tree(w, run_dir)
-      browser.end("error")
-      browser.commands.release(w)
-      let _ = ready.send(Err("could not open pool capture wake mailbox: " + e))
-      return
+      return Err("could not open pool capture wake mailbox: " + e)
     }
   }
   let reactor_opened : Result[host_runtime::Reactor[X11PoolFd], String] = host_runtime::Reactor::open(w, ask.life.stop)
@@ -3122,7 +3101,5 @@ fn run_pool_x11_in(
   x11_pool_stop_child(w, xvfb, 1500L)
   proxy.close(w)
   x11_pool_release_display(display_num)
-  x11_pool_remove_tree(w, run_dir)
-  browser.commands.release(w)
-  ask.life.notify_pool_browser()
+  Ok(())
 }

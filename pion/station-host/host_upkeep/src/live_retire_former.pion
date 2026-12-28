@@ -33,6 +33,10 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
   let done = [binding,ws,owner,origin,gen,digest].join("\n").to_bytes()
   match station_sys::read_file_strict(marker) { Ok(last) if last == done => return Ok(()); _ => () }
 
+  match catalog_read(Some(db),target,ws,origin)?.pin { Some(pin) if pin.owner == owner => (); _ => return Ok(()) }
+  let probe_sink = match sink { Some(s) => s; None => client.to_sink() }
+  let probe_fence = catalog_s3(station_replica::S3Fence::from_sink(probe_sink,ws,origin,ca_nonce))?
+  catalog_s3(probe_fence.ensure_conditions_probed())?
   // The former origin's fence: one writer of it at a time in this process (catalog_access.pion).
   let retired = with_catalog_write_lock(target,ws,origin,is_stopping,fn() -> Result[Bool,String] {
     let access = catalog_access(db,target,ws,origin,owner,formerly,backup)?
@@ -113,6 +117,10 @@ fn retire_stale_live(db : sql_db::Db, data : String, client : station_replica::S
   for pinned in cloud_catalog_scopes(db,target)? {
     let origin = pinned.1
     if pinned.0 != ws || (origin != owner && !formerly.contains(origin)) { continue }
+    match catalog_read(Some(db),target,ws,origin)?.pin { Some(pin) if pin.owner == owner => (); _ => continue }
+    let probe_sink = match sink { Some(s) => s; None => client.to_sink() }
+    let probe_fence = catalog_s3(station_replica::S3Fence::from_sink(probe_sink,ws,origin,ca_nonce))?
+    catalog_s3(probe_fence.ensure_conditions_probed())?
     with_catalog_write_lock(target,ws,origin,is_stopping,fn() -> Result[Unit,String] {
       let access = catalog_access(db,target,ws,origin,owner,formerly,backup)?
       match access.pin { Some(pin) if pin.owner == owner => (); _ => return Ok(()) }
