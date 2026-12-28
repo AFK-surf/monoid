@@ -139,13 +139,27 @@ fn FiledPick::take(self : FiledPick, dk : String, arc : (Map[String, Bool], Map[
   Some(if arc_extra_in(arc.0, arc.1, r.station, r.id, row) { 1 } else { 0 })
 }
 
-/// Whether the body `list` holds shows each row this choice wants whole as a whole one: none of its stubs is one.
-/// A list asked for whole (`pick` none) holds only where it has no stub.
+fn FiledPick::slim_aliases_map(self : FiledPick) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for dk in self.slim.keys() {
+    match self.slim.get(dk) {
+      Some(i) => match self.aliases.get(self.rows[i].rowid) { Some(ck) => out.set(dk, ck); None => () }
+      None => ()
+    }
+  }
+  out
+}
+
+/// Whether the body `list` holds shows each row this choice wants whole as a whole one: none of its stubs is one, and
+/// each kept stub carries the same matched `client_key` alias (`slim_aliases`). A list asked for whole (`pick` none)
+/// holds only where it has no stub.
 fn ListReads::filed_holds(self : ListReads, pick : Option[FiledPick]) -> Bool {
   if self.slim.length() == 0 { return true }
   let p = match pick { Some(p) => p; None => return false }
-  if physical_equal(p.slim, self.slim) { return true }
-  for k in self.slim.keys() { if !p.slim.contains(k) { return false } }
+  for k in self.slim.keys() {
+    let i = match p.slim.get(k) { Some(i) => i; None => return false }
+    if self.slim_aliases.get(k) != p.aliases.get(p.rows[i].rowid) { return false }
+  }
   true
 }
 
@@ -173,8 +187,11 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   let choice = FiledChoice::{ rows: ask.rows, stubs: kept.stubs_of(ask.rows), by: Map::new(), aliases: Map::new(), looked: false }
   let folders = b::json_get(ask.doc, "folders").unwrap_or(b::json_obj([]))
   let live : Map[String, Bool] = Map::new()
+  let seen_rowids : Map[Int64, Bool] = Map::new()
   for i in 0..<ask.rows.length() {
     let r = ask.rows[i]
+    if seen_rowids.contains(r.rowid) { continue }
+    seen_rowids.set(r.rowid, true)
     let shown = match live.get(r.folder) {
       Some(l) => l
       None => { let l = folder_is_live(folders, r.folder); live.set(r.folder, l); l }
@@ -305,16 +322,13 @@ fn FiledChoice::page(self : FiledChoice, memo : RowsMemo, db : sql::Sql, named :
 fn FiledChoice::past(self : FiledChoice, at : Array[Int], by_hand : Array[b::Json], sort : String, n : Int, aliases : Map[Int64, String], stations : Array[StationBrief]) -> Array[Int] {
   let base : Array[Int] = at.copy()
   let st_places : Map[String, Int] = Map::new()
-  for s in 0..<stations.length() { st_places.set(stations[s].address, s) }
+  for s in 0..<stations.length() {
+    let addr = stations[s].address
+    if !st_places.contains(addr) { st_places.set(addr, s) }
+  }
   sort_chat_rows(base, fn(ia : Int, ib : Int) -> Bool {
     let a = self.rows[ia]
     let b = self.rows[ib]
-    match (a.pinned_at, b.pinned_at) {
-      (Some(ap), Some(bp)) => if ap != bp { return ap > bp }
-      (Some(_), None) => return true
-      (None, Some(_)) => return false
-      _ => ()
-    }
     if a.last_active != b.last_active { return a.last_active > b.last_active }
     let pa = st_places.get(a.station).unwrap_or(-1)
     let pb = st_places.get(b.station).unwrap_or(-1)

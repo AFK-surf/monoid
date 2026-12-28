@@ -15,8 +15,8 @@ import "sqlite_shell"
 import "store"
 import "views"
 
-fn fn_row(id : String, thread : Int, folder : String, at : Int64, created : Int64, client_key~ : String = "", archived~ : Bool = false, status~ : Int = 0, unread~ : Bool = false) -> base_codec::Json {
-  let mut row = gp_chat(id, thread, folder, at, mine=true, running=status == 1, unread~)
+fn fn_row(id : String, thread : Int, folder : String, at : Int64, created : Int64, client_key~ : String = "", archived~ : Bool = false, status~ : Int = 0, unread~ : Bool = false, pinned~ : Option[Int64] = None) -> base_codec::Json {
+  let mut row = gp_chat(id, thread, folder, at, mine=true, running=status == 1, unread~, pinned~)
   row = present::cj_with(row, "createdAt", base_codec::json_int64(created))
   if client_key.length() > 0 { row = present::cj_with(row, "clientKey", base_codec::json_str(client_key)) }
   if archived { row = present::cj_with(row, "archived", base_codec::json_int64(at)) }
@@ -632,4 +632,154 @@ test "filed_rows named: duplicate by_hand dedup, cross-folder cache reuse with a
   gp_must(n_f2 == 0, "f2 must reuse held cache for same query key, got " + n_f2.to_string())
   gp_must(fn_folder_ids(out_f2, "folder:f2")[0] == st0 + "/f2c", "f2c promoted from shared cache")
   ss.dispose()
+}
+
+fn fn_ask_checked(core : ClientCore, shell : sqlite_shell::SqliteShell, window : Int, reset~ : Bool = false) -> (String, String, Bool, Int, Int) {
+  if reset {
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+  }
+  core.chats_windows.filed_whole = false
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  let from = shell.ran.length()
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let value = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(window), work=Some(work)) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    _ => panic("no list")
+  }
+  let (named_n, _, _) = fn_count_named(shell, from)
+  let fell_whole = core.chats_windows.filed_whole
+  core.chats_windows.filed_whole = false
+  (value, CHATS_PATHS[work.path], fell_whole, core.rows_memo.json_reads, named_n)
+}
+
+fn fn_sql_preempt_case(fallback : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let target = if fallback { views::FILED_NAMED_FALLBACK } else { views::FILED_NAMED }
+  let preempted = [false]
+  let saw_budget = [false]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      let has_budget = base_codec::json_get(args, "budget").is_some()
+      if op == "sql.all" && has_budget && q == target {
+        saw_budget[0] = true
+        if !preempted[0] {
+          preempted[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"fn\"}" })
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, "acct-fn-preempt")
+  let db = match store::open_account_db(wrapped, "acct-fn-preempt") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open wrapped db failed: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  match store::ensure_chat_indexes_later(core.db, fn(n : String) -> Bool { n == "chat_client" }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ensure chat_client failed: " + e.message)
+  }
+  let rows = [
+    fn_row("c0", 1, "f1", FC_NOW, FC_NOW, client_key="ck-0"),
+    fn_row("c1", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L, client_key="ck-1"),
+    fn_row("c2", 3, "f1", FC_NOW - 2000L, FC_NOW - 2000L, client_key="ck-2"),
+  ]
+  ok_snapshot(core, rows)
+  core.set_online(true)
+  let _ = gp_call(core, 800, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f1\",\"name\":\"f1\"}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  fn_set_hand(core, 801, "f1", [pa_station(0) + "/ck-2"])
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "preempt setup flushed")
+  if fallback {
+    match core.db.exec("DROP INDEX chat_client") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    core.db.verified_tables.remove("chat_client")
+    core.db.indexes_later.set("chat_client", true)
+  }
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  core.rows_memo.pause_begin(fn() -> Bool { false })
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  let work_p = ChatListWork::new(fn() -> Int64 { 0L })
+  let _ = core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(1), work=Some(work_p))
+  let stopped = core.rows_memo.pause_end()
+  gp_must(saw_budget[0] && preempted[0] && stopped, "expected SQL ASK_PREEMPTED fallback=" + fallback.to_string() + " saw=" + saw_budget[0].to_string() + " preempted=" + preempted[0].to_string() + " stopped=" + stopped.to_string())
+  let from_retry = s.ran.length()
+  let (out_r, path_r, fell_r, reads_r, _) = fn_ask_checked(core, s, 1, reset=false)
+  let (n_retry, _, _) = fn_count_stmt(s, from_retry, target)
+  gp_must(path_r == "narrow" && !fell_r && reads_r == 1 && n_retry == 1, "retry after ASK_PREEMPTED fallback=" + fallback.to_string() + " got " + path_r + "/" + fell_r.to_string() + "/" + reads_r.to_string() + "/" + n_retry.to_string())
+  gp_must(fn_folder_ids(out_r, "folder:f1")[0] == pa_station(0) + "/c2", "retry promoted c2")
+  let from_warm = s.ran.length()
+  let (_, path_w, fell_w, _, _) = fn_ask_checked(core, s, 1, reset=false)
+  let (n_warm, _, _) = fn_count_stmt(s, from_warm, target)
+  gp_must(path_w == "narrow" && !fell_w && n_warm == 0, "warm after retry should run 0 target SQL, got " + n_warm.to_string())
+  s.dispose()
+}
+
+test "filed_rows named: hot sort switch, pinned=0 tie, duplicate station, and SQL ASK_PREEMPTED" {
+  let st0 = pa_station(0)
+  // (1) Hot sort switch on one RowsMemo without reset: created:desc -> updated:asc with same last_active.
+  let hs_rows = [
+    fn_row("A", 1, "f1", FC_NOW, FC_NOW, client_key="ka"),
+    fn_row("B", 2, "f1", FC_NOW, FC_NOW - 1000L, client_key="kb"),
+  ]
+  let (hc, hs, _hrt) = fn_setup([hs_rows], ["f1"])
+  fn_set_hand(hc, 810, "f1", [st0 + "/kb"])
+  fn_set_sort(hc, 811, "created:desc")
+  let (out_c, path_c, fell_c, _, _) = fn_ask_checked(hc, hs, 1, reset=false)
+  gp_must(path_c == "narrow" && !fell_c && fn_folder_ids(out_c, "folder:f1")[0] == st0 + "/A", "created:desc expected narrow/[A]")
+  fn_set_sort(hc, 812, "updated:asc")
+  let (out_u, path_u, fell_u, _, _) = fn_ask_checked(hc, hs, 1, reset=false)
+  let (whole_u, _, _, _, _, _) = fn_ask(hc, hs, 1, true, reset=true)
+  gp_must(path_u == "narrow" && !fell_u && out_u == whole_u, "updated:asc hot switch expected narrow and match whole, path=" + path_u + " fell=" + fell_u.to_string() + " diff=" + fc_differ(out_u, whole_u))
+  gp_must(fn_folder_ids(out_u, "folder:f1")[0] == st0 + "/A", "updated:asc hot switch expected [A]")
+  hs.dispose()
+  // (2) pinned: 0 stored as Some(0L) must not outrank unpinned None in FiledChoice::past.
+  let p0_rows = [
+    fn_row("a", 1, "f1", FC_NOW, FC_NOW, pinned=None),
+    fn_row("b", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L, client_key="a", pinned=Some(0L)),
+  ]
+  let (pc, ps, _prt) = fn_setup([p0_rows], ["f1"])
+  let pin_check = match pc.db.all("SELECT pinned_at FROM chat WHERE id = 'b'") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  gp_must(pin_check.length() == 1 && sql::col_opt_int64(pin_check[0], 0) == Some(0L), "expected pinned_at=0 on b")
+  fn_set_hand(pc, 813, "f1", [st0 + "/a"])
+  let (out_p0, path_p0, fell_p0, reads_p0, _) = fn_ask_checked(pc, ps, 1, reset=true)
+  let (whole_p0, _, _, _, _, _) = fn_ask(pc, ps, 1, true, reset=true)
+  gp_must(path_p0 == "narrow" && !fell_p0 && reads_p0 == 1 && out_p0 == whole_p0, "pinned=0 expected narrow/1 and match whole, got " + path_p0 + "/" + fell_p0.to_string() + "/" + reads_p0.to_string())
+  gp_must(fn_folder_ids(out_p0, "folder:f1")[0] == st0 + "/a", "pinned=0 expected [a]")
+  ps.dispose()
+  // (3) Duplicate station entry [st1, st1] must not duplicate rows in choice.by or slim.
+  let dup_rows = [
+    fn_row("d0", 1, "f1", FC_NOW, FC_NOW),
+    fn_row("d1", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L),
+    fn_row("d2", 3, "f1", FC_NOW - 2000L, FC_NOW - 2000L),
+  ]
+  let (dc, ds, _drt) = fn_setup([dup_rows], ["f1"])
+  let _ = store::upsert_workspace(dc.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":3,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st1\",\"online\":true}]}", confirmed=Some(3000L))
+  let (out_ds, path_ds, fell_ds, reads_ds, _) = fn_ask_checked(dc, ds, 1, reset=true)
+  let (whole_ds, _, _, _, _, _) = fn_ask(dc, ds, 1, true, reset=true)
+  gp_must(path_ds == "narrow" && !fell_ds && reads_ds == 1 && out_ds == whole_ds, "dup station expected narrow/1 and match whole, got " + path_ds + "/" + fell_ds.to_string() + "/" + reads_ds.to_string())
+  ds.dispose()
+  // (4) SQL-level ASK_PREEMPTED on both FILED_NAMED and FILED_NAMED_FALLBACK.
+  fn_sql_preempt_case(false)
+  fn_sql_preempt_case(true)
 }

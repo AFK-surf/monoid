@@ -1436,6 +1436,7 @@ pub fn project_chats(
   list.arc_sessions = arc_apart.1.copy()
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
   list.slim = match pick { Some(p) => p.slim; None => Map::new() }
+  list.slim_aliases = match pick { Some(p) => p.slim_aliases_map(); None => Map::new() }
   list.adv_gen_from = -1L
   list.made = if trusted && known.proved {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)
