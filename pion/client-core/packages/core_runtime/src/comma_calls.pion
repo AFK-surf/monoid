@@ -173,7 +173,7 @@ fn comma_finish_credential(comma : CommaProvider, flight : String, result : effe
 }
 
 fn comma_mono_now_ms() -> Int64 {
-  unsafe { pion_core_mono_us() } / 1000L
+  unsafe { pion_core_continuous_us() } / 1000L
 }
 
 fn comma_credential_renew_in_ms(

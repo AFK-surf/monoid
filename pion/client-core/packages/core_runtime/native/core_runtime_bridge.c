@@ -1246,6 +1246,25 @@ int64_t pion_core_mono_us(void) {
     return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
 }
 
+// A continuous monotonic clock in microseconds that keeps ticking while the device sleeps, for credential age and
+// renewal intervals that must not pause during suspend.
+// Linux/Android use `CLOCK_BOOTTIME` (falling back to `CLOCK_MONOTONIC`); Apple and other platforms use `CLOCK_MONOTONIC`.
+int64_t pion_core_continuous_us(void) {
+    struct timespec ts;
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) {
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+            return 0;
+        }
+    }
+#else
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+#endif
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+}
+
 // The CPU time the calling thread (the core's) has run, in microseconds: beside the monotonic clock, it tells the
 // core's own work from the time it was off the CPU (`chat.open`'s `cpu_ms` beside `work_ms`). -1 where none is known.
 int64_t pion_core_thread_cpu_us(void) {

@@ -196,6 +196,21 @@ static inline int64_t pion_core_offcpu_process_cpu_us_raw(void) {
     return -1;
 }
 
+// Returns `(to - from)` in microseconds with explicit cross-second borrow on signed 64-bit
+// components, clamping negative differences (for example preemption between two clock reads) to `0`.
+static inline int64_t pion_core_offcpu_diff_us(struct timespec from, struct timespec to) {
+    int64_t sec = (int64_t)to.tv_sec - (int64_t)from.tv_sec;
+    int64_t nsec = (int64_t)to.tv_nsec - (int64_t)from.tv_nsec;
+    if (nsec < 0) {
+        sec -= 1;
+        nsec += 1000000000LL;
+    }
+    if (sec < 0) {
+        return 0;
+    }
+    return sec * 1000000LL + nsec / 1000LL;
+}
+
 // How long the machine has been suspended since it started, in microseconds; `-1` where unavailable.
 // Linux: `CLOCK_BOOTTIME` advances while suspended and `CLOCK_MONOTONIC` pauses.
 // Apple: `CLOCK_MONOTONIC_RAW` advances while suspended and `CLOCK_UPTIME_RAW` pauses; both share the
@@ -204,17 +219,13 @@ static inline int64_t pion_core_offcpu_asleep_us_raw(void) {
 #if defined(__linux__) && defined(CLOCK_BOOTTIME)
     struct timespec mono, boot;
     if (clock_gettime(CLOCK_MONOTONIC, &mono) == 0 && clock_gettime(CLOCK_BOOTTIME, &boot) == 0) {
-        int64_t diff_ns = ((int64_t)boot.tv_sec - (int64_t)mono.tv_sec) * 1000000000LL +
-                          ((int64_t)boot.tv_nsec - (int64_t)mono.tv_nsec);
-        return diff_ns > 0 ? diff_ns / 1000LL : 0;
+        return pion_core_offcpu_diff_us(mono, boot);
     }
 #elif defined(__APPLE__) && defined(CLOCK_UPTIME_RAW) && defined(CLOCK_MONOTONIC_RAW)
     struct timespec uptime, mono_raw;
     if (clock_gettime(CLOCK_UPTIME_RAW, &uptime) == 0 &&
         clock_gettime(CLOCK_MONOTONIC_RAW, &mono_raw) == 0) {
-        int64_t diff_ns = ((int64_t)mono_raw.tv_sec - (int64_t)uptime.tv_sec) * 1000000000LL +
-                          ((int64_t)mono_raw.tv_nsec - (int64_t)uptime.tv_nsec);
-        return diff_ns > 0 ? diff_ns / 1000LL : 0;
+        return pion_core_offcpu_diff_us(uptime, mono_raw);
     }
 #endif
     return -1;

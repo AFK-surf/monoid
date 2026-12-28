@@ -119,6 +119,8 @@ async function instantiatePionCore(
     mb_core_taken_wait_ms: () => takenMs,
     pion_core_wall_now_ms: () => BigInt(Date.now()),
     pion_core_mono_us: () => BigInt(Math.floor(performance.now() * 1000)),
+    // Browser hosts expose one monotonic clock; keep both symbols aligned on performance.now().
+    pion_core_continuous_us: () => BigInt(Math.floor(performance.now() * 1000)),
     pion_core_utc_offset_min(ms: bigint) {
       const offset = new Date(Number(ms / 1000n) * 1000).getTimezoneOffset();
       return offset ? -offset : 0; // core_runtime_bridge.c reports zero if localtime fails.

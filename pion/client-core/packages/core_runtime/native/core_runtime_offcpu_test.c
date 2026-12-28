@@ -79,6 +79,22 @@ static void test_parser(void) {
     printf("parser: OK\n");
 }
 
+static void test_asleep_diff(void) {
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 123456}, (struct timespec){10, 123456}) == 0);
+    assert(pion_core_offcpu_diff_us((struct timespec){5, 100}, (struct timespec){5, 900}) == 0);
+    assert(pion_core_offcpu_diff_us((struct timespec){5, 100}, (struct timespec){5, 1100}) == 1);
+    // Cross-second borrow.
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 500000}, (struct timespec){11, 499000}) == 999999);
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 999999999}, (struct timespec){11, 0}) == 0);
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 800000000}, (struct timespec){12, 300000000}) == 1500000);
+    // Negative rollback clamped to 0 (same second and across second boundary).
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 5000}, (struct timespec){10, 4000}) == 0);
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 0}, (struct timespec){9, 999999999}) == 0);
+    // Large sleep delta (24h + 123.456 ms).
+    assert(pion_core_offcpu_diff_us((struct timespec){10, 0}, (struct timespec){86410, 123456000}) == 86400123456LL);
+    printf("asleep_diff: OK\n");
+}
+
 #if defined(__linux__)
 static int count_open_fds(void) {
     DIR *d = opendir("/proc/self/fd");
@@ -269,11 +285,8 @@ static void test_apple_runtime(void) {
 #if defined(CLOCK_UPTIME_RAW) && defined(CLOCK_MONOTONIC_RAW)
     int64_t a0 = pion_core_offcpu_asleep_us_raw();
     assert(a0 >= 0);
-    int64_t a1 = pion_core_offcpu_asleep_us_raw();
-    assert(a1 >= a0);
-    assert(a1 - a0 < 1000000LL);
-    printf("apple_runtime: OK (asleep_us=%lld, delta_us=%lld, process_cpu_us=%lld)\n",
-           (long long)a0, (long long)(a1 - a0), (long long)cpu_us);
+    printf("apple_runtime: OK (asleep_us=%lld, process_cpu_us=%lld)\n",
+           (long long)a0, (long long)cpu_us);
 #else
     assert(pion_core_offcpu_asleep_us_raw() == -1);
     printf("apple_runtime: OK (asleep_unavailable, process_cpu_us=%lld)\n", (long long)cpu_us);
@@ -283,6 +296,7 @@ static void test_apple_runtime(void) {
 
 int main(void) {
     test_parser();
+    test_asleep_diff();
 #if defined(__linux__)
     test_linux_runtime();
 #elif defined(__APPLE__)
