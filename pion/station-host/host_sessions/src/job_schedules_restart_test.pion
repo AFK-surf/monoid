@@ -279,10 +279,24 @@ test "schedule_runs_cut_off falls back when by_session indexes mismatch and logs
     occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
     occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
     if mode == "by_session" { occ_run(db, "DROP INDEX job_runs_unbound") }
-    occ_run(db, "DROP TABLE job_runs")
+    let want_probe = if mode == "unbound" { SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL } else { SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL }
+    js_must(schedule_cut_off_probe_sql(db) == want_probe, mode + " unexpected probe selection")
+    occ_run(db, "ALTER TABLE jobs RENAME COLUMN command TO cmd_gone")
     let jobs = restart_jobs(db, dir)
     let errs : Array[String] = []
+    let seen : Array[String] = []
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql == SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL || sql == SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL || sql == SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL {
+        seen.push(sql)
+      }
+    }))
     schedule_runs_cut_off(db, jobs, 9L, log_err=fn(m : String) -> Unit { errs.push(m) })
+    db.set_query_observer(None)
+    if mode == "unbound" {
+      js_must(seen.length() == 1 && seen[0] == SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, "unbound seen=" + seen.length().to_string())
+    } else {
+      js_must(seen.length() == 2 && seen[0] == SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL && seen[1] == SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL, "by_session seen=" + seen.length().to_string())
+    }
     js_must(errs.length() == 1 && errs[0].contains("jobs: schedule cut-off probe failed:"), mode + " expected log_err: " + errs.join("|"))
     db.close()
     occ_rm(dir)
