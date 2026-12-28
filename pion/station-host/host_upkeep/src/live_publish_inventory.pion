@@ -536,7 +536,7 @@ fn live_seed_step_reuse_from_plan(
       } else if plan.verified_small.contains(h) {
         live_same_page(plan.cat, "c:" + h, plan.verified_c_pages, h) &&
         live_same_page(plan.cat, "b:s:" + h, plan.verified_b_pages, h)
-      } else if plan.existing.contains(h) {
+      } else if plan.existing.contains(h) || plan.step_present.contains(h) {
         live_step_present_same(plan.cat, plan.init_pages, h)
       } else {
         false
@@ -582,5 +582,9 @@ fn live_update_step_reuse(
       absent_keep.set(h, true)
     }
   }
-  live_store_step_reuse(vp, cat.committed_hash, cat.pages, inv_present.copy(), absent_keep, now_mono_ms)
+  let present_keep : Map[String, Bool] = Map::new()
+  for h in inv_present.keys() {
+    if !cat.released.contains("c:" + h) { present_keep.set(h, true) }
+  }
+  live_store_step_reuse(vp, cat.committed_hash, cat.pages, present_keep, absent_keep, now_mono_ms)
 }
