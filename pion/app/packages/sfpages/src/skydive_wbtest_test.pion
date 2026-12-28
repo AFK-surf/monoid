@@ -1989,6 +1989,14 @@ test "skydive capsule keeps grants title on screen and port visible when all car
   if confirm_rect.1 <= 0.0 {
     panic("port collapsed above confirm card: confirm_y=" + confirm_rect.1.to_string())
   }
+  let view_rect = t.get(.Button, label=sf::t("web-pages.skydive.grants.view")).rect
+  let allow_rect = t.get(.Button, label=sf::t("station.helper.window.allow")).rect
+  if view_rect.1 < 0.0 || view_rect.1 + view_rect.3 > confirm_rect.1 + 0.5 {
+    panic("View Permissions button must sit wholly inside [0, confirm_y]: rect=(" + view_rect.1.to_string() + "," + (view_rect.1 + view_rect.3).to_string() + ") confirm_y=" + confirm_rect.1.to_string())
+  }
+  if allow_rect.1 < 0.0 || allow_rect.1 + allow_rect.3 > confirm_rect.1 + 0.5 {
+    panic("Allow button must sit wholly inside [0, confirm_y]: rect=(" + allow_rect.1.to_string() + "," + (allow_rect.1 + allow_rect.3).to_string() + ") confirm_y=" + confirm_rect.1.to_string())
+  }
   for r in last_rects.v {
     if r.1 < -0.5 || r.1 + r.3 > 440.5 {
       panic("stacked hit rect escaped 480x440 window: y=" + r.1.to_string() + " h=" + r.3.to_string())
