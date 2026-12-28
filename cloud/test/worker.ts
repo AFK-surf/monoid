@@ -691,11 +691,16 @@ export class Directory extends ProductionDirectory {
     this.ctx.abort("test-evict");
   }
   /** The alarm gone off, as the platform has it go off (none is set until something sets one): what failed, and when the
-   * next is set for. */
-  async ring(): Promise<{ failed: string | null; next: number | null }> {
-    await this.ctx.storage.deleteAlarm();
-    const failed = await this.alarm().then(() => null, String);
-    return { failed, next: await this.ctx.storage.getAlarm() };
+   * next is set for. With `unset`, setting one fails, saying that. */
+  async ring(unset?: string): Promise<{ failed: string | null; next: number | null }> {
+    const { storage } = this.ctx;
+    await storage.deleteAlarm();
+    if (unset) storage.setAlarm = () => Promise.reject(new Error(unset));
+    try {
+      return { failed: await this.alarm().then(() => null, String), next: await storage.getAlarm() };
+    } finally {
+      delete (storage as { setAlarm?: unknown }).setAlarm;
+    }
   }
   /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
   stationViewsPlan(workspaces: string[]): string[] {

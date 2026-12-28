@@ -1,6 +1,7 @@
 // The indexes a Directory with rows from before them is given once it started (src/directory/indexes.ts): one an alarm,
-// a minute for calls between two, going on after whatever ended the object; and none named by a statement, which would
-// fail until it is there. (What is asked meanwhile answers as ever: directory-scale.test.ts and sockets.test.ts.)
+// a minute for calls between two, none while the Hub has yet to answer, going on after whatever ended the object or
+// failed; and none named by a statement, which would fail until it is there. (What is asked meanwhile answers as ever:
+// directory-scale.test.ts and sockets.test.ts, where the alarm is the Directory's own.)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -56,6 +57,10 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
   let ended = false;
   /** What making an index does instead of making it. */
   let trouble: { index: string; ends: boolean } | null = null;
+  /** What happens the next time what was written is stored; that fails if this does. */
+  let storing = () => {};
+  /** Whether the Hub has yet to answer. */
+  let hubBusy = () => false;
   const storage = db.ctx.storage as unknown as { sql: { exec(query: string, ...args: SQLInputValue[]): unknown }; sync(): Promise<void> };
   const exec = storage.sql.exec;
   storage.sql.exec = (query, ...args) => {
@@ -77,11 +82,21 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
     if (writing) sqlite.exec("COMMIT");
     writing = false;
   };
-  storage.sync = async () => stored();
+  /** What was not stored yet is gone. */
+  const lost = () => {
+    sqlite.exec("ROLLBACK");
+    writing = false;
+  };
+  storage.sync = async () => {
+    const happens = storing;
+    storing = () => {};
+    happens();
+    stored();
+  };
 
   let alarm: number | null = null;
   // (shared with all else that waits for a time: never set later than it is)
-  const host = { async scheduleAlarm(at: number) { alarm = Math.min(alarm ?? Infinity, at); } } as DirectoryHost;
+  const host = { async scheduleAlarm(at: number) { alarm = Math.min(alarm ?? Infinity, at); }, hubBusy: () => hubBusy() } as DirectoryHost;
   let object: DirectoryIndexes | null = null;
   /** An object started on the store: by a call, or for the alarm. */
   async function start(at = Date.now()) {
@@ -100,14 +115,13 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
     alarm = null;
     await object!.alarm().catch((e) => { if (!ended) throw e; });
     if (!ended) return stored();
-    // What was not stored yet is lost; the alarm, not done, goes off again.
-    sqlite.exec("ROLLBACK");
-    writing = false;
+    // The alarm, not done, goes off again.
+    lost();
     object = null;
     alarm = Date.now() + 2_000;
   }
   return {
-    sqlite, ran, log, warn, error, start, ring,
+    sqlite, ran, log, warn, error, start, ring, lost,
     alarm: () => alarm,
     end() { object = null; },
     /** Each alarm until none is set, the object ended before it where nobody calls. */
@@ -126,6 +140,8 @@ function platform(t: TestContext, before: (sqlite: DatabaseSync) => void) {
       t.mock.timers.setTime(Date.now() + ms);
     },
     trouble(index: string | null, ends = false) { trouble = index === null ? null : { index, ends }; },
+    storing(happens: () => void) { storing = happens; },
+    hub(busy: () => boolean) { hubBusy = busy; },
     /** The late indexes there, in the order they were made. */
     made: () => sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY rowid").all().map((r) => r.name as string).filter((name) => LATE_NAMES.includes(name)),
     rows: () => [...new Set(LATE_INDEXES.map(([, table]) => table))].map((table) => sqlite.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()),
@@ -255,6 +271,73 @@ for (const ends of [true, false]) {
     d.asNew();
   });
 }
+
+for (const lost of [true, false]) {
+  test(`one whose begin could not be stored is made a minute later, not a day, ${lost ? "the note of it lost" : "the note of it there"}`, async (t) => {
+    const d = platform(t, fromBefore);
+    await d.start();
+    // By the same object, and by one started in between: that does not take it for one that ended the object.
+    for (const [n, name] of LATE_NAMES.slice(0, 2).entries()) {
+      const at = d.alarm()!;
+      d.storing(() => {
+        if (lost) d.lost();
+        throw new Error("not stored");
+      });
+      const failed = await d.ring().then(() => null, String);
+      assert.deepEqual([failed, d.made(), d.alarm()], [null, LATE_NAMES.slice(0, n), at + MINUTE]);
+      assert.match(d.error.mock.calls[n]!.arguments[0], new RegExp(`${name}\\b`));
+      if (n === 1) await d.start();
+      await d.ring();
+      assert.deepEqual(d.made(), LATE_NAMES.slice(0, n + 1));
+    }
+    await d.toTheEnd();
+    d.asNew();
+  });
+}
+
+test("none is made while the Hub has yet to answer, told something only as the begin was stored or before", async (t) => {
+  const d = platform(t, fromBefore);
+  let told = false;
+  d.hub(() => told);
+  await d.start();
+  d.storing(() => { told = true; });
+  await d.ring();
+  assert.deepEqual([d.made(), d.alarm()], [[], NOW + 2 * MINUTE]);
+  await d.ring();
+  assert.deepEqual([d.made(), d.alarm()], [[], NOW + 3 * MINUTE]);
+  told = false;
+  await d.ring();
+  assert.deepEqual(d.made(), LATE_NAMES.slice(0, 1), "it is still the next");
+  // (nor does an object started in between take one put off for one that ended the object)
+  told = true;
+  await d.ring();
+  told = false;
+  await d.toTheEnd(true);
+  assert.deepEqual(d.made(), LATE_NAMES);
+  d.asNew();
+});
+
+test("of two noted in one second the later is the last, whichever way SQLite reads them", async (t) => {
+  const d = platform(t, (sqlite) => {
+    fromBefore(sqlite);
+    // The first was begun and ended the object, and the next object started within that second: calls first.
+    for (const name of [LATE_NAMES[0], ""]) sqlite.prepare("INSERT INTO migrations (name, at) VALUES (?, ?)").run(`index:${name}`, NOW / 1000);
+    // (read along this one, those of one second come by name)
+    sqlite.exec("CREATE INDEX migrations_by_at ON migrations (at, name)");
+  });
+  await d.start(NOW + 30_000);
+  assert.equal(d.alarm(), NOW + MINUTE, "calls had half their minute already");
+  await d.ring();
+  assert.deepEqual(d.made(), LATE_NAMES.slice(1, 2));
+});
+
+test("an object started once the next one's time has passed sets the alarm for now, not for then", async (t) => {
+  const d = platform(t, fromBefore);
+  await d.start();
+  d.old(3 * MINUTE);
+  await d.start();
+  assert.equal(d.alarm(), NOW + 3 * MINUTE);
+});
 
 test("a Directory as it was first made is given each index and trigger a new one has, and keeps its rows as they were", async (t) => {
   // Without columns the indexes go by now (an L4ES token was a wake_token), and a trigger as it was made then.

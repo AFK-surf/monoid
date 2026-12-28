@@ -368,6 +368,7 @@ export interface DirectoryHost {
   flushHubKicks(): Promise<void>;
   nextHubKickAt(): number | null;
   hubKicksSettled(): Promise<void>;
+  hubBusy(): boolean;
   scheduleAlarm(atMs: number): Promise<void>;
   meshRelays(): MeshRelay[];
   lockHead(workspace: string): LockHead | null;

@@ -524,6 +524,16 @@ export class DirectoryHub {
     }
   }
 
+  /**
+   * Whether the Hub has yet to answer something, or is about to be told it: a kick due (its row stays so until it is
+   * answered or put off), its keys asked for. Each has a deadline, which goes by just the same while this object is held
+   * up (indexes.ts).
+   */
+  busy(): boolean {
+    const kick = this.#nextPendingKickAt();
+    return this.#identityInFlight !== null || (kick !== null && kick <= nowSeconds());
+  }
+
   /** Drains due pending Hub kick outbox rows asynchronously after transaction commit.
    * Transient failures (network, 429, 5xx) short-circuit that `aud` for this round, advance all due rows
    * for that `aud` in one UPDATE, and re-sign on retry with a fresh `jti` preserving original `cutoff`.

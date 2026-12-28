@@ -60,9 +60,10 @@ const BETWEEN_S = 60;
 /** How long one begun and not there waits to be begun again, in seconds. */
 const AGAIN_S = 86_400;
 
-/** When each was begun, and once it is done when that was, by its name, the last one last: rows of `migrations`, as what
- * an object holds in memory ends with it. And by CALLS_FIRST, when a start gave calls their time before the next. */
-const noted = (db: DirectoryDb) => new Map(db.rows("SELECT name, at FROM migrations WHERE name LIKE 'index:%' ORDER BY at").map((r) => [(r.name as string).slice("index:".length), r.at as number]));
+/** When each was begun, and once it is done when that was, by its name, the last one last (of one second too: a row noted
+ * again is a new one): rows of `migrations`, as what an object holds in memory ends with it. And by CALLS_FIRST, when
+ * calls were given their time before the next. */
+const noted = (db: DirectoryDb) => new Map(db.rows("SELECT name, at FROM migrations WHERE name LIKE 'index:%' ORDER BY at, rowid").map((r) => [(r.name as string).slice("index:".length), r.at as number]));
 const note = (db: DirectoryDb, name: string) => db.run("INSERT OR REPLACE INTO migrations (name, at) VALUES (?, ?)", `index:${name}`, nowSeconds());
 const CALLS_FIRST = "";
 
@@ -71,7 +72,9 @@ const make = (db: DirectoryDb, [name, table, of]: LateIndex) => db.run(`CREATE I
 /**
  * The LATE_INDEXES left to make as the Directory starts, in order. One on a table without rows is made here (there is
  * nothing to walk): a new Directory has them all from the start. One begun within AGAIN_S and still not there is left
- * out: making it ended the object, and would again as often as it started.
+ * out: making it ended the object, and would again as often as it started. (What ended it may just then have been a
+ * deploy, or storage that failed with the begin already in it: nothing here can tell, and all it costs is that this one
+ * comes a day later.)
  */
 export function indexesLeft(db: DirectoryDb): LateIndex[] {
   const there = new Set(db.rows("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => r.name as string));
@@ -102,6 +105,8 @@ export class DirectoryIndexes {
   #db: DirectoryDb;
   #host: DirectoryHost;
   #left: LateIndex[];
+  /** How many alarms failed, one after the other. */
+  #failures = 0;
 
   constructor(db: DirectoryDb, host: DirectoryHost, left: LateIndex[]) {
     this.#db = db;
@@ -115,32 +120,65 @@ export class DirectoryIndexes {
     return (([...noted(this.#db).values()].at(-1) ?? 0) + BETWEEN_S) * 1000;
   }
 
-  /** The alarm set for the next one, if there is one. */
+  /** The alarm set for the next one, if there is one: for now, where its time has passed. */
   async arm(): Promise<void> {
-    if (this.#left.length > 0) await this.#host.scheduleAlarm(this.#due());
+    if (this.#left.length > 0) await this.#host.scheduleAlarm(Math.max(this.#due(), clock.now()));
   }
 
-  /** The alarm went off, for this or for something else: the next made if it is time, the alarm set for the one after. */
+  /** The alarm went off, for this or for something else, and did what it does for others: the next made if it is time,
+   * and the alarm set again. */
   async alarm(): Promise<void> {
-    if (this.#left.length > 0 && clock.now() >= this.#due()) {
-      const { storage } = this.#db.ctx;
-      const index = this.#left.shift()!;
-      const [name] = index;
+    const [index] = this.#left;
+    if (index !== undefined && clock.now() >= this.#due()) await this.#next(index);
+    await this.arm();
+    this.#failures = 0;
+  }
+
+  /**
+   * The alarm failed, at what it does for others (then no index is made before that goes well) or at this. It goes off
+   * again soon: one set here takes the place of the platform's own retries, so it keeps their pace, 2 s and then twice as
+   * long each time, but for no more than a minute and without end. Never throws: what failed is what to tell.
+   */
+  async failed(): Promise<void> {
+    if (this.#left.length === 0) return;
+    const wait = Math.min(2 ** ++this.#failures, BETWEEN_S);
+    await this.#host.scheduleAlarm(clock.now() + wait * 1000).catch((error) => console.error("directory: alarm for the next index not set", error));
+  }
+
+  /** The next one made, or put off. */
+  async #next(index: LateIndex): Promise<void> {
+    const [name] = index;
+    const { storage } = this.#db.ctx;
+    try {
       // Stored before it is made: one that takes more than an object may have (CPU, memory, storage) ends the object,
       // which nothing here could catch, and the next start is to know of it (indexesLeft).
       note(this.#db, name);
       await storage.sync();
-      const from = clock.now();
-      try {
-        make(this.#db, index);
-        // (every answer waits until it is stored: that too is how long it held calls up)
-        await storage.sync();
-        console.log(JSON.stringify({ kind: "directory_index", name, ms: clock.now() - from, left: this.#left.length }));
-      } catch (error) {
-        console.error(`directory: index ${name} not made`, error);
-      }
-      note(this.#db, name);
+    } catch (error) {
+      console.error(`directory: index ${name} not begun`, error);
+      return this.#putOff(name);
     }
-    await this.arm();
+    // Not while the Hub has yet to answer: its answer would be read only once the index is made, past the deadline of
+    // what it was told or asked, and the revocations still to be told it would wait as long. (Nothing is awaited from
+    // here until it is made: the Hub is told nothing more.)
+    if (this.#host.hubBusy()) return this.#putOff(name);
+    this.#left.shift();
+    const from = clock.now();
+    try {
+      make(this.#db, index);
+      // (every answer waits until it is stored: that too is how long it held calls up)
+      await storage.sync();
+      console.log(JSON.stringify({ kind: "directory_index", name, ms: clock.now() - from, left: this.#left.length }));
+    } catch (error) {
+      console.error(`directory: index ${name} not made`, error);
+    }
+    note(this.#db, name);
+  }
+
+  /** Not begun after all: it stays the next, once calls had their time. No longer noted, as a start in between would take
+   * it for one that ended the object. */
+  #putOff(name: string): void {
+    this.#db.run("DELETE FROM migrations WHERE name = ?", `index:${name}`);
+    note(this.#db, CALLS_FIRST);
   }
 }

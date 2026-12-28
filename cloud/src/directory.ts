@@ -148,6 +148,7 @@ export class CoreDirectory extends DurableObject<Env> {
       flushHubKicks: () => this.#hub.flushKicks(),
       nextHubKickAt: () => this.#hub.nextKickAt(),
       hubKicksSettled: () => this.#hub.kicksSettled(),
+      hubBusy: () => this.#hub.busy(),
       scheduleAlarm: (atMs) => this.#sockets.scheduleAlarm(atMs),
       meshRelays: () => this.meshRelays(),
       lockHead: (workspace) => this.#locks.lockHead(workspace),
@@ -310,9 +311,11 @@ export class CoreDirectory extends DurableObject<Env> {
   async alarm(): Promise<void> {
     try {
       await this.#sockets.alarm((now) => this.sweep(now));
-    } finally {
       // (after what waits to be delivered: an index holds everything up while it is made)
       await this.#indexes.alarm();
+    } catch (error) {
+      await this.#indexes.failed();
+      throw error;
     }
   }
 
