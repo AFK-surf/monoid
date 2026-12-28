@@ -994,7 +994,8 @@ test "personal folders: selected sources precede the limit, old stations cannot 
   let undo = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-82\",\"pinned\":true,\"folder\":\"later\",\"skipped\":true}]}")
   gp_must(undo.contains("\"folder\":\"second\"") && undo.contains("\"expectFolder\":\"dest\"") && undo.contains("\"expectPinned\":true"),undo)
   let _ = rt.run_ready()
-  gp_must(j_opt_int64(shared_field(ch_later(core,206),"ok"),"skipped") == Some(1L),"concurrent move")
+  let concurrent = shared_field(ch_later(core,206),"ok")
+  gp_must(j_opt_int64(concurrent,"skipped") == Some(1L) && j_opt_int64(concurrent,"deleted") == Some(0L),"old station skip without a reason")
   let _ = gp_call(core,207,"folder.delete",dest + "}")
   gp_must(j_has(gp_call(core,208,"folders.organizeApply",request),"error"),"deleted id cannot fall back to Same")
   gp_must(j_has(gp_call(core,209,"folders.organizeApply",request.replace("dest","unknown")),"error"),"missing id")
@@ -1015,6 +1016,14 @@ test "personal folders: selected sources precede the limit, old stations cannot 
     b::json_obj([("station",b::json_str(ch_st("st1"))),("session",b::json_str(id)),("folder",folder),("pinned",b::json_bool(folder is Str(_))),("expectFolder",b::json_str("second")),("expectPinned",b::json_bool(true))])
   }
   let mixed = [restore("a",b::json_str("dest")),restore("b",b::json_null()),restore("c",b::json_str("missing"))]
+  // One known deletion, one known only to the station, and one successful undo.
+  let remote = [mixed[0],restore("d",b::json_str("first")),mixed[1]]
+  ch_start(core,218,"folders.organizeUndo",ws + ",\"undo\":" + b::json_stringify(b::json_arr(remote)) + "}")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"d\",\"pinned\":true,\"folder\":\"second\",\"skipped\":true,\"deleted\":true},{\"session\":\"b\",\"pinned\":true,\"folder\":\"second\"}]}")
+  let _ = rt.run_ready()
+  let partial = shared_field(ch_later(core,218),"ok")
+  gp_must(j_opt_int64(partial,"applied") == Some(1L) && j_opt_int64(partial,"skipped") == Some(2L) && j_opt_int64(partial,"deleted") == Some(2L),b::json_stringify(partial))
   ch_start(core,212,"folders.organizeUndo",ws + ",\"undo\":" + b::json_stringify(b::json_arr(mixed)) + "}")
   let _ = rt.run_ready()
   let back = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"b\",\"pinned\":true,\"folder\":\"second\"}]}")

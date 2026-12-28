@@ -55,7 +55,11 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
   let sent = self.station_send_k(st,"POST","/sessions/batch-pin",b::json_obj([("items",b::json_arr(items))]),"folder-batch",fn(got) {
     guard got is StationGot::Answered(200,result) && b::json_get(result,"previous") is Some(Arr(previous)) && previous.length() == items.length() else { failed(); return }
     for n in 0..<items.length() {
-      if j_bool(previous[n],"skipped") { run.skipped += 1; continue }
+      if j_bool(previous[n],"skipped") {
+        run.skipped += 1
+        if j_bool(previous[n],"deleted") { run.deleted += 1 }
+        continue
+      }
       let old = j_set_field(previous[n],"station",b::json_str(st))
       run.undo.push(j_set_field(j_set_field(old,"expectPinned",shared_field(items[n],"pinned")),"expectFolder",shared_field(items[n],"folder")))
     }
