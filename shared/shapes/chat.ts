@@ -494,6 +494,11 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["reason", "String", { doc: "Short stuck reason code: rate_limit | limit | auth | profile_disabled | profile_unknown | no_usable_profile." }],
     ["at", "i64", { client: "I54", doc: "Timestamp of the failing turn (ms since epoch), used for local dismissal." }],
     ["targets", vec("ChatSwitchStationTarget"), { doc: "Online peer stations that can take it: best-fit first, then the most quota left." }],
+    ["handoffSkipReason", opt("String"), { doc: "Structured reason why automatic handoff was skipped or failed. Absent on older stations." }],
+    ["resetAt", opt("i64"), { client: opt("I54"), doc: "Known future quota reset timestamp (ms). Absent when unknown or on older stations." }],
+    ["resetAtSource", opt("String"), { doc: "Source of resetAt (upstream | quota). Absent when resetAt is absent." }],
+    ["retryAt", opt("i64"), { client: opt("I54"), doc: "Actual next automatic retry timestamp (ms) when a waiting timer is armed. Absent otherwise." }],
+    ["activeJobs", opt("TurnActiveJobs"), { doc: "Active background jobs/schedules summary on the source station. Absent when 0 or on older stations." }],
   ], { doc: "Prompt offering one-click station switch and auto-handoff unlock for a stuck single-station native chat." }),
   ChatHandoffStage: struct([
     ["stage", "String", { doc: "Handoff stage: preparing | contacting | transferring | activating." }],

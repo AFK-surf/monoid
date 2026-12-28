@@ -89,6 +89,22 @@ fn ca_turn_about(v : Option[base_codec::Json]) -> Option[core_bus::TypedTurnAbou
   }
 }
 
+fn ca_turn_active_jobs(v : Option[base_codec::Json]) -> Option[core_bus::TypedTurnActiveJobs] {
+  match v {
+    Some(j) => match (tv_i64(j, "total"), tv_i64(j, "runningJobs"), tv_i64(j, "portServices"), tv_i64(j, "runningSchedules"), tv_i64(j, "pausedSchedules")) {
+      (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) => Some(core_bus::TypedTurnActiveJobs::{
+        total,
+        running_jobs,
+        port_services,
+        running_schedules,
+        paused_schedules,
+      })
+      _ => None
+    }
+    None => None
+  }
+}
+
 fn ca_turn_summary(v : Option[base_codec::Json]) -> Option[core_bus::TypedTurnSummary] {
   match v {
     Some(t) => match tv_str(t, "kind") {
@@ -99,6 +115,11 @@ fn ca_turn_summary(v : Option[base_codec::Json]) -> Option[core_bus::TypedTurnSu
         need: tv_str(t, "need"),
         about: ca_turn_about(base_codec::json_get(t, "about")),
         detail: tv_str(t, "detail"),
+        handoff_skip_reason: tv_str(t, "handoffSkipReason"),
+        reset_at: tv_i64(t, "resetAt"),
+        reset_at_source: tv_str(t, "resetAtSource"),
+        retry_at: tv_i64(t, "retryAt"),
+        active_jobs: ca_turn_active_jobs(base_codec::json_get(t, "activeJobs")),
       })
       None => None
     }

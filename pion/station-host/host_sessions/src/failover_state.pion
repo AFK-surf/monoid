@@ -157,12 +157,17 @@ struct FailoverState {
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
   mut afresh_next_id : Option[String]
+  // Pending structured skip decision for a rate-limited turn that fell through to synchronous settlement (`turn_gave_up.pion`).
+  rate_limit_ctx : Map[String, (String, HandoffAutoDecision)]
   // Cross-station session handoff state (cross_station_handoff.pion):
   // Fence 1 single-flight in-flight sessions, Fence 4 strictly silent `prepared` sessions,
   // skip-once pre-turn marker on fallback, and non-blocking pool/plane handles.
   pending_model_handoff : Map[String,PendingModelHandoff]
   model_probe : Map[String,(String,String)]
   handoff_in_flight : Map[String, Int64]
+  // session_key -> token when `handoff_in_flight` is a pure model-change probe (`active_turn` or `defer_transfer`),
+  // which never transfers the session and therefore does not block concurrent `job_start`.
+  handoff_probing : Map[String, Int64]
   handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
@@ -177,6 +182,8 @@ struct FailoverState {
   // session_key -> the rate-limited turn held while another station is asked for a subscription
   // (handoff_subscription.pion): taken again on a billed-per-use key here only if no station has one.
   handoff_rate_limit_runs : Map[String, HandoffParkedRun]
+  // session_key -> (handoff_token, unread) for async rate-limit handoffs so final failure settlement preserves WORDS_UNREAD.
+  handoff_unread : Map[String, (Int64, Bool)]
   // session_key -> the handoff whose held turn a person stopped: its end settles the turn as stopped, nothing more
   handoff_stopped_tokens : Map[String, Int64]
   handoff_batch_queue : Array[BatchHandoffItem]
@@ -301,6 +308,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     pending_borrowed_failover: Map::new(),
     afresh_use_point_lookup: true,
     afresh_next_id: None,
+    rate_limit_ctx: Map::new(),
     deferred_runner_launches: Map::new(),
     login_starts: Map::new(),
     login_holds: Map::new(),
@@ -316,6 +324,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     pending_model_handoff: Map::new(),
     model_probe: Map::new(),
     handoff_in_flight: Map::new(),
+    handoff_probing: Map::new(),
     handoff_stages: Map::new(),
     handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
@@ -326,6 +335,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_refused: Map::new(),
     team_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),
+    handoff_unread: Map::new(),
     handoff_stopped_tokens: Map::new(),
     handoff_batch_queue: [],
     handoff_batch_active: Map::new(),

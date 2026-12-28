@@ -436,7 +436,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   srt_waits(db, owner, k_conn)
   owner.failed_input.set(k_conn, "newest-sig")
   owner.inbox_changed = false
-  handoff_connect_retire_in_actor(db, owner, k_conn, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
+  let _ = handoff_connect_retire_in_actor(db, owner, k_conn, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
   debug_assert(srt_waits_left(owner, k_conn) == 0, "connect retire lets go of all else it waits by")
   debug_assert(!owner.retries.sessions.contains(k_conn), "connect retire clears sessions retry entry")
   debug_assert(net_failures_of(owner, k_conn) == 0, "connect retire clears net_retries")
@@ -452,7 +452,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   let _ = chr_seed_live(db, owner, k_conn_net, "om_ho_conn_net")
   srt_start_held(owner, k_conn_net, "agy", mono + 30_000L)
   owner.inbox_changed = false
-  handoff_connect_retire_in_actor(db, owner, k_conn_net, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
+  let _ = handoff_connect_retire_in_actor(db, owner, k_conn_net, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
   debug_assert(owner.failed_input.get(k_conn_net) == None, "connect retire releases what a start held")
   debug_assert(owner.inbox_changed, "connect retire marks inbox_changed for what a start held")
 

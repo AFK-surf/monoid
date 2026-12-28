@@ -135,7 +135,12 @@ fn validate_mcp_job_start(
   port : Option[Int],
   cwd : String,
   check_session~ : Bool = true,
+  owner~ : Option[TurnOwner] = None,
 ) -> Option[base_codec::Json] {
+  match session_handoff_blocks_job_start(db, owner, session) {
+    Some(msg) => return Some(text_result(msg, true))
+    None => ()
+  }
   if check_session {
     match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
       Ok(Some(_)) => ()
@@ -204,8 +209,9 @@ fn finish_mcp_job_start(
   port : Option[Int],
   watch : Bool,
   summary~ : String = "",
+  owner~ : Option[TurnOwner] = None,
 ) -> base_codec::Json {
-  match validate_mcp_job_start(db, rooms, session, port, cwd) {
+  match validate_mcp_job_start(db, rooms, session, port, cwd, owner=owner) {
     Some(err) => err
     None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch, summary=summary)
   }
@@ -223,7 +229,7 @@ fn JobSchedule::drain_pending_starts(
   for item in queued {
     match item {
       Mcp(session, name, command, cwd, port, watch, rpc_id, probe_ready, done, summary) => {
-        let body = finish_mcp_job_start(clock_now_ms(w), probe_ready, db, jobs, owner.rooms, session, name, command, cwd, port, watch, summary=summary)
+        let body = finish_mcp_job_start(clock_now_ms(w), probe_ready, db, jobs, owner.rooms, session, name, command, cwd, port, watch, summary=summary, owner=Some(owner))
         let rpc = RpcResult::{ jsonrpc: "2.0", id: rpc_id, result: body }
         let _ = done.send(reply(200, rpc.to_json()))
       }
@@ -593,7 +599,7 @@ fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRe
   job_view_with(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, data, job)
 }
 
-fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None) -> Option[base_codec::Json] {
+fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None, owner~ : Option[TurnOwner] = None) -> Option[base_codec::Json] {
   if tool == "job_list" {
     let raw_limit = station_common::json_int_field(args, "limit").unwrap_or(100)
     let limit = if raw_limit < 1 { 1 } else if raw_limit > 500 { 500 } else { raw_limit }
@@ -628,7 +634,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
     let cwd = if raw_cwd == "" { ws } else { station_sys::resolve_under(ws, raw_cwd) }
-    match validate_mcp_job_start(db, rooms, session, None, cwd, check_session=false) {
+    match validate_mcp_job_start(db, rooms, session, None, cwd, check_session=false, owner=owner) {
       Some(err) => return Some(err)
       None => ()
     }
@@ -652,7 +658,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
     let cwd = if raw_cwd == "" { ws } else { station_sys::resolve_under(ws, raw_cwd) }
-    match validate_mcp_job_start(db, rooms, session, port, cwd, check_session=false) {
+    match validate_mcp_job_start(db, rooms, session, port, cwd, check_session=false, owner=owner) {
       Some(err) => return Some(err)
       None => ()
     }

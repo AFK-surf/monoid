@@ -932,7 +932,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
       }
       "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-      "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits)) { Some(v) => v; None => return None }
+      "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits), owner=Some(owner)) { Some(v) => v; None => return None }
       "search" => {
         match parse_search_mcp_params(coerced) {
           Err(e) => text_result(e,true)
@@ -1226,9 +1226,9 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
   Some(reply(200, RpcResult::{jsonrpc: "2.0", id: id, result: tool_out}.to_json()))
 }
 
-fn mcp_dispatch_job_tool(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, call_name : String, coerced : base_codec::Json, id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None) -> Option[base_codec::Json] {
+fn mcp_dispatch_job_tool(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, call_name : String, coerced : base_codec::Json, id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None, owner~ : Option[TurnOwner] = None) -> Option[base_codec::Json] {
   match call_name {
-    "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done, waits=waits)
+    "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done, waits=waits, owner=owner)
     _ => Some(text_result("unknown job tool: " + call_name, true))
   }
 }

@@ -507,7 +507,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
 
 // Arms the waiting timer for `key` if `turn` ended with `declared = 'waiting'` and eligible `outcome`
 // (including `watch: true`, which defaults to `WATCH_WAIT_SECONDS` when `wait_seconds` is omitted).
-fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L) -> Unit {
+fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L, planned_retry_at~ : Option[Int64] = None) -> Unit {
   cancel_waiting(owner, key)
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   let k = base_codec::json_str(key)
@@ -538,7 +538,10 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     )
     let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
     let min_at = eff_now + refill_failure_backoff_ms(prev_failures)
-    let clamped = if refill_at >= min_at { refill_at } else { min_at }
+    let clamped = match planned_retry_at {
+      Some(ts) if ts > eff_now => ts
+      _ => if refill_at >= min_at { refill_at } else { min_at }
+    }
     owner.failover.refill_failures.set(key, if prev_failures < 6 { prev_failures + 1 } else { 6 })
     let wait_ms = clamped - eff_now
     let rsecs = (wait_ms + 999L) / 1000L
@@ -587,7 +590,7 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let eff_secs = if secs > 0L { secs } else { db_secs }
     if eff_secs <= 0L { continue }
     // (one the station tries again by itself is due when its chat was told, however long the station took to come back)
-    let left_ms = match wait_left_ms(last, now_wall_ms) { Some(told) if is_retrying_wait(last) && told < ms => told; _ => ms }
+    let left_ms = match wait_left_ms(last, now_wall_ms) { Some(told) if (is_retrying_wait(last) || is_rate_limit_refill(last)) && told < ms => told; _ => ms }
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + (if left_ms > 0L { left_ms } else { 0L }), seconds: eff_secs })
   }
   for row in waits_in_store(db) {

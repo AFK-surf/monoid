@@ -493,7 +493,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   let wt_outcome = CrossStationHandoffOutcome::{
     token: 99L, key: "s-wt", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-    error: "no eligible peer station available for handoff",
+    error: "no eligible peer station available for handoff", failure_reason: "",
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 302L, surface: "feishu:feishu-1", channel: "oc_wt", thread_ts: "om_wt", title: "WT", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([]),
     turn: "turn-wt", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
@@ -576,7 +576,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
     token: 101L, key: "chat:wt-native", ws: "ws-1", home_ws: "ws-1", reason: "pre_turn_exhausted",
     ok: false, retain_in_flight: false, to: "", to_name: "", thread_a: 303L, thread_b: 0L,
     target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
-    choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff",
+    choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff", failure_reason: "",
     turn: "turn-wtn", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
     pending_reply: None, subscription_only: true,
   }
@@ -656,10 +656,10 @@ test "feishu_handoff_deadlock: active jobs/watch/port-exited/paused-schedule blo
   mk_job("j-exited-noport", "s-term", "exited", "NULL", 0, "NULL")
   debug_assert(handoff_session_eligible(db, owner, r_term, false), "stopped/failed/portless-exited jobs must not block auto handoff")
 
-  // Empty key or DB without `jobs` table returns false safely.
+  // Empty key returns false; DB without `jobs` table fails closed (true).
   debug_assert(!handoff_session_has_active_jobs(db, ""), "empty key must return false")
   let min_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(!handoff_session_has_active_jobs(min_db, "s-run"), "DB without jobs table must return false")
+  debug_assert(handoff_session_has_active_jobs(min_db, "s-run"), "DB without jobs table must fail closed")
   min_db.close()
 
   store.close()
@@ -794,7 +794,7 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   let outcome = CrossStationHandoffOutcome::{
     token: 201L, key: "s-wt-api", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-    error: "no eligible peer station available for handoff",
+    error: "no eligible peer station available for handoff", failure_reason: "",
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 601L, surface: "feishu:feishu-1", channel: "oc_wta", thread_ts: "om_wta", title: "WT API", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([]),
     turn: "turn-wta", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
@@ -830,7 +830,7 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   let outcome_t = CrossStationHandoffOutcome::{
     token: 202L, key: "s-wt-api-term", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-    error: "no eligible peer station available for handoff",
+    error: "no eligible peer station available for handoff", failure_reason: "",
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 602L, surface: "feishu:feishu-1", channel: "oc_wtat", thread_ts: "om_wtat", title: "WT API Term", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([]),
     turn: "turn-wtat", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,

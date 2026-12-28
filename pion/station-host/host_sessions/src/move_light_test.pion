@@ -339,7 +339,7 @@ test "cancel during prepare retains out_path with retain_in_flight=true and skip
     threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
     candidates: ImmArray::from_array([("st-b", "B"), ("st-c", "C")]),
     now_ms: 1000L, stop: p1_tok, plane: None, box,
-    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "",
+    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", jobs_block: "",
   }
   let p1_desc = base_codec::json_obj([
     ("sessionHandoff", base_codec::json_bool(true)),
@@ -375,7 +375,7 @@ test "cancel during prepare retains out_path with retain_in_flight=true and skip
     candidates: ImmArray::from_array([("st-b", "B"), ("st-c", "C")]),
     now_ms: 1000L, stop: p2_tok, plane: None, box,
     turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None,
-    subscription_only: false, refused: "", resume_unanswered: false, exact_model: false,
+    subscription_only: false, refused: "", resume_unanswered: false, exact_model: false, jobs_block: "",
   }
   let p2_desc = base_codec::json_obj([
     ("sessionChatHandoff", base_codec::json_bool(true)),

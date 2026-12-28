@@ -73,7 +73,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
     ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
     thread_a: tid_m, thread_b: 91L, target_link: "https://still.fail/o/ws-1/maple/chat:m202", handoff_id: "h-m202",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::MemberHandoff(ask)), subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {
@@ -168,7 +168,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
     ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
     thread_a: tid_w, thread_b: 92L, target_link: "https://still.fail/t", handoff_id: "h-h202-wait",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_wait)), subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {
@@ -213,7 +213,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
     ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
     thread_a: tid_fb, thread_b: 93L, target_link: "", handoff_id: "h-h202-fb",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_fb)), subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {

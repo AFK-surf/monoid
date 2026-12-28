@@ -95,6 +95,8 @@ pub struct NativeChatHandoffJob {
   pub resume_unanswered : Bool
   /// A person moves it for a model its target has: said to the target as a model change, which it runs or refuses.
   pub exact_model : Bool
+  /// Non-empty when a model_change job has active jobs (or query_error) that must block Transfer while still allowing local StayHere/QueueHere.
+  pub jobs_block : String
 }
 
 pub struct NativeChatHandoffOutcome {
@@ -117,6 +119,7 @@ pub struct NativeChatHandoffOutcome {
   pub deferred : Bool
   pub resolved_runtime : String
   pub error : String
+  pub failure_reason : String
   pub turn : String
   pub error_msg : String
   pub fail_kind : TurnFailKind
@@ -330,6 +333,7 @@ fn try_submit_native_chat_handoff(
   allow_pinned_manual~ : Bool = false,
   move_turn~ : Bool = false,
   w_opt~ : Option[World] = None,
+  jobs_block~ : String = "",
 ) -> Result[Int64, String] {
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, move_turn~)?
@@ -367,6 +371,9 @@ fn try_submit_native_chat_handoff(
   let token = owner.failover.handoff_next_token
   let cancel_tok = host_runtime::CancelToken::child(owner.stop)
   owner.failover.handoff_in_flight.set(key, token)
+  if active_turn || defer_transfer {
+    owner.failover.handoff_probing.set(key, token)
+  }
   owner.failover.handoff_cancels.set(key, (token, cancel_tok))
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
@@ -385,10 +392,11 @@ fn try_submit_native_chat_handoff(
     candidates: ImmArray::from_array([]), now_ms, stop: cancel_tok, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, resume_unanswered,
     exact_model: reason == "manual" && change.is_some(),
-    refused,
+    refused, jobs_block,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
+    let _ = owner.failover.handoff_probing.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
     clear_handoff_stage(owner, key)
@@ -734,15 +742,17 @@ fn execute_native_chat_handoff_with(
   plugins~ : Option[host_plugins::SchedPlugins] = None,
   on_stage~ : Option[(String, Int, Int, String) -> Unit] = None,
 ) -> NativeChatHandoffOutcome {
-  let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome {
+  let fail_why = fn(err : String, retain : Bool, why : String) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
       ok: false, retain_in_flight: retain, to: "", to_name: "", thread_a: job.home_thread_id,
       thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: err,
+      failure_reason: why,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
       subscription_only: job.subscription_only,
     }
   }
+  let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome { fail_why(err, retain, "") }
   let prev_meta = handoff_read_json(handoff_in_path(job.data, job.key))
   let cooldown_origin = match prev_meta {
     Some(m) => {
@@ -763,13 +773,14 @@ fn execute_native_chat_handoff_with(
   }
   // (fail closed whatever asked it: only a person moves a chat its opener put on one station)
   if job.reason != "manual" && job.reason != "model_change" && !session_stations_allow_auto(kept_to) {
-    return fail("chat stays on the station it was opened on: only a person moves it", false)
+    return fail_why("chat stays on the station it was opened on: only a person moves it", false, "single_station")
   }
   let runs_at = match base_codec::json_parse(job.session_json) { Ok(j) => handoff_speed(job.runtime, j); Err(_) => "" }
   let cand_names : Map[String, String] = Map::new()
   let probed : Array[(String, base_codec::Json)] = []
   let scored : Array[(Int, StationCandidate, String)] = []
   let mut idx = 0
+  let mut probe_failed = 0
   let mut explicit_found = false
   // A person changing the model may move an unscoped chat. An explicit
   // multi-station selection still restricts what the scheduler may choose.
@@ -813,22 +824,22 @@ fn execute_native_chat_handoff_with(
           }
         }
       }
-      Err(_) => ()
+      Err(_) => probe_failed = probe_failed + 1
     }
   }
   let job = if job.infer_runtime {
-    let (rt,model) = match peer_model_runtime(probed,job.model) { Ok(v) => v; Err(e) => return fail(e,false) }
+    let (rt,model) = match peer_model_runtime(probed,job.model) { Ok(v) => v; Err(e) => return fail_why(e,false,"no_target") }
     let original = match base_codec::json_parse(job.session_json) { Ok(v) => v; Err(_) => return fail("invalid session",false) }
     let (target,pending_reply) = resolved_model_target(original,job.pending_reply,rt,model)
     NativeChatHandoffJob::{..job,runtime:rt,model,pending_reply,session_json:base_codec::json_stringify(target)}
   } else { job }
   if job.explicit_to != "" && !explicit_found {
-    return fail("target station " + job.explicit_to + " is not an online eligible station in workspace", false)
+    return fail_why("target station " + job.explicit_to + " is not an online eligible station in workspace", false, "target_unreachable")
   }
   if job.explicit_to != "" && probed.length() == 0 {
     let needs = if job.agent_led { " for a chat an agent leads (" + HANDOFF_CHAT_OPENED_FLAG + ")" } else { "" }
     let exact = if job.exact_model { " with a model picked (" + HANDOFF_CHAT_MODEL_FLAG + ")" } else { "" }
-    return fail("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs + exact, false)
+    return fail_why("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs + exact, false, if probe_failed > 0 { "target_unreachable" } else { "no_target" })
   }
   let sess_j_raw = match base_codec::json_parse(job.session_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let eff_reason = if job.exact_model { "model_change" } else { job.reason }
@@ -877,7 +888,9 @@ fn execute_native_chat_handoff_with(
       }
       for s in sorted { ranked.push((s.1.station, s.2)) }
     }
-    if ranked.length() == 0 { return fail("no eligible peer station available for native chat handoff", false) }
+    if ranked.length() == 0 {
+      return fail_why("no eligible peer station available for native chat handoff", false, if probe_failed > 0 && probed.length() == 0 { "target_unreachable" } else { "no_target" })
+    }
   }
   // A local decision never needs the transcript. Reuse one snapshot on a retry.
   let mut exported : Option[(Array[base_codec::Json],Int64,Int64)] = None
@@ -911,6 +924,7 @@ fn execute_native_chat_handoff_with(
   let out_path = handoff_out_path(job.data, job.key)
   let last_ran = handoff_last_ran_ro(job.data, job.key, job.here, prev_meta)
   let mut last_err = "all candidate stations refused native chat handoff"
+  let mut contact_failed = 0
   let mut last_to = ""
   let mut last_to_name = ""
   let place_speed = handoff_place_speed(eff_reason, field(sess_j, "speed"), handoff_speed(job.runtime, sess_j), strip_stale_mar_fast)
@@ -936,7 +950,8 @@ fn execute_native_chat_handoff_with(
           Transfer(id) => (id,cand_names.get(id).unwrap_or(id))
           other => {
             let why = other.description(job.here)
-            return NativeChatHandoffOutcome::{ ..fail(why,false), choice:Some(other), resolved_runtime:job.runtime,pending_reply:job.pending_reply }
+            let policy_reason = if contact_failed > 0 || (probe_failed > 0 && probed.length() == 0) { "target_unreachable" } else { "no_target" }
+            return NativeChatHandoffOutcome::{ ..fail_why(why,false,policy_reason), choice:Some(other), resolved_runtime:job.runtime,pending_reply:job.pending_reply }
           }
         }
       }
@@ -951,6 +966,10 @@ fn execute_native_chat_handoff_with(
     last_to_name = to_name
     if job.defer_transfer {
       return NativeChatHandoffOutcome::{..fail("",false),deferred:true,to:to_id,to_name,resolved_runtime:job.runtime,pending_reply:job.pending_reply}
+    }
+    if job.jobs_block != "" {
+      let why_code = if job.jobs_block.starts_with("query_error:") { "query_error" } else { "active_jobs" }
+      return NativeChatHandoffOutcome::{ ..fail_why(job.jobs_block, false, why_code), to: to_id, to_name }
     }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
@@ -1020,7 +1039,7 @@ fn execute_native_chat_handoff_with(
         // Cancellation can arrive after the target already accepted `prepare`: keep `out_path` so recovery
         // sends `HANDOFF_ABORT`, and do not try other candidates.
         if host_runtime::cancelled(job.stop) {
-          return NativeChatHandoffOutcome::{ ..fail("native chat handoff to " + to_id + " cancelled: " + e, true), to: to_id, to_name }
+          return NativeChatHandoffOutcome::{ ..fail_why("native chat handoff to " + to_id + " cancelled: " + e, true, "target_unreachable"), to: to_id, to_name }
         }
         if may_have_run_handoff_error(e) {
           let abort_ok = ask_fn(to_id, base_codec::json_obj([
@@ -1028,8 +1047,10 @@ fn execute_native_chat_handoff_with(
             ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
           ])).is_ok()
           if abort_ok { let _ = station_sys::unlink(out_path) }
-          return NativeChatHandoffOutcome::{ ..fail("native chat handoff to " + to_id + " uncertain: " + e, !abort_ok), to: to_id, to_name }
+          let why_reason = if !abort_ok || is_handoff_transport_unreachable(e) { "target_unreachable" } else { "no_target" }
+          return NativeChatHandoffOutcome::{ ..fail_why("native chat handoff to " + to_id + " uncertain: " + e, !abort_ok, why_reason), to: to_id, to_name }
         }
+        if is_handoff_transport_unreachable(e) { contact_failed = contact_failed + 1 }
         let _ = station_sys::unlink(out_path)
         if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, e, true) }
         continue
@@ -1082,8 +1103,9 @@ fn execute_native_chat_handoff_with(
     }
     if rows_err != "" {
       last_err = rows_err
+      if is_handoff_transport_unreachable(rows_err) { contact_failed = contact_failed + 1 }
       if host_runtime::cancelled(job.stop) {
-        return NativeChatHandoffOutcome::{ ..fail("native chat row staging cancelled: " + rows_err, true), to: to_id, to_name }
+        return NativeChatHandoffOutcome::{ ..fail_why("native chat row staging cancelled: " + rows_err, true, "target_unreachable"), to: to_id, to_name }
       }
       let abort_ok = ask_fn(to_id, base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
@@ -1092,7 +1114,8 @@ fn execute_native_chat_handoff_with(
       if abort_ok { let _ = station_sys::unlink(out_path) }
       // Never blindly try C if rows failed on B without clean abort!
       if !abort_ok || may_have_run_handoff_error(rows_err) || job.reason == "manual" {
-        return NativeChatHandoffOutcome::{ ..fail("native chat row staging failed: " + rows_err, !abort_ok), to: to_id, to_name }
+        let why_reason = if !abort_ok || is_handoff_transport_unreachable(rows_err) { "target_unreachable" } else { "no_target" }
+        return NativeChatHandoffOutcome::{ ..fail_why("native chat row staging failed: " + rows_err, !abort_ok, why_reason), to: to_id, to_name }
       }
       if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, rows_err, false) }
       continue
@@ -1101,9 +1124,10 @@ fn execute_native_chat_handoff_with(
       deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
       ok: true, retain_in_flight: false, to: to_id, to_name, thread_a: job.home_thread_id,
       thread_b, target_link, handoff_id, exported_max_n, exported_max_letter_n, error: "",
+      failure_reason: "",
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
       subscription_only: job.subscription_only,
     }
   }
-  NativeChatHandoffOutcome::{ ..fail(last_err, false), to: last_to, to_name: last_to_name }
+  NativeChatHandoffOutcome::{ ..fail_why(last_err, false, if contact_failed > 0 || (probe_failed > 0 && probed.length() == 0) { "target_unreachable" } else { "no_target" }), to: last_to, to_name: last_to_name }
 }

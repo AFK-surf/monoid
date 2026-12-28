@@ -141,7 +141,7 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     error_msg: "",
     fail_kind: TurnFailKind::Other,
     pending_reply: None,
-    subscription_only: false, refused: "",
+    subscription_only: false, refused: "", jobs_block: "",
   }
 }
 
@@ -752,7 +752,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
       CrossStationHandoffOutcome::{
         deferred:false, resolved_runtime:"", choice: None, token: 77L, key: "s-mem", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "sb-1", target_link: "https://app.example.test/o/ws-1/station-b/sb-1",
-        handoff_id: "ho-rl-1", error: "",
+        handoff_id: "ho-rl-1", error: "", failure_reason: "",
         threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 3L }]),
         triggers: merged,
         turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
@@ -771,7 +771,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
       CrossStationHandoffOutcome::{
         deferred:false, resolved_runtime:"", choice: None, token: 88L, key: "s-pre-fb", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
         to: "", to_name: "", target_session: "", target_link: "",
-        handoff_id: "", error: "no eligible peer",
+        handoff_id: "", error: "no eligible peer", failure_reason: "",
         threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
         turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       },

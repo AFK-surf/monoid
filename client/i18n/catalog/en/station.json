@@ -45,7 +45,10 @@
   "station.feishu.badSecret": "The App ID or App Secret is wrong: {error}",
   "station.feishu.botUnread": "Can't read this app's bot: {error}",
   "station.feishu.done": "Done · took {time}",
-  "station.feishu.filesMissed": { "one": "[{n} file could not be received. Send it again on its own, and compress a folder first]", "other": "[{n} files could not be received. Send them again on their own, and compress a folder first]" },
+  "station.feishu.filesMissed": {
+    "one": "[{n} file could not be received. Send it again on its own, and compress a folder first]",
+    "other": "[{n} files could not be received. Send them again on their own, and compress a folder first]"
+  },
   "station.feishu.history": "Execution history",
   "station.feishu.minutes": "{m} min {s} s",
   "station.feishu.noBot": "This app's bot isn't turned on",
@@ -1523,5 +1526,23 @@
   "station.move.why.accountsSkipped": "Accounts were skipped in this whole-station move: this bound connect stays here",
   "station.move.why.moduleSkipped": "{need} was skipped in this move",
   "station.move.card.confirmNoAccounts": "Move without accounts",
-  "station.move.card.confirmNoAccountsDetail": "Moves other items and leaves accounts here (helps avoid IP-change risk controls on Anthropic accounts); chats needing them (unless the target station can already use the same account) and bound connects stay here"
+  "station.move.card.confirmNoAccountsDetail": "Moves other items and leaves accounts here (helps avoid IP-change risk controls on Anthropic accounts); chats needing them (unless the target station can already use the same account) and bound connects stay here",
+  "station.notice.rateLimitWithWhy": "Out of quota. {why} {when}",
+  "station.notice.rateLimitWhen": "Out of quota. {when}",
+  "station.rateLimit.why.activeJobs": "Background jobs are still running on this station, so it did not switch automatically.",
+  "station.rateLimit.why.pinned": "This chat is pinned to this account, so it did not switch automatically.",
+  "station.rateLimit.why.profileList": "This chat is restricted to specific accounts, so it did not switch automatically.",
+  "station.rateLimit.why.singleStation": "This chat stays on this station, so it did not switch automatically.",
+  "station.rateLimit.why.inLinkRoom": "This chat is in a live room, so it did not switch automatically.",
+  "station.rateLimit.why.nonRouted": "This channel does not support automatic station switching.",
+  "station.rateLimit.why.noPool": "Automatic station switching is unavailable on this station.",
+  "station.rateLimit.why.cooldown": "A recent automatic switch did not succeed, so it did not try again yet.",
+  "station.rateLimit.why.queryError": "Could not verify background job status, so it did not switch automatically.",
+  "station.rateLimit.why.noTarget": "No other station has available quota right now, so it stayed here.",
+  "station.rateLimit.why.targetUnreachable": "Could not reach a target station, so it stayed here.",
+  "station.rateLimit.when.resetAuto": "Expected to reset around {reset} and continue automatically.",
+  "station.rateLimit.when.resetAndRetry": "Expected to reset around {reset}; will retry automatically at {retry}.",
+  "station.rateLimit.when.resetOnly": "Expected to reset around {reset}.",
+  "station.rateLimit.when.retryOnly": "Reset time is currently unknown; will retry at {retry}.",
+  "station.rateLimit.when.unknown": "Reset time is currently unknown; please retry later."
 }

@@ -510,14 +510,14 @@ test "let go: what comes while its chat is handed to another station goes by its
       } else if how == "connect" {
         handle_cross_station_handoff_done(w, s, engine, db, owner, owner.data, None, CrossStationHandoffOutcome::{
           token: 7L, key: "s1", ws: BPR_WS, reason, ok: false, retain_in_flight: false, to: "", to_name: "", target_session: "", target_link: "",
-          handoff_id: "", choice: None, deferred: false, resolved_runtime: "", error: "none has room", threads: ImmArray::from_array([]),
+          handoff_id: "", choice: None, deferred: false, resolved_runtime: "", error: "none has room", failure_reason: "", threads: ImmArray::from_array([]),
           triggers: ImmArray::from_array([]), turn, error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: true,
         })
       } else {
         handle_native_chat_handoff_prepared(w, s, engine, db, owner, owner.data, None, NativeChatHandoffOutcome::{
           token: 7L, key: "s1", ws: BPR_WS, home_ws: BPR_WS, reason, ok: false, retain_in_flight: false, to: "", to_name: "", thread_a: 1L, thread_b: 0L,
           target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false, resolved_runtime: "",
-          error: "none has room", turn, error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: true,
+          error: "none has room", failure_reason: "", turn, error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: true,
         })
       }
       debug_assert(!owner.failover.handoff_in_flight.contains("s1") && lg_round(w, s, engine, db, owner), at + ": looked at anew")

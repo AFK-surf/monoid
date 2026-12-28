@@ -125,7 +125,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
       CrossStationHandoffOutcome::{
         deferred:false, resolved_runtime:"", choice: None, token: 5L, key: "s-done", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "handoff:x:1", target_link: "https://app.example.test/o/ws-1/station-b/handoff%3Ax%3A1",
-        handoff_id: "ho-done", error: "",
+        handoff_id: "ho-done", error: "", failure_reason: "",
         threads: ImmArray::from_array([chr_spec(tid, "om_done")]), triggers: ImmArray::from_array([]),
         turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       },
@@ -155,7 +155,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
     )
     chr_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'feishu-1',?3,NULL)", [sql_db::int64_to_json(tid_c), base_codec::json_str(sk), sql_db::int64_to_json(at)]).is_ok(), "bind " + sk)
   }
-  handoff_connect_retire_in_actor(db, owner, "s-anchor", "ws-1", now)
+  let _ = handoff_connect_retire_in_actor(db, owner, "s-anchor", "ws-1", now)
   chr_must(chr_text(db, "SELECT ws AS v FROM sessions WHERE key='s-anchor'", []) == "handed:ws-1", "anchor retired")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key='s-anchor' AND conv IS NULL", []) == 1L, "anchor keeps no conv")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key='s-sib-old' AND conv IS NULL AND ws='ws-1'", []) == 1L, "oldest sibling is the live anchor now")
@@ -185,7 +185,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
   chr_must(db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;").is_ok(), "letters table as the store makes it")
   chr_must(db.run("INSERT INTO letter_deliveries(session, thread, n, delivered_at) VALUES('s-letter', ?1, 1, NULL)", [sql_db::int64_to_json(tid_l)]).is_ok(), "pending letter")
   chr_must(interrupted_row(db, "s-letter").is_some(), "a live idle session may go on")
-  handoff_connect_retire_in_actor(db, owner, "s-letter", "ws-1", now)
+  let _ = handoff_connect_retire_in_actor(db, owner, "s-letter", "ws-1", now)
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM letter_deliveries WHERE session='s-letter' AND delivered_at IS NULL", []) == 0L, "pending letters taken")
   chr_must(interrupted_row(db, "s-letter").is_none(), "a handed session is never offered to go on")
 
@@ -206,7 +206,7 @@ test "cross_station_handoff_connect_retire: a handed source stays readable to it
   chr_must(db.run("UPDATE sessions SET workspace=?1 WHERE key='s-read'", [base_codec::json_str(room)]).is_ok(), "room")
   let tid = chr_tid(db, "om_read")
   chr_must(db.run("UPDATE entries SET attachments=?1 WHERE thread=?2 AND n=1", [base_codec::json_str("[{\"path\":\"" + room + "/uploads/note.txt\",\"name\":\"note.txt\",\"size\":5}]"), sql_db::int64_to_json(tid)]).is_ok(), "attachment")
-  handoff_connect_retire_in_actor(db, owner, "s-read", "ws-1", 1700000000000L)
+  let _ = handoff_connect_retire_in_actor(db, owner, "s-read", "ws-1", 1700000000000L)
   chr_must(chr_text(db, "SELECT ws AS v FROM sessions WHERE key='s-read'", []) == "handed:ws-1", "retired")
 
   let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws-home")), ("station", base_codec::json_str("station-a")), ("origin", base_codec::json_str("https://still.fail"))])
@@ -360,12 +360,12 @@ test "cross_station_handoff_connect_retire: hops back and forth keep one thread,
   let tid = chr_tid(db, "om_hops")
   let surface = chr_text(db, "SELECT surface AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)])
   let connect = chr_text(db, "SELECT connect AS v FROM sessions WHERE key=?1", [base_codec::json_str(s1)])
-  handoff_connect_retire_in_actor(db, owner, s1, "ws-1", now + 2L)
+  let _ = handoff_connect_retire_in_actor(db, owner, s1, "ws-1", now + 2L)
   let s2 = chr_prepare(db, owner, dir, chr_prepare_req("ho-h3", "om_hops", "", ""), now + 10L)
   chr_activate(db, owner, dir, "ho-h3", s2, "om_hops", "m-h3", now + 11L)
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE session=?1 AND thread=?2 AND left_at IS NULL", [base_codec::json_str(s2), sql_db::int64_to_json(tid)]) == 1L, "hop back binds the same thread")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(s2)]) == 1L, "hop back delivers its trigger")
-  handoff_connect_retire_in_actor(db, owner, s2, "ws-1", now + 12L)
+  let _ = handoff_connect_retire_in_actor(db, owner, s2, "ws-1", now + 12L)
   let s3 = chr_prepare(db, owner, dir, chr_prepare_req("ho-h5", "om_hops", "", ""), now + 20L)
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM thread_sessions WHERE session=?1 AND thread=?2", [base_codec::json_str(s3), sql_db::int64_to_json(tid)]) == 1L, "the next hop back binds the same thread")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='oc_1' AND thread_ts='om_hops'", []) == 1L, "never a second thread")
@@ -425,7 +425,7 @@ test "cross_station_handoff_connect_retire: pins migrate to heir preserving fold
   // 3b) Both pinned, heir earlier -> heir wins
   chr_must(db.run("INSERT INTO pins(viewer,session,at,folder) VALUES('both-heir-wins@example.com','p-old',150,'f_old2'),('both-heir-wins@example.com','p-heir',80,'f_heir2')", []).is_ok(), "both heir wins")
 
-  handoff_connect_retire_in_actor(db, owner, "p-old", "ws-1", now)
+  chr_must(handoff_connect_retire_in_actor(db, owner, "p-old", "ws-1", now).is_ok(), "retire p-old")
 
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM pins WHERE session='p-old'", []) == 0L, "old_key pins removed")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM archive_pin_rows WHERE session='p-old'", []) == 0L, "archive_pin_rows dropped old_key")

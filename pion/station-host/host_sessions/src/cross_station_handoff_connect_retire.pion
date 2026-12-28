@@ -117,8 +117,9 @@ fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err
 
 /// On the sessions actor: retires connect session `key` (`handoff_connect_finalize_source_db`), ends its wait and warm
 /// runner so neither wakes it again, and tells members' streams its session, threads and moved siblings changed, so
-/// every client drops it from its lists at once.
-fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : String, ws : String, now_ms : Int64, w_opt~ : Option[World] = None) -> Unit {
+/// every client drops it from its lists at once. Returns `Err(e)` if the DB retirement fails so callers retain
+/// `handoff_in_flight` and retry via recovery instead of unlocking the source session prematurely.
+fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : String, ws : String, now_ms : Int64, w_opt~ : Option[World] = None) -> Result[Unit, String] {
   let tids : Array[Int64] = []
   match db.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) {
     Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
@@ -128,7 +129,7 @@ fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : Str
     Ok(m) => m
     Err(e) => {
       match w_opt { Some(w) => io_eprintln(w, "handoff: session " + key + " was not retired here: " + e); None => () }
-      ([], "", false)
+      return Err(e)
     }
   }
   detach_warm_for_retry(owner, key)
@@ -141,4 +142,5 @@ fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : Str
     for ev in handoff_pin_events(db, heir) { rows.push(ev) }
   }
   told_rows(owner, rows)
+  Ok(())
 }

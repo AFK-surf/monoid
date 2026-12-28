@@ -149,12 +149,16 @@ fn handle_member_handoff(
     if host_upkeep::handover_together(db, key).length() != 1 {
       return coded(409, "a linked chat cannot move alone", "station.refused.chat.modelLinked")
     }
-    // (a job stays with the files it runs in: left here, it would tell its end to nobody)
-    match (match jobs { Some(js) => jobs_up_count(db, js, key); None => Ok(0) }) {
-      Ok(0) => ()
-      Ok(n) => return coded(409, "the chat has jobs up", "station.refused.chat.modelJobs", args=[("n", base_codec::json_str(n.to_string()))])
-      Err(e) => return said(500, e)
+  }
+  // (a job stays with the files it runs in: left here, it would tell its end to nobody)
+  match session_active_jobs_summary(db, key, jobs=jobs) {
+    Ok(sum) if sum.has_any() => {
+      let n = sum.total()
+      let code_key = if change is Some(_) { "station.refused.chat.modelJobs" } else { "station.refused.chat.handoffJobs" }
+      return coded(409, "the chat has jobs up", code_key, args=[("n", base_codec::json_str(n.to_string()))])
     }
+    Ok(_) => ()
+    Err(e) => return said(500, e)
   }
   match try_submit_cross_station_handoff(
     Some(w),
@@ -313,6 +317,17 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
       batch_drop_notify(w_opt, owner, item.key, "session is archived or currently running a turn")
       continue
     }
+    match session_active_jobs_summary(db, item.key) {
+      Ok(sum) if sum.has_any() => {
+        batch_drop_notify(w_opt, owner, item.key, "session has " + sum.total().to_string() + " active background jobs")
+        continue
+      }
+      Err(e) => {
+        batch_drop_notify(w_opt, owner, item.key, "failed to verify active jobs: " + e)
+        continue
+      }
+      Ok(_) => ()
+    }
     match try_submit_cross_station_handoff(
       w_opt,
       db,
@@ -394,6 +409,7 @@ fn handle_member_handoff_batch(
   db : sql_db::Db,
   owner : TurnOwner,
   ask : host_mesh::MemberAsk,
+  jobs~ : Option[station_jobs::JobManager] = None,
 ) -> host_http::Reply {
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
     Ok(j) => j
@@ -413,8 +429,11 @@ fn handle_member_handoff_batch(
     return said(503, "cross-station handoff unavailable on this station")
   }
   let v = ask.viewer
+  let pending_items : Array[BatchHandoffItem] = []
   let queued : Array[String] = []
   let skipped : Array[base_codec::Json] = []
+  let mut active_jobs_skipped = 0
+  let mut active_jobs_total = 0
   let skip = fn(k : String, reason : String) -> Unit {
     skipped.push(base_codec::json_obj([("key", base_codec::json_str(k)), ("reason", base_codec::json_str(reason))]))
   }
@@ -443,9 +462,25 @@ fn handle_member_handoff_batch(
       skip(k, "session is not a native client chat")
       continue
     }
+    match session_active_jobs_summary(db, k, jobs=jobs) {
+      Ok(sum) if sum.has_any() => {
+        let n = sum.total()
+        active_jobs_skipped = active_jobs_skipped + 1
+        active_jobs_total = active_jobs_total + n
+        skipped.push(base_codec::json_obj([
+          ("key", base_codec::json_str(k)),
+          ("reason", base_codec::json_str("the chat has " + n.to_string() + " active background jobs")),
+          ("code", base_codec::json_str("station.refused.chat.handoffJobs")),
+          ("activeJobs", base_codec::json_int(n)),
+        ]))
+        continue
+      }
+      Err(e) => return said(500, e)
+      Ok(_) => ()
+    }
     match handoff_check_native_chat_eligibility(db, owner, owner.data, k, home_ws, allow_pinned_manual=true) {
       Ok(_) => {
-        owner.failover.handoff_batch_queue.push(BatchHandoffItem::{
+        pending_items.push(BatchHandoffItem::{
           key: k, to, unlock_auto, resume_unanswered, ws: v.workspace, home: v.home,
         })
         queued.push(k)
@@ -453,7 +488,13 @@ fn handle_member_handoff_batch(
       Err(err) => skip(k, err)
     }
   }
-  if owner.failover.handoff_batch_retry_next_mono == 0L {
+  if queued.length() == 0 && active_jobs_skipped > 0 && skipped.length() == active_jobs_skipped {
+    return coded(409, "the chat has jobs up", "station.refused.chat.handoffJobs", args=[("n", base_codec::json_str(active_jobs_total.to_string()))])
+  }
+  for item in pending_items {
+    owner.failover.handoff_batch_queue.push(item)
+  }
+  if pending_items.length() > 0 && owner.failover.handoff_batch_retry_next_mono == 0L {
     drain_handoff_batch(Some(w), db, owner)
   }
   reply(

@@ -247,21 +247,45 @@ fn complete_turn_after_settle(
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
   let opener_said = gave_up_kept(owner, key, turn)
   let opener = opener_of_end(owner, key, turn, kept.is_some())
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true, opener_said~) {
+  let ctx_opt = owner.failover.rate_limit_ctx.get(key)
+  let _ = owner.failover.rate_limit_ctx.remove(key)
+  let rate_limit_meta : Option[RateLimitFailureMeta] = match error {
+    Some(err_msg) => match ctx_opt {
+      Some((ctx_turn, dec)) if ctx_turn == turn => {
+        let skip = if dec.primary != "" { Some(dec.primary) } else { None }
+        Some(build_rate_limit_failure_meta(db, owner, key, turn, run.profile, err_msg, fail_kind, now_ms, skip, dec.active_jobs, true, w_opt=w_opt))
+      }
+      _ => if turn_fail_reason(fail_kind, err_msg) is station_drivers::FailureReason::RateLimit {
+        Some(build_rate_limit_failure_meta(db, owner, key, turn, run.profile, err_msg, fail_kind, now_ms, None, None, true, w_opt=w_opt))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+  let finish_ok = match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true, opener_said~, rate_limit_meta=rate_limit_meta) {
     Err(e) => {
       match engine.owed.by.get(key) {
         Some(o) if o.turn == turn => { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
         _ => match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, and its row not read: " + e); None => () }
       }
+      false
     }
-    _ => ()
+    Ok(_) => true
   }
   match error {
     Some(e) => match agent_gone_kept(db, owner, key, turn, e, fail_kind, now_mono_ms) { Ok(_) => (); Err(err) => match w_opt { Some(w) => io_eprintln(w, "how the agent of turn " + turn + " went not kept: " + err.message); None => () } }
     None => ()
   }
   surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)
-  arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)
+  match rate_limit_meta {
+    Some(meta) => {
+      if finish_ok && meta.retry_at.is_some() {
+        arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms, planned_retry_at=meta.retry_at)
+      }
+    }
+    None => arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)
+  }
   match kept { Some(seconds) => arm_kept_wait(owner, key, seconds, now_mono_ms); None => () }
   let rotated = if afresh_said {
     match (owner.waiting.get(key), mid_left) {

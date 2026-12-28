@@ -253,7 +253,7 @@ fn schedule_job_start(db : sql_db::Db, jobs : station_jobs::JobManager, session 
 // that write. Where a job of its id is here already (jobs.ts `adoptSchedule`, store `insertSchedule`): one of another
 // chat or kind refused; one running or paused taken as it is (none: a move asked again); one stopped taken up again
 // with all this says where `restore` (it moving back, or a move undone), else refused. Its id.
-fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "") -> Result[Option[String], String] {
+fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "", owner~ : Option[TurnOwner] = None) -> Result[Option[String], String] {
   let seed = match (jobs.backend.random_token)() { Ok(t) if t.length() >= 40 => t; _ => return Err("could not make the job's id") }
   let id = if id_given != "" { id_given } else { "job_" + seed.slice(0, 8) }
   let row = station_store::JobRecord::{
@@ -269,6 +269,10 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
         let state = text_column(here, "state")
         if state == "running" || state == "paused" { return Ok("kept") }
         if state != "stopped" || !restore { return Ok("job " + id + " is " + state + " here") }
+        match session_handoff_blocks_job_start(t, owner, session) {
+          Some(msg) => return Ok(msg)
+          None => ()
+        }
         if chat_jobs_full(t, session)? { return Ok("this chat has 20 jobs already") }
         let _ = t.run(
           "UPDATE jobs SET name = ?2, command = ?3, cwd = ?4, state = 'running', ended_at = NULL, exit_code = NULL, pgid = NULL, watch = 1 WHERE id = ?1",
@@ -276,6 +280,10 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
         )?
       }
       None => {
+        match session_handoff_blocks_job_start(t, owner, session) {
+          Some(msg) => return Ok(msg)
+          None => ()
+        }
         if chat_jobs_full(t, session)? { return Ok("this chat has 20 jobs already") }
         station_store::insert_job(t, row)?
       }
@@ -482,13 +490,6 @@ fn schedule_carried_of(db : sql_db::Db, session : String) -> Result[Array[base_c
   Ok(out)
 }
 
-/// How many jobs and schedules of chat `key` a move would have to take (`up_jobs_in_reply`'s of one chat).
-fn jobs_up_count(db : sql_db::Db, jobs : station_jobs::JobManager, key : String) -> Result[Int, String] {
-  let mut n = schedule_carried_of(db, key)?.length()
-  for j in jobs.list(Some(key)) { if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { n = n + 1 } }
-  Ok(n)
-}
-
 // Handles `Command::UpJobsIn(joined)`: lists running/paused jobs and schedules of each session, returning 500 on SQL error.
 fn up_jobs_in_reply(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, joined : String) -> host_http::Reply {
   let arr : Array[base_codec::Json] = []
@@ -693,7 +694,7 @@ fn fail_pending_move_stops_stopping(pending : Array[PendingMoveStop]) -> Unit {
 
 // A schedule a move brought here (jobs.ts `adoptSchedule`): kept as it was there, its next run the next to come from
 // now, paused where it was.
-fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : String, name : String, command : String, cwd : String, carried : base_codec::Json, now : Int64) -> Result[String, String] {
+fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : String, name : String, command : String, cwd : String, carried : base_codec::Json, now : Int64, owner~ : Option[TurnOwner] = None) -> Result[String, String] {
   let w = match host_shim::world() { Some(w) => w; None => return Err("the station is stopping") }
   let spec = match job_runs::schedule_of_json(field(carried, "json")) { Some(s) => s; None => return Err("its schedule cannot be read here") }
   let source = field(carried, "id")
@@ -702,7 +703,7 @@ fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : St
   let run_count = match base_codec::json_get(carried, "runCount") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
   match schedule_insert(db, jobs, source, session, name, command, cwd, job_runs::schedule_json(spec), field(carried, "prompt"), next, now,
     summary=field(carried, "summary"), paused=base_codec::json_get(carried, "paused") is Some(Bool(true)), last_slot=field(carried, "lastSlot"),
-    run_count=run_count, runs=runs, over=next.is_none(), restore=base_codec::json_get(carried, "restore") is Some(Bool(true)), move_lease=field(carried, "lease")) {
+    run_count=run_count, runs=runs, over=next.is_none(), restore=base_codec::json_get(carried, "restore") is Some(Bool(true)), move_lease=field(carried, "lease"), owner=owner) {
     Ok(Some(id)) => Ok(id)
     Ok(None) => Ok(source)
     Err(e) => Err(e)

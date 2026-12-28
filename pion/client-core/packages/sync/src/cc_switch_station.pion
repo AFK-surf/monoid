@@ -404,6 +404,7 @@ fn ClientCore::switch_station_apply(
   let mut reason = ""
   let mut last_turn_at = 0.0
   let mut last_turn_about = base_codec::Json::Null
+  let mut last_turn_json = base_codec::Json::Null
   let mut matched = false
   let first_non_empty = fn(xs : Array[String]) -> String {
     for x in xs { if x != "" { return x } }
@@ -415,7 +416,7 @@ fn ClientCore::switch_station_apply(
     if k2.length() > 0 { return k2 }
     present::ch_strings(present::cj_arr(c, "profiles"))
   }
-  let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String, base_codec::Json)] {
+  let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String, base_codec::Json, base_codec::Json)] {
     let mut rt = rt_in
     let mut md = md_in
     let lt = match r_turn {
@@ -453,7 +454,7 @@ fn ClientCore::switch_station_apply(
     if at <= 0.0 {
       return None
     }
-    Some((r, at, rt, md, present::cj_at(lt, "about")))
+    Some((r, at, rt, md, present::cj_at(lt, "about"), lt))
   }
   if out_agents.length() > 0 {
     for a in out_agents {
@@ -530,7 +531,7 @@ fn ClientCore::switch_station_apply(
       let rt0 = if sess.runtime != "" { sess.runtime } else { cj_string(row_j, "runtime").unwrap_or("") }
       let md0 = match sess.model { Some(m) if m != "" => m; _ => cj_string(row_j, "model").unwrap_or("") }
       match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
-        Some((r, at, rt, md, about)) => {
+        Some((r, at, rt, md, about, lt_j)) => {
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = a_key
           own_profile = first_non_empty([
@@ -543,6 +544,7 @@ fn ClientCore::switch_station_apply(
           reason = r
           last_turn_at = at
           last_turn_about = about
+          last_turn_json = lt_j
           runtime = rt
           model = md
           matched = true
@@ -603,7 +605,7 @@ fn ClientCore::switch_station_apply(
       let rt0 = cj_string(r, "runtime").unwrap_or("")
       let md0 = cj_string(r, "model").unwrap_or("")
       match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
-        Some((rs, at, rt, md, about)) => {
+        Some((rs, at, rt, md, about, lt_j)) => {
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = r_key
           own_profile = first_non_empty([
@@ -615,6 +617,7 @@ fn ClientCore::switch_station_apply(
           reason = rs
           last_turn_at = at
           last_turn_about = about
+          last_turn_json = lt_j
           runtime = rt
           model = md
           matched = true
@@ -716,6 +719,25 @@ fn ClientCore::switch_station_apply(
       left: match t.2.left { Some(l) => Some(l.to_int64()); None => None },
     })
   }
+  let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
+    match present::cj_num(j, k) {
+      Some(n) => Some(n.to_int64())
+      None => None
+    }
+  }
+  let aj_opt = match base_codec::json_get(last_turn_json, "activeJobs") {
+    Some(aj) => match (opt_i64(aj, "total"), opt_i64(aj, "runningJobs"), opt_i64(aj, "portServices"), opt_i64(aj, "runningSchedules"), opt_i64(aj, "pausedSchedules")) {
+      (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) => Some(core_bus::TypedTurnActiveJobs::{
+        total,
+        running_jobs,
+        port_services,
+        running_schedules,
+        paused_schedules,
+      })
+      _ => None
+    }
+    None => None
+  }
   (
     out,
     Some(core_bus::TypedChatSwitchStation::{
@@ -723,6 +745,11 @@ fn ClientCore::switch_station_apply(
       reason,
       at: last_turn_at.to_int64(),
       targets: core_bus::Rows::of(targets),
+      handoff_skip_reason: cj_string(last_turn_json, "handoffSkipReason"),
+      reset_at: opt_i64(last_turn_json, "resetAt"),
+      reset_at_source: cj_string(last_turn_json, "resetAtSource"),
+      retry_at: opt_i64(last_turn_json, "retryAt"),
+      active_jobs: aj_opt,
     }),
   )
 }

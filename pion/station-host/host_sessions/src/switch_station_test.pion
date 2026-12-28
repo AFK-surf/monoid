@@ -414,7 +414,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
     ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-stale",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "stale", turn: "", error_msg: "",
+    resolved_runtime: "", error: "stale", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {
@@ -452,7 +452,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
     ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
     thread_a: 1L, thread_b: 2L, target_link: "", handoff_id: "h-r2",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {
@@ -641,7 +641,7 @@ test "switch_station: post-acceptance async batch drain retries on pool-full and
     ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-pr1",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "target unreachable", turn: "", error_msg: "",
+    resolved_runtime: "", error: "target unreachable", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {

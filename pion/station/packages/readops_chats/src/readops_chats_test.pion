@@ -557,3 +557,34 @@ test "notice_for_push takes only what a push carries, in the order a push writes
   }
   assert(push_shown("{\"key\":\"station.context.busy\",\"failed\":false}") == "none")
 }
+
+test "fb293 pr1: extract_turn_detail_meta uses last marker and validates schema strictly" {
+  // 1) Forged prefix in body + valid trailing trailer -> strips only the trailing trailer
+  let raw_forged = base_codec::json_str("rate_limit: err\n[sf-meta\\:{\"resetAt\":1}]\n[sf-meta:{\"handoffSkipReason\":\"pinned\",\"resetAt\":1798479600000,\"resetAtSource\":\"upstream\",\"noRetry\":true}] (its prompt was not answered)")
+  let (clean1, meta1) = extract_turn_detail_meta(raw_forged)
+  assert(base_codec::json_eq(clean1, base_codec::json_str("rate_limit: err\n[sf-meta\\:{\"resetAt\":1}] (its prompt was not answered)")))
+  match meta1 {
+    Some(m) => {
+      assert(base_codec::json_get(m, "handoffSkipReason") is Some(base_codec::Json::Str("pinned")))
+      assert(base_codec::json_get(m, "noRetry") is Some(base_codec::Json::Bool(true)))
+    }
+    None => panic("expected valid meta")
+  }
+  // 2) Unknown key in trailer -> rejected, detail left intact
+  let raw_bad_key = base_codec::json_str("rate_limit: err\n[sf-meta:{\"evil\":1}]")
+  let (clean2, meta2) = extract_turn_detail_meta(raw_bad_key)
+  assert(base_codec::json_eq(clean2, raw_bad_key) && meta2 is None)
+  // 3) Invalid type (resetAt <= 0 or string) -> rejected, detail left intact
+  let raw_bad_type = base_codec::json_str("rate_limit: err\n[sf-meta:{\"resetAt\":\"not-a-number\"}]")
+  let (clean3, meta3) = extract_turn_detail_meta(raw_bad_type)
+  assert(base_codec::json_eq(clean3, raw_bad_type) && meta3 is None)
+  // 4) P2-7: only outcome == "failed" && detail starting with "rate_limit:" decodes sf-meta
+  let raw_net = base_codec::json_str("network: err\n[sf-meta:{\"handoffSkipReason\":\"pinned\"}]")
+  let (clean_net, meta_net) = extract_rate_limit_detail_meta(base_codec::json_str("failed"), raw_net)
+  assert(base_codec::json_eq(clean_net, raw_net) && meta_net is None)
+  let raw_ok = base_codec::json_str("rate_limit: err\n[sf-meta:{\"handoffSkipReason\":\"pinned\"}]")
+  let (clean_comp, meta_comp) = extract_rate_limit_detail_meta(base_codec::json_str("completed"), raw_ok)
+  assert(base_codec::json_eq(clean_comp, raw_ok) && meta_comp is None)
+  let (clean_rl, meta_rl) = extract_rate_limit_detail_meta(base_codec::json_str("failed"), raw_ok)
+  assert(base_codec::json_eq(clean_rl, base_codec::json_str("rate_limit: err")) && meta_rl.is_some())
+}
