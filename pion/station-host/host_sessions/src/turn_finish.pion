@@ -117,7 +117,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   let stop_key = if keep_running { None } else { Some(key) }
   let status = if error.is_none() { "completed" } else { "failed" }
   match (tells, opener_state(text_column(row,"declared"),error,text_column(row,"need"),kind=text_column(row,"kind"))) {
-    (Some(own), Some((state, words))) if !keep_running => e.owed.tells(turn, state, own.unwrap_or(words), now_ms)
+    (Some(own), Some((state, words))) if !keep_running => e.owed.tells(key, turn, state, own.unwrap_or(words), now_ms)
     _ => ()
   }
   match finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, status, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet) }) {

@@ -1458,7 +1458,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         if left_running { let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) }
       } else {
         let now = wall_now()
-        if was_over && !run.compact && !session_archived(db, key) { let (state, words) = stopped_opener_state(db, key, run.turn); e.owed.tells(run.turn, state, words, now) }
+        if was_over && !run.compact && !session_archived(db, key) { let (state, words) = stopped_opener_state(db, key, run.turn); e.owed.tells(key, run.turn, state, words, now) }
         match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true, owe=was_over, owner=if run.compact { None } else { Some(owner) }) {
           Ok(_) => {
             owner.active_drop(key)

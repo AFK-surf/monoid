@@ -29,6 +29,7 @@ fn nr_run(w : World, name : String, f : (Scope, NrChat) -> Unit, hourly~ : Bool 
   let clock = ActorClock::new(HCR_NOW, 100L)
   hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
     let owner = cr_start(db, dir, clock, launches)
+    engine.owed.notices = Some(owner.notices)
     f(s, NrChat::{ w, dir, engine, db, clock, launches, launched, owner, remote: rk_remote(w, engine, db, owner) })
   })
   engine.close()
@@ -36,6 +37,7 @@ fn nr_run(w : World, name : String, f : (Scope, NrChat) -> Unit, hourly~ : Bool 
 
 fn NrChat::goes_by(self : NrChat, owner : TurnOwner) -> Unit {
   self.owner = owner
+  self.engine.owed.notices = Some(owner.notices)
   self.remote = rk_remote(self.w, self.engine, self.db, owner)
 }
 
@@ -735,7 +737,7 @@ test "notices rest: a stop whose store took or gave nothing just then leaves the
         chat.begins(s, "1: words of c1", at + ", not read")
         return
       }
-      if next == "handed" { chat.next(handed=true) } else { owner.notices.save_kept(due=true) }
+      if next == "handed" { chat.next(handed=true) } else { owner.notices.save_kept(due=true); owner.notices.save_stops(due=true) }
       chat.begins(s, "", at)
       // (the end of one not read is not written, so the next process takes it for one cut off)
       if how != "not read" { chat.next(); chat.begins(s, "", at + ", after that") }

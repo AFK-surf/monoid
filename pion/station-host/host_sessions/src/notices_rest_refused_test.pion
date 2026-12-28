@@ -46,6 +46,7 @@ fn NrChat::later(self : NrChat, s : Scope, ms : Int64) -> Unit {
     owed_look(self.remote, db, o)
     if settle_owed_acks(Some(w), db, o, o.mono_ms()) { self.remote.notified = true }
     if o.notices.save_delay(o.mono_ms()) == 0L { o.notices.save_kept(due=true) }
+    if o.notices.stops_delay(o.mono_ms()) == 0L { o.notices.save_stops(due=true) }
     if asked_for() { self.remote.notified = false; let _ = deliver_pending(w, s, self.engine, db, o) }
     fire_due_waiting(w, s, self.engine, db, o, o.mono_ms())
     let asked : Array[HeldEndJob] = []
@@ -73,9 +74,9 @@ fn NrChat::restarts(self : NrChat, s : Scope, handed : Bool, starts : () -> Unit
   starts()
   clock.advance(1000L)
   let owner = hcr_process(self.dir, clock, self.launches)
-  sched_must(owner.notices.keep_in(db).is_ok(), "what was told")
-  owner.notices.stops_handed(from.chat_stops)
+  sched_must(owner.notices.keep_in(db, stops=from.chat_stops).is_ok(), "what was told")
   let engine = SessionEngine::{ ..self.engine, owed: OwedEnds::new() }
+  engine.owed.notices = Some(owner.notices)
   self.engine = engine
   owner.failover.owed = engine.owed
   engine.owed.take_up(from.owed_ends)
@@ -122,8 +123,7 @@ fn NrChat::has(self : NrChat, s : Scope, had : String, rested : Bool, words : St
   let (handed, stops) = (pending_notices(self.owner.notices), self.owner.notices.stops_to_hand())
   sched_must(unread_left(db, self.owner, "chat", run, now).is_ok(), "left")
   let next = hcr_process(self.dir, self.clock, self.launches)
-  sched_must(next.notices.keep_in(db).is_ok(), "what was told")
-  next.notices.stops_handed(stops)
+  sched_must(next.notices.keep_in(db, stops~).is_ok(), "what was told")
   let _ = next.failover.hourly_calls.enable_and_request(now)
   next.failover.owed = self.engine.owed
   self.goes_by(next)

@@ -3,7 +3,6 @@
 // notices_kept_test.pion's and opener_owed_test.pion's.
 
 import "base_codec"
-import "job_runs"
 import "sql_db"
 import "station_sys"
 
@@ -59,20 +58,6 @@ test "notices rest: what waits as its chat is stopped rests, and what a turn has
     ns_rouses(db, n, "", had)
     db.close()
   }
-}
-
-test "notices rest: a process whose store does not say when its chats were stopped has all of them begin a turn, and keeps what it is told since" {
-  let db = notices_store()
-  let first = nk_open(db)
-  nk_push(db, first, "before")
-  first.rest("live", 2000L)
-  jno_must_run(db, "CREATE TEMP VIEW notices_rest AS SELECT * FROM nowhere", [])
-  let n = nk_open(db)
-  jno_must_run(db, "DROP VIEW temp.notices_rest", [])
-  debug_assert(ns_rouse(n) == "before", "not read: " + ns_rouse(n))
-  nk_push(db, n, "since", at=3000L)
-  debug_assert(ns_rouse(nk_open(db)) == "since", "read by the next: " + ns_rouse(nk_open(db)))
-  db.close()
 }
 
 // Turn `turn` of `live` has all that waits, by the clock at `at`: it was "given" it, or had it "written" into it as "u1".
@@ -187,9 +172,8 @@ test "notices rest: what the store did not take of a stop, or of what came after
       })
       let (what, lacks) = if stops { ("", if had { "before" } else { "" }) } else { ("before", "") }
       debug_assert(ns_rouse(here) == what && ns_rouse(nk_open(db)) == lacks, at + ", refused: " + ns_rouse(here))
-      let next = nk_open(db)
       handed.push(here.stops_to_hand())
-      next.stops_handed(here.stops_to_hand())
+      let next = nk_open(db, stops=here.stops_to_hand())
       restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: true, notices: pending_notices(here) }, 3000L, 10L)
       debug_assert(next.waits_for("live"), at + ", it waits")
       ns_rouses(db, next, what, at)
@@ -198,7 +182,7 @@ test "notices rest: what the store did not take of a stop, or of what came after
     }
     // (handed on again, by a process killed before it was through, to one that came to a later stop, the clock set back)
     n.rest("live", 1500L)
-    for stops in handed { n.stops_handed(stops); ns_rouses(db, n, "", "handed on again") }
+    for stops in handed { ns_rouses(db, nk_open(db, stops~), "", "handed on again") }
     // (nor what came of a turn since, which had it and did not read it)
     insert_turn(db, "t2", 100L)
     let here = n
@@ -212,8 +196,7 @@ test "notices rest: what the store did not take of a stop, or of what came after
     let last = n
     debug_assert(last.written_into(db, "live", last.serial, 0L, "t3", "u1", 9000L).is_ok(), "written")
     let _ = nk_locked(db, fn() -> Unit { ns_unread(db, last, "t3"); last.rest("live", 3000L) })
-    n = nk_open(db)
-    n.stops_handed(last.stops_to_hand())
+    n = nk_open(db, stops=last.stops_to_hand())
     ns_unread(db, n, "t3")
     ns_rouses(db, n, "", "stopped with the clock set back")
     db.close()
@@ -221,10 +204,10 @@ test "notices rest: what the store did not take of a stop, or of what came after
 }
 
 // The station's next process, as its actor starts it (opener_owed_test.pion's keeps no notice).
-fn OoStation::next(self : OoStation, w : World) -> OoStation {
+fn OoStation::next(self : OoStation, w : World, stops~ : Array[base_codec::Json] = []) -> OoStation {
   self.engine.close()
   let to = oo_open(w, self.name, self.data, self.db)
-  debug_assert(to.owner.notices.keep_in(to.db).is_ok(), "kept")
+  debug_assert(to.owner.notices.keep_in(to.db, stops~).is_ok(), "kept")
   to.remote.tell_owed()
   to
 }
@@ -310,20 +293,36 @@ test "notices rest: what another station owes a stopped leader begins a turn whe
   own.close()
 }
 
-test "notices rest: what a leader is owed is later than its last stop, and else as its station says" {
+test "notices rest: what a leader is told is later than its last stop, any chat's where the store does not say whose it is, and else as the clock says" {
   let db = notices_store()
-  let on = job_runs::RunsDb::of(db)
-  let at = fn(when : Int64) -> Int64 {
-    match job_runs::opener_owed_since(on, "live", base_codec::json_obj([("id", base_codec::json_str("t1:all_done")), ("at", sql_db::int64_to_json(when))])) {
-      Ok(owed) => { debug_assert(field(owed, "id") == "t1:all_done", "the same one"); owed_at(owed) }
-      Err(e) => panic(e.message)
-    }
-  }
-  debug_assert(at(2000L) == 2000L, "never stopped")
+  jno_must_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('','c','','live','c',500,1)", [])
   let n = nk_open(db)
+  let at = fn(when : Array[Int64]) -> Array[Int64] {
+    let out : Array[Int64] = []
+    for w in when { out.push(n.leader_told("c", w)) }
+    out
+  }
+  debug_assert(at([2000L]) == [2000L], "never stopped")
   n.rest("live", 2000L)
-  debug_assert([at(1000L), at(2000L), at(2001L), at(9000L)] == [2001L, 2001L, 2001L, 9000L], "stopped")
+  debug_assert(at([1000L, 2000L, 2001L, 9000L]) == [2001L, 2001L, 2001L, 9000L], "stopped")
   n.rest("other", 5000L)
-  debug_assert(at(3000L) == 3000L, "another chat's stop")
+  debug_assert(at([3000L]) == [3000L] && n.leader_told("live", 3000L) == 3000L, "another chat's stop")
+  jno_must_run(db, "CREATE TEMP VIEW opened_chats AS SELECT * FROM nowhere", [])
+  debug_assert(at([3000L, 9000L]) == [5001L, 9000L], "not said whose")
   db.close()
+}
+
+test "notices rest: what a leader is told that ends no turn is told as its station's clock says, and after its last stop" (w : World) {
+  nr_run(w, "no end", fn(s : Scope, chat : NrChat) -> Unit {
+    let told = fn(run : String) -> Int64 {
+      chat.remote.tell_opener(run, "c", OPENER_COMPACT_FAILED, "too long")
+      int_column(ma_row(chat.db, "SELECT at FROM opener_owed WHERE id='" + run + ":compact_failed'"), "at") - chat.clock.now_wall()
+    }
+    let before = told("c1")
+    chat.stops(s, "pressed")
+    let at_once = told("c2")
+    chat.clock.advance(5000L)
+    let later = told("c3")
+    sched_must(before == 0L && at_once == 1L && later == 0L, before.to_string() + ", " + at_once.to_string() + ", " + later.to_string())
+  })
 }

@@ -50,18 +50,20 @@ struct InboxNotices {
   mut kepts : Int64
   // The last of those a station before this one kept (`keep_in`).
   mut taken_up : Int64
-  // What the store has yet to take of them, how often it refused, and when it is tried again (`save_kept`).
+  // What the store has yet to take of them, and when it is tried again (`save_kept`).
   mut unsaved : Array[(String, InboxNotice)]
   mut dropped : Array[Int64]
-  mut save_tries : Int
-  mut save_due : Int64
-  // When a person last stopped each chat, and which of them the store has yet to take (notices_rest.pion).
+  save_again : TryAgain
+  // When a person last stopped each chat, and what the store has yet to take of that (notices_rest.pion): how these stand,
+  // and (`stops_void`) that nothing it says of any stands.
   mut stops : Map[String, ChatStop]
-  mut unsaved_stops : Map[String, Bool]
+  unsaved_stops : Map[String, Bool]
+  mut stops_void : Bool
+  stops_again : TryAgain
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,stops:Map::new(),unsaved_stops:Map::new()}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),stops:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.

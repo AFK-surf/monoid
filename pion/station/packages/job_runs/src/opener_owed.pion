@@ -49,7 +49,7 @@ fn counted(owed : base_codec::Json, name : String) -> base_codec::Json {
 // leader told from memory alone.
 fn unless_old[T](done : Result[T, sql_db::SqlError], none : T) -> Result[T, sql_db::SqlError] {
   match done {
-    Err(e) if e.message.contains("no such table: opener_owed") || e.message.contains("no such table: notices_rest") => Ok(none)
+    Err(e) if e.message.contains("no such table: opener_owed") => Ok(none)
     _ => done
   }
 }
@@ -95,21 +95,7 @@ pub fn opener_owe(on : RunsDb, child : String, owed : base_codec::Json) -> Resul
   if id == "" || child == "" { return Ok(false) }
   let parent = opener_owed_leader(on, child)?
   if parent == "" || (said(owed, "parent") != "" && said(owed, "parent") != parent) || opener_owed_stage(on, parent, child, id)? is Some(_) { return Ok(false) }
-  opener_owed_put(on, parent, child, opener_owed_since(on, parent, owed)?)
-}
-
-/// `owed`, told to `parent` as of now: later than a person last stopped that chat (host_sessions `notices_rest.pion`),
-/// whatever the clock says.
-pub fn opener_owed_since(on : RunsDb, parent : String, owed : base_codec::Json) -> Result[base_codec::Json, sql_db::SqlError] {
-  let stop = asked(on, "SELECT at FROM notices_rest WHERE session=?1", [base_codec::json_str(parent)])?
-  match owed {
-    Obj(fields) if stop.length() > 0 && !(base_codec::json_get(owed, "at") is Some(Num(at, _)) && at.to_int64() > number(stop[0], "at")) => {
-      let now = fields.copy()
-      base_codec::json_obj_set(now, "at", sql_db::int64_to_json(number(stop[0], "at") + 1L))
-      Ok(base_codec::json_obj(now))
-    }
-    _ => Ok(owed)
-  }
+  opener_owed_put(on, parent, child, owed)
 }
 
 /// `owed` of `child` is owed to `parent` from now on, whatever is known of it here, as handed to no turn.

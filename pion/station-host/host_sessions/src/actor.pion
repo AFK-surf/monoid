@@ -222,8 +222,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
   let pending_move_stops : Array[PendingMoveStop] = []
+  // (handover runners are adopted on startup and released once finished)
+  let (handed, said) = claim_handover_file(data + "/run")
+  match said { Some(x) => io_eprintln(w, x); None => () }
   let notices = InboxNotices::new()
-  match notices.keep_in(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
+  match notices.keep_in(db, stops=handed.chat_stops) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
+  engine.owed.notices = Some(notices)
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
@@ -255,10 +259,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.events.on_rows = rows_sink_with_garden(comma_sink(comma_bridge), garden_rows_sink(garden_chat))
   let store_watch = StoreWatch::new(db)
   match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
-  // (handover runners are adopted on startup and released once finished)
-  let (handed, said) = claim_handover_file(data + "/run")
-  match said { Some(x) => io_eprintln(w, x); None => () }
-  notices.stops_handed(handed.chat_stops)
   let site_instructions = launch_site_instructions(fn(name : String) -> Option[String] { env_get(w, name) })
   if host_runtime::cancelled(stop) {
     let _ = db.stop_off()
@@ -996,6 +996,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         for item in kept_ends_due(owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, item.2, item.3) }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if notices.save_delay(owner.mono_ms()) == 0L { notices.save_kept(due=true) }
+        if notices.stops_delay(owner.mono_ms()) == 0L { notices.save_stops(due=true) }
         if look_asked() {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1255,6 +1256,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: a retry with a backoff (notices_kept.pion)
         let notices_ms = notices.save_delay(owner.mono_ms())
         if notices_ms >= 0L && (wait_ms < 0L || notices_ms < wait_ms) { wait_ms = notices_ms }
+        // timer: a retry with a backoff (notices_rest.pion)
+        let stops_ms = notices.stops_delay(owner.mono_ms())
+        if stops_ms >= 0L && (wait_ms < 0L || stops_ms < wait_ms) { wait_ms = stops_ms }
         // timer: a retry with a backoff (owed_acks.pion)
         let owed_acks_ms = owner.failover.owed_acks.delay(owner.mono_ms())
         if owed_acks_ms >= 0L && (wait_ms < 0L || owed_acks_ms < wait_ms) { wait_ms = owed_acks_ms }
@@ -2919,7 +2923,7 @@ fn actor_handle_ended_with(
     // chat's, told as it was archived)
     let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
     let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
-    match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(turn, state, words, now_ms); _ => () }
+    match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(key, turn, state, words, now_ms); _ => () }
     on_stopping(s_opt, run)
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false

@@ -4,10 +4,10 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-// A station's notices opened on its store, as each start does.
-fn nk_open(db : sql_db::Db) -> InboxNotices {
+// A station's notices opened on its store, as each start does (`stops`: handed over by the process before).
+fn nk_open(db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> InboxNotices {
   let n = InboxNotices::new()
-  if let Err(e) = n.keep_in(db) { panic(e.message) }
+  if let Err(e) = n.keep_in(db, stops~) { panic(e.message) }
   n
 }
 

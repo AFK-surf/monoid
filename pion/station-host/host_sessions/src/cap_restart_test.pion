@@ -23,8 +23,7 @@ fn cr_at(hourly : Bool) -> String { if hourly { "at the hourly cap, " } else { "
 fn cr_start(db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], notices~ : Map[String, Array[HandedNotice]] = Map::new(), waiting~ : Map[String, (Int64, Int64)] = Map::new(), stops~ : Array[base_codec::Json] = []) -> TurnOwner {
   clock.advance(1000L)
   let owner = hcr_process(dir, clock, launches)
-  sched_must(owner.notices.keep_in(db).is_ok() && crash_waits_left(db).is_ok(), "what was told, and what waited to go on")
-  owner.notices.stops_handed(stops)
+  sched_must(owner.notices.keep_in(db, stops~).is_ok() && crash_waits_left(db).is_ok(), "what was told, and what waited to go on")
   seed_cut_off_kept(db, owner, clock.now_wall())
   restore_handed(db, owner, ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), notices, waiting }, clock.now_wall(), clock.now_mono())
   let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())

@@ -2,8 +2,7 @@
 // and goes along with whatever begins next (a message, a letter, a notice come since, a person's press).
 // - No notice says so of itself, so none can lose it on its way (written, given back, handed over, told again): kept of the
 //   chat is when it was stopped (`ChatStop`), and of each notice when it was told. That is no later for what was told till
-//   the stop, and later for what is told after it, whatever the clock says (`rest`, `told_since`, job_runs
-//   `opener_owed_since`).
+//   the stop, and later for what is told after it, whatever the clock says (`rest`, `told_since`, `leader_told`).
 // - What the stopped turn had and did not read rests too, however late it comes back. One that a turn since had and did not
 //   read was told since (`told_unread`), and begins the next one; from a turn that did nothing it comes back as it was.
 // - A stop takes effect once, as it is done: with a turn under way as that ends, so what came till then is before it, and so
@@ -12,11 +11,15 @@
 //   person (`stopped_for_else`).
 // - It is over as a person asks for what waits. So it is where nothing can say that a turn since had some of that, the store
 //   refusing to (`written_into`, `stops_to_hand`): it begins one then as ever, rather than none for good.
-// - The store has it as it has the notices (`save_kept`): no stop waits for that, and a hand-over says what it lacks.
+// - Memory alone is asked for it. The store is read once, before anything is told here (`stops_known`), and written each by
+//   itself (`save_stops`): none waits for that, nor does a notice, and a hand-over says what it lacks. Where it cannot be
+//   read no chat was stopped, and what it says of any goes, never to be read again (`stops_void`).
 // - A chat that goes to another station leaves it here, as it does its notices (`forget_kept`): there it is told anew.
 import "base_codec"
+import "host_shim"
 import "job_runs"
 import "sql_db"
+import "station_store"
 
 // (made with the first row: a store locked as it was opened never lacks it then)
 let NOTICES_REST_DDL : String = "CREATE TABLE IF NOT EXISTS notices_rest (session TEXT PRIMARY KEY, at INTEGER NOT NULL, over INTEGER NOT NULL) WITHOUT ROWID"
@@ -79,21 +82,58 @@ fn InboxNotices::rest_over(self : InboxNotices, key : String) -> Unit {
 fn InboxNotices::stop_stands(self : InboxNotices, key : String, stop : ChatStop) -> Unit {
   self.stops.set(key, stop)
   self.unsaved_stops.set(key, true)
-  self.save_kept()
+  self.save_stops()
 }
 
-// What the store lacks of them (one of a chat gone from here goes from it).
-fn InboxNotices::stops_put(self : InboxNotices, t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if self.unsaved_stops.length() == 0 { return Ok(()) }
-  if !t.has_schema("table", "notices_rest")? { t.exec(NOTICES_REST_DDL)? }
-  for key in self.unsaved_stops.keys() {
-    let k = base_codec::json_str(key)
-    let _ = match self.stops.get(key) {
-      Some(s) => t.run("INSERT OR REPLACE INTO notices_rest(session,at,over) VALUES(?1,?2,?3)", [k, sql_db::int64_to_json(s.at), base_codec::json_int(if s.over { 1 } else { 0 })])?
-      None => t.run("DELETE FROM notices_rest WHERE session=?1", [k])?
-    }
+// When the leader of chat `child` is told what is told it at `at` by the clock: since that one was last stopped. Where the
+// store does not say who that is, since any was.
+fn InboxNotices::leader_told(self : InboxNotices, child : String, at : Int64) -> Int64 {
+  if self.stops.length() == 0 { return at }
+  if self.store is Some(db) && job_runs::opener_owed_leader(job_runs::RunsDb::of(db), child) is Ok(parent) { return self.told_since(parent, at) }
+  let mut since = at
+  for key in self.stops.keys() { since = self.told_since(key, since) }
+  since
+}
+
+// What the store lacks of them, written to it, each by itself: tried once, no lock waited for (one of a chat gone from here
+// goes from it). `due`: as in `save_kept`.
+fn InboxNotices::save_stops(self : InboxNotices, due~ : Bool = false) -> Unit {
+  let db = match self.stops_owed() { Some(db) => db; None => return }
+  let put = fn(sql : String, args : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+    station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+      if !db.has_schema("table", "notices_rest")? { db.exec(NOTICES_REST_DDL)? }
+      let _ = db.run(sql, args)?
+      Ok(())
+    })
   }
-  Ok(())
+  let mut refused : Option[sql_db::SqlError] = None
+  // (first: none put before that would stay)
+  if self.stops_void {
+    match put("DELETE FROM notices_rest", []) { Ok(_) => self.stops_void = false; Err(e) => refused = Some(e) }
+  }
+  for key in self.unsaved_stops.keys() {
+    if self.stops_void || (refused is Some(e) && sql_db::is_busy(e)) { break }
+    let k = base_codec::json_str(key)
+    let done = match self.stops.get(key) {
+      Some(s) => put("INSERT OR REPLACE INTO notices_rest(session,at,over) VALUES(?1,?2,?3)", [k, sql_db::int64_to_json(s.at), base_codec::json_int(if s.over { 1 } else { 0 })])
+      None => put("DELETE FROM notices_rest WHERE session=?1", [k])
+    }
+    match done { Ok(_) => { let _ = self.unsaved_stops.remove(key) }; Err(e) => refused = Some(e) }
+  }
+  match refused {
+    Some(e) => self.stops_again.refused(due, "when chats were stopped is not kept, tried again: " + e.message)
+    None => self.stops_again.taken()
+  }
+}
+
+// The store, where it lacks some of them (none is kept where the notices are in memory alone).
+fn InboxNotices::stops_owed(self : InboxNotices) -> Option[sql_db::Db] {
+  if self.stops_void || self.unsaved_stops.length() > 0 { self.store } else { None }
+}
+
+// How long until what the store refused of them is tried again (-1: nothing is owed).
+fn InboxNotices::stops_delay(self : InboxNotices, now_mono_ms : Int64) -> Int64 {
+  if self.stops_owed().is_some() { self.stops_again.delay(now_mono_ms) } else { -1L }
 }
 
 fn stops_kept(db : sql_db::Db) -> Result[Map[String, ChatStop], sql_db::SqlError] {
@@ -103,24 +143,32 @@ fn stops_kept(db : sql_db::Db) -> Result[Map[String, ChatStop], sql_db::SqlError
   Ok(out)
 }
 
-// What a hand-over says of them: how each stands that the store lacks. (That a turn since has one from before it neither
-// says, where the store lacks that)
+// What a hand-over says of them: how each stands that the store lacks, and first (no chat's) that nothing else it says of
+// any stands. (That a turn since has one from before it neither says, where the store lacks that)
 fn InboxNotices::stops_to_hand(self : InboxNotices) -> Array[base_codec::Json] {
   let since : Array[String] = []
   for u in self.unsaved { if u.1.kept is Some(k) && self.told_unread(u.0, u.1.at, k.given_at) != u.1.at { since.push(u.0) } }
   for key in since { self.rest_over(key) }
   let out : Array[base_codec::Json] = []
-  for key in self.unsaved_stops.keys() {
-    if self.stops.get(key) is Some(s) { out.push(base_codec::json_obj([("session", base_codec::json_str(key)), ("at", sql_db::int64_to_json(s.at)), ("over", base_codec::json_bool(s.over))])) }
-  }
+  let say = fn(key : String, s : ChatStop) -> Unit { out.push(base_codec::json_obj([("session", base_codec::json_str(key)), ("at", sql_db::int64_to_json(s.at)), ("over", base_codec::json_bool(s.over))])) }
+  if self.stops_void { say("", ChatStop::{ at: 0L, over: true }) }
+  for key in self.unsaved_stops.keys() { if self.stops.get(key) is Some(s) { say(key, s) } }
   out
 }
 
-// Taken up before anything here ends a turn or tells a chat anything: that goes by them. (Handed over again by a process
-// killed as it started, one is older than the stop that process came to)
-fn InboxNotices::stops_handed(self : InboxNotices, stops : Array[base_codec::Json]) -> Unit {
-  for s in stops {
+// When chats were stopped, as `db` says it, and `handed`, what a hand-over says of what that lacks. (Handed over again by a
+// process killed as it started, one is older than the stop that process came to)
+fn InboxNotices::stops_known(self : InboxNotices, db : sql_db::Db, handed : Array[base_codec::Json]) -> Unit {
+  match stops_kept(db) {
+    Ok(stops) => self.stops = stops
+    Err(e) => {
+      match host_shim::world() { Some(w) => io_eprintln(w, "station notices: when chats were stopped is not read: " + e.message); None => () }
+      self.stops_void = true
+    }
+  }
+  for s in handed {
     let (key, at) = (field(s, "session"), owed_at(s))
+    if key == "" { self.stops = Map::new(); self.stops_void = true; continue }
     if !(self.stops.get(key) is Some(had) && had.at > at) { self.stop_stands(key, ChatStop::{ at, over: prop(s, "over") is Bool(true) }) }
   }
 }

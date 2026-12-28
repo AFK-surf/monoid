@@ -77,14 +77,11 @@ fn InboxNotice::said(self : InboxNotice) -> String {
 
 /// From here on its notices are kept in `db`. What it had there is taken up: those that wait, and those handed to a turn,
 /// whose end says what came of them (`kept_look`).
-fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+/// `stops`: what a hand-over says of when chats were stopped (`stops_to_hand`), known before any is told anything here.
+fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> Result[Unit, sql_db::SqlError] {
+  self.stops_known(db, stops)
   // (a store locked as it was opened may lack it yet)
   if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
-  // (where it does not say when chats were stopped, what they were told before begins a turn as ever)
-  self.stops = match stops_kept(db) {
-    Ok(stops) => stops
-    Err(e) => { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: when chats were stopped is not read: " + e.message); None => () }; Map::new() }
-  }
   let gone : Array[Int64] = []
   let cut : Array[(String, InboxNotice)] = []
   let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()
@@ -134,6 +131,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
   for row in gone { self.dropped.push(row) }
   for c in cut { self.owe_save(c.0, c.1) }
   self.save_kept()
+  self.save_stops()
   Ok(())
 }
 
@@ -196,43 +194,53 @@ fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
   if k.row > 0L { self.dropped.push(k.row); k.row = 0L }
 }
 
+// When what the store refused is tried again: after a wait, longer each time it refuses that too.
+struct TryAgain {
+  mut tries : Int
+  // (-1: from when it is next asked for, `delay`)
+  mut due : Int64
+}
+
+fn TryAgain::new() -> TryAgain { TryAgain::{ tries: 0, due: -1L } }
+
+fn TryAgain::taken(self : TryAgain) -> Unit {
+  self.tries = 0
+  self.due = -1L
+}
+
+// `due`: tried after its wait, which grows only then. The first of them is logged.
+fn TryAgain::refused(self : TryAgain, due : Bool, why : String) -> Unit {
+  if self.tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: " + why); None => () } }
+  if due || self.tries == 0 { self.tries += 1; self.due = -1L }
+}
+
+fn TryAgain::delay(self : TryAgain, now_mono_ms : Int64) -> Int64 {
+  if self.due < 0L { self.due = now_mono_ms + owed_ack_wait(self.tries - 1) }
+  if self.due > now_mono_ms { self.due - now_mono_ms } else { 0L }
+}
+
 /// What the store lacks of them, written to it: tried once, a lock waited for `wait_ms`. Refused, all of it is owed still.
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
 fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L) -> Unit {
-  let db = match self.store { Some(db) if self.save_owed() => db; _ => return }
+  let db = match self.store { Some(db) if self.unsaved.length() + self.dropped.length() > 0 => db; _ => return }
   let rows : Array[Int64] = []
   let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      self.stops_put(t)?
       if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
       for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
       Ok(())
     })
   }, wait_ms=wait_ms.to_int())
-  if let Err(e) = done {
-    if self.save_tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: the store took no change, tried again: " + e.message); None => () } }
-    if due || self.save_tries == 0 { self.save_tries += 1; self.save_due = -1L }
-    return
-  }
+  if let Err(e) = done { self.save_again.refused(due, "the store took no change, tried again: " + e.message); return }
   for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
   self.unsaved = []
   self.dropped = []
-  self.unsaved_stops = Map::new()
-  self.save_tries = 0
-  self.save_due = -1L
+  self.save_again.taken()
 }
-
-fn InboxNotices::save_owed(self : InboxNotices) -> Bool { self.unsaved.length() + self.dropped.length() + self.unsaved_stops.length() > 0 }
 
 /// How long until what the store refused is tried again (-1: nothing is owed).
 fn InboxNotices::save_delay(self : InboxNotices, now_mono_ms : Int64) -> Int64 {
-  if !self.save_owed() { return -1L }
-  if self.save_due < 0L {
-    let mut wait = OWED_ACK_FIRST_MS
-    for _ in 1..<self.save_tries { if wait < OWED_ACK_MOST_MS { wait = wait * 2L } }
-    self.save_due = now_mono_ms + (if wait < OWED_ACK_MOST_MS { wait } else { OWED_ACK_MOST_MS })
-  }
-  if self.save_due > now_mono_ms { self.save_due - now_mono_ms } else { 0L }
+  if self.unsaved.length() + self.dropped.length() == 0 { -1L } else { self.save_again.delay(now_mono_ms) }
 }
 
 /// `notes` are let go of: not kept.
@@ -543,7 +551,7 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
 
 /// Session `key` is gone from here: nothing is kept for it.
 fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
-  if self.stops.contains(key) { let _ = self.stops.remove(key); self.unsaved_stops.set(key, true) }
+  if self.stops.contains(key) { let _ = self.stops.remove(key); self.unsaved_stops.set(key, true); self.save_stops() }
   let notes = self.pending.get(key).unwrap_or([])
   for n in self.given.get(key).unwrap_or([]) { notes.push(n) }
   let _ = self.pending.remove(key)

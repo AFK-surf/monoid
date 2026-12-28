@@ -21,6 +21,7 @@ fn oo_open(w : World, name : String, data : String, db : sql_db::Db) -> OoStatio
   let owner = br_clock_owner(wt_test_owner(data), ActorClock::new(1700000000000L, 0L))
   let engine = r2_test_engine(data, owner.events)
   owner.failover.owed = engine.owed
+  engine.owed.notices = Some(owner.notices)
   let plane = host_mesh::PlaneInbox::new()
   let remote = open_remoting(w, engine, data, data, 0, db, waiting_jobs(data), owner.notices, Some(plane), owner.box, publication_slot(), None)
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
@@ -98,7 +99,7 @@ fn oo_carry_any(from : OoStation, all : Array[OoStation], lost~ : Bool = false) 
         let cloud = to.remote.cloud_state()
         let said = match field(ask, "method") {
           "session.notice" => peer_notice(to.remote, cloud, OO_WS, from.name, ask)
-          "session.notice.owed" => peer_owed_at(to.db, cloud, OO_WS, ask, fn(p : String, t : String, o : OwedToOpener) -> Unit { to.remote.notify_owed(p, t, o, false) })
+          "session.notice.owed" => peer_owed(to.remote, cloud, OO_WS, ask)
           m => panic("asked " + m)
         }
         if lost { reply.tell_unreached("the connection was lost") } else {

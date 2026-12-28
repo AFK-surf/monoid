@@ -43,8 +43,10 @@ struct OwedEnds {
   mut landed : Array[OwedEnd]
   // The spans of the turns under way (run_spans.pion), None where none are kept.
   mut spans : Option[RunSpans]
-  // By turn: what its leader is told of its end, kept in the write that ends it (job_runs `opener_owe`), whichever does.
-  telling : Map[String, base_codec::Json]
+  // By turn: its chat, and what that chat's leader is told of its end, kept in the write that ends it (job_runs
+  // `opener_owe`), whichever does: as told then (`told_of`), by when `notices` says that one was last stopped.
+  telling : Map[String, (String, base_codec::Json)]
+  mut notices : Option[InboxNotices]
   // By turn: what its agent was given and the store has yet to note (owed_given.pion), and when that is tried again.
   given : Map[String, GivenInput]
   mut given_due : Int64
@@ -53,13 +55,21 @@ struct OwedEnds {
   mut given_said : Array[String]
 }
 
-fn OwedEnds::tells(self : OwedEnds, turn : String, state : String, words : String, at : Int64) -> Unit {
-  self.telling.set(turn, job_runs::opener_owed_json(job_runs::opener_owed_id(turn, state), state, words, at))
+fn OwedEnds::tells(self : OwedEnds, key : String, turn : String, state : String, words : String, at : Int64) -> Unit {
+  self.telling.set(turn, (key, job_runs::opener_owed_json(job_runs::opener_owed_id(turn, state), state, words, at)))
+}
+
+fn OwedEnds::told_of(self : OwedEnds, turn : String) -> Option[base_codec::Json] {
+  match (self.telling.get(turn), self.notices) {
+    (Some((key, owed)), Some(n)) => Some(with_key(owed, "at", sql_db::int64_to_json(n.leader_told(key, owed_at(owed)))))
+    (Some((_, owed)), None) => Some(owed)
+    _ => None
+  }
 }
 
 // `o` as the write that ends it is asked with, or a hand-over carries it.
 fn OwedEnds::said(self : OwedEnds, o : OwedEnd) -> base_codec::Json {
-  let told = match self.telling.get(o.turn) { Some(owed) => with_key(o.to_json(), "opener", owed); None => o.to_json() }
+  let told = match self.told_of(o.turn) { Some(owed) => with_key(o.to_json(), "opener", owed); None => o.to_json() }
   match self.given.get(o.turn) { Some(g) => with_key(told, "given", g.to_json()); None => told }
 }
 
@@ -70,7 +80,7 @@ let OWED_END_MOST_MS : Int64 = 30000L
 // How long the ends owed may take to be written and told at one go; the rest is tried later, or handed on.
 let OWED_ENDS_GO_MS : Int64 = 1000L
 
-fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [], spans: None, telling: Map::new(), given: Map::new(), given_due: 0L, given_tries: 0, given_said: [] } }
+fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [], spans: None, telling: Map::new(), notices: None, given: Map::new(), given_due: 0L, given_tries: 0, given_said: [] } }
 
 // The span of its turn ends with it now, not as it is written: by then the span of the next turn may have taken its place.
 fn OwedEnds::owe(self : OwedEnds, o : OwedEnd) -> Unit {
@@ -149,7 +159,7 @@ fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit 
     // (a turn that goes on is named for that alone)
     let at = match prop(j, "at") { Num(n, _) if n > 0.0 => n.to_int64(); _ => continue }
     if key == "" || turn == "" || status == "" { continue }
-    if prop(j, "opener") is Obj(_) { self.telling.set(turn, prop(j, "opener")) }
+    if prop(j, "opener") is Obj(_) { self.telling.set(turn, (key, prop(j, "opener"))) }
     self.by.set(key, OwedEnd::{
       key, turn, status, at,
       detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"),
@@ -263,7 +273,7 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
     // (a turn began since: nothing to offer to take up again)
     Some(CutOff) => ()
     // (the store has first what rests in its chat since, as in `finish_stopped_with`)
-    Some(Stopped(said)) => { owner.notices.save_kept(); let _ = say_turn_stopped(db, o.key, said, o.at)? }
+    Some(Stopped(said)) => { owner.notices.save_stops(); let _ = say_turn_stopped(db, o.key, said, o.at)? }
     Some(Failed(text, code)) => {
       match db.first("SELECT kind,thread,profile FROM turns WHERE id=?1 AND session_key=?2 AND (ended_at IS NULL OR ended_at=?3)", [base_codec::json_str(o.turn), base_codec::json_str(o.key), sql_db::int64_to_json(o.at)])? {
         Some(row) => post_failure_notice_at(db, o.key, o.turn, row, text, code, o.at, Some(owner), w_opt, owner.data)?
@@ -279,7 +289,7 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
 fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, o : OwedEnd, lengths : Option[TranscriptLengthsGatherer]) -> Result[Bool, sql_db::SqlError] {
   let k = base_codec::json_str(o.key)
   let write = fn() -> Result[Bool, sql_db::SqlError] {
-    if o.notice is Some(CutOff) { return end_cut_off_in_db(db, o.key, o.turn, o.at, words=match w_opt { Some(w) => Some(host_upkeep::config_lang(w, owner.data)); None => None }, owed=e.owed.telling.get(o.turn)) }
+    if o.notice is Some(CutOff) { return end_cut_off_in_db(db, o.key, o.turn, o.at, words=match w_opt { Some(w) => Some(host_upkeep::config_lang(w, owner.data)); None => None }, owed=e.owed.told_of(o.turn)) }
     say_owed(w_opt, db, owner, o)?
     if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None { return Ok(false) }
     e.app.gen().counters.now = o.at.to_double()
