@@ -1175,9 +1175,30 @@ struct RowKey {
 }
 
 ///|
-/// The keys row's keys, in their order: the mouse's buttons, then those used most to its start, the arrows together at
-/// its end.
-fn screen_row_keys() -> Array[RowKey] {
+/// Modifier key slot `idx` (0..3) of the keys row for the station's OS (`mac`: `⌘ ⌃ ⌥ ⇧`, else `Ctrl Win Alt Shift`).
+fn screen_row_mod(mac : Bool, idx : Int) -> RowKey {
+  let k = fn(label : String, name : String, mod_ : Int) -> RowKey { RowKey::{ label: label, name: name, key: "", code: "", mod_: mod_, icon: "", button: 0 } }
+  if mac {
+    match idx {
+      0 => k("⌘", sf::t("android-misc.screen.key.command"), mod_meta)
+      1 => k("⌃", sf::t("android-misc.screen.key.control"), mod_ctrl)
+      2 => k("⌥", sf::t("android-misc.screen.key.option"), mod_alt)
+      _ => k("⇧", sf::t("android-misc.screen.key.shift"), mod_shift)
+    }
+  } else {
+    match idx {
+      0 => k("Ctrl", sf::t("android-misc.screen.key.control"), mod_ctrl)
+      1 => k("Win", "Windows", mod_meta)
+      2 => k("Alt", "Alt", mod_alt)
+      _ => k("Shift", sf::t("android-misc.screen.key.shift"), mod_shift)
+    }
+  }
+}
+
+///|
+/// The keys row's keys, in their order: the mouse's buttons, then those used most to its start (named as the station's
+/// system names its modifiers: `⌘ ⌃ ⌥ ⇧` on a Mac, `Ctrl Win Alt Shift` elsewhere), the arrows together at its end.
+fn screen_row_keys(mac : Bool) -> Array[RowKey] {
   let k = fn(label : String, name : String, key : String, code : String, mod_ : Int, icon : String) -> RowKey { RowKey::{ label: label, name: name, key: key, code: code, mod_: mod_, icon: icon, button: 0 } }
   let b = fn(name : String, icon : String, button : Int) -> RowKey { RowKey::{ label: "", name: name, key: "", code: "", mod_: 0, icon: icon, button: button } }
   [
@@ -1185,10 +1206,10 @@ fn screen_row_keys() -> Array[RowKey] {
     b(sf::t("android-misc.screen.key.mouseRight"), "mouse-right", btn_secondary),
     k("Esc", "Esc", "Escape", "Escape", 0, ""),
     k("Tab", "Tab", "Tab", "Tab", 0, ""),
-    k("⌘", sf::t("android-misc.screen.key.command"), "", "", mod_meta, ""),
-    k("⌃", sf::t("android-misc.screen.key.control"), "", "", mod_ctrl, ""),
-    k("⌥", sf::t("android-misc.screen.key.option"), "", "", mod_alt, ""),
-    k("⇧", sf::t("android-misc.screen.key.shift"), "", "", mod_shift, ""),
+    screen_row_mod(mac, 0),
+    screen_row_mod(mac, 1),
+    screen_row_mod(mac, 2),
+    screen_row_mod(mac, 3),
     k("", sf::t("android-misc.screen.key.left"), "ArrowLeft", "ArrowLeft", 0, "arrow-left"),
     k("", sf::t("android-misc.screen.key.up"), "ArrowUp", "ArrowUp", 0, "arrow-up"),
     k("", sf::t("android-misc.screen.key.down"), "ArrowDown", "ArrowDown", 0, "arrow-down"),
@@ -1199,10 +1220,12 @@ fn screen_row_keys() -> Array[RowKey] {
 ///|
 /// The mouse's two buttons (clicked where the pointer is: the trackpad's, else the screen's own; 左键 held locks it
 /// for dragging where the screen is no simulator's), the keys a phone's keyboard has not (Esc, Tab, the arrows) and the
-/// modifiers (⌘ ⌃ ⌥ ⇧: held, shown solid, for the next key or click, typed or here; pressed again, locked through all
-/// of them till pressed a third time: KeyPadMods), in a row in `parent` as wide as they are. Where it has not the room
-/// for them all it scrolls across, each in its place always: nothing turned, nothing put out by a key held. A key
-/// pressed takes nothing from the keyboard.
+/// modifiers (⌘ ⌃ ⌥ ⇧ on a Mac, Ctrl Win Alt Shift elsewhere: held, shown solid, for the next key or click, typed or
+/// here; pressed again, locked through all of them till pressed a third time: KeyPadMods), in a row in `parent` as wide
+/// as they are. Where it has not the room for them all it scrolls across, each in its place always: nothing turned,
+/// nothing put out by a key held. Modifier captions update in place without remounting the row, deferring layout changes
+/// while a pointer press is active and keeping tap bindings locked to the rendered layout (`laid_mac`) so same-frame
+/// rapid taps always match the hit-test geometry. A key pressed takes nothing from the keyboard.
 fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   let mouse = match mouse { Some(v) => v, None => true }
 
@@ -1212,14 +1235,69 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   // (the row gone, however it went (its button, the system's own back or swipe, another look of the page): no modifier
   // locked on where nothing shows it. One for the next click is kept: upright, 左键 is on the foot once the row has gone.)
   parent.owns(fn() { u.held.unlock() }) |> ignore
+  let init_mac = signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) })
+  let os_mac = signals::signal(init_mac, same=fn(a, b) { a == b })
+  let laid_mac = signals::ref_new(init_mac)
   parent.box(fn(host) {
     host.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    // Defer visual/layout OS switches while any press is active so hit targets never shrink out from under a held
+    // finger; after a lift/cancel, commit on the next drawn frame (`drawn_t > lifted_at`) so same-frame rapid second
+    // taps before the screen repaints keep the rendered hit-test boxes and bindings locked in step (`laid_mac`).
+    let was_held = signals::ref_new(false)
+    let pending_os = signals::signal(false, same=fn(a, b) { a == b })
+    let lifted_at = signals::ref_new(-1.0)
+    host.reacts(fn() { (combos_mac(screen_os(s.src, s.station)), host.window_held()) }, fn(now) {
+      let (mac, held) = now
+      let lifted = was_held.v && !held
+      was_held.v = held
+      if !held && mac != os_mac.untracked() {
+        if lifted {
+          lifted_at.v = host.cause_at()
+          pending_os.set(true)
+        } else if !pending_os.untracked() {
+          os_mac.set(mac)
+        }
+      } else if mac == os_mac.untracked() {
+        pending_os.set(false)
+      }
+    })
+    host.reacts(fn() {
+      if pending_os.get() && !host.window_held() {
+        // det-ok(layout-drawn-while): wait for the next drawn frame after lift before shrinking key hit boxes
+        Some(host.drawn_while(fn(_) { pending_os.untracked() && !signals::untracked(fn() { host.window_held() }) }))
+      } else {
+        Option::None
+      }
+    }, fn(t) {
+      match t {
+        Some(now_t) if now_t > lifted_at.v => {
+          pending_os.set(false)
+          let latest = signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) })
+          if latest != os_mac.untracked() {
+            os_mac.set(latest)
+          }
+        }
+        _ => ()
+      }
+    })
     host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
       sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      row.lays_anew(.By(fn() { if os_mac.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+      row.on_layout(fn(_, _, _, _) { laid_mac.v = os_mac.untracked() }) |> ignore
       // (a finger slid off a key up or down: its press called off; across, the row scrolls)
       row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
-      for k in screen_row_keys() {
-        if k.button == 0 || mouse {
+      let keys = screen_row_keys(true)
+      let mut mod_idx = 0
+      for k in keys {
+        if k.mod_ != 0 {
+          let idx = mod_idx
+          mod_idx += 1
+          row.box(fn(slot) {
+            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            row_mod_key_node(slot, u, idx, os_mac, laid_mac)
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+        } else if k.button == 0 || mouse {
           row.box(fn(slot) {
             slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
             row_key_node(slot, s, u, k)
@@ -1230,6 +1308,26 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
     })
     |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Reactive modifier slot `idx` (0..3) of the keys row in `slot`: caption, accessible name, and active visuals follow
+/// `os_mac`, while press dispatch reads `laid_mac` (updated atomically in `row.on_layout`) so rapid same-frame taps
+/// before the next layout always match the rendered hit-test boxes.
+fn row_mod_key_node(slot : view::View, u : ScreenUi, idx : Int, os_mac : signals::Signal[Bool], laid_mac : signals::Ref[Bool]) -> Unit {
+  let key_now = fn() { screen_row_mod(os_mac.get(), idx) }
+  sf::key_cap_node(
+    slot,
+    "",
+    fn() { key_now().name },
+    fn() { u.held.press(screen_row_mod(laid_mac.v, idx).mod_) },
+    cap_by=fn() { key_now().label },
+    held=fn() { u.held.holds(key_now().mod_) },
+    locked=fn() { u.held.is_locked(key_now().mod_) },
+    steals_focus=false,
+    loc="src/sfpages/screen_bars_node.pion@stillfail",
+  )
   |> ignore
 }
 

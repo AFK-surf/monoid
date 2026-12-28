@@ -15,7 +15,7 @@ import "ui"
 ///|
 /// A phone of `w` × `h` (an upright or a sideways one) driving a screen whose frames are `fw` × `fh`, at `fps`.
 fn kb_rig(w : Double, h : Double, fw : Double, fh : Double, fps : Double, touch~ : String = "") -> ScreenRig {
-  let r = screen_rig(w=w, h=h, touch=touch)
+  let r = screen_rig(w=w, h=h, touch=touch, os="macOS 26.6.2")
   r.t.set_frame_period(1000.0 / fps)
   r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(fw, Option::None)), ("height", codec::Json::Number(fh, Option::None))])))])))

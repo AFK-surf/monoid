@@ -229,7 +229,7 @@ test "组合键 while driving: a Windows station's, 系统's keys in 按键, eac
 test "组合键 with a modifier held on the keys row: it goes with the combo's own, and is let go" {
   let r = screen_rig()
   r.live()
-  r.press_key(tr("android-misc.screen.key.option"))
+  r.press_key("Alt")
   { if !(r.ui().held.held_now() == mod_alt) { panic("⌥ held") } }
   open_tray(r, "web-pages.screen.combos.system")
   tray_press(r, tr("web-pages.screen.combo.taskManager"))

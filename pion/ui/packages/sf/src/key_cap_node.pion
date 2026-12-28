@@ -50,7 +50,8 @@ pub enum KeyLook {
 /// goes down on it and false as that press ends however it ends (let go, called off, the key gone), such a press never
 /// `press` as it is let go (the keyboard's and a screen reader's presses still are). The node.
 
-pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, look? : KeyLook, icon? : String, width? : Double, height? : Double, primary? : Bool, held? : () -> Bool, locked? : () -> Bool, steals_focus? : Bool, repeat? : Bool, felt? : ui::Haptic, hold? : (Bool) -> Unit, loc~ : String = "") -> view::View {
+pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, press : () -> Unit, cap_by? : () -> String, look? : KeyLook, icon? : String, width? : Double, height? : Double, primary? : Bool, held? : () -> Bool, locked? : () -> Bool, steals_focus? : Bool, repeat? : Bool, felt? : ui::Haptic, hold? : (Bool) -> Unit, loc~ : String = "") -> view::View {
+  let cap_of = cap_by.unwrap_or(fn() { cap })
   let look = match look { Some(x) => x, None => KeyLook::Pill }
   let icon = match icon { Some(x) => x, None => "" }
   let primary = match primary { Some(x) => x, None => false }
@@ -121,7 +122,7 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
     if steals_focus {
       focus_ring_node(v)
     }
-    key_cap_look(v, cap, icon, look, width, height, primary, is_held, is_locked, pressed, loc=loc)
+    key_cap_look(v, cap_of, icon, look, width, height, primary, is_held, is_locked, pressed, loc=loc)
     if locked is Some(_) {
       key_lock_node(v, is_locked)
     }
@@ -157,7 +158,7 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
 
 ///|
 /// What a key `v` is drawn as (key_cap_node's): its ground, its size, its words or mark, as `look` has them.
-fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, width : Option[Double], height : Option[Double], primary : Bool, held : () -> Bool, locked : () -> Bool, pressed : () -> Bool, loc~ : String = "") -> Unit {
+fn key_cap_look(v : view::View, cap : () -> String, icon : String, look : KeyLook, width : Option[Double], height : Option[Double], primary : Bool, held : () -> Bool, locked : () -> Bool, pressed : () -> Bool, loc~ : String = "") -> Unit {
   let solid = fn() { primary || held() }
   match look {
     .Tile => {
@@ -169,7 +170,8 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
           if icon == "" {
             v.basis(.By(fn() {
               let set = ui::style_words(key_tile_words)
-              Some(node_words_w(cap, key_words_size(v, set, cap), weight=set.weight))
+              let c = cap()
+              Some(node_words_w(c, key_words_size(v, set, c), weight=set.weight))
             }), loc="src/controls/key_cap_node.pion@ui")
             |> ignore
           }
@@ -203,7 +205,7 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
       if icon != "" {
         icon_node(v, icon, key_mark_size, .By(ink), loc="src/controls/key_cap_node.pion@ui") |> ignore
       } else {
-        key_tile_words_node(v, fn() { cap }, ink=ink, loc=loc)
+        key_tile_words_node(v, cap, ink=ink, loc=loc)
       }
     }
     KeyLook::Pill => {
@@ -213,7 +215,7 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
       if icon != "" {
         icon_node(v, icon, key_mark_size, .By(fn() { ui::tree_theme().color(if locked() { .OnPrimary } else if held() { .Bg } else { .Fg }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
       } else {
-        key_words_node(v, fn() { cap }, fn() { if locked() { key_pill_locked_words } else if held() { key_pill_on_words } else { key_pill_words } }, loc=loc) |> ignore
+        key_words_node(v, cap, fn() { if locked() { key_pill_locked_words } else if held() { key_pill_on_words } else { key_pill_words } }, loc=loc) |> ignore
       }
     }
   }

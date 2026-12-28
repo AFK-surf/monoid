@@ -756,6 +756,7 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
       k.reacts(fn() { sf::soft_keyboard() && typing_now(root) }, fn(up) {
         if up && !was_up.v {
           u.keys_tray.set(false)
+          u.input_deck.set(false)
         } else if was_up.v && !up {
           ui::key_catcher_focus_set(k, false)
           u.typing.set(false)

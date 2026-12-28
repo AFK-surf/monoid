@@ -12,8 +12,8 @@ import "view"
 
 ///|
 /// A phone driving a desktop's screen with its finger where it touches, live, at `fps`.
-fn direct_rig(fps? : Double) -> ScreenRig {
-  let r = screen_rig(touch="direct")
+fn direct_rig(fps? : Double, os? : String) -> ScreenRig {
+  let r = screen_rig(touch="direct", os?=os)
   match fps {
     Some(f) => r.t.set_frame_period(1000.0 / f)
     Option::None => ()
@@ -60,7 +60,7 @@ fn ScreenRig::places_since(self : ScreenRig, from : Int) -> Array[(String, Doubl
 
 ///|
 test "a modifier pressed twice is locked: round every click, key, character and combo till pressed a third time, its own key let go of after each" {
-  let r = direct_rig()
+  let r = direct_rig(os="macOS 26.6.2")
   let cmd = tr("android-misc.screen.key.command")
   r.tap_label(tr("android-misc.screen.keyboard"))
   r.t.run_for(ui::move_most_ms)
@@ -153,7 +153,7 @@ test "the keys row gone lets go of what is locked: by the keyboard's button upri
   for at in [(390.0, 844.0, false, "upright"), (844.0, 390.0, false, "on its side"), (390.0, 844.0, true, "全屏")] {
     let (w, h, full, how) = at
     let kb = 180.0
-    let r = screen_rig(w=w, h=h, touch="direct")
+    let r = screen_rig(w=w, h=h, touch="direct", os="macOS 26.6.2")
     desktop_live(r)
     let u = r.ui()
     let upright = how == "upright"
