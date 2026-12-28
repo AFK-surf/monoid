@@ -558,6 +558,56 @@ test "notices_kept_lazy: R4 failed message M stays held on deliver_pending befor
   }
 }
 
+test "notices_kept_lazy: R5 mixed t2 and plain notice C in one failed turn do not auto-restart; new notice B still wakes" (w : World) {
+  station_sys::set_world(w)
+  for persist_c in [false, true] {
+    let tag = if persist_c { "push" } else { "keep" }
+    let a = og_station(w, "st-lazy-r5-" + tag)
+    let name = a.steered(w)
+    let b = a.again(w)
+    if persist_c && b.owner.notices.store.is_none() {
+      debug_assert(b.owner.notices.keep_in(b.db).is_ok(), "keep_in for persisted C")
+    }
+    let (run, told) = b.takes_up("p1")
+    debug_assert(told == wm_waits(1, name~), "still waited for: " + told)
+    b.ends("c", "t2")
+    if persist_c {
+      debug_assert(b.owner.notices.push(b.db, "p", "OLD_PLAIN_C", 60999L) is Ok(true), "push persisted C")
+      debug_assert(b.db.first("SELECT 1 FROM station_notices WHERE session='p'", []) is Ok(Some(_)), "precondition: C stored")
+    } else {
+      b.owner.notices.keep("p", "OLD_PLAIN_C", 60999L)
+    }
+    let p_pre = b.owner.notices.pending.get("p").unwrap_or([])
+    debug_assert(p_pre.length() == 2 && p_pre[0].id == 1L && p_pre[1].id == 2L, tag + ": precondition t2=1 C=2")
+    debug_assert(p_pre[1].kept.is_some() == persist_c, tag + ": persistence matches variant")
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", [], [], WID_AT + 1L).is_ok(), "steer t2 + C")
+    let raw = wm_taken(run)
+    debug_assert(raw.contains("words of t2") && raw.contains("OLD_PLAIN_C") && !raw.contains("words of t1"), raw)
+    debug_assert(batch_receipt(b.db, b.owner, "p", "p1", 2, BatchReceipt::Wrote, WID_AT + 1L).is_ok(), "Wrote t2 + C")
+    // Skip Echo so t1 (not in pending yet), t2 (id=1), and C (id=2) all fail unread together.
+    let _ = actor_handle_ended_with(None, None, b.engine, b.db, b.owner, "p", "p1", Some("oversized agent reply"), b.data, 61000L, 10000L, fail_kind=TurnFailKind::Other)
+    jno_must_run(b.db, "UPDATE turns SET ended_at=COALESCE(ended_at,61000),detail=COALESCE(detail,'other: oversized agent reply') WHERE id='p1'", [])
+    debug_assert(b.owner.notices.failed.get("p") == Some(2L), tag + ": failed upto must cover C (id=2), got " + b.owner.notices.failed.get("p").unwrap_or(-1L).to_string())
+    let turns : Array[String] = []
+    let started : Array[String] = []
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61001L).is_ok(), "deliver before owed_look")
+    debug_assert(turns.length() == 0, tag + ": held before owed_look")
+    b.remote.notified = false
+    owed_look(b.remote, b.db, b.owner)
+    debug_assert(!b.owner.notices.failed.contains("p"), tag + ": failed cleared after classifying t2, C, t1")
+    debug_assert(b.owner.notices.pending.get("p").unwrap_or([]).length() == 3, tag + ": t2, C, and t1 in pending")
+    let nv = pending_newest_for(b.db, b.owner, "p")
+    debug_assert(nv is Ok(Some(v)) && b.owner.failed_input.get("p") == Some(v), tag + ": must pin t2 + C + t1")
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61002L).is_ok(), "deliver after owed_look")
+    debug_assert(turns.length() == 0, tag + ": must NOT auto-restart on [t2, C, t1]")
+    // A truly new independent notice B (id=4 > 2) wakes normally.
+    b.owner.notices.keep("p", "NEW_B_AFTER_MIXED", 61010L)
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61011L).is_ok(), "deliver with new B")
+    debug_assert(turns.length() == 1 && started[0].contains("NEW_B_AFTER_MIXED"), tag + ": new notice B wakes normally")
+    b.close()
+  }
+}
+
 test "notices_kept_lazy: P1-2 keep_in is atomic when each_row fails mid-stream" {
   let db = notices_store()
   insert_turn(db, "t1", 1100L)

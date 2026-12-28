@@ -2952,6 +2952,9 @@ fn actor_handle_ended_with(
       // (none to look in: what the turn did says it)
       if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
     } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }) }
+    if error.is_some() && owner.notices.failed.contains(key) {
+      owner.notices.mark_failed(key, running_notices_upto(run))
+    }
   }
   let mut error = error
   if error.is_some() {
