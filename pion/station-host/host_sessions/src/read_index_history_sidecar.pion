@@ -9,8 +9,9 @@
 //   hot sessions so in-process trusted commits stay warm; closes and seals (Layer A: skips
 //   checkpoint/fsync when clean and `.seal` is present and valid) on idle, backoff, low disk
 //   (`<256 MiB`), `RecoverableDrop`, or stop/shutdown.
-// - Interrupted cold builds (`active_is_new && !scan_done`) preserve `active_gen`, `active_is_new`,
-//   and the scan cursor so resuming continues the same unpublished generation without losing hot
+// - Interrupted cold builds (`active_is_new && !scan_done`) and unpublished compaction rotations
+//   (`cur_g > 0L` with a verified unsealed `g > cur_g` candidate) preserve `active_gen`,
+//   `active_is_new`, and resume the same unpublished generation across restarts without losing hot
 //   sessions or leaving orphan generations.
 // - Urgent queue (`pop_history_sidecar_urgent_item`) always runs before background scanning;
 //   processes AT MOST 1 file per step and yields (`Ok(false)`). Busy seal errors retry cleanly
@@ -195,27 +196,22 @@ fn HistorySidecarWorkerState::ensure_writer_open(
       builders_search::HistoryCurrentRead::V2(g) => g
       builders_search::HistoryCurrentRead::Missing | builders_search::HistoryCurrentRead::LegacyV1(_) => 0L
     }
-    if self.force_new_gen {
-      let max_g = list_history_sidecar_max_gen(dir)?
-      self.active_gen = next_history_gen(max_g, cur_g, self.next_gen_hint)?
-      self.active_is_new = true
-      cleanup_orphan_history_sidecar_gens(data, dir, cur_g, self.active_gen)
-    } else if cur_g == 0L {
-      let (init_g, resumed) = choose_initial_history_gen(dir)?
-      self.active_gen = init_g; self.active_is_new = true
-      if resumed { self.opened_resumed = true; self.active_used_sync_off = true }
-      cleanup_orphan_history_sidecar_gens(data, dir, 0L, init_g)
-    } else {
-      self.active_gen = cur_g; self.active_is_new = false
-      cleanup_orphan_history_sidecar_gens(data, dir, cur_g, cur_g)
-    }
+    self.select_open_gen(data, dir, cur_g)?
     self.active_base_current = cur_st
     self.active_gen_path = builders_search::history_sidecar_db_path(data, self.active_gen)
     self.active_gen_fid = ""
-    self.force_new_gen = false; self.next_gen_hint = 0L
   }
   self.open_writer_count = self.open_writer_count + 1
-  let wr = builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path)?
+  let wr = match builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path) {
+    Ok(x) => x
+    Err(e) => {
+      if self.active_gen_fid == "" && is_busy_msg(e) {
+        self.clear_active()
+      }
+      return Err(e)
+    }
+  }
+  self.force_new_gen = false; self.next_gen_hint = 0L
   self.active_gen_fid = wr.file_id()
   if self.active_is_new {
     match self.verify_active_pointer(data) {

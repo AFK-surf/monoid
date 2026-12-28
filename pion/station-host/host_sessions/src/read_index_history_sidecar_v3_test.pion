@@ -1,6 +1,7 @@
 // Focused regression tests for history_sidecar v3 ownership, pointer drift,
 // compaction resume, late-subscribe ext_gen, published racy backoff, and readdir/wait guards.
 
+import "base_codec"
 import "builders_search"
 import "fs"
 import "host_native"
@@ -449,32 +450,32 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
     builders_search::HistorySidecarCollectResult::Fallback(e) => panic("expected Appended tail hit, got " + e)
   }
   // Mid-verify cancel inside verify_plain_full_prefix_crc returns Fallback("cancelled"), 0 fb_file, and enqueues urgent.
-  let c_opened = [false]
+  let c_opens = [0]
   let c_checks = [0]
   builders_search::clear_history_sidecar_urgent_queue()
   match r1.collect_session_with_fallback(
     w, [(fpath, "claude")], ["big_mid_alpha_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall,
-    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] { c_opened[0] = true; fs::open_read(w2, p) }),
-    is_cancelled=Some(fn() -> Bool { if !c_opened[0] { return false }; c_checks[0] = c_checks[0] + 1; c_checks[0] >= 2 }),
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] { c_opens[0] = c_opens[0] + 1; fs::open_read(w2, p) }),
+    is_cancelled=Some(fn() -> Bool { if c_opens[0] == 0 { return false }; c_checks[0] = c_checks[0] + 1; c_checks[0] >= 2 }),
   ) {
     builders_search::HistorySidecarCollectResult::Fallback("cancelled") => {
-      debug_assert(c_opened[0] && c_checks[0] >= 2 && fb_cnt[0] == 0, "mid-verify cancel skips fb_file")
+      debug_assert(c_opens[0] == 1 && c_checks[0] == 2 && fb_cnt[0] == 0, "mid-verify cancel skips fb_file")
       debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "mid-verify cancel enqueues urgent")
     }
     _ => panic("expected Fallback(cancelled)")
   }
   // Mid-verify deadline inside verify_plain_full_prefix_crc returns Fallback("deadline_exceeded"), 0 fb_file, and enqueues urgent.
-  let d_opened = [false]
+  let d_opens = [0]
   let d_checks = [0]
   builders_search::clear_history_sidecar_urgent_queue()
   match r1.collect_session_with_fallback(
     w, [(fpath, "claude")], ["big_mid_alpha_01"], 10, fb_fn, trust_append_only=false, wall_ms=wall,
-    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] { d_opened[0] = true; fs::open_read(w2, p) }),
-    now_ms=Some(fn() -> Int64 { if !d_opened[0] { return 100L }; d_checks[0] = d_checks[0] + 1; if d_checks[0] >= 2 { 200L } else { 100L } }),
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] { d_opens[0] = d_opens[0] + 1; fs::open_read(w2, p) }),
+    now_ms=Some(fn() -> Int64 { if d_opens[0] == 0 { return 100L }; d_checks[0] = d_checks[0] + 1; if d_checks[0] >= 2 { 200L } else { 100L } }),
     deadline_ms=150L,
   ) {
     builders_search::HistorySidecarCollectResult::Fallback("deadline_exceeded") => {
-      debug_assert(d_opened[0] && d_checks[0] >= 2 && fb_cnt[0] == 0, "mid-verify deadline skips fb_file")
+      debug_assert(d_opens[0] == 1 && d_checks[0] == 2 && fb_cnt[0] == 0, "mid-verify deadline skips fb_file")
       debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "mid-verify deadline enqueues urgent")
     }
     _ => panic("expected Fallback(deadline_exceeded)")
@@ -595,7 +596,21 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
   rp.close()
   // Stale parser tag in history-perm-errors.json fails open as empty map.
   let (bz_fid, bz_sz, bz_mt) = match sql_db::file_stat_of(bad_zst) { Some(s) => s; None => panic("stat bad_zst") }
-  rhs_write(perm_path, "{\"v\":1,\"fmt\":\"" + builders_search::HISTORY_SIDECAR_FORMAT_VERSION + "\",\"parser\":\"old_parser_v0\",\"entries\":[[\"" + bad_base + "\",\"" + bz_fid + "\",\"" + bz_sz.to_string() + "\",\"" + bz_mt.to_string() + "\",true]]}")
+  let stale_json = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_VERSION)),
+    ("parser", base_codec::json_str("old_parser_v0")),
+    ("entries", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(bad_base),
+        base_codec::json_str(bz_fid),
+        base_codec::json_str(bz_sz.to_string()),
+        base_codec::json_str(bz_mt.to_string()),
+        base_codec::json_bool(true),
+      ]),
+    ])),
+  ]))
+  rhs_write(perm_path, stale_json)
   let st3_p = HistorySidecarWorkerState::new()
   debug_assert(!st3_p.should_skip_perm_error(d3, bad_base), "stale parser tag fails open")
   // Corrupt history-perm-errors.json fails open as empty map.

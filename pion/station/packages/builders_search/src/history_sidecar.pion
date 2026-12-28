@@ -23,7 +23,12 @@
 //   polling, and the read path (`classify_file_against_sidecar_counted`) uses an 8 KiB anchor
 //   fast-reject followed by streaming full `prefix_crc` verification for `>4 MiB` appends;
 //   `trust_append_only = true` verifies the 4 KiB
-//   head/tail anchors and indexes only `[indexed_size, live_size)`. Truncation, rewrite, `ino`
+//   head/tail anchors and indexes only `[indexed_size, live_size)`. On Linux btrfs reboots where
+//   `st_dev` drifts with unchanged `ino`, `index_plain_file` verifies full `prefix_crc` (plus 4 KiB
+//   anchors when `>4 MiB`) and `index_zst_file` verifies the seek table before refreshing
+//   `files.dev` in place with zero dead blocks; `.seal` treats a matching POSIX `ino` with a
+//   different `dev` as `SameFidCorrupt` so it can be replaced and old generations cleaned up.
+//   Truncation, rewrite, `ino`
 //   change, runtime change, or integrity mismatch allocates a new `fid`, rebuilds from byte 0,
 //   and removes the old `files`/`blocks` rows while updating `files_*`/`blocks_*` counts and XOR
 //   digests. Surviving block IDs are checked when sealing chunks so dead `bid`s from rebuilt or
@@ -2057,10 +2062,47 @@ pub enum HistorySealOwner {
   Foreign
 }
 
+fn history_is_ascii_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if cu < 48 || cu > 57 { return false }
+  }
+  true
+}
+
+fn history_parse_posix_file_id(s : String) -> Option[(String, String)] {
+  let parts : Array[String] = []
+  for p in s.split(":") {
+    parts.push(p)
+  }
+  if parts.length() != 3 || parts[0] != "file" {
+    return None
+  }
+  let dev = parts[1]
+  let ino = parts[2]
+  if !history_is_ascii_digits(dev) || !history_is_ascii_digits(ino) {
+    return None
+  }
+  let mut ino_nonzero = false
+  for i in 0..<ino.length() {
+    if ino.code_unit_at(i) != 48 { ino_nonzero = true; break }
+  }
+  if !ino_nonzero { return None }
+  Some((dev, ino))
+}
+
+fn history_file_id_same_ino_diff_dev(a : String, b : String) -> Bool {
+  match (history_parse_posix_file_id(a), history_parse_posix_file_id(b)) {
+    (Some((dev_a, ino_a)), Some((dev_b, ino_b))) => ino_a == ino_b && dev_a != dev_b
+    _ => false
+  }
+}
+
 /// Inspects `<db_path>.seal` strictly, rejecting duplicate `file_id=` (and other duplicate keys).
 /// Distinguishes `Missing`, valid `Owned(file_size, mtime_ns, meta_crc)`, `SameFidCorrupt`
-/// (same `file_id`, safe to rewrite/unlink), and `Foreign` (explicit mismatch, duplicate
-/// `file_id`, or unreadable file — never overwrite or unlink).
+/// (same `file_id`, or same POSIX `ino` with drifted `dev`, safe to rewrite/unlink), and
+/// `Foreign` (explicit mismatch, duplicate `file_id`, or unreadable file -- never overwrite or unlink).
 pub fn inspect_history_seal_owner(db_path : String, expected_fid : String) -> HistorySealOwner {
   if !is_real_file_path(db_path) || expected_fid == "" { return HistorySealOwner::Foreign }
   let seal_path = sidecar_seal_path_for_db(db_path)
@@ -2104,7 +2146,13 @@ pub fn inspect_history_seal_owner(db_path : String, expected_fid : String) -> Hi
       bad_line = true
     }
   }
-  if fid_n != 1 || s_fid == "" || s_fid != expected_fid {
+  if fid_n != 1 || s_fid == "" {
+    return HistorySealOwner::Foreign
+  }
+  if s_fid != expected_fid {
+    if history_file_id_same_ino_diff_dev(s_fid, expected_fid) {
+      return HistorySealOwner::SameFidCorrupt
+    }
     return HistorySealOwner::Foreign
   }
   if bad_line || ver_n != 1 || ver != "1" || sz_n != 1 || mt_n != 1 || crc_n != 1 || s_crc == "" {
@@ -2582,6 +2630,98 @@ pub fn probe_history_sidecar_ownership(
   match probe_history_sidecar_ownership_snapshot(path, wait_ms=wait_ms, allow_v1=allow_v1) {
     Ok(snap) => Ok(snap.owned)
     Err(e) => Err(e)
+  }
+}
+
+fn history_is_busy_msg(msg : String) -> Bool {
+  msg.contains("SQLITE_BUSY") ||
+  msg.contains("database is locked") ||
+  msg.contains("database table is locked") ||
+  msg.contains("busy")
+}
+
+/// Probes an unpublished compaction candidate generation (`g > cur_g`) without
+/// checkpointing WAL or modifying the file. Returns `Ok(true)` only for a regular
+/// non-symlink file with no `.seal`, exact complete v2 schema, valid `meta_crc`, and
+/// matching `format_version` and `parser_tag`. Note that `meta.ready` flips `true` on
+/// the first committed file (`commit_history_blocks_batch_tx`), whereas `.seal` is
+/// only written when the full scan finishes (`keep_unpublished`), so `.seal` absence
+/// distinguishes an in-progress compaction gen from a rolled-back published gen.
+/// Only SQLite busy/locked errors return `Err(e)`.
+pub fn probe_history_sidecar_resumable(
+  path : String,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+) -> Result[Bool, String] {
+  if is_uri_path(path) {
+    return Ok(false)
+  }
+  match history_check_path_not_symlink(path, false) {
+    Ok(()) => ()
+    Err(_) => return Ok(false)
+  }
+  let pre_fid = match sql_db::file_stat_of(path) {
+    Some(s) if s.0 != "" => s.0
+    _ => return Ok(false)
+  }
+  match inspect_history_seal_owner(path, pre_fid) {
+    HistorySealOwner::Missing => ()
+    _ => return Ok(false)
+  }
+  let db = match sql_db::Db::attach_isolated(path, wait_ms) {
+    Ok(d) => d
+    Err(e) => {
+      if e.code == 5 || e.code == 6 || history_is_busy_msg(e.message) {
+        return Err(e.message)
+      }
+      return Ok(false)
+    }
+  }
+  if !db.set_no_ckpt_on_close(true) {
+    let _ = db.close()
+    return Ok(false)
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = db.close()
+      if e.code == 5 || e.code == 6 || history_is_busy_msg(e.message) {
+        return Err(e.message)
+      }
+      return Ok(false)
+    }
+  }
+  if db.opened_file_id() != Some(pre_fid) ||
+  sql_db::file_id_of(path) != Some(pre_fid) ||
+  !(inspect_history_seal_owner(path, pre_fid) is HistorySealOwner::Missing) {
+    let _ = db.close()
+    return Ok(false)
+  }
+  let res = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String {
+      if e.code == 5 || e.code == 6 || history_is_busy_msg(e.message) {
+        "SQLITE_BUSY:" + e.message
+      } else {
+        e.message
+      }
+    },
+    fn() -> Result[Bool, String] {
+      match history_check_complete_schema(db, allow_v1=false)? {
+        true => ()
+        false => return Ok(false)
+      }
+      let raw = meta_get_all(db)?
+      let meta = parse_history_meta(raw)?
+      Ok(meta.format_version == HISTORY_SIDECAR_FORMAT_VERSION && meta.parser_tag == HISTORY_PARSER_TAG)
+    },
+  )
+  let still_match = db.opened_file_id() == Some(pre_fid) &&
+  sql_db::file_id_of(path) == Some(pre_fid) &&
+  inspect_history_seal_owner(path, pre_fid) is HistorySealOwner::Missing
+  let _ = db.close()
+  match res {
+    Ok(b) => Ok(b && still_match)
+    Err(e) if history_is_busy_msg(e) => Err(e)
+    Err(_) => Ok(false)
   }
 }
 
@@ -3320,16 +3460,19 @@ fn db_get_live_file_rec_by_path(db : sql_db::Db, path : String) -> Result[Option
   }
 }
 
-fn meta_matches_exact_file(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
+fn meta_matches_exact_file_ignore_dev(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
   m.kind == fs::FileKind::File &&
   m.ino != 0L &&
-  m.dev == rec.dev &&
   m.ino == rec.ino &&
   m.mtime_ms == rec.mtime_ms &&
   m.mtime_nsec == rec.mtime_nsec &&
   m.ctime_ms == rec.ctime_ms &&
   m.ctime_nsec == rec.ctime_nsec &&
   (if rec.is_zst { m.size == rec.head_crc && m.size == rec.observed_size } else { m.size == rec.observed_size })
+}
+
+fn meta_matches_exact_file(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
+  m.dev == rec.dev && meta_matches_exact_file_ignore_dev(m, rec)
 }
 
 fn meta_mtime_not_before(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
@@ -4947,6 +5090,107 @@ fn delete_stale_file_tx(
   Err("conflict:dv_changed")
 }
 
+fn refresh_file_dev_tx(
+  core : HistorySidecarCore,
+  path : String,
+  expected_opt : Option[HistorySidecarFileRec],
+  new_dev : Int64,
+  now_ms : Int64,
+) -> Result[Int64, String] {
+  let mut attempt = 0
+  while attempt < 2 {
+    core.check_usable()?;
+    let tx_res = core.db.tx_err(
+      fn(tx : sql_db::Db) -> Result[(Int64, Int64, Int64, Int64, String), TxAbort] {
+        let raw_cur = match meta_get_all(tx) {
+          Ok(m) => m
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let cur_meta = match parse_history_meta(raw_cur) {
+          Ok(m) => m
+          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+          Err(r) => return Err(TxAbort::Rebuild(r))
+        }
+        check_tx_verified_state(tx, core, cur_meta)?;
+        let old_opt = match db_get_live_file_rec_by_path(tx, path) {
+          Ok(v) => v
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let old_rec = match (expected_opt, old_opt) {
+          (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => cur
+          _ => return Err(TxAbort::Conflict("stale_file_changed"))
+        }
+        if old_rec.dev == new_dev {
+          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+          return Ok((old_rec.fid, cur_meta.commit_gen, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string()))
+        }
+        match core.ensure_seal_unlinked() {
+          Ok(()) => ()
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let next_gen = cur_meta.commit_gen + 1L
+        let new_rec = HistorySidecarFileRec::{
+          ..old_rec,
+          dev: new_dev,
+          commit_gen: next_gen,
+          updated_at: now_ms,
+        }
+        let next_files_xor = cur_meta.files_xor ^ history_file_hash64(old_rec) ^ history_file_hash64(new_rec)
+        match tx.run_args(
+          "UPDATE files SET dev = ?1, commit_gen = ?2, updated_at = ?3 WHERE fid = ?4",
+          [
+            sql_db::SqlArg::I64(new_dev),
+            sql_db::SqlArg::I64(next_gen),
+            sql_db::SqlArg::I64(now_ms),
+            sql_db::SqlArg::I64(old_rec.fid),
+          ],
+        ) {
+          Ok(1) => ()
+          Ok(_) => return Err(TxAbort::Rebuild("corrupt_file_row"))
+          Err(e) => return Err(TxAbort::Err(e.message))
+        }
+        let next_meta = HistorySidecarMeta::{
+          ..cur_meta,
+          commit_gen: next_gen,
+          files_xor: next_files_xor,
+        }
+        match write_history_meta_all(tx, next_meta) {
+          Ok(()) => {
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            Ok((old_rec.fid, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
+          }
+          Err(e) => Err(TxAbort::Err(e)),
+        }
+      },
+      tx_abort_sql,
+    )
+    match tx_res {
+      Ok((fid, gen, dv, tc, crc)) => {
+        core.record_verified_vals(dv, tc, gen, crc)
+        core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        return Ok(fid)
+      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+        match core.verify_and_record_in_snapshot()? {
+          true => {
+            attempt = attempt + 1
+            continue
+          }
+          false => return Err("sidecar_corrupt")
+        }
+      }
+      Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+      Err(TxAbort::Rebuild(r)) => {
+        core.invalidate()
+        return Err("rebuild:" + r)
+      }
+      Err(TxAbort::Err(e)) => return Err(e)
+    }
+  }
+  Err("conflict:dv_changed")
+}
+
 fn parse_zst_archive_frames(
   w : World,
   f : fs::File,
@@ -5228,33 +5472,101 @@ fn HistorySidecarWriter::index_plain_file(
     match existing_opt {
       Some(rec) => {
         let trust_ok = trust_append_only || rec.trust_level == 0
-        if trust_ok && rec.runtime == runtime && !rec.is_zst && rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 {
-          if meta_matches_exact_file(live_meta, rec) {
-            return Ok(HistoryIndexFileOutcome::UpToDate)
-          }
-          if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
-            if trust_append_only {
-              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
-                Ok((hb, tb, _)) => {
-                  match fs::file_metadata(w, f) {
-                    Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
-                      match decode_read_state(rec.end_read_state) {
-                        Ok(st) => {
-                          is_delta = true
-                          start_off = rec.indexed_size
-                          start_entries = rec.total_entries
-                          start_state = st
-                          anchor = RollingAnchor::with_prefix(hb, tb, rec.indexed_size, rec.prefix_crc)
+        if trust_ok && rec.runtime == runtime && !rec.is_zst && rec.ino == live_meta.ino && rec.status == 0 {
+          if rec.dev == live_meta.dev {
+            if meta_matches_exact_file(live_meta, rec) {
+              return Ok(HistoryIndexFileOutcome::UpToDate)
+            }
+            if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
+              if trust_append_only {
+                match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                  Ok((hb, tb, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
+                        match decode_read_state(rec.end_read_state) {
+                          Ok(st) => {
+                            is_delta = true
+                            start_off = rec.indexed_size
+                            start_entries = rec.total_entries
+                            start_state = st
+                            anchor = RollingAnchor::with_prefix(hb, tb, rec.indexed_size, rec.prefix_crc)
+                          }
+                          Err(_) => is_rebuild = true
                         }
-                        Err(_) => is_rebuild = true
                       }
+                      _ => return Err("file_changed_during_index")
                     }
-                    _ => return Err("file_changed_during_index")
                   }
+                  Err(_) => is_rebuild = true
                 }
-                Err(_) => is_rebuild = true
+              } else {
+                match verify_plain_full_prefix_crc(
+                  w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
+                  is_cancelled=is_cancelled,
+                  now_ms=clock_now_ms,
+                  deadline_ms=deadline_ms,
+                ) {
+                  Ok((ra, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_p) if meta_same_snapshot(post_p, live_meta) => {
+                        match decode_read_state(rec.end_read_state) {
+                          Ok(st) => {
+                            is_delta = true
+                            start_off = rec.indexed_size
+                            start_entries = rec.total_entries
+                            start_state = st
+                            anchor = ra
+                          }
+                          Err(_) => is_rebuild = true
+                        }
+                      }
+                      _ => return Err("file_changed_during_index")
+                    }
+                  }
+                  Err("prefix_crc_mismatch") => is_rebuild = true
+                  Err(e) => return Err(e)
+                }
               }
             } else {
+              is_rebuild = true
+            }
+          } else if meta_matches_exact_file_ignore_dev(live_meta, rec) {
+            if rec.indexed_size > HISTORY_MAX_PREFIX_VERIFY_BYTES {
+              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                Ok(_) => ()
+                Err("anchor_head_mismatch") | Err("anchor_tail_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
+              }
+            }
+            if !is_rebuild {
+              match verify_plain_full_prefix_crc(
+                w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
+                is_cancelled=is_cancelled,
+                now_ms=clock_now_ms,
+                deadline_ms=deadline_ms,
+              ) {
+                Ok(_) => {
+                  match fs::file_metadata(w, f) {
+                    Ok(post_d) if meta_same_snapshot(post_d, live_meta) => ()
+                    _ => return Err("file_changed_during_index")
+                  }
+                  verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false)?;
+                  let fid = refresh_file_dev_tx(self.core, path, existing_opt, live_meta.dev, now_ms)?;
+                  return Ok(HistoryIndexFileOutcome::IndexedDelta(fid, 0, rec.indexed_size))
+                }
+                Err("prefix_crc_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
+              }
+            }
+          } else if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
+            if rec.indexed_size > HISTORY_MAX_PREFIX_VERIFY_BYTES {
+              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                Ok(_) => ()
+                Err("anchor_head_mismatch") | Err("anchor_tail_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
+              }
+            }
+            if !is_rebuild {
               match verify_plain_full_prefix_crc(
                 w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
                 is_cancelled=is_cancelled,
@@ -5521,9 +5833,11 @@ fn HistorySidecarWriter::index_plain_file(
   if !saw_complete_line {
     if is_delta {
       match existing_opt {
-        Some(rec) if live_meta.size > rec.observed_size => {
+        Some(rec) if live_meta.size > rec.observed_size || live_meta.dev != rec.dev => {
+          let dev_changed = live_meta.dev != rec.dev
           let obs_rec = HistorySidecarFileRec::{
             ..rec,
+            dev: live_meta.dev,
             observed_size: live_meta.size,
             mtime_ms: live_meta.mtime_ms,
             mtime_nsec: live_meta.mtime_nsec,
@@ -5533,6 +5847,9 @@ fn HistorySidecarWriter::index_plain_file(
             updated_at: now_ms,
           }
           let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+          if dev_changed {
+            return Ok(HistoryIndexFileOutcome::IndexedDelta(rec.fid, 0, rec.indexed_size))
+          }
         }
         _ => ()
       }
@@ -5659,7 +5976,7 @@ fn HistorySidecarWriter::index_zst_file(
     match existing_opt {
       Some(rec) => {
         if rec.runtime == runtime && rec.is_zst && rec.status == 0 &&
-        meta_matches_exact_file(live_meta, rec) &&
+        meta_matches_exact_file_ignore_dev(live_meta, rec) &&
         rec.indexed_size == uncomp_total && rec.tail_crc == table_crc {
           let post_meta = match fs::file_metadata(w, f) {
             Ok(m) => m
@@ -5668,7 +5985,12 @@ fn HistorySidecarWriter::index_zst_file(
           if !meta_same_snapshot(post_meta, live_meta) {
             return Err("file_changed_during_index")
           }
-          return Ok(HistoryIndexFileOutcome::UpToDate)
+          if live_meta.dev == rec.dev {
+            return Ok(HistoryIndexFileOutcome::UpToDate)
+          }
+          verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, true)?;
+          let fid = refresh_file_dev_tx(self.core, path, existing_opt, live_meta.dev, now_ms)?;
+          return Ok(HistoryIndexFileOutcome::IndexedDelta(fid, 0, rec.indexed_size))
         }
         is_rebuild = true
       }
