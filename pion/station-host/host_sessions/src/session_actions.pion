@@ -685,6 +685,8 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
     Ok(None) => false
     Err(err) => return Err(err.message)
   }
+  // (its leader is told as its chat is, kept with its end; not of an archived chat's, told as that was archived)
+  if say && has_open_turn && owner is Some(_) && !session_archived(db,key) { let (state,words) = stopped_opener_state(db,key,turn); e.owed.tells(key,turn,state,words,now_ms) }
   // Commit the stopped notice before marking the turn aborted or the session idle so readers never observe the gap.
   if say {
     let said = match w_opt {

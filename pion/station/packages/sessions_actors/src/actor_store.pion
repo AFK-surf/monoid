@@ -633,9 +633,8 @@ pub fn ActorsGen::local_store_with_db(
           let at = sessions_core::field_of(owed, "at")
           let jobs = turn_ended_in(tx, owed_turn, at, sessions_core::field_of(owed, "status"), sessions_core::field_of(owed, "detail"), sessions_core::field_of(owed, "declared"), sessions_core::field_of(owed, "waitSeconds"), arg_at(args, 1))?
           for j in jobs { settled.push(j) }
+          let _ = job_runs::opener_owe(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), sessions_core::field_of(owed, "opener"))?
         }
-        // (kept too where something else ended it meanwhile)
-        let _ = job_runs::opener_owe(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), sessions_core::field_of(owed, "opener"))?
       }
       // (a session runs one turn at a time: one still open is run by nothing any more, and nobody else would end it)
       let _ = turns_run(tx, "UPDATE turns SET ended_at = started_at, outcome = 'aborted', detail = 'other: cut off' WHERE session_key = ?1 AND ended_at IS NULL", [arg_at(args, 1)], arg_at(args, 1))?

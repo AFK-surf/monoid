@@ -206,7 +206,8 @@ fn finish_unadopted_stop_requested_with(
   log_err : (String) -> Unit,
 ) -> Unit {
   for key in stop_requested.keys() {
-    if owner.active.contains(key) { continue }
+    // (nor one that is over, its end yet to be written: owed_ends.pion)
+    if owner.active.contains(key) || e.owed.by.contains(key) { continue }
     let tid = stop_requested[key]
     if tid == "" { continue }
     match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {

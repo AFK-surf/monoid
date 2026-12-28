@@ -256,8 +256,9 @@ fn settle_owed_ends(
     match write_owed_end(w_opt, e, db, owner, o, lengths) {
       Ok(wrote) => {
         let _ = e.owed.by.remove(o.key)
+        let _ = e.owed.telling.remove(o.turn)
         match (wrote, o.notice, w_opt) { (true, Some(CutOff), Some(w)) => end_cut_off_told(w, e, db, owner, o.key, o.turn); _ => () }
-        if wrote { owed_end_told(w_opt, db, owner, o, slack_live, true) } else { let _ = e.owed.telling.remove(o.turn); owner.notices.look = true }
+        if wrote { owed_end_told(w_opt, db, owner, o, slack_live, true) }
         // (what its chat waits for is in the store only now)
         match w_opt { Some(w) if wrote && !all && !goes_on_here(owner, o.key) => { restore_wait_of(db, owner, o.key, owner.wall_ms(w), now_mono_ms); hold_now(db, owner, o.key) }; _ => () }
       }
@@ -295,20 +296,13 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
   Ok(())
 }
 
-// Whether it was written here, with no wait for a lock: not where something else ended the turn meanwhile (a stop from a
-// hub's inbox, done again: cap_action.pion). What its leader is told of it is kept all the same.
+// Whether it was written here, with no wait for a lock: not where something else ended the turn meanwhile.
 fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, o : OwedEnd, lengths : Option[TranscriptLengthsGatherer]) -> Result[Bool, sql_db::SqlError] {
   let k = base_codec::json_str(o.key)
   let write = fn() -> Result[Bool, sql_db::SqlError] {
-    let cut_off = o.notice is Some(CutOff)
-    if !cut_off { say_owed(w_opt, db, owner, o)? }
-    if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None {
-      return match e.owed.told_of(o.turn) {
-        Some(owed) => db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { let _ = job_runs::opener_owe(job_runs::RunsDb::of(t), o.key, owed)?; Ok(false) })
-        None => Ok(false)
-      }
-    }
-    if cut_off { return end_cut_off_in_db(db, o.key, o.turn, o.at, words=match w_opt { Some(w) => Some(host_upkeep::config_lang(w, owner.data)); None => None }, owed=e.owed.told_of(o.turn)) }
+    if o.notice is Some(CutOff) { return end_cut_off_in_db(db, o.key, o.turn, o.at, words=match w_opt { Some(w) => Some(host_upkeep::config_lang(w, owner.data)); None => None }, owed=e.owed.told_of(o.turn)) }
+    say_owed(w_opt, db, owner, o)?
+    if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None { return Ok(false) }
     e.app.gen().counters.now = o.at.to_double()
     let ended = finish_with_length(lengths, db, o.key, clock_monotonic_us() / 1000L, w_opt, fn() -> Result[Unit, String] {
       e.end_turn(o.turn, o.status, o.detail, o.declared, o.wait_seconds, stop_key=Some(o.key))
