@@ -90,8 +90,10 @@ test("accounts own workspaces, invite each other, enroll stations and get creden
     const told = listen(presence.webSocket!);
 
     // A mstill.fail's credential names who, where, with what role, from which device and session; stations verify it
-    // offline, for 30 days, whichever of the workspace's stations it is shown to.
+    // offline, for 30 days, whichever of the workspace's stations it is shown to. (Bob's, whose role was just changed, is
+    // given a second later.)
     const device = await key();
+    await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 1 }) });
     const issued = await (await bob("POST", `/v1/workspaces/${home.id}/credential`, { device: device.id })).json() as any;
     const keys = await (await h.fetch("/.well-known/stillfail-grant-keys")).json() as any;
     assert.equal(keys.keys[0].d, undefined, "no private half");

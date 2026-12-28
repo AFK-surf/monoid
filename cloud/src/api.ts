@@ -54,7 +54,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
-  hub_not_configured: 404, hub_kick_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
+  hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
 };
 
@@ -216,7 +216,7 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
     const code = error instanceof Error ? error.message : "";
     const mapped = errorStatus(code);
     if (mapped !== undefined) {
-      const headers: HeadersInit = code === "hub_kick_cooldown" ? { "retry-after": "1" } : {};
+      const headers: HeadersInit = code === "hub_kick_cooldown" || code === "credential_cooldown" ? { "retry-after": "1" } : {};
       return reply({ error: code }, mapped, headers);
     }
     throw error;
@@ -933,10 +933,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
       const ip = request.headers.get("cf-connecting-ip")?.trim() || undefined;
-      const { role, account, credential_expires_at, no_download, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said, ip));
-      // (the token's own where the Directory is still the one from before, as a deploy goes out)
+      const { role, issued_at, account, credential_expires_at, no_download, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said, ip));
+      // (the token's own where the Directory is still the one from before, as a deploy goes out, which gives no `issued_at`
+      // either: then it is issued as it is signed)
       const { email, name } = account ?? { email: claims.email, name: claims.name ?? "" };
-      const signed = await signCredential(env, { sub, email, name, ws, role, device: input.device as string, sid: claims.sid, ...(no_download === true ? { no_dl: true as const } : {}) }, "EdDSA", credential_expires_at);
+      const signed = await signCredential(env, { sub, email, name, ws, role, device: input.device as string, sid: claims.sid, ...(no_download === true ? { no_dl: true as const } : {}) }, "EdDSA", credential_expires_at, issued_at);
       // The device's relay token (grants.ts signRelayToken), renewed with its credential.
       const relay = await signRelayToken(env, input.device as string, { acc: sub });
       return { ...signed, ...told, ...(no_download === true ? { no_download: true as const } : {}), relay_token: relay.token, relay_token_expires_at: relay.expires_at };
