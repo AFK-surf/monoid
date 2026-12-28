@@ -1013,15 +1013,14 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     return true
   }
   let lost = !refill && !retrying && waited_on_stopped(owner, key)
-  // (while its new conversation cannot begin, nothing starts in the old one, the wait asked again after a while. A turn
-  // tried again, and one told of work that stopped with its process, go on in the old one)
-  match wait_goes_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w), refill || retrying || lost) {
+  // (while a new conversation asked for cannot begin, nothing starts in the old one, the wait asked again after a while)
+  let afresh = match wait_goes_afresh(Some(w), db, owner, srow, key, refill || retrying || lost, owner.wall_ms(w)) {
     Err(err) => {
       io_eprintln(w, err)
       put_wait_off(db, owner, key, last, AFRESH_PENDING_RETRY_MS, secs, now_ms, now_mono_ms)
       return true
     }
-    Ok(_) => ()
+    Ok(afresh) => afresh
   }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
     Err(err) => {
@@ -1067,7 +1066,15 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
   // (what it waited on stopped with its process: the wait is not over, whatever else it might be told)
-  let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else { wait_over_words(w, db, owner, key, secs) }
+  let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+    // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
+    let now_wall = owner.wall_ms(w)
+    let over = if afresh { wait_over_afresh(key, text_column(last, "wait_for")) } else { wait_over_prompt(secs) }
+    match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
+      Some(words) => { owner.progress_reminded.set(key, now_wall); over + "\n\n" + words }
+      None => over
+    }
+  }
   let prompt = match again { Some(k) => k.prompt; None => user_line(with_unread_words(body, text_column(last, "detail").ends_with(WORDS_UNREAD))) }
   let failure = [TurnFailKind::Other]
   let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }

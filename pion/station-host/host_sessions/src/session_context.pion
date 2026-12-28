@@ -162,33 +162,28 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
 // note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
-// A turn to be brought to an end (`compacted_often`) is told that alone, in a chat of any length, and nothing once it said
-// its state: its new conversation reads the chat back, and doing so here would only bring on the next compaction.
+// A turn told to end (`tell_to_end`) is told that alone: its new conversation reads the chat back, and doing so here would
+// only bring on the next compaction.
 fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms~ : Int64 = 0L) -> Bool {
-  let long_note = told_long_chat(db, key)
-  match owner.active.get(key) {
-    Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => {
-      let note = match compacted_often(db, owner.data, key) {
-        Some((times, limit)) => match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND COALESCE(declared,'')=''",[base_codec::json_str(run.turn),base_codec::json_str(key)]) {
-          Ok(Some(_)) => Some(compacted_often_note(times, limit))
-          _ => None
-        }
-        None => long_note
-      }
-      if let Some(said) = note {
-        // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
-        owner.notices.serial += 1L
-        let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: said, run: "", owes: None, kept: None, held_turn: "" })
-        if run.steer_direct(user_line(steer_text), now_ms, try_only=true) {
-          return true
-        }
-      }
-    }
-    _ => ()
+  let run = match owner.active.get(key) {
+    Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => Some(run)
+    _ => None
   }
-  if long_note.is_none() { return false }
+  if run is Some(r) && tell_to_end(db, owner, key, r, now_ms) { return true }
+  let long_note = match told_long_chat(db, key) {
+    Some(n) => n
+    None => return false
+  }
+  if run is Some(r) && steer_notice(owner, r, long_note, now_ms) { return true }
   owner.long_chat_pending.set(key, "")
   true
+}
+
+// `text` said to the turn under way as every station notice is (actor_run_events.pion `longChat`, `nextTs`): whether it was.
+fn steer_notice(owner : TurnOwner, run : Running, text : String, now_ms : Int64) -> Bool {
+  owner.notices.serial += 1L
+  let said = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text, run: "", owes: None, kept: None, held_turn: "" })
+  run.steer_direct(user_line(said), now_ms, try_only=true)
 }
 
 // `afresh.ts` `startsAfresh`: decides via O(1) `runtime_session_source` point-lookup whether a resumed session must
@@ -623,6 +618,7 @@ fn context_cleared(owner : TurnOwner, key : String, read_back : Bool) -> Unit {
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   if read_back { owner.read_back.set(key,true) } else { let _ = owner.read_back.remove(key) }
   let _ = owner.afresh_pending.remove(key)
+  let _ = owner.failover.turn_ends.told_to_end.remove(key)
   // (the new conversation begins with that note itself: `cleared_note`)
   let _ = owner.long_chat_pending.remove(key)
 }

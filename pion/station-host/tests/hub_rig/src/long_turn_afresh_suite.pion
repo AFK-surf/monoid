@@ -1,7 +1,7 @@
 // One turn compacted as often as `afreshAfterCompactions` says, through the actor (host_sessions compacted_often.pion): told to
 // bring itself to an end and never stopped, it says that it waits a minute, and as that is over it goes on by itself in a new
 // conversation that reads the old one back. That one counts from none. What a person says meanwhile goes first, into the new one
-// too, and a wait under the limit is gone on with where it was said.
+// too. A wait under the limit, or one said before its turn was told anything, is gone on with where it was said.
 
 import "base_codec"
 import "host_runtime"
@@ -17,7 +17,7 @@ fn lta_compacts(rig : HubTestRig, t : FakeTurn) -> Unit {
   rig.list_barrier()
 }
 
-// `t` says that it waits, as the note asks it to, and ends.
+// `t` says that it waits, as the note asks it to; its turn has not ended.
 fn lta_waits(rig : HubTestRig, t : FakeTurn) -> Unit {
   let said = rig.mcp(t.credential, "chat_state", base_codec::json_obj([
     ("kind", base_codec::json_str("waiting")),
@@ -107,10 +107,20 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   t3.complete()
   let t4 = rig.wait_turn()
   rig_assert(t4.resume == "" && t4.prompt.contains("This is a new conversation") && t4.prompt.contains("one more thing") && !t4.prompt.contains("it is time to go on"), "the message, in a new conversation: " + t4.resume + " " + t4.prompt)
+
+  // One that says so before its conversation reaches the limit was asked for no record: it goes on in that conversation.
   t4.set_runtime_id("last-" + runtime)
   t4.mark_written()
-  let _ = rig.mcp_ok(t4.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+  lta_compacts(rig, t4)
+  lta_waits(rig, t4)
+  lta_compacts(rig, t4)
+  rig_assert(rig.session_field(key, "compactions") == "2" && t4.inbox.receive().is_none(), "told nothing, its state said")
   t4.complete()
+  let t5 = lta_goes_on_after(rig, key)
+  rig_assert(t5.resume == "last-" + runtime && t5.prompt.contains("You said you were waiting on work you started (60 seconds)") && !t5.prompt.contains("This is a new conversation"), "the conversation it was said in: " + t5.resume + " " + t5.prompt)
+  t5.mark_written()
+  let _ = rig.mcp_ok(t5.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+  t5.complete()
   rig.wait_idle(key)
   rig.advance_ms(60_000L)
   rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing left to go on with")
