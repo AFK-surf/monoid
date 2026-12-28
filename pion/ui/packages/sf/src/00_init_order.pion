@@ -2258,6 +2258,8 @@ pub let native_bars : NativeBars = NativeBars::{
   corners: signals::signal(FixedArray::make(4, 0.0), same=fn(a, b) { a == b }),
 }
 
+let native_able_sig : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { hostapi::nav_bar_able() }, same=fn(a, b) { a == b })
+
 // origin: native_bars.mbt:130:1:51:58
 let native_foot_made : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 

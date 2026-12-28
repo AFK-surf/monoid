@@ -2746,3 +2746,97 @@ test "the settings' list beside a page: the places the rail has are left to it o
   let left = collections::arr_filter([("stations", "Station"), ("connects", "连接"), ("profiles", "Profile"), ("usage", "用量")], fn(p) { !railed.contains(p.0) })
   if !(railed.contains("stations") && rows(desk) == collections::arr_map(left, fn(p) { p.1 })) { panic("desktop: " + rows(desk).join(",") + " beside " + railed.join(",")) }
 }
+
+///|
+test "toggling nav_able without resizing or bars message re-picks shell across reduced and default motion (60/120 fps)" {
+  for mode in [("1", 1000.0 / 60.0), ("0", 1000.0 / 60.0), ("0", 1000.0 / 120.0)] {
+    let (reduce, period) = mode
+    new_run()
+    let src = sffixture::fixture("place-profiles-sum-a")
+    open_fixture_over("place-profiles-sum-a", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=440.0, h=956.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", reduce)], loc="src/sfapp/duo_wbtest_test.pion:2757@stillfail")
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() {
+      panic("expected native tabs off on narrow phone with nav_able=false")
+    }
+    if !(t.query(.Tab, label="Profile") is Some(_)) {
+      panic("expected custom bottom bar Profile tab on narrow_shell")
+    }
+    // Flip nav_able to true with requestFrame alone (no resize, no bars message):
+    // desk_shells_tree must re-pick .Taped, unmount narrow_shell, and mount at the native-bar width.
+    t.set_nav_able(true)
+    t.run_for(ui::move_most_ms)
+    if !sf::native_on() || t.nav_said().contains("\"groups\":[]") {
+      panic("expected native tabs on after set_nav_able(true) without bars message: " + t.nav_said())
+    }
+    if t.query(.Tab, label="Profile") is Some(_) {
+      panic("custom bottom bar remained mounted alongside native tabs after set_nav_able(true) without resize")
+    }
+    // Flip nav_able back to false with requestFrame alone: must return to narrow_shell and clear native tabs.
+    t.set_nav_able(false)
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() || !t.nav_said().contains("\"groups\":[]") {
+      panic("expected native tabs cleared after set_nav_able(false) without bars message: " + t.nav_said())
+    }
+    if !(t.query(.Tab, label="Profile") is Some(_)) {
+      panic("expected custom bottom bar restored after set_nav_able(false) without resize")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "retained Taped (669x951) and host-refusal (440x956, 956x440) nav_able flips settle cleanly under default motion" {
+  let cases = [
+    (669.0, 951.0, true, 1000.0 / 60.0),
+    (669.0, 951.0, true, 1000.0 / 120.0),
+    (440.0, 956.0, false, 1000.0 / 60.0),
+    (440.0, 956.0, false, 1000.0 / 120.0),
+    (956.0, 440.0, false, 1000.0 / 60.0),
+  ]
+  for tc in cases {
+    let (w, h, accept, period) = tc
+    new_run()
+    let src = sffixture::fixture("place-profiles-sum-a")
+    open_fixture_over("place-profiles-sum-a", src)
+    let able = signals::ref_new(false)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2804@stillfail")
+    t.set_frame_period(period)
+    let host = hostapi::host()
+    let prev_bar = host.nv_bar
+    host.nv_able = fn() { able.v }
+    host.nv_bar = fn(spec) {
+      let _ = prev_bar(spec)
+      if accept { 1 } else { 0 }
+    }
+    t.run_for(ui::move_most_ms)
+    able.v = true
+    hostapi::request_frame()
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() != accept {
+      panic("expected native_on=" + accept.to_string() + " after request_frame flip")
+    }
+    able.v = false
+    hostapi::request_frame()
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() {
+      panic("expected native_on=false after flipping nv_able back to false")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "regular phone in landscape with nav_able=false does not hand native tab bar to host" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  open_fixture_over("chat", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=956.0, h=440.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_wbtest_test.pion:2835@stillfail")
+  t.run_for(ui::move_most_ms)
+  let said = t.nav_said()
+  if sf::native_on() || (said != "" && !said.contains("\"groups\":[]")) {
+    panic("regular phone in landscape with nav_able=false must not hand native tab bar: " + said)
+  }
+  t.dispose()
+}

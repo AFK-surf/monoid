@@ -488,6 +488,24 @@ fn nav_logged() -> Bool {
 // moved to 00_init_order.pion: nav_log_on
 
 ///|
+/// Syncs the window's `native_able` signal and expected `native_bars.on` state before the retained tree checks reuse,
+/// so `desk_shells_tree` re-picks on `requestFrame`-only host flips and `Taped` mounts directly at the native-bar
+/// sidebar width without a mid-transition wrap jump (while still preserving host-refusal fallback via `nav_untaken`).
+pub fn native_frame_sync() -> Unit {
+  let able = sf::native_able_sync()
+  if !able {
+    nav_untaken.v = false
+    if signals::untracked(fn() { sf::native_bars.on.get() }) {
+      sf::native_bars.on.set(false)
+      sf::native_bars.side.set(0.0)
+    }
+  } else if !signals::untracked(fn() { sf::native_bars.on.get() }) && !nav_untaken.v {
+    sf::native_bars.on.set(true)
+    native_side_now()
+  }
+}
+
+///|
 /// A frame of the app, `body`: the system's bars as it wants them handed to the host once it is drawn (only as they
 /// change: @hostapi.nav_bar), the page's actions in them, none where it wants none (a phone's frame).
 pub fn nav_frame(body : () -> Unit) -> Unit {
@@ -822,7 +840,9 @@ fn tab_kept_key(ws : String, tab : String) -> String {
 /// what it is handed as the frame ends (nav_frame), the screen's corners the cards follow, what was chosen in the
 /// bars since the last frame done.
 fn native_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all : Array[sfbase::Workspace]) -> Unit {
-  nav_want.v = Some((src, w, all))
+  if sf::native_able() {
+    nav_want.v = Some((src, w, all))
+  }
   // (read so: this island built again as the bar's places change, the tabs handed anew: rail_nav)
   native_slots(src, w.id) |> ignore
   column_short.set(sf::native_side() && c.window_size().0 < column_short_below)

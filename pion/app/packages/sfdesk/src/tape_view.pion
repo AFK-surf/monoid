@@ -940,15 +940,17 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   })
   v.reacts(fn() { (panel_own.leaving.get(), (tape_goes.panel_of)() is None) }, fn(_) { tape_left() })
   // the sidebar as it was left (side_take), once the prefs are read: the tape moved to it from where it is then, as the
-  // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
+  // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, nor a native rail handoff/fallback
+  // (side_kept_key flipping between "\nside" and "\ntabs"), which is a layout change settled in the same frame
   let side_took = signals::ref_new(false)
+  let side_kind = signals::ref_new("")
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + side_kept_key()
-      _ => ""
+      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => (w.id, side_kept_key())
+      _ => ("", "")
     }
   }, fn(key) {
-    if key == "" {
+    if key.0 == "" {
       return
     }
     let take = fn() {
@@ -957,12 +959,17 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         Option::None => ()
       }
     }
-    if side_took.v && !wide.edge_held.get() {
+    let rail_changed = side_took.v && key.1 != side_kind.v
+    if side_took.v && !wide.edge_held.get() && !rail_changed {
       tape_moves_from(v.cause_at(), take)
     } else {
       take()
+      if rail_changed {
+        tape_put(tape_to_of(tape_room_now()))
+      }
     }
     side_took.v = true
+    side_kind.v = key.1
   })
   // the tape as each change has it, at its moment (tape_settle): what is asked of it, what the shown chat and its side
   // panel ask, the page waited for come or its wait over, where things go

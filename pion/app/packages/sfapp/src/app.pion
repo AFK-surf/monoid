@@ -1384,6 +1384,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   ui::set_tree_theme(sf::ui_theme_now)
   // (the window's sides beside the system's bars kept, all of it between: sides.mbt; what root has directly as `over`
   // (the layers over the whole window, full_layers_node) is not in that padding: each takes the sides itself)
+  let native_able_hook = ui::on_before_frame(fn() {
+    if ui::current_window_id() == wid {
+      sfdesk::native_frame_sync()
+    }
+  })
+  root.owns(fn() { ui::remove_before_frame(native_able_hook) })
   root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)
