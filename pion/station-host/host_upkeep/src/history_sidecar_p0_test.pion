@@ -385,7 +385,7 @@ test "history_sidecar_p0: writer isolation, strict DDL foreign DB rejection, con
   }
   let over32 = dir + "/over32.jsonl"
   let pad33 = hssc_repeat_str("c", 33600000)
-  hssc_write_text(over32, "{\"type\":\"assistant\",\"message\":{\"content\":\"" + pad33 + "\"}}\n")
+  hssc_write_text(over32, "{\"type\":\"assistant\",\"" + hssc_repeat_str("k", 5000) + "\":\"" + pad33 + "\"}\n")
   let o32_w = hssc_file_stable_wall(w, over32)
   match w1.index_file(over32, "claude", world=Some(w), wall_ms=o32_w) {
     Err("line_exceeds_parse_limit") => ()

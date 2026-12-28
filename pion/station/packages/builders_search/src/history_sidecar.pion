@@ -3962,6 +3962,39 @@ fn RollingAnchor::feed(self : RollingAnchor, src : Bytes, off : Int, len : Int) 
   self.total_len = self.total_len + len.to_int64()
 }
 
+fn RollingAnchor::clone(self : RollingAnchor) -> RollingAnchor {
+  let hb = Bytes::new(HISTORY_ANCHOR_BYTES)
+  self.head_buf.blit_to(hb, 0, 0, HISTORY_ANCHOR_BYTES)
+  let tr = Bytes::new(HISTORY_ANCHOR_BYTES)
+  self.tail_ring.blit_to(tr, 0, 0, HISTORY_ANCHOR_BYTES)
+  RollingAnchor::{
+    total_len: self.total_len,
+    prefix_crc_state: self.prefix_crc_state,
+    head_buf: hb,
+    head_filled: self.head_filled,
+    tail_ring: tr,
+    tail_pos: self.tail_pos,
+    tail_filled: self.tail_filled,
+  }
+}
+
+fn RollingAnchor::feed_array(self : RollingAnchor, arr : Array[Byte]) -> Unit {
+  let n = arr.length()
+  if n == 0 { return }
+  let cap = if n < 65536 { n } else { 65536 }
+  let scratch = Bytes::new(cap)
+  let mut pos = 0
+  while pos < n {
+    let rem = n - pos
+    let take = if rem < cap { rem } else { cap }
+    for j in 0..<take {
+      scratch[j] = arr[pos + j]
+    }
+    self.feed(scratch, 0, take)
+    pos = pos + take
+  }
+}
+
 fn RollingAnchor::crcs(self : RollingAnchor) -> (Int64, Int64, Int64) {
   let hc = crc32_bytes_range(self.head_buf, 0, self.head_filled)
   let tc = if self.tail_filled < HISTORY_ANCHOR_BYTES {
@@ -4536,6 +4569,83 @@ fn HistoryBlockPacker::feed_line(
       Ok(())
     }
     Err(_) => Ok(())
+  }
+}
+
+fn HistoryBlockPacker::feed_oversized_compacted(
+  self : HistoryBlockPacker,
+  line_off : Int64,
+  full_len : Int64,
+  res : OversizedLineResult,
+) -> Result[Unit, String] {
+  if full_len <= 0L {
+    return Ok(())
+  }
+  match res {
+    OversizedLineResult::Ambiguous(reason) => Err(reason)
+    OversizedLineResult::InvalidJson => Ok(())
+    OversizedLineResult::Compacted(compacted) => {
+      let skel = compacted.skeleton
+      if self.skip_noise_lines && can_skip_record_str_range(self.runtime, skel, 0, skel.length()) {
+        return Ok(())
+      }
+      let record = match js_json::parse(skel) {
+        Ok(r) => r
+        Err(_) => return Err("line_exceeds_parse_limit")
+      }
+      let all_truncated_ignored = classify_oversized_record(self.runtime, compacted, record)?
+      self.flush_open()
+      let line_start_idx = self.cur_idx
+      let pre_pairs : Array[(String, Int)] = if self.uses_rs && self.state.inner.length() > 0 {
+        self.state.pairs()
+      } else {
+        []
+      }
+      (self.parse_line)(self.runtime, record, self.state, self.entries_buf)?
+      let n_entries = self.entries_buf.length()
+      let hts : Array[String] = []
+      let mut total_ht_bytes = 0L
+      for ei in 0..<n_entries {
+        match history_text(self.entries_buf[ei]) {
+          Some(ht) => {
+            total_ht_bytes = total_ht_bytes + ht.to_bytes().length().to_int64()
+            hts.push(ht)
+          }
+          None => ()
+        }
+      }
+      self.entries_buf = []
+      self.cur_idx = self.cur_idx + n_entries.to_int64()
+      if hts.length() == 0 {
+        return Ok(())
+      }
+      let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
+        encode_pairs_bounded(pre_pairs)?
+      } else {
+        ""
+      }
+      let force_unindexed = !all_truncated_ignored || total_ht_bytes > HISTORY_MAX_SINGLE_LINE_BYTES
+      self.open = true
+      self.blk_off = line_off
+      self.blk_end = line_off + full_len
+      self.blk_start_entry = line_start_idx
+      self.blk_end_entry = self.cur_idx
+      self.blk_rs = line_rs
+      self.blk_searchable = hts.length()
+      self.blk_unindexed = force_unindexed
+      if !force_unindexed {
+        for ht in hts {
+          if !add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
+            self.blk_unindexed = true
+            self.blk_seen.clear()
+            self.blk_grams.clear()
+            break
+          }
+        }
+      }
+      self.flush_open()
+      Ok(())
+    }
   }
 }
 
@@ -5945,6 +6055,9 @@ fn HistorySidecarWriter::index_plain_file(
   let mut pending : Array[Byte] = []
   let mut pending_off = start_off
   let mut read_pos = start_off
+  let mut oversized : Option[OversizedLineCompactor] = None
+  let mut oversized_len = 0L
+  let mut saved_anchor : Option[RollingAnchor] = None
 
   while read_pos < scan_end {
     match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
@@ -5969,42 +6082,86 @@ fn HistorySidecarWriter::index_plain_file(
     for i in 0..<take {
       if chunk[i] == (0x0A as Byte) {
         saw_complete_line = true
-        let full_len = pending.length() + (i - line_start + 1)
-        if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-          if !first_batch && cur_fid > 0L {
-            self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
-          }
-          return Err("line_exceeds_parse_limit")
-        }
-        let line_bytes = if pending.length() == 0 {
-          if line_start == 0 && i + 1 == take {
-            chunk
-          } else {
-            let sub = Bytes::new(i - line_start + 1)
-            chunk.blit_to(sub, line_start, 0, i - line_start + 1)
-            sub
-          }
-        } else {
-          let merged = concat_byte_slices(pending, chunk, line_start, i - line_start + 1)
-          if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
-            pending = []
-          } else {
-            pending.clear()
-          }
-          merged
-        }
-        anchor.feed(line_bytes, 0, line_bytes.length())
-        let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
-        match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
-          Ok(()) => ()
-          Err(e) => {
-            if !first_batch && cur_fid > 0L {
-              self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+        let seg_full = i - line_start + 1
+        let mut full_len64 = 0L
+        match oversized {
+          Some(comp) => {
+            anchor.feed(chunk, line_start, seg_full)
+            if i > line_start {
+              comp.feed(chunk, line_start, i - line_start)
             }
-            return Err(e)
+            full_len64 = oversized_len + seg_full.to_int64()
+            let res = comp.finish()
+            oversized = None
+            oversized_len = 0L
+            saved_anchor = None
+            match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+              Ok(()) => ()
+              Err(e) => {
+                if !first_batch && cur_fid > 0L {
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                }
+                return Err(e)
+              }
+            }
+          }
+          None => {
+            full_len64 = pending.length().to_int64() + seg_full.to_int64()
+            if full_len64 > HISTORY_MAX_PARSE_LINE_BYTES {
+              let comp = OversizedLineCompactor::new()
+              if pending.length() > 0 {
+                anchor.feed_array(pending)
+                comp.feed_array(pending)
+                pending = []
+              }
+              anchor.feed(chunk, line_start, seg_full)
+              if i > line_start {
+                comp.feed(chunk, line_start, i - line_start)
+              }
+              let res = comp.finish()
+              match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
+            } else {
+              let full_len = full_len64.to_int()
+              let line_bytes = if pending.length() == 0 {
+                if line_start == 0 && i + 1 == take {
+                  chunk
+                } else {
+                  let sub = Bytes::new(seg_full)
+                  chunk.blit_to(sub, line_start, 0, seg_full)
+                  sub
+                }
+              } else {
+                let merged = concat_byte_slices(pending, chunk, line_start, seg_full)
+                if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
+                  pending = []
+                } else {
+                  pending.clear()
+                }
+                merged
+              }
+              anchor.feed(line_bytes, 0, line_bytes.length())
+              let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
+              match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
+            }
           }
         }
-        pending_off = pending_off + full_len.to_int64()
+        pending_off = pending_off + full_len64
         indexed_size = pending_off
         line_start = i + 1
         if packer.needs_stage_flush(is_delta) {
@@ -6092,21 +6249,63 @@ fn HistorySidecarWriter::index_plain_file(
       break
     }
     if line_start < take {
-      if pending.length() == 0 {
-        pending_off = read_pos + line_start.to_int64()
-      }
-      if pending.length().to_int64() + (take - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-        if !first_batch && cur_fid > 0L {
-          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+      let rem_len = take - line_start
+      match oversized {
+        Some(comp) => {
+          anchor.feed(chunk, line_start, rem_len)
+          comp.feed(chunk, line_start, rem_len)
+          oversized_len = oversized_len + rem_len.to_int64()
+          if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+            if !first_batch && cur_fid > 0L {
+              self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+            }
+            return Err("line_exceeds_parse_limit")
+          }
         }
-        return Err("line_exceeds_parse_limit")
-      }
-      for j in line_start..<take {
-        pending.push(chunk[j])
+        None => {
+          if pending.length() == 0 {
+            pending_off = read_pos + line_start.to_int64()
+          }
+          if pending.length().to_int64() + rem_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
+            saved_anchor = Some(anchor.clone())
+            let comp = OversizedLineCompactor::new()
+            let prev_len = pending.length().to_int64()
+            if pending.length() > 0 {
+              anchor.feed_array(pending)
+              comp.feed_array(pending)
+              pending = []
+            }
+            anchor.feed(chunk, line_start, rem_len)
+            comp.feed(chunk, line_start, rem_len)
+            oversized_len = prev_len + rem_len.to_int64()
+            if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+              if !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+              }
+              return Err("line_exceeds_parse_limit")
+            }
+            oversized = Some(comp)
+          } else {
+            for j in line_start..<take {
+              pending.push(chunk[j])
+            }
+          }
+        }
       }
     }
     read_pos = read_pos + take.to_int64()
   }
+  // Drop any trailing bytes without `\n` at EOF and restore `anchor` to `indexed_size`.
+  if oversized.is_some() {
+    match saved_anchor {
+      Some(sa) => anchor = sa
+      None => ()
+    }
+    oversized = None
+    oversized_len = 0L
+    saved_anchor = None
+  }
+  pending = []
 
   let post_meta = match fs::file_metadata(w, f) {
     Ok(m) => m
@@ -6404,6 +6603,8 @@ fn HistorySidecarWriter::index_zst_file(
   let packer = HistoryBlockPacker::new(runtime, parse_line, 0L, ReadState::new(), skip_noise_lines)
   let mut pending : Array[Byte] = []
   let mut pending_off = 0L
+  let mut oversized : Option[OversizedLineCompactor] = None
+  let mut oversized_len = 0L
   let mut cur_fid = 0L
   let mut prev_commit_gen = 0L
   let mut first_batch = true
@@ -6432,41 +6633,81 @@ fn HistorySidecarWriter::index_zst_file(
     let mut line_start = 0
     for i in 0..<dlen {
       if dec[i] == (0x0A as Byte) {
-        let full_len = pending.length() + (i - line_start + 1)
-        if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-          if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-          }
-          return Err("line_exceeds_parse_limit")
-        }
-        let line_bytes = if pending.length() == 0 {
-          if line_start == 0 && i + 1 == dlen {
-            dec
-          } else {
-            let sub = Bytes::new(i - line_start + 1)
-            dec.blit_to(sub, line_start, 0, i - line_start + 1)
-            sub
-          }
-        } else {
-          let merged = concat_byte_slices(pending, dec, line_start, i - line_start + 1)
-          if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
-            pending = []
-          } else {
-            pending.clear()
-          }
-          merged
-        }
-        let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
-        match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
-          Ok(()) => ()
-          Err(e) => {
-            if !first_batch && cur_fid > 0L {
-              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        let seg_full = i - line_start + 1
+        let mut full_len64 = 0L
+        match oversized {
+          Some(comp) => {
+            if i > line_start {
+              comp.feed(dec, line_start, i - line_start)
             }
-            return Err(e)
+            full_len64 = oversized_len + seg_full.to_int64()
+            let res = comp.finish()
+            oversized = None
+            oversized_len = 0L
+            match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+              Ok(()) => ()
+              Err(e) => {
+                if !first_batch && cur_fid > 0L {
+                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                }
+                return Err(e)
+              }
+            }
+          }
+          None => {
+            full_len64 = pending.length().to_int64() + seg_full.to_int64()
+            if full_len64 > HISTORY_MAX_PARSE_LINE_BYTES {
+              let comp = OversizedLineCompactor::new()
+              if pending.length() > 0 {
+                comp.feed_array(pending)
+                pending = []
+              }
+              if i > line_start {
+                comp.feed(dec, line_start, i - line_start)
+              }
+              let res = comp.finish()
+              match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
+            } else {
+              let full_len = full_len64.to_int()
+              let line_bytes = if pending.length() == 0 {
+                if line_start == 0 && i + 1 == dlen {
+                  dec
+                } else {
+                  let sub = Bytes::new(seg_full)
+                  dec.blit_to(sub, line_start, 0, seg_full)
+                  sub
+                }
+              } else {
+                let merged = concat_byte_slices(pending, dec, line_start, seg_full)
+                if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
+                  pending = []
+                } else {
+                  pending.clear()
+                }
+                merged
+              }
+              let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
+              match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
+            }
           }
         }
-        pending_off = pending_off + full_len.to_int64()
+        pending_off = pending_off + full_len64
         line_start = i + 1
         if packer.needs_stage_flush(false) {
           let end_rs = match encode_read_state_bounded(packer.state) {
@@ -6540,22 +6781,51 @@ fn HistorySidecarWriter::index_zst_file(
       }
     }
     if line_start < dlen {
-      if pending.length() == 0 {
-        pending_off = fr.from + line_start.to_int64()
-      }
-      if pending.length().to_int64() + (dlen - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-        if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+      let rem_len = dlen - line_start
+      match oversized {
+        Some(comp) => {
+          comp.feed(dec, line_start, rem_len)
+          oversized_len = oversized_len + rem_len.to_int64()
+          if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+            if !first_batch && cur_fid > 0L {
+              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+            }
+            return Err("line_exceeds_parse_limit")
+          }
         }
-        return Err("line_exceeds_parse_limit")
-      }
-      for j in line_start..<dlen {
-        pending.push(dec[j])
+        None => {
+          if pending.length() == 0 {
+            pending_off = fr.from + line_start.to_int64()
+          }
+          if pending.length().to_int64() + rem_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
+            let comp = OversizedLineCompactor::new()
+            let prev_len = pending.length().to_int64()
+            if pending.length() > 0 {
+              comp.feed_array(pending)
+              pending = []
+            }
+            comp.feed(dec, line_start, rem_len)
+            oversized_len = prev_len + rem_len.to_int64()
+            if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+              if !first_batch && cur_fid > 0L {
+                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+              }
+              return Err("line_exceeds_parse_limit")
+            }
+            oversized = Some(comp)
+          } else {
+            for j in line_start..<dlen {
+              pending.push(dec[j])
+            }
+          }
+        }
       }
     }
   }
   // Drop any trailing bytes without `\n` at EOF to match production `lines=true` semantics.
-  pending.clear()
+  pending = []
+  oversized = None
+  oversized_len = 0L
   let post_meta = match fs::file_metadata(w, f) {
     Ok(m) => m
     Err(_) => {
@@ -8213,12 +8483,245 @@ fn HistorySidecarCore::collect_session_inner(
                   stopped_early = true
                   break
                 }
-                let rlen = blk.byte_len.to_int()
-                if blk.byte_off < 0L || blk.byte_len <= 0L || blk.byte_len > HISTORY_MAX_PARSE_LINE_BYTES ||
+                if blk.byte_off < 0L || blk.byte_len <= 0L || blk.byte_len > HISTORY_MAX_OVERSIZED_LINE_BYTES ||
                 blk.byte_off > rec.indexed_size || blk.byte_len > rec.indexed_size - blk.byte_off {
                   let _ = fs::close(w, f)
                   return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
                 }
+                if blk.byte_len > HISTORY_MAX_PARSE_LINE_BYTES {
+                  let comp = OversizedLineCompactor::new()
+                  let blk_end = blk.byte_off + blk.byte_len
+                  match frames_opt {
+                    Some(frames) => {
+                      let unpack_fn = match zstd_unpack {
+                        Some(u) => u
+                        None => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("zstd_unpack_required")
+                        }
+                      }
+                      let fi = find_packed_frame(frames, blk.byte_off)
+                      let fi_end = find_packed_frame(frames, blk_end - 1L)
+                      let mut cur_fi = fi
+                      while cur_fi <= fi_end {
+                        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                          Some(r) => {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback(r)
+                          }
+                          None => ()
+                        }
+                        let cfr = frames[cur_fi]
+                        if cur_fi != cache_fi {
+                          cache_fi = -1
+                          cache_bytes = Bytes::new(0)
+                          match load_packed_frame(w, f, zst_stamp, cfr, unpack_fn) {
+                            Some(dec) => {
+                              cache_fi = cur_fi
+                              cache_bytes = dec
+                              zst_frames_decoded = zst_frames_decoded + 1
+                              source_bytes_read = source_bytes_read + cfr.packed
+                              zst_decompressed_bytes = zst_decompressed_bytes + dec.length().to_int64()
+                            }
+                            None => {
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
+                            }
+                          }
+                        }
+                        let seg_start = if blk.byte_off > cfr.from { blk.byte_off } else { cfr.from }
+                        let seg_end = if blk_end < cfr.from + cfr.size { blk_end } else { cfr.from + cfr.size }
+                        let src_off = (seg_start - cfr.from).to_int()
+                        let take_len = (seg_end - seg_start).to_int()
+                        if src_off < 0 || take_len <= 0 || src_off + take_len > cache_bytes.length() {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("zst_stitch_bounds")
+                        }
+                        let is_last = seg_end == blk_end
+                        let body_len = if is_last { take_len - 1 } else { take_len }
+                        if is_last && cache_bytes[src_off + take_len - 1] != (0x0A as Byte) {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                        }
+                        for j in 0..<body_len {
+                          if cache_bytes[src_off + j] == (0x0A as Byte) {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                          }
+                        }
+                        if body_len > 0 {
+                          comp.feed(cache_bytes, src_off, body_len)
+                        }
+                        cur_fi = cur_fi + 1
+                      }
+                    }
+                    None => {
+                      let mut pos = blk.byte_off
+                      while pos < blk_end {
+                        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                          Some(r) => {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback(r)
+                          }
+                          None => ()
+                        }
+                        let rem = blk_end - pos
+                        let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
+                        let chunk = match read_slice_exact(w, f, pos, take) {
+                          Ok(b) => b
+                          Err(e) => {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback(e)
+                          }
+                        }
+                        source_bytes_read = source_bytes_read + take.to_int64()
+                        let is_last = pos + take.to_int64() == blk_end
+                        let body_len = if is_last { take - 1 } else { take }
+                        if is_last && chunk[take - 1] != (0x0A as Byte) {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                        }
+                        for j in 0..<body_len {
+                          if chunk[j] == (0x0A as Byte) {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                          }
+                        }
+                        if body_len > 0 {
+                          comp.feed(chunk, 0, body_len)
+                        }
+                        pos = pos + take.to_int64()
+                      }
+                      match fs::file_metadata(w, f) {
+                        Ok(post) if (if trust_append_only { meta_same_or_appended(post, saved_meta) } else { meta_same_snapshot(post, saved_meta) }) => ()
+                        _ => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("file_changed")
+                        }
+                      }
+                    }
+                  }
+                  match comp.finish() {
+                    OversizedLineResult::Ambiguous(reason) => {
+                      let _ = fs::close(w, f)
+                      return HistorySidecarCollectResult::Fallback(reason)
+                    }
+                    OversizedLineResult::InvalidJson => {
+                      logical_bytes_scanned = logical_bytes_scanned + blk.byte_len
+                      blocks_read = blocks_read + 1
+                      if blk.entry_count != 0L {
+                        enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=true)
+                        let _ = fs::close(w, f)
+                        return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
+                      }
+                      continue
+                    }
+                    OversizedLineResult::Compacted(compacted) => {
+                      let record = match js_json::parse(compacted.skeleton) {
+                        Ok(r) => r
+                        Err(_) => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("line_exceeds_parse_limit")
+                        }
+                      }
+                      match classify_oversized_record(rt, compacted, record) {
+                        Err(e) => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback(e)
+                        }
+                        Ok(true) => {
+                          // All truncated fields are unread by `timeline_of`: evaluate exact match on <4 MiB skeleton.
+                          logical_bytes_scanned = logical_bytes_scanned + blk.byte_len
+                          blocks_read = blocks_read + 1
+                          let blk_state = match decode_read_state(blk.read_state) {
+                            Ok(s) => s
+                            Err(e) => {
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback(e)
+                            }
+                          }
+                          match (driver.parse_line)(rt, record, blk_state, out) {
+                            Ok(_) => ()
+                            Err(e) => {
+                              while out.length() > 0 { let _ = out.pop() }
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback(e)
+                            }
+                          }
+                          let mut cur_idx = base_idx + blk.start_entry.to_int()
+                          let want = room - rev_hits.length()
+                          let blk_ring : Array[HistStep] = []
+                          let blk_oldest = [0]
+                          let cancelled_now = match is_cancelled { Some(cf) => cf(); None => false }
+                          for ei in 0..<out.length() {
+                            if !stepper.keep_with(driver, cancelled_now) {
+                              while out.length() > 0 { let _ = out.pop() }
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback(match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                                Some(r) => r
+                                None => if stepper.expired { "deadline_exceeded" } else { "cancelled" }
+                              })
+                            }
+                            let e = out[ei]
+                            match history_text(e) {
+                              Some(ht) => if has(ht, words) {
+                                let at_ms = match e.at {
+                                  Some(a) => date_parse(a)
+                                  None => None
+                                }
+                                let raw_ex = match e.text_units {
+                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, words) } else { excerpt_units(ht, words) }
+                                  None => excerpt_units(ht, words)
+                                }
+                                if want > 0 {
+                                  let item = HistStep::{
+                                    index: cur_idx,
+                                    entry: e.kind,
+                                    tool: e.tool,
+                                    at: at_ms,
+                                    text_units: raw_ex,
+                                  }
+                                  if blk_ring.length() < want {
+                                    blk_ring.push(item)
+                                  } else {
+                                    blk_ring[blk_oldest[0]] = item
+                                    blk_oldest[0] = (blk_oldest[0] + 1) % want
+                                  }
+                                }
+                              }
+                              None => ()
+                            }
+                            cur_idx = cur_idx + 1
+                          }
+                          while out.length() > 0 { let _ = out.pop() }
+                          if cur_idx != base_idx + blk.start_entry.to_int() + blk.entry_count.to_int() {
+                            enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=true)
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
+                          }
+                          let n_blk = blk_ring.length()
+                          for k in 0..<n_blk {
+                            if rev_hits.length() >= room { break }
+                            let idx = if n_blk < want { n_blk - 1 - k } else { (blk_oldest[0] + want - 1 - k) % want }
+                            rev_hits.push(blk_ring[idx])
+                          }
+                          if rev_hits.length() >= room {
+                            stopped_early = true
+                            break
+                          }
+                          continue
+                        }
+                        Ok(false) => {
+                          if blk.byte_len > HISTORY_READ_OVERSIZED_BLOCK_CAP {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("oversized_block_read_cap")
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                let rlen = blk.byte_len.to_int()
                 let mut scan_bytes = Bytes::new(0)
                 let mut scan_off = 0
                 match frames_opt {

@@ -1,0 +1,355 @@
+// Pure-Pion unit tests for `history_oversized_line.pion` (zero C FFI calls):
+// streaming chunk-boundary invariance (1 B / 7 B / 64 KiB), UTF-8 scalar & escape &
+// surrogate-pair cut safety, hard bounds (1.5 GiB, 4 MiB skeleton, depth 128, key 4096 B),
+// leading-whitespace invariant, lone-surrogate / ill-formed UTF-8 fail-closed handling,
+// ignored-field tracking across key orders & duplicate-key last-wins, all-runtime guards,
+// and `HistoryBlockPacker::feed_oversized_compacted` + `RollingAnchor` parity.
+
+import "js_json"
+
+fn hol_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_oversized_line_test: " + msg)
+  }
+}
+
+fn hol_repeat(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn hol_compact_with_chunk_size(raw : Bytes, chunk_sz : Int) -> OversizedLineResult {
+  let comp = OversizedLineCompactor::new()
+  let mut pos = 0
+  while pos < raw.length() {
+    let rem = raw.length() - pos
+    let take = if rem < chunk_sz { rem } else { chunk_sz }
+    comp.feed(raw, pos, take)
+    pos = pos + take
+  }
+  comp.finish()
+}
+
+test "history_oversized_line: chunk boundary invariance and safe UTF-8/escape/surrogate cuts" {
+  // 1. Place a 4-byte UTF-8 emoji and a JSON surrogate pair right across the 65536-byte boundary.
+  //    Prefix of 65530 ASCII 'a' + 12-byte surrogate pair `\uD83D\uDE00` must NOT split the pair.
+  let pad_surr = hol_repeat("a", 65530)
+  let surr_json = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" +
+  pad_surr + "\\uD83D\\uDE00" + hol_repeat("z", 1024) + "\"}]}}"
+  let surr_bytes = surr_json.to_bytes()
+  let mut ref_skel = ""
+  for csz in [1, 7, 13, 4096, 65536, 262144] {
+    match hol_compact_with_chunk_size(surr_bytes, csz) {
+      OversizedLineResult::Compacted(c) => {
+        hol_expect(c.truncated_any, "surrogate line must record truncation for chunk=" + csz.to_string())
+        if ref_skel == "" {
+          ref_skel = c.skeleton
+        } else {
+          hol_expect(c.skeleton == ref_skel, "skeleton must be chunk-size invariant at chunk=" + csz.to_string())
+        }
+        let parsed = match js_json::parse(c.skeleton) {
+          Ok(v) => v
+          Err(e) => panic("compacted surrogate skeleton must parse cleanly: " + e)
+        }
+        let txt = match jv_string_of(jv_get(jv_arr_at(jv_get(jv_get(Some(parsed), "message"), "content"), 0), "text")) {
+          Some(s) => s
+          None => panic("missing text field")
+        }
+        hol_expect(txt.length() == 65530, "surrogate pair at boundary must be dropped atomically, got len=" + txt.length().to_string())
+      }
+      _ => panic("expected Compacted for surrogate boundary chunk=" + csz.to_string())
+    }
+  }
+
+  // 2. 3-byte UTF-8 CJK character straddling byte 65535..65537 must be dropped atomically.
+  let pad_u8 = hol_repeat("b", 65534)
+  let u8_json = "{\"k\":\"" + pad_u8 + "\u{4E2D}" + hol_repeat("c", 512) + "\"}"
+  match hol_compact_with_chunk_size(u8_json.to_bytes(), 3) {
+    OversizedLineResult::Compacted(c) => {
+      hol_expect(c.truncated_any, "utf8 line must truncate")
+      let parsed = match js_json::parse(c.skeleton) {
+        Ok(v) => v
+        Err(e) => panic("utf8 skeleton parse failed: " + e)
+      }
+      let txt = match jv_string_of(jv_get(Some(parsed), "k")) {
+        Some(s) => s
+        None => panic("missing k")
+      }
+      hol_expect(txt.length() == 65534, "3-byte utf8 char at boundary must not split, got=" + txt.length().to_string())
+    }
+    _ => panic("expected Compacted for utf8 boundary")
+  }
+
+  // 3. 2-byte escape `\"` straddling byte 65535..65536 must be dropped atomically.
+  let pad_esc = hol_repeat("d", 65535)
+  let esc_json = "{\"k\":\"" + pad_esc + "\\\"tail\"}"
+  match hol_compact_with_chunk_size(esc_json.to_bytes(), 5) {
+    OversizedLineResult::Compacted(c) => {
+      hol_expect(c.truncated_any, "escape line must truncate")
+      let parsed = match js_json::parse(c.skeleton) {
+        Ok(v) => v
+        Err(e) => panic("escape skeleton parse failed: " + e)
+      }
+      let txt = match jv_string_of(jv_get(Some(parsed), "k")) {
+        Some(s) => s
+        None => panic("missing k")
+      }
+      hol_expect(txt.length() == 65535, "escape at boundary must not split")
+    }
+    _ => panic("expected Compacted for escape boundary")
+  }
+}
+
+test "history_oversized_line: hard bounds, ambiguity fail-closed, and invalid JSON separation" {
+  // 1. Object key > 4096 bytes -> Ambiguous.
+  let long_key = "{\"type\":\"assistant\",\"" + hol_repeat("k", 4097) + "\":\"v\"}"
+  match hol_compact_with_chunk_size(long_key.to_bytes(), 1024) {
+    OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+    _ => panic("key > 4096 B must return Ambiguous")
+  }
+
+  // 2. Nesting depth > 128 -> Ambiguous.
+  let deep = hol_repeat("[", 129) + "1" + hol_repeat("]", 129)
+  match hol_compact_with_chunk_size(deep.to_bytes(), 64) {
+    OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+    _ => panic("depth > 128 must return Ambiguous")
+  }
+
+  // 3. Skeleton > 4 MiB -> Ambiguous (70 x 65 KiB strings -> ~4.5 MiB skeleton).
+  let big_skel_sb = StringBuilder::new()
+  let s65k = hol_repeat("x", 66000)
+  big_skel_sb.write_string("[")
+  for i in 0..<70 {
+    if i > 0 { big_skel_sb.write_string(",") }
+    big_skel_sb.write_string("\"")
+    big_skel_sb.write_string(s65k)
+    big_skel_sb.write_string("\"")
+  }
+  big_skel_sb.write_string("]")
+  match hol_compact_with_chunk_size(big_skel_sb.to_string().to_bytes(), 65536) {
+    OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+    _ => panic("skeleton > 4 MiB must return Ambiguous")
+  }
+
+  // 4. Leading-whitespace invariant: 64 KiB spaces + non-ws in tail -> Ambiguous.
+  let ws_tail = "{\"k\":\"" + hol_repeat(" ", 65540) + "needle\"}"
+  match hol_compact_with_chunk_size(ws_tail.to_bytes(), 4096) {
+    OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+    _ => panic("64 KiB whitespace + non-ws tail must return Ambiguous")
+  }
+  // Leading-whitespace runway: 65450 spaces + `<command-name>` near cut boundary -> Ambiguous.
+  let ws_runway = "{\"k\":\"" + hol_repeat(" ", 65450) + "<command-name>" + hol_repeat("x", 1024) + "\"}"
+  match hol_compact_with_chunk_size(ws_runway.to_bytes(), 4096) {
+    OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+    _ => panic("first non-ws within 128 B runway must return Ambiguous")
+  }
+  // All-whitespace kept + all-whitespace tail -> Compacted cleanly.
+  let ws_all = "{\"k\":\"" + hol_repeat(" ", 80000) + "\"}"
+  match hol_compact_with_chunk_size(ws_all.to_bytes(), 4096) {
+    OversizedLineResult::Compacted(c) => hol_expect(c.truncated_any, "all-ws string compacted")
+    _ => panic("all-ws string must compact cleanly")
+  }
+
+  // 5. Lone surrogates and ill-formed UTF-8 bytes are accepted by `js_json::parse`, so MUST be Ambiguous (never InvalidJson).
+  for amb_s in [
+    "{\"k\":\"\\uD800abc\"}",
+    "{\"k\":\"\\uD800\\n\"}",
+    "{\"k\":\"\\uDC00\"}",
+    "{\"k\":\"\\uD800\\uD800\"}",
+    "{\"n\":" + hol_repeat("9", 130) + "}",
+  ] {
+    match hol_compact_with_chunk_size(amb_s.to_bytes(), 3) {
+      OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+      _ => panic("must fail closed as Ambiguous (never InvalidJson): " + amb_s)
+    }
+  }
+  let bad_utf8 = Bytes::new(10)
+  bad_utf8[0] = 0x7B as Byte // {
+  bad_utf8[1] = 0x22 as Byte // "
+  bad_utf8[2] = 0x6B as Byte // k
+  bad_utf8[3] = 0x22 as Byte // "
+  bad_utf8[4] = 0x3A as Byte // :
+  bad_utf8[5] = 0x22 as Byte // "
+  bad_utf8[6] = 0xFF as Byte // ill-formed UTF-8
+  bad_utf8[7] = 0x22 as Byte // "
+  bad_utf8[8] = 0x7D as Byte // }
+  bad_utf8[9] = 0x20 as Byte // space
+  match hol_compact_with_chunk_size(bad_utf8, 2) {
+    OversizedLineResult::Ambiguous("line_exceeds_parse_limit") => ()
+    _ => panic("ill-formed UTF-8 inside string must return Ambiguous")
+  }
+
+  // 6. Definite invalid JSON (strictly rejected by `js_json::parse`) -> InvalidJson.
+  for inv_s in [
+    "not json at all",
+    "{\"k\":\"bad\\aescape\"}",
+    "{\"k\":\"raw\u{0001}ctrl\"}",
+    "{\"k\":1,}",
+    "{\"k\":1} trailing",
+  ] {
+    hol_expect(js_json::parse(inv_s).is_err(), "js_json::parse must reject: " + inv_s)
+    match hol_compact_with_chunk_size(inv_s.to_bytes(), 4) {
+      OversizedLineResult::InvalidJson => ()
+      _ => panic("expected InvalidJson for: " + inv_s)
+    }
+  }
+}
+
+test "history_oversized_line: ignored-field classification, duplicate-key last-wins, and runtime guards" {
+  let pad70k = hol_repeat("A", 70000)
+
+  // 1. Claude image `source.data` with `type` before `source` AND `source` before `type` -> Ok(true).
+  for img_json in [
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"" + pad70k + "\"}},{\"type\":\"text\",\"text\":\"SMALL_NEEDLE\"}]}}",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"source\":{\"data\":\"" + pad70k + "\",\"type\":\"base64\"},\"type\":\"image\"},{\"type\":\"text\",\"text\":\"SMALL_NEEDLE\"}]}}",
+    "{\"type\":\"user\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"u1\",\"content\":[{\"type\":\"image\",\"source\":{\"data\":\"" + pad70k + "\"}},{\"type\":\"text\",\"text\":\"SMALL_NEEDLE\"}]}]}}",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"brief thought\",\"signature\":\"" + pad70k + "\"}]}}",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"toolUseResult\":\"" + pad70k + "\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"SMALL_NEEDLE\"}]}}",
+  ] {
+    let c = match hol_compact_with_chunk_size(img_json.to_bytes(), 16384) {
+      OversizedLineResult::Compacted(x) => x
+      _ => panic("expected Compacted")
+    }
+    let rec = match js_json::parse(c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+    hol_expect(classify_oversized_record("claude", c, rec) == Ok(true), "ignored claude field must return Ok(true)")
+  }
+
+  // 2. Duplicate-key last-wins: `type: "image"` overridden by `type: "text"` with truncated `text` -> Ok(false).
+  let dup_json = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"image\",\"text\":\"" + pad70k + "\",\"type\":\"text\"}]}}"
+  let dup_c = match hol_compact_with_chunk_size(dup_json.to_bytes(), 8192) {
+    OversizedLineResult::Compacted(x) => x
+    _ => panic("expected Compacted for dup_json")
+  }
+  let dup_rec = match js_json::parse(dup_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("claude", dup_c, dup_rec) == Ok(false), "duplicate type override must NOT be ignored")
+
+  // 3. Claude searchable `tool_result` text -> Ok(false) (must force unindexed = 1).
+  let tr_json = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"HEAD_NEEDLE " + pad70k + "\"}]}}"
+  let tr_c = match hol_compact_with_chunk_size(tr_json.to_bytes(), 8192) {
+    OversizedLineResult::Compacted(x) => x
+    _ => panic("expected Compacted for tool_result")
+  }
+  let tr_rec = match js_json::parse(tr_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("claude", tr_c, tr_rec) == Ok(false), "searchable tool_result must return Ok(false)")
+
+  // 4. Codex `reasoning.encrypted_content` -> Ok(true); Codex `custom_tool_call` `exec` -> Err;
+  //    Codex user message starting with `<` or `#` -> Err; plain user message -> Ok(false).
+  let cdx_enc = "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"short\"}],\"encrypted_content\":\"" + pad70k + "\"}}"
+  let cdx_enc_c = match hol_compact_with_chunk_size(cdx_enc.to_bytes(), 8192) { OversizedLineResult::Compacted(x) => x; _ => panic("cdx enc") }
+  let cdx_enc_r = match js_json::parse(cdx_enc_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("codex", cdx_enc_c, cdx_enc_r) == Ok(true), "codex encrypted_content ignored")
+
+  let cdx_exec = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"c1\",\"input\":\"tools.a({})\\n// " + pad70k + "\"}}"
+  let cdx_exec_c = match hol_compact_with_chunk_size(cdx_exec.to_bytes(), 8192) { OversizedLineResult::Compacted(x) => x; _ => panic("cdx exec") }
+  let cdx_exec_r = match js_json::parse(cdx_exec_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("codex", cdx_exec_c, cdx_exec_r) == Err("line_exceeds_parse_limit"), "codex exec must fail closed")
+
+  let cdx_wrap = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<wrap>" + pad70k + "</wrap>\"}]}}"
+  let cdx_wrap_c = match hol_compact_with_chunk_size(cdx_wrap.to_bytes(), 8192) { OversizedLineResult::Compacted(x) => x; _ => panic("cdx wrap") }
+  let cdx_wrap_r = match js_json::parse(cdx_wrap_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("codex", cdx_wrap_c, cdx_wrap_r) == Err("line_exceeds_parse_limit"), "codex wrapped user message must fail closed")
+
+  // 5. Grok user `<user_query>` with whitespace-only body -> Err; with real text -> Ok(false).
+  let grok_ws = "{\"type\":\"user\",\"prompt_index\":0,\"content\":\"<user_query>\\n" + hol_repeat(" ", 70000) + "</user_query>\"}"
+  let grok_ws_c = match hol_compact_with_chunk_size(grok_ws.to_bytes(), 8192) { OversizedLineResult::Compacted(x) => x; _ => panic("grok ws") }
+  let grok_ws_r = match js_json::parse(grok_ws_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("grok", grok_ws_c, grok_ws_r) == Err("line_exceeds_parse_limit"), "grok empty <user_query> body must fail closed")
+
+  let grok_ok = "{\"type\":\"user\",\"prompt_index\":0,\"content\":\"<user_query>\\nreal question " + pad70k + "</user_query>\"}"
+  let grok_ok_c = match hol_compact_with_chunk_size(grok_ok.to_bytes(), 8192) { OversizedLineResult::Compacted(x) => x; _ => panic("grok ok") }
+  let grok_ok_r = match js_json::parse(grok_ok_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("grok", grok_ok_c, grok_ok_r) == Ok(false), "grok non-empty user query allowed")
+
+  // 6. Critical control key truncated (`call_id` > 64 KiB) -> Err.
+  let big_cid = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"" + pad70k + "\",\"output\":\"ok\"}}"
+  let big_cid_c = match hol_compact_with_chunk_size(big_cid.to_bytes(), 8192) { OversizedLineResult::Compacted(x) => x; _ => panic("big cid") }
+  let big_cid_r = match js_json::parse(big_cid_c.skeleton) { Ok(v) => v; Err(e) => panic(e) }
+  hol_expect(classify_oversized_record("codex", big_cid_c, big_cid_r) == Err("line_exceeds_parse_limit"), "truncated call_id must fail closed")
+}
+
+fn hol_parse_claude(
+  _runtime : String,
+  record : js_json::JValue,
+  _state : ReadState,
+  out : Array[Entry],
+) -> Result[Unit, String] {
+  let rj = Some(record)
+  let ty = match jv_string_of(jv_get(rj, "type")) { Some(s) => s; None => "" }
+  if ty != "user" && ty != "assistant" {
+    return Ok(())
+  }
+  match jv_get(jv_get(rj, "message"), "content") {
+    Some(js_json::JValue::Arr(blocks)) => {
+      for i in 0..<blocks.length() {
+        let b = Some(blocks[i])
+        match jv_string_of(jv_get(b, "type")) {
+          Some("text") => {
+            match jv_string_of(jv_get(b, "text")) {
+              Some(t) if t.length() > 0 => out.push(make_entry(None, ty, t))
+              _ => ()
+            }
+          }
+          Some("tool_result") => {
+            match jv_string_of(jv_get(b, "content")) {
+              Some(t) => out.push(make_entry(None, "tool_result", t))
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+test "history_oversized_line: packer feed_oversized_compacted and RollingAnchor clone/feed_array parity" {
+  let pad70k = hol_repeat("Q", 70000)
+  let packer = HistoryBlockPacker::new("claude", hol_parse_claude, 0L, ReadState::new(), true)
+
+  // 1. Noise line skipped with 0 blocks, 0 entries.
+  let noise = "{\"type\":\"progress\",\"data\":\"" + pad70k + "\"}"
+  let noise_res = hol_compact_with_chunk_size(noise.to_bytes(), 8192)
+  hol_expect(packer.feed_oversized_compacted(0L, 40000000L, noise_res).is_ok(), "noise ok")
+  hol_expect(packer.cur_idx == 0L && packer.staged_blocks.length() == 0, "noise skipped cleanly")
+
+  // 2. Ignored base64 image + small text -> standalone block with unindexed = false and grams populated.
+  let img_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"" + pad70k + "\"}},{\"type\":\"text\",\"text\":\"OVER_B64_TOK\"}]}}"
+  let img_res = hol_compact_with_chunk_size(img_line.to_bytes(), 8192)
+  hol_expect(packer.feed_oversized_compacted(40000000L, 35000000L, img_res).is_ok(), "image ok")
+  hol_expect(packer.cur_idx == 1L && packer.staged_blocks.length() == 1, "image emitted 1 block")
+  hol_expect(!packer.staged_blocks[0].unindexed && packer.staged_blocks[0].grams.length() > 0, "image block unindexed=false with grams")
+  hol_expect(packer.staged_blocks[0].byte_off == 40000000L && packer.staged_blocks[0].byte_len == 35000000L, "exact byte range")
+
+  // 3. Searchable truncated tool_result -> standalone block with unindexed = true and 0 grams.
+  let tr_line = "{\"type\":\"user\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"id1\",\"content\":\"OVER_TR_TOK " + pad70k + "\"}]}}"
+  let tr_res = hol_compact_with_chunk_size(tr_line.to_bytes(), 8192)
+  hol_expect(packer.feed_oversized_compacted(75000000L, 36000000L, tr_res).is_ok(), "tool_result ok")
+  hol_expect(packer.cur_idx == 2L && packer.staged_blocks.length() == 2, "tool_result emitted 1 block")
+  hol_expect(packer.staged_blocks[1].unindexed && packer.staged_blocks[1].grams.length() == 0, "tool_result block unindexed=true")
+
+  // 4. RollingAnchor clone + feed_array matches direct RollingAnchor::feed bit-for-bit.
+  let total = 150000
+  let raw = Bytes::new(total)
+  for i in 0..<total {
+    raw[i] = ((i * 41 + 7) & 0xFF) as Byte
+  }
+  let a1 = RollingAnchor::new()
+  a1.feed(raw, 0, 50000)
+  let snap = a1.clone()
+  let arr : Array[Byte] = []
+  for i in 50000..<total {
+    arr.push(raw[i])
+  }
+  a1.feed_array(arr)
+  let a2 = RollingAnchor::new()
+  a2.feed(raw, 0, total)
+  hol_expect(a1.crcs() == a2.crcs() && a1.total_len == a2.total_len, "feed_array matches feed")
+  let a_prefix = RollingAnchor::new()
+  a_prefix.feed(raw, 0, 50000)
+  hol_expect(snap.crcs() == a_prefix.crcs() && snap.total_len == a_prefix.total_len, "clone preserves pre-tail snapshot")
+}

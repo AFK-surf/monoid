@@ -176,6 +176,8 @@ fn HistorySidecarWorkerState::finish_indexed_racy_retry(
   }
 }
 
+let HISTORY_SIDECAR_PERM_ERRORS_VERSION : Int = 2
+
 fn history_perm_errors_path(data : String) -> String {
   builders_search::history_sidecar_dir(data) + "/" + HISTORY_SIDECAR_PERM_ERRORS_FILE
 }
@@ -220,7 +222,7 @@ fn HistorySidecarWorkerState::ensure_perm_errors_loaded(self : HistorySidecarWor
     Some(base_codec::Json::Str(s)) => s
     _ => return
   }
-  if ver != 1 || fmt != builders_search::HISTORY_SIDECAR_FORMAT_VERSION || parser != builders_search::HISTORY_PARSER_TAG { return }
+  if ver != HISTORY_SIDECAR_PERM_ERRORS_VERSION || fmt != builders_search::HISTORY_SIDECAR_FORMAT_VERSION || parser != builders_search::HISTORY_PARSER_TAG { return }
   match base_codec::json_get(parsed, "entries") {
     Some(base_codec::Json::Arr(arr)) => {
       for item in arr {
@@ -262,7 +264,7 @@ fn HistorySidecarWorkerState::save_perm_errors_if_dirty(self : HistorySidecarWor
     }
   }
   let body = base_codec::json_stringify(base_codec::json_obj([
-    ("v", base_codec::json_int(1)),
+    ("v", base_codec::json_int(HISTORY_SIDECAR_PERM_ERRORS_VERSION)),
     ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_VERSION)),
     ("parser", base_codec::json_str(builders_search::HISTORY_PARSER_TAG)),
     ("entries", base_codec::json_arr(entries)),

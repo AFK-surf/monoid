@@ -552,9 +552,12 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
   let mut big_chunk = "0123456789abcdef"
   for _ in 0..<10 { big_chunk = big_chunk + big_chunk }
   let ovf_sb = StringBuilder::new()
-  ovf_sb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"")
+  ovf_sb.write_string("{\"type\":\"assistant\",\"")
+  // Key > 4096 bytes inside a >32 MiB line triggers fail-closed `line_exceeds_parse_limit`.
+  ovf_sb.write_string(big_chunk)
+  ovf_sb.write_string("\":\"")
   for _ in 0..<2049 { ovf_sb.write_string(big_chunk) }
-  ovf_sb.write_string("\"}]}}\n")
+  ovf_sb.write_string("\"}\n")
   rhs_write(ovf_p, ovf_sb.to_string())
   debug_assert(match sql_db::file_stat_of(ovf_p) { Some(s) => s.1 > 33554432L; None => false }, "ovf.jsonl > 32 MiB")
   let db3 = rhsext_seed_store(d3, "ok", "ok")
@@ -597,7 +600,7 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
   // Stale parser tag in history-perm-errors.json fails open as empty map.
   let (bz_fid, bz_sz, bz_mt) = match sql_db::file_stat_of(bad_zst) { Some(s) => s; None => panic("stat bad_zst") }
   let stale_json = base_codec::json_stringify(base_codec::json_obj([
-    ("v", base_codec::json_int(1)),
+    ("v", base_codec::json_int(HISTORY_SIDECAR_PERM_ERRORS_VERSION)),
     ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_VERSION)),
     ("parser", base_codec::json_str("old_parser_v0")),
     ("entries", base_codec::json_arr([
