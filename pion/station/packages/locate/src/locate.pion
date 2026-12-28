@@ -90,34 +90,24 @@ fn id_key(id : base_codec::Json) -> String {
   sql_db::stringify_json(id)
 }
 
-fn ordered_sources(
-  r : Map[String, base_codec::Json],
-  rows : Array[Map[String, base_codec::Json]],
+fn ordered_source_values(
+  current_id : Option[String],
+  fallback_runtime : String,
+  fallback_profile : Option[String],
+  rows : Array[Source],
 ) -> Array[Option[Source]] {
-  let current_id = text_opt(r.get("runtime_session_id"))
-  let make_source = fn(s : Map[String, base_codec::Json]) -> Source {
-    let sid = match text_opt(s.get("id")) {
-      Some(v) => v
-      None => ""
-    }
-    let srt = match text_opt(s.get("runtime")) {
-      Some(v) => v
-      None => ""
-    }
-    Source::{ id: sid, runtime: srt, profile: text_opt(s.get("profile")) }
-  }
   let sources : Array[Option[Source]] = []
   match current_id {
     None => {
       for i in 0..<rows.length() {
-        sources.push(Some(make_source(rows[i])))
+        sources.push(Some(rows[i]))
       }
     }
     Some(cid) => {
       let mut current : Option[Source] = None
       let marked = rows.length() > HISTORY_BATCH
       for i in 0..<rows.length() {
-        let s = make_source(rows[i])
+        let s = rows[i]
         if s.id == cid {
           match current {
             None => current = Some(s)
@@ -132,18 +122,38 @@ fn ordered_sources(
       }
       let tail = match current {
         Some(c) => c
-        None => {
-          let rrt = match text_opt(r.get("runtime")) {
-            Some(v) => v
-            None => ""
-          }
-          Source::{ id: cid, runtime: rrt, profile: text_opt(r.get("profile")) }
-        }
+        None => Source::{ id: cid, runtime: fallback_runtime, profile: fallback_profile }
       }
       sources.push(Some(tail))
     }
   }
   sources
+}
+
+fn ordered_sources(
+  r : Map[String, base_codec::Json],
+  rows : Array[Map[String, base_codec::Json]],
+) -> Array[Option[Source]] {
+  let current_id = text_opt(r.get("runtime_session_id"))
+  let fallback_runtime = match text_opt(r.get("runtime")) {
+    Some(v) => v
+    None => ""
+  }
+  let fallback_profile = text_opt(r.get("profile"))
+  let typed : Array[Source] = []
+  for i in 0..<rows.length() {
+    let s = rows[i]
+    let sid = match text_opt(s.get("id")) {
+      Some(v) => v
+      None => ""
+    }
+    let srt = match text_opt(s.get("runtime")) {
+      Some(v) => v
+      None => ""
+    }
+    typed.push(Source::{ id: sid, runtime: srt, profile: text_opt(s.get("profile")) })
+  }
+  ordered_source_values(current_id, fallback_runtime, fallback_profile, typed)
 }
 
 /// A session's runtime sessions (`historyRuntimeSources`), empty when the session is absent.

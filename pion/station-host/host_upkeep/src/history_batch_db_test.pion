@@ -1,0 +1,462 @@
+// Real-SQLite regression tests for batched history runtime sources (`locate::batch_history_sources`)
+// and page-batched history search (`builders_search::hist_step_prod`) with strict
+// `(data_version, total_changes)` invalidation on concurrent and same-connection writes.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn hbt_must[T, E](r : Result[T, E], msg : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(_) => panic("history_batch_db_test: " + msg)
+  }
+}
+
+fn hbt_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-hbt-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn hbt_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn hbt_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+}
+
+fn hbt_insert_session(
+  db : sql_db::Db,
+  key : String,
+  runtime : String,
+  profile : String,
+  rsid : Option[String],
+  ws : String,
+  ts : Int64,
+  original_runtime~ : Option[String] = None,
+) -> Unit {
+  let rsid_j = match rsid {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  let orig_j = match original_runtime {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  let _ = hbt_must(
+    db.run(
+      "INSERT INTO sessions (key, connect, scope, title, runtime, original_runtime, profile, runtime_session_id, workspace, cwd, token, created_at, last_active_at, ws) VALUES (?1, 'c1', 's1', ?2, ?3, ?4, ?5, ?6, '/w', '/w', ?7, ?8, ?8, ?9)",
+      [
+        base_codec::json_str(key),
+        base_codec::json_str("Title " + key),
+        base_codec::json_str(runtime),
+        orig_j,
+        base_codec::json_str(profile),
+        rsid_j,
+        base_codec::json_str("tok-" + key),
+        sql_db::int64_to_json(ts),
+        base_codec::json_str(ws),
+      ],
+    ),
+    "insert session " + key,
+  )
+}
+
+fn hbt_insert_rs(
+  db : sql_db::Db,
+  session_key : String,
+  id : String,
+  profile : Option[String],
+  at : Int64,
+  runtime : Option[String],
+) -> Unit {
+  let prof_j = match profile {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  let rt_j = match runtime {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  let _ = hbt_must(
+    db.run(
+      "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5)",
+      [
+        base_codec::json_str(session_key),
+        base_codec::json_str(id),
+        prof_j,
+        sql_db::int64_to_json(at),
+        rt_j,
+      ],
+    ),
+    "insert runtime_session " + session_key + "/" + id,
+  )
+}
+
+fn hbt_open_all_sources(db : sql_db::Db, key : base_codec::Json) -> Array[Option[locate::Source]] {
+  let rs = hbt_must(locate::HistoryRuntimeSources::open(db, key), "open HistoryRuntimeSources")
+  let out : Array[Option[locate::Source]] = []
+  while !rs.is_done() {
+    let page = hbt_must(rs.next_page(), "next_page")
+    for item in page {
+      out.push(item)
+    }
+  }
+  rs.close()
+  out
+}
+
+fn hbt_sources_eq(a : Array[Option[locate::Source]], b : Array[Option[locate::Source]]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    match (a[i], b[i]) {
+      (None, None) => ()
+      (Some(x), Some(y)) => {
+        if x.id != y.id || x.runtime != y.runtime || x.profile != y.profile {
+          return false
+        }
+      }
+      _ => return false
+    }
+  }
+  true
+}
+
+fn hbt_run_history_search(
+  db : sql_db::Db,
+  root : String,
+  words : Array[String],
+  ws : String,
+  limit : Int,
+) -> (Result[Option[String], String], builders_search::HistStats) {
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/", cache_dirs=true)
+  let asker = builders_search::Asker::{ workspace: ws, home: true, scopes: ["write"] }
+  let now = host_shim::now_ms()
+  let st = builders_search::HistoriesStepper::new(root, "/", words, asker, limit, 0, now, until_ms=Some(now + 60000L))
+  while true {
+    match builders_search::hist_step_prod(st, db, client, finder, false) {
+      builders_search::HistStepResult::Yielded => ()
+      builders_search::HistStepResult::Finished(v) => return (Ok(v), st.stats())
+      builders_search::HistStepResult::Failed(e) => return (Err(e), st.stats())
+    }
+  }
+  (Ok(None), st.stats())
+}
+
+fn hbt_hit_sessions(res : Option[String]) -> Array[String] {
+  let out : Array[String] = []
+  let raw = match res {
+    Some(s) => s
+    None => return out
+  }
+  let obj = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic("invalid history search JSON: " + e)
+  }
+  match base_codec::json_get(obj, "hits") {
+    Some(base_codec::Json::Arr(hits)) => {
+      for h in hits {
+        match base_codec::json_get(h, "session") {
+          Some(base_codec::Json::Str(s)) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+test "locate::batch_history_sources matches HistoryRuntimeSources::open across empty, missing, multi, dedup, overflow, and max_rows cap" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = hbt_tmp("locate-batch")
+  let db_path = root + "/stillfail.db"
+  let db = hbt_must(sql_db::Db::create(db_path), "create db")
+  let _ = hbt_must(station_store::init_schema(db, 1), "init_schema")
+
+  // Empty keys and empty DB.
+  match hbt_must(locate::batch_history_sources(db, []), "empty keys") {
+    Some(m) => debug_assert(m.length() == 0, "empty keys -> empty map")
+    None => panic("empty keys must not fallback")
+  }
+  match hbt_must(locate::batch_history_sources(db, [base_codec::json_str("missing-1")]), "empty db missing") {
+    Some(m) => debug_assert(m.length() == 0, "missing session omitted")
+    None => panic("missing session must not fallback")
+  }
+
+  // Unrepresentable JSON key falls back cleanly to Ok(None).
+  match hbt_must(locate::batch_history_sources(db, [base_codec::json_arr([])]), "array key") {
+    None => ()
+    Some(_) => panic("non-scalar key must return Ok(None)")
+  }
+
+  // Seed diverse sessions:
+  // s-empty: no runtime_sessions and null runtime_session_id -> []
+  hbt_insert_session(db, "s-empty", "claude", "p1", None, "ws1", 100L)
+  // s-cur-only: no runtime_sessions row, current_id falls back to session runtime/profile
+  hbt_insert_session(db, "s-cur-only", "agy", "p2", Some("cur-only"), "ws1", 101L)
+  // s-multi: 3 runtime_sessions rows, current_id is the first row -> moved to tail without None marker;
+  // row 2 has NULL runtime -> inherits original_runtime; row 3 has explicit runtime.
+  hbt_insert_session(db, "s-multi", "claude", "p1", Some("r1"), "ws1", 102L, original_runtime=Some("codex"))
+  hbt_insert_rs(db, "s-multi", "r1", Some("p1"), 10L, Some("claude"))
+  hbt_insert_rs(db, "s-multi", "r2", None, 20L, None)
+  hbt_insert_rs(db, "s-multi", "r3", Some("p2"), 30L, Some("cursor"))
+  // s-no-cur: runtime_sessions rows with null runtime_session_id
+  hbt_insert_session(db, "s-no-cur", "cursor", "p1", None, "ws1", 103L)
+  hbt_insert_rs(db, "s-no-cur", "a1", Some("p1"), 1L, None)
+  hbt_insert_rs(db, "s-no-cur", "a2", Some("p2"), 2L, Some("agy"))
+  // s-overflow: 130 runtime_sessions rows (> 128) -> Overflow
+  hbt_insert_session(db, "s-overflow", "claude", "p1", Some("ov-5"), "ws1", 104L)
+  for i in 0..<130 {
+    hbt_insert_rs(db, "s-overflow", "ov-" + i.to_string(), Some("p1"), 1000L + i.to_int64(), Some("claude"))
+  }
+
+  let keys = [
+    base_codec::json_str("s-missing"),
+    base_codec::json_str("s-empty"),
+    base_codec::json_str("s-cur-only"),
+    base_codec::json_str("s-multi"),
+    base_codec::json_str("s-no-cur"),
+    base_codec::json_str("s-overflow"),
+    base_codec::json_str("s-multi"), // duplicate key in input
+  ]
+  let batch = match hbt_must(locate::batch_history_sources(db, keys), "batch query") {
+    Some(m) => m
+    None => panic("expected Some batch map")
+  }
+  debug_assert(batch.get(sql_db::stringify_json(base_codec::json_str("s-missing"))).is_none(), "s-missing absent")
+
+  let inline_names = ["s-empty", "s-cur-only", "s-multi", "s-no-cur"]
+  for name in inline_names {
+    let kj = base_codec::json_str(name)
+    let ks = sql_db::stringify_json(kj)
+    let want = hbt_open_all_sources(db, kj)
+    match batch.get(ks) {
+      Some(locate::BatchHistorySource::Inline(got)) => {
+        debug_assert(hbt_sources_eq(got, want), "1:1 parity mismatch for " + name)
+      }
+      _ => panic("expected Inline for " + name)
+    }
+  }
+  match batch.get(sql_db::stringify_json(base_codec::json_str("s-overflow"))) {
+    Some(locate::BatchHistorySource::Overflow) => ()
+    _ => panic("expected Overflow for s-overflow")
+  }
+
+  // Verify s-multi ordering explicitly: [r2(codex), r3(cursor), r1(claude)]
+  match batch.get(sql_db::stringify_json(base_codec::json_str("s-multi"))) {
+    Some(locate::BatchHistorySource::Inline(ss)) => {
+      debug_assert(ss.length() == 3, "s-multi has 3 sources")
+      match (ss[0], ss[1], ss[2]) {
+        (Some(s0), Some(s1), Some(s2)) => {
+          debug_assert(s0.id == "r2" && s0.runtime == "codex", "r2 inherited original_runtime")
+          debug_assert(s1.id == "r3" && s1.runtime == "cursor", "r3 explicit runtime")
+          debug_assert(s2.id == "r1" && s2.runtime == "claude", "current r1 moved to tail")
+        }
+        _ => panic("s-multi must have no None markers")
+      }
+    }
+    _ => panic("expected Inline for s-multi")
+  }
+
+  // Page-level max_rows cap exceeded -> returns Ok(None) for whole-page fallback.
+  match hbt_must(locate::batch_history_sources(db, keys, max_rows=50), "max_rows cap") {
+    None => ()
+    Some(_) => panic("exceeding max_rows must return Ok(None)")
+  }
+
+  db.close()
+  hbt_cleanup(root)
+}
+
+test "builders_search::hist_step_prod multi-page (>128) parity and bounded SQL count" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = hbt_tmp("multi-page")
+  debug_assert(station_sys::mkdir_p(root + "/transcripts/agy"), "mkdir agy")
+  debug_assert(station_sys::mkdir_p(root + "/transcripts/cursor"), "mkdir cursor")
+  let db_path = root + "/stillfail.db"
+  let db = hbt_must(sql_db::Db::create(db_path), "create db")
+  let _ = hbt_must(station_store::init_schema(db, 1), "init_schema")
+
+  // Seed 160 sessions across 2 pages (128 + 32); hits on page 0 (sess-150, sess-40) and page 1 (sess-10, sess-0).
+  let total = 160
+  let _ = hbt_must(
+    db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        for i in 0..<total {
+          let key = "sess-" + i.to_string()
+          let rt = if (i % 2) == 0 { "agy" } else { "cursor" }
+          let rsid = "rs-" + i.to_string()
+          hbt_insert_session(tx, key, rt, "p1", Some(rsid), "ws-mp", 1000L + i.to_int64())
+          hbt_insert_rs(tx, key, rsid, Some("p1"), 1000L + i.to_int64(), Some(rt))
+        }
+        Ok(())
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ),
+    "seed 160 sessions",
+  )
+
+  let hit_ids = [150, 40, 10, 0]
+  for idx in hit_ids {
+    let rt = if (idx % 2) == 0 { "agy" } else { "cursor" }
+    let body = "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"contains unique_needle_token_mp in " + idx.to_string() + "\"}\n"
+    hbt_write(root + "/transcripts/" + rt + "/rs-" + idx.to_string() + ".jsonl", body)
+  }
+  // Also add non-matching files on both pages.
+  for idx in [155, 100, 25, 5] {
+    let rt = if (idx % 2) == 0 { "agy" } else { "cursor" }
+    hbt_write(root + "/transcripts/" + rt + "/rs-" + idx.to_string() + ".jsonl", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"ordinary chatter\"}\n")
+  }
+
+  let sql_count = [0]
+  db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _ms : Int) -> Unit {
+    sql_count[0] = sql_count[0] + 1
+  }))
+
+  let (res, stats) = hbt_run_history_search(db, root, ["unique_needle_token_mp"], "ws-mp", 20)
+  let payload = match res {
+    Ok(v) => v
+    Err(e) => panic("multi-page search failed: " + e)
+  }
+  let got = hbt_hit_sessions(payload)
+  debug_assert(stats.total_sessions == total && stats.sessions == total, "visited all 160 sessions")
+  debug_assert(got.length() == 4, "expected 4 hits across 2 pages, got " + got.length().to_string())
+  debug_assert(
+    got[0] == "sess-150" && got[1] == "sess-40" && got[2] == "sess-10" && got[3] == "sess-0",
+    "exact descending last_active_at hit order across pages",
+  )
+  // Unbatched 160 sessions would run > 480 SQL queries; page batching keeps it far below 60.
+  debug_assert(sql_count[0] < 60, "expected batched SQL count < 60, got " + sql_count[0].to_string())
+
+  db.close()
+  hbt_cleanup(root)
+}
+
+test "builders_search::hist_step_prod invalidates page batch immediately on cross-conn and same-conn ws, handed_over, and runtime_sessions mutations" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = hbt_tmp("inval")
+  debug_assert(station_sys::mkdir_p(root + "/transcripts/agy"), "mkdir agy")
+  let db_path = root + "/stillfail.db"
+  let db_init = hbt_must(sql_db::Db::create(db_path), "create db")
+  let _ = hbt_must(station_store::init_schema(db_init, 1), "init_schema")
+  let _ = db_init.set_journal_wal()
+  for i in 0..<16 {
+    let key = "s-" + i.to_string()
+    let ws = if i == 10 { "handed:ws-inv" } else { "ws-inv" }
+    hbt_insert_session(db_init, key, "agy", "p1", Some("rs-" + i.to_string()), ws, 1000L + i.to_int64())
+    hbt_insert_rs(db_init, key, "rs-" + i.to_string(), Some("p1"), 1000L + i.to_int64(), Some("agy"))
+  }
+  db_init.close()
+
+  let db_r = hbt_must(sql_db::Db::attach(db_path, wait_ms=5000), "attach reader")
+  let db_w = hbt_must(sql_db::Db::attach(db_path, wait_ms=5000), "attach writer")
+
+  // Case 1: Cross-connection UPDATE sessions.ws mid-page -> data_version invalidates cache -> visibility error.
+  let run_with_mutation = fn(
+    words : Array[String],
+    mutate_at_step : Int,
+    mutate : () -> Unit,
+  ) -> Result[Option[String], String] {
+    let client = builders_core::ShellClient::new()
+    let finder = locate::Finder::new(client, "/", cache_dirs=true)
+    let asker = builders_search::Asker::{ workspace: "ws-inv", home: true, scopes: ["write"] }
+    let now = host_shim::now_ms()
+    let st = builders_search::HistoriesStepper::new(root, "/", words, asker, 20, 0, now, until_ms=Some(now + 60000L))
+    let mut step = 0
+    while true {
+      if step == mutate_at_step {
+        mutate()
+      }
+      match builders_search::hist_step_prod(st, db_r, client, finder, false) {
+        builders_search::HistStepResult::Yielded => step = step + 1
+        builders_search::HistStepResult::Finished(v) => return Ok(v)
+        builders_search::HistStepResult::Failed(e) => return Err(e)
+      }
+    }
+    Ok(None)
+  }
+
+  // Sessions are ordered DESC: s-15 (idx 0), s-14 (idx 1), ..., s-10 (idx 5), ..., s-0 (idx 15).
+  // After step 3, page 0 batch is loaded and warm; mutate s-12 (not yet visited) on writer conn.
+  let r1 = run_with_mutation(
+    ["absent_tok"],
+    3,
+    fn() -> Unit {
+      let _ = hbt_must(db_w.run("UPDATE sessions SET ws = 'other-ws' WHERE key = 's-12'", []), "cross ws update")
+    },
+  )
+  debug_assert(r1 == Err("the session changed while searching; search again"), "case 1 cross-conn ws invalidation")
+  let _ = hbt_must(db_w.run("UPDATE sessions SET ws = 'ws-inv' WHERE key = 's-12'", []), "restore s-12")
+
+  // Case 2: Cross-connection INSERT INTO handed_over for handed:ws-inv session s-10 mid-page.
+  let r2 = run_with_mutation(
+    ["absent_tok"],
+    3,
+    fn() -> Unit {
+      let _ = hbt_must(db_w.run("INSERT INTO handed_over (session, station, at) VALUES ('s-10', 'st2', 2000)", []), "cross handed_over insert")
+    },
+  )
+  debug_assert(r2 == Err("the session changed while searching; search again"), "case 2 cross-conn handed_over invalidation")
+  let _ = hbt_must(db_w.run("DELETE FROM handed_over WHERE session = 's-10'", []), "restore handed_over")
+
+  // Case 3: Same-connection UPDATE sessions.ws mid-page -> total_changes invalidates cache.
+  let r3 = run_with_mutation(
+    ["absent_tok"],
+    3,
+    fn() -> Unit {
+      let _ = hbt_must(db_r.run("UPDATE sessions SET ws = 'other-ws' WHERE key = 's-11'", []), "same-conn ws update")
+    },
+  )
+  debug_assert(r3 == Err("the session changed while searching; search again"), "case 3 same-conn ws invalidation")
+  let _ = hbt_must(db_r.run("UPDATE sessions SET ws = 'ws-inv' WHERE key = 's-11'", []), "restore s-11")
+
+  // Case 4: Cross-connection INSERT INTO runtime_sessions mid-page -> cache invalidates and finds new transcript.
+  hbt_write(root + "/transcripts/agy/rs-fresh-cross.jsonl", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"fresh_cross_conn_hit_tok\"}\n")
+  let r4 = run_with_mutation(
+    ["fresh_cross_conn_hit_tok"],
+    3,
+    fn() -> Unit {
+      hbt_insert_rs(db_w, "s-5", "rs-fresh-cross", Some("p1"), 5000L, Some("agy"))
+    },
+  )
+  let hits4 = match r4 {
+    Ok(v) => hbt_hit_sessions(v)
+    Err(e) => panic("case 4 failed: " + e)
+  }
+  debug_assert(hits4.length() == 1 && hits4[0] == "s-5", "case 4 cross-conn runtime_sessions invalidation found s-5")
+
+  // Case 5: Same-connection INSERT INTO runtime_sessions mid-page -> total_changes invalidates and finds new transcript.
+  hbt_write(root + "/transcripts/agy/rs-fresh-same.jsonl", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"fresh_same_conn_hit_tok\"}\n")
+  let r5 = run_with_mutation(
+    ["fresh_same_conn_hit_tok"],
+    3,
+    fn() -> Unit {
+      hbt_insert_rs(db_r, "s-4", "rs-fresh-same", Some("p1"), 6000L, Some("agy"))
+    },
+  )
+  let hits5 = match r5 {
+    Ok(v) => hbt_hit_sessions(v)
+    Err(e) => panic("case 5 failed: " + e)
+  }
+  debug_assert(hits5.length() == 1 && hits5[0] == "s-4", "case 5 same-conn runtime_sessions invalidation found s-4")
+
+  db_r.close()
+  db_w.close()
+  hbt_cleanup(root)
+}

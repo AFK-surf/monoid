@@ -120,6 +120,21 @@ struct MissWait {
   wait_ms : Int64
 }
 
+/// Cached directory listing for flat transcript directories when `cache_dirs` is true.
+enum FlatDirEntry {
+  Absent
+  Unreadable
+  Indexed(Map[String, Bool], Bool)
+}
+
+struct SearchDirs {
+  shared : String
+  ways : Array[String]
+  dirs : Array[String]
+  mut next_way : Int
+  mut seen : Option[Map[String, Bool]]
+}
+
 /// Finds transcripts via synchronous shell `fs.stat` / `fs.readdir` / `fs.realpath`
 /// and tracks per-batch hints (`elsewhere`, `rollouts`, `said`).
 pub struct Finder {
@@ -144,6 +159,9 @@ pub struct Finder {
   entries_cache : Map[String, Option[Array[String]]]
   rollout_cache : Map[String, Rollouts]
   claude_cache : Map[String, Option[ClaudeIndex]]
+  dir_exists_cache : Map[String, Bool]
+  flat_dir_cache : Map[String, FlatDirEntry]
+  search_dirs_cache : Map[String, SearchDirs]
   /// How many times the shell was asked (`fs.stat`, `fs.readdir`, `fs.realpath`): what a test bounds.
   mut asked : Int
 }
@@ -174,6 +192,9 @@ pub fn Finder::new(
     entries_cache: Map::new(),
     rollout_cache: Map::new(),
     claude_cache: Map::new(),
+    dir_exists_cache: Map::new(),
+    flat_dir_cache: Map::new(),
+    search_dirs_cache: Map::new(),
     asked: 0,
   }
 }
@@ -271,6 +292,7 @@ struct LocateFs {
   stat : (String) -> Option[String]
   entries : (String) -> Option[Array[String]]
   typed_entries : (String) -> Option[Array[(String, String)]]
+  typed_entries_quiet : (String) -> Option[Array[(String, String)]]
   real : (String) -> Option[String]
 }
 
@@ -279,6 +301,7 @@ fn Finder::fast_fs(self : Finder) -> LocateFs {
     stat: fn(p : String) -> Option[String] { self.stat(p) },
     entries: fn(d : String) -> Option[Array[String]] { self.entries(d) },
     typed_entries: fn(d : String) -> Option[Array[(String, String)]] { self.typed_entries(d) },
+    typed_entries_quiet: fn(d : String) -> Option[Array[(String, String)]] { self.typed_entries_quiet(d) },
     real: fn(p : String) -> Option[String] { self.real(p) },
   }
 }
@@ -364,6 +387,113 @@ fn Finder::typed_entries(self : Finder, dir : String) -> Option[Array[(String, S
       }
     },
   )
+}
+
+fn Finder::typed_entries_quiet_raw(
+  self : Finder,
+  dir : String,
+  read : (String) -> Option[Array[(String, String)]],
+) -> Option[Array[(String, String)]] {
+  self.asked = self.asked + 1
+  match self.readdir_err.get(dir) {
+    Some(true) => return None
+    _ => ()
+  }
+  read(dir)
+}
+
+fn Finder::typed_entries_quiet(self : Finder, dir : String) -> Option[Array[(String, String)]] {
+  self.typed_entries_quiet_raw(
+    dir,
+    fn(d : String) -> Option[Array[(String, String)]] {
+      match self.client.fs_readdir_typed_fast(d) {
+        Ok(Some(entries)) => Some(entries)
+        _ => None
+      }
+    },
+  )
+}
+
+fn Finder::dir_exists_cached_fs(self : Finder, dir : String, fs : LocateFs) -> Bool {
+  match self.dir_exists_cache.get(dir) {
+    Some(known) => return known
+    None => ()
+  }
+  let ok = (fs.stat)(dir) == Some("dir")
+  self.dir_exists_cache.set(dir, ok)
+  ok
+}
+
+fn Finder::flat_dir_entry_fs(self : Finder, dir : String, fs : LocateFs) -> FlatDirEntry {
+  match self.flat_dir_cache.get(dir) {
+    Some(entry) => return entry
+    None => ()
+  }
+  match self.readdir_err.get(dir) {
+    Some(true) => {
+      self.flat_dir_cache.set(dir, FlatDirEntry::Unreadable)
+      return FlatDirEntry::Unreadable
+    }
+    _ => ()
+  }
+  let entry = match (fs.typed_entries_quiet)(dir) {
+    Some(items) => {
+      let files : Map[String, Bool] = Map::new()
+      let mut has_non_ascii = false
+      for i in 0..<items.length() {
+        let (name, kind) = items[i]
+        if has_non_ascii_byte(name) {
+          has_non_ascii = true
+        }
+        if kind != "dir" {
+          files.set(ascii_lower_str(name), true)
+        }
+      }
+      FlatDirEntry::Indexed(files, has_non_ascii)
+    }
+    None => {
+      if (fs.stat)(dir) == Some("dir") {
+        FlatDirEntry::Unreadable
+      } else {
+        FlatDirEntry::Absent
+      }
+    }
+  }
+  self.flat_dir_cache.set(dir, entry)
+  entry
+}
+
+fn has_path_sep(s : String) -> Bool {
+  let n = s.length()
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    if c == 47 || c == 92 {
+      return true
+    }
+  }
+  false
+}
+
+fn Finder::flat_kept_fs(self : Finder, dir : String, fname : String, fs : LocateFs) -> Bool {
+  let path = self.join([dir, fname])
+  if !self.cache_dirs || has_path_sep(fname) {
+    return kept_fs(path, fs)
+  }
+  match self.flat_dir_entry_fs(dir, fs) {
+    FlatDirEntry::Absent => false
+    FlatDirEntry::Unreadable => kept_fs(path, fs)
+    FlatDirEntry::Indexed(files, has_non_ascii) => {
+      if has_non_ascii || has_non_ascii_byte(fname) {
+        return kept_fs(path, fs)
+      }
+      let lower = ascii_lower_str(fname)
+      if files.get(lower).is_some() || files.get(lower + ".zst").is_some() {
+        kept_fs(path, fs)
+      } else {
+        false
+      }
+    }
+  }
 }
 
 fn Finder::real(self : Finder, path : String) -> Option[String] {
@@ -457,11 +587,31 @@ fn Finder::placed_in_fs(
   if runtime != "claude" {
     return None
   }
+  if self.cache_dirs {
+    if !self.dir_exists_cached_fs(dir, fs) {
+      return None
+    }
+    match self.claude_cache.get(dir) {
+      Some(Some(idx)) => {
+        if idx.failed.length() == 0 && idx.non_ascii_projects.length() == 0 && !has_non_ascii_byte(id) && !has_path_sep(id) {
+          if idx.candidates.get(ascii_lower_str(id)).is_none() {
+            return None
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let fname = id + ".jsonl"
   let kept_in = fn(at : String) -> Option[String] {
     match claude_project(at) {
       Some(project) => {
-        let path = self.join([dir, project, id + ".jsonl"])
-        if kept_fs(path, fs) { Some(path) } else { None }
+        let project_dir = self.join([dir, project])
+        if self.flat_kept_fs(project_dir, fname, fs) {
+          Some(self.join([project_dir, fname]))
+        } else {
+          None
+        }
       }
       None => None
     }
@@ -830,8 +980,8 @@ fn Finder::transcript_in_fs(
 ) -> Option[String] {
   if runtime == "acp" {
     let parts = match parse_acp_session_id(id) { Some(x) => x; None => return None }
-    let path = self.join([dir, parts.local + ".jsonl"])
-    return if kept_fs(path, fs) { Some(path) } else { None }
+    let fname = parts.local + ".jsonl"
+    return if self.flat_kept_fs(dir, fname, fs) { Some(self.join([dir, fname])) } else { None }
   }
   if runtime == "dsh" {
     return self.dsh_fs(dir, id, fs)
@@ -840,8 +990,8 @@ fn Finder::transcript_in_fs(
     return self.grok_fs(dir, id, fs)
   }
   if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" {
-    let path = self.join([dir, id + ".jsonl"])
-    return if kept_fs(path, fs) { Some(path) } else { None }
+    let fname = id + ".jsonl"
+    return if self.flat_kept_fs(dir, fname, fs) { Some(self.join([dir, fname])) } else { None }
   }
   if runtime == "claude" {
     let at = dir + "\u{0000}" + id
@@ -918,6 +1068,81 @@ fn homes_first(profiles : Array[(String, String)], first : Option[String]) -> Ar
   out
 }
 
+fn search_dirs_key(runtime : String, data : String, homes : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(runtime)
+  sb.write_byte(0 as Byte)
+  sb.write_string(data.length().to_string())
+  sb.write_byte(58 as Byte)
+  sb.write_string(data)
+  sb.write_byte(0 as Byte)
+  sb.write_string(homes.length().to_string())
+  for i in 0..<homes.length() {
+    let h = homes[i]
+    sb.write_byte(58 as Byte)
+    sb.write_string(h.length().to_string())
+    sb.write_byte(58 as Byte)
+    sb.write_string(h)
+  }
+  sb.to_string()
+}
+
+fn Finder::cached_search_dirs(
+  self : Finder,
+  runtime : String,
+  data : String,
+  homes : Array[String],
+) -> SearchDirs {
+  let key = search_dirs_key(runtime, data, homes)
+  match self.search_dirs_cache.get(key) {
+    Some(known) => return known
+    None => ()
+  }
+  let shared = self.join([data, "transcripts", runtime])
+  let ways : Array[String] = []
+  let tdir = transcript_dir(runtime)
+  for i in 0..<homes.length() {
+    ways.push(self.join([homes[i], tdir]))
+  }
+  let built = SearchDirs::{ shared: shared, ways: ways, dirs: [shared], next_way: 0, seen: None }
+  self.search_dirs_cache.set(key, built)
+  built
+}
+
+fn search_dir_at_fs(sd : SearchDirs, idx : Int, fs : LocateFs) -> Option[String] {
+  while sd.dirs.length() <= idx && sd.next_way < sd.ways.length() {
+    let s = match sd.seen {
+      Some(m) => m
+      None => {
+        let m : Map[String, Bool] = Map::new()
+        let key = match (fs.real)(sd.shared) {
+          Some(r) => r
+          None => sd.shared
+        }
+        m.set(key, true)
+        sd.seen = Some(m)
+        m
+      }
+    }
+    let dir = sd.ways[sd.next_way]
+    sd.next_way = sd.next_way + 1
+    match (fs.real)(dir) {
+      Some(at) => {
+        if s.get(at).is_none() {
+          s.set(at, true)
+          sd.dirs.push(dir)
+        }
+      }
+      None => ()
+    }
+  }
+  if idx < sd.dirs.length() {
+    Some(sd.dirs[idx])
+  } else {
+    None
+  }
+}
+
 fn Finder::transcript_path_fs(
   self : Finder,
   runtime : String,
@@ -931,6 +1156,81 @@ fn Finder::transcript_path_fs(
   if runtime == "mar" {
     let parts = self.mar_segments_fs(data, id, fs)
     return if parts.length() > 0 { Some(parts[parts.length()-1]) } else { None }
+  }
+  let placed = places.length() > 0
+  let mut reported : Option[Said] = None
+  if self.cache_dirs {
+    let sd = self.cached_search_dirs(runtime, data, homes)
+    if runtime == "codex" {
+      match self.said.get(id) {
+        Some(group) => {
+          for i in -1..<sd.ways.length() {
+            let dir = if i < 0 { sd.shared } else { sd.ways[i] }
+            let known : Option[Said] = match group.dirs.get(dir) {
+              Some(s) => Some(s)
+              None => {
+                let real_dir = match (fs.real)(dir) {
+                  Some(r) => r
+                  None => dir
+                }
+                group.dirs.get(real_dir)
+              }
+            }
+            let said = match known {
+              Some(s) => s
+              None => continue
+            }
+            match reported {
+              None => reported = Some(said)
+              Some(_) => ()
+            }
+            let path = self.join([dir, said.suffix])
+            if kept_fs(path, fs) {
+              said.seen = true
+              return Some(path)
+            }
+            if !said.seen && !anywhere {
+              return None
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    let mut found : Option[String] = None
+    if runtime == "claude" {
+      let mut i = 0
+      while true {
+        match search_dir_at_fs(sd, i, fs) {
+          Some(dir) => {
+            match self.placed_in_fs(runtime, dir, id, places, fs) {
+              Some(p) => { found = Some(p); break }
+              None => i = i + 1
+            }
+          }
+          None => break
+        }
+      }
+    }
+    if found.is_none() {
+      let mut i = 0
+      while true {
+        match search_dir_at_fs(sd, i, fs) {
+          Some(dir) => {
+            match self.transcript_in_fs(runtime, dir, id, placed, anywhere, fs) {
+              Some(p) => { found = Some(p); break }
+              None => i = i + 1
+            }
+          }
+          None => break
+        }
+      }
+    }
+    match (found, reported) {
+      (Some(_), Some(said)) => said.seen = true
+      _ => ()
+    }
+    return found
   }
   let shared = self.join([data, "transcripts", runtime])
   let ways : Array[String] = []
@@ -999,8 +1299,6 @@ fn Finder::transcript_path_fs(
     }
     None
   }
-  let placed = places.length() > 0
-  let mut reported : Option[Said] = None
   if runtime == "codex" {
     for i in 0..<said_dirs.length() {
       let dir = said_dirs[i]

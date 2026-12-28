@@ -221,6 +221,166 @@ pub fn HistoryRuntimeSources::next_page(
   }
 }
 
+/// Result of a page-level batch lookup for one session key.
+pub enum BatchHistorySource {
+  Missing
+  Inline(Array[Option[Source]])
+  Overflow
+}
+
+let BATCH_SESSIONS_SQL : String = "SELECT j.key, s.runtime_session_id, s.runtime, s.original_runtime, s.profile FROM json_each(?1) j JOIN sessions s ON s.key = j.value"
+
+let BATCH_SOURCES_SQL : String = "SELECT j.key, r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM json_each(?1) j JOIN sessions s ON s.key = j.value JOIN runtime_sessions r ON r.session_key = s.key ORDER BY r.session_key, r.at, r.rowid LIMIT ?2"
+
+fn batch_key_is_json_each_safe(key : base_codec::Json) -> Bool {
+  match key {
+    base_codec::Json::Str(_) | base_codec::Json::Num(_, _) | base_codec::Json::Bool(_) | base_codec::Json::Null => true
+    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => false
+  }
+}
+
+struct BatchSessionRow {
+  req_key : String
+  current_id : Option[String]
+  fallback_runtime : String
+  fallback_profile : Option[String]
+  rows : Array[Source]
+  mut overflow : Bool
+}
+
+/// Batch-load `HistoryRuntimeSources` for a page of session keys in at most 2 SQL statements.
+/// Returns `Ok(None)` when total `runtime_sessions` rows exceed `max_rows` (or when a key cannot
+/// be represented identically via `json_each`), signalling the caller to fall back to per-session
+/// `HistoryRuntimeSources::open`. Individual keys with more than `HISTORY_BATCH` rows are marked
+/// `BatchHistorySource::Overflow`; absent sessions are omitted from the returned map.
+pub fn batch_history_sources(
+  db : sql_db::Db,
+  keys : Array[base_codec::Json],
+  max_rows~ : Int = 2048,
+) -> Result[Option[Map[String, BatchHistorySource]], sql_db::SqlError] {
+  if keys.length() == 0 {
+    return Ok(Some(Map::new()))
+  }
+  if max_rows < 0 {
+    return Ok(None)
+  }
+  let unique_keys : Array[base_codec::Json] = []
+  let unique_strs : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    if !batch_key_is_json_each_safe(k) {
+      return Ok(None)
+    }
+    let ks = sql_db::stringify_json(k)
+    match seen.get(ks) {
+      Some(true) => ()
+      _ => {
+        seen.set(ks, true)
+        unique_keys.push(k)
+        unique_strs.push(ks)
+      }
+    }
+  }
+  let keys_json = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(unique_keys)))
+  let found : Map[Int, BatchSessionRow] = Map::new()
+  let found_order : Array[Int] = []
+  let err1 = db.each_row(
+    BATCH_SESSIONS_SQL,
+    [keys_json],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let idx = cur.i64(0, -1L).to_int()
+      if idx < 0 || idx >= unique_strs.length() {
+        return
+      }
+      if found.get(idx).is_none() {
+        found_order.push(idx)
+      }
+      let cur_id = cur.opt_str(1)
+      let fb_rt = match cur.opt_str(2) {
+        Some(v) => v
+        None => ""
+      }
+      let fb_prof = cur.opt_str(4)
+      found.set(
+        idx,
+        BatchSessionRow::{
+          req_key: unique_strs[idx],
+          current_id: cur_id,
+          fallback_runtime: fb_rt,
+          fallback_profile: fb_prof,
+          rows: [],
+          overflow: false,
+        },
+      )
+    },
+  )
+  match err1 {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if found_order.length() == 0 {
+    return Ok(Some(Map::new()))
+  }
+  let mut total_rows = 0
+  let limit_param = base_codec::json_int(max_rows + 1)
+  let err2 = db.each_row(
+    BATCH_SOURCES_SQL,
+    [keys_json, limit_param],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      total_rows = total_rows + 1
+      if total_rows > max_rows {
+        return
+      }
+      let idx = cur.i64(0, -1L).to_int()
+      match found.get(idx) {
+        Some(entry) => {
+          if entry.rows.length() >= HISTORY_BATCH {
+            entry.overflow = true
+            return
+          }
+          let sid = match cur.opt_str(1) {
+            Some(v) => v
+            None => ""
+          }
+          let srt = match cur.opt_str(2) {
+            Some(v) => v
+            None => ""
+          }
+          entry.rows.push(Source::{ id: sid, runtime: srt, profile: cur.opt_str(3) })
+        }
+        None => ()
+      }
+    },
+  )
+  match err2 {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if total_rows > max_rows {
+    return Ok(None)
+  }
+  let out : Map[String, BatchHistorySource] = Map::new()
+  for i in 0..<found_order.length() {
+    match found.get(found_order[i]) {
+      Some(entry) => {
+        if entry.overflow {
+          out.set(entry.req_key, BatchHistorySource::Overflow)
+        } else {
+          out.set(
+            entry.req_key,
+            BatchHistorySource::Inline(
+              ordered_source_values(entry.current_id, entry.fallback_runtime, entry.fallback_profile, entry.rows),
+            ),
+          )
+        }
+      }
+      None => ()
+    }
+  }
+  Ok(Some(out))
+}
+
 /// Drop any temp snapshot table. Only clears `self.table` and marks `closed = true`
 /// once `DROP TABLE` succeeds so a failed drop (e.g. under `PRAGMA query_only=ON`) can be retried.
 pub fn HistoryRuntimeSources::close(self : HistoryRuntimeSources) -> Unit {

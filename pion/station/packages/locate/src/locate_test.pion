@@ -630,6 +630,42 @@ fn test_entries_with(
   }
 }
 
+fn test_typed_entries_quiet_with(
+  finder : Finder,
+  dir : String,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[Array[(String, String)]] {
+  finder.typed_entries_quiet_raw(
+    dir,
+    fn(d : String) -> Option[Array[(String, String)]] {
+      let args = base_codec::json_obj([
+        ("path", base_codec::json_str(d)),
+        ("types", base_codec::json_bool(true)),
+      ])
+      match sync_fn("fs.readdir", args) {
+        Ok(base_codec::Json::Arr(entries)) => {
+          let out : Array[(String, String)] = []
+          for i in 0..<entries.length() {
+            match entries[i] {
+              base_codec::Json::Arr(pair) => {
+                if pair.length() == 2 {
+                  match (pair[0], pair[1]) {
+                    (base_codec::Json::Str(name), base_codec::Json::Str(kind)) => out.push((name, kind))
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          Some(out)
+        }
+        _ => None
+      }
+    },
+  )
+}
+
 fn test_sync_fs(
   finder : Finder,
   sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
@@ -638,6 +674,7 @@ fn test_sync_fs(
     stat: fn(p : String) -> Option[String] { test_stat_with(finder, p, sync_fn) },
     entries: fn(d : String) -> Option[Array[String]] { test_entries_with(finder, d, sync_fn) },
     typed_entries: fn(d : String) -> Option[Array[(String, String)]] { test_typed_entries_with(finder, d, sync_fn) },
+    typed_entries_quiet: fn(d : String) -> Option[Array[(String, String)]] { test_typed_entries_quiet_with(finder, d, sync_fn) },
     real: fn(p : String) -> Option[String] { test_real_with(finder, p, sync_fn) },
   }
 }
@@ -1011,8 +1048,260 @@ test "Claude miss backoff still allows immediate placed_in hits, honors use_hint
   let cached_fs = test_sync_fs(cached, cached_sync)
   expect_loc(cached.transcript_path_fs("claude", "/data", [], "s3", ["/w/here"], true, cached_fs).is_none(), "cached initial miss")
   let asked_after = cached.asked()
+  let readdirs_after = cached_readdirs.length()
   tc = 120000L
   expect_loc(cached.transcript_path_fs("claude", "/data", [], "s3", ["/w/here"], true, cached_fs).is_none(), "cached single-pass keeps miss")
-  // Only placed_in ran (2 stats + 1 cached realpath = 2 stats).
-  expect_loc(cached.asked() - asked_after == 2, "cached single-pass did not re-enter claude_indexed")
+  // Absent root dir and single-pass elsewhere miss are cached: zero extra stats or readdirs.
+  expect_loc(cached.asked() - asked_after == 0, "cached single-pass issued zero extra filesystem calls: " + (cached.asked() - asked_after).to_string())
+  expect_loc(cached_readdirs.length() == readdirs_after, "cached single-pass did not re-enter readdir")
+}
+
+test "Finder cache_dirs: flat runtimes cache misses at 0 syscalls, validate hits via kept_fs, handle unreadable and non-ASCII without polluting failed_dirs" {
+  // 1. Flat runtimes (agy, cursor, acp): absent dir and indexed dir misses take 0 extra syscalls;
+  //    hits still confirm via kept_fs (.jsonl, .jsonl.zst, and case-sensitive mismatch).
+  let files : Map[String, Bool] = Map::new()
+  let acp_local_hit = "00112233-4455-4677-8899-aabbccddeeff"
+  files.set("/data/transcripts/agy/hit1.jsonl", true)
+  files.set("/data/transcripts/agy/packed1.jsonl.zst", true)
+  files.set("/data/transcripts/agy/CaseId.jsonl", true)
+  files.set("/p1/cursor/sessions/cur1.jsonl", true)
+  files.set("/data/transcripts/acp/" + acp_local_hit + ".jsonl", true)
+
+  let dirs : Map[String, Bool] = Map::new()
+  dirs.set("/data/transcripts/agy", true)
+  dirs.set("/p1/cursor/sessions", true)
+  dirs.set("/data/transcripts/acp", true)
+
+  let readdirs : Array[String] = []
+  let stats : Array[String] = []
+  let reals : Array[String] = []
+
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      readdirs.push(path)
+      if path == "/data/transcripts/agy" {
+        Ok(mock_typed_arr([("hit1.jsonl", "file"), ("packed1.jsonl.zst", "file"), ("CaseId.jsonl", "file"), ("subdir", "dir")]))
+      } else if path == "/p1/cursor/sessions" {
+        Ok(mock_typed_arr([("cur1.jsonl", "file")]))
+      } else if path == "/data/transcripts/acp" {
+        Ok(mock_typed_arr([(acp_local_hit + ".jsonl", "file")]))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      stats.push(path)
+      if files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if dirs.contains(path) {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      reals.push(path)
+      if dirs.contains(path) {
+        Ok(base_codec::json_str(path))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let fs = test_sync_fs(finder, sync_fn)
+
+  // Warm agy, cursor, acp caches with one miss each.
+  let acp_id = fn(local_uuid : String) -> String {
+    match encode_acp_session_id(local_uuid, "p1", "raw-1") {
+      Some(v) => v
+      None => panic("encode_acp_session_id failed")
+    }
+  }
+  expect_loc(finder.transcript_path_fs("agy", "/data", ["/p1"], "miss0", [], true, fs).is_none(), "agy warm miss")
+  expect_loc(finder.transcript_path_fs("cursor", "/data", ["/p1"], "miss0", [], true, fs).is_none(), "cursor warm miss")
+  let acp_miss = acp_id("00112233-4455-4677-8899-000000000000")
+  expect_loc(finder.transcript_path_fs("acp", "/data", ["/p1"], acp_miss, [], true, fs).is_none(), "acp warm miss")
+
+  // Subsequent misses across agy, cursor, acp issue 0 syscalls (cached search dirs + flat dir index).
+  let asked_warm = finder.asked()
+  let reals_warm = reals.length()
+  for i in 0..<20 {
+    let mid = "absent-" + i.to_string()
+    let hex2 = (10 + i).to_string()
+    let acp_mid = acp_id("00112233-4455-4677-8899-0000000000" + hex2)
+    expect_loc(finder.transcript_path_fs("agy", "/data", ["/p1"], mid, [], true, fs).is_none(), "agy cached miss")
+    expect_loc(finder.transcript_path_fs("cursor", "/data", ["/p1"], mid, [], true, fs).is_none(), "cursor cached miss")
+    expect_loc(
+      finder.transcript_path_fs("acp", "/data", ["/p1"], acp_mid, [], true, fs).is_none(),
+      "acp cached miss",
+    )
+  }
+  expect_loc(finder.asked() == asked_warm, "60 flat misses issued 0 syscalls, got " + (finder.asked() - asked_warm).to_string())
+  expect_loc(reals.length() == reals_warm, "cached search dirs issued 0 extra realpath calls")
+
+  // Hits still verify via kept_fs: plain .jsonl, packed .jsonl.zst, and case-sensitive miss.
+  let stats_before_hits = stats.length()
+  expect_loc(
+    finder.transcript_path_fs("agy", "/data", ["/p1"], "hit1", [], true, fs) == Some("/data/transcripts/agy/hit1.jsonl"),
+    "agy plain hit",
+  )
+  expect_loc(
+    finder.transcript_path_fs("agy", "/data", ["/p1"], "packed1", [], true, fs) == Some("/data/transcripts/agy/packed1.jsonl"),
+    "agy zst hit returns logical jsonl path",
+  )
+  // Case-sensitive FS: "caseid" matches lowercase index candidate "caseid.jsonl",
+  // so kept_fs runs and rejects exact-case mismatch.
+  expect_loc(
+    finder.transcript_path_fs("agy", "/data", ["/p1"], "caseid", [], true, fs).is_none(),
+    "case-sensitive mismatch rejected by kept_fs",
+  )
+  expect_loc(
+    finder.transcript_path_fs("agy", "/data", ["/p1"], "CaseId", [], true, fs) == Some("/data/transcripts/agy/CaseId.jsonl"),
+    "exact case hits",
+  )
+  expect_loc(
+    finder.transcript_path_fs("cursor", "/data", ["/p1"], "cur1", [], true, fs) == Some("/p1/cursor/sessions/cur1.jsonl"),
+    "cursor profile dir hit",
+  )
+  expect_loc(
+    finder.transcript_path_fs("acp", "/data", ["/p1"], acp_id(acp_local_hit), [], true, fs) ==
+    Some("/data/transcripts/acp/" + acp_local_hit + ".jsonl"),
+    "acp hit",
+  )
+  expect_loc(stats.length() > stats_before_hits, "flat hits confirmed through kept_fs")
+  expect_loc(finder.take_failed_dirs().length() == 0, "flat dir probing never pollutes failed_dirs")
+
+  // 2. Unreadable (chmod 0111) flat directory falls back to kept_fs and does not pollute failed_dirs.
+  let u_files : Map[String, Bool] = Map::new()
+  u_files.set("/data/transcripts/agy/secret.jsonl", true)
+  let u_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let u_sync = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      Err(builders_core::shell_error("EACCES"))
+    } else if op == "fs.stat" {
+      if u_files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if path == "/data/transcripts/agy" {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let u_fs = test_sync_fs(u_finder, u_sync)
+  expect_loc(
+    u_finder.transcript_path_fs("agy", "/data", [], "secret", [], true, u_fs) == Some("/data/transcripts/agy/secret.jsonl"),
+    "chmod 0111 unreadable flat dir falls back to kept_fs and finds file",
+  )
+  expect_loc(u_finder.take_failed_dirs().length() == 0, "unreadable flat dir must not pollute failed_dirs")
+
+  // 3. Non-ASCII entry in flat directory falls back to kept_fs for Unicode aliasing safety.
+  let na_files : Map[String, Bool] = Map::new()
+  na_files.set("/data/transcripts/agy/alias.jsonl", true)
+  let na_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let na_sync = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      if path == "/data/transcripts/agy" {
+        Ok(mock_typed_arr([("caf\u{00E9}.jsonl", "file")]))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      if na_files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if path == "/data/transcripts/agy" {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let na_fs = test_sync_fs(na_finder, na_sync)
+  expect_loc(
+    na_finder.transcript_path_fs("agy", "/data", [], "alias", [], true, na_fs) == Some("/data/transcripts/agy/alias.jsonl"),
+    "dir with non-ASCII entry falls back to kept_fs",
+  )
+  expect_loc(na_finder.take_failed_dirs().length() == 0, "non-ASCII fallback does not pollute failed_dirs")
+}
+
+test "Finder cache_dirs: placed_in_fs skips absent root and populated claude_cache misses at 0 syscalls" {
+  let files : Map[String, Bool] = Map::new()
+  files.set("/p1/projects/-w-a/present.jsonl", true)
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      if path == "/p1/projects" {
+        Ok(mock_typed_arr([("-w-a", "dir")]))
+      } else if path == "/p1/projects/-w-a" {
+        Ok(mock_typed_arr([("present.jsonl", "file")]))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      if files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if path == "/p1/projects" || path == "/p1/projects/-w-a" {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      if path == "/p1/projects" || path == "/w/a" || path == "/w/b" {
+        Ok(base_codec::json_str(path))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let fs = test_sync_fs(finder, sync_fn)
+
+  // First miss builds claude_cache for /p1/projects and marks /data/transcripts/claude absent.
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", ["/p1"], "missing-0", ["/w/b"], true, fs).is_none(),
+    "initial miss populates caches",
+  )
+  let asked_warm = finder.asked()
+  // Distinct missing session ids with distinct places hit claude_cache fast-skip with 0 syscalls.
+  for i in 1..<25 {
+    let id = "missing-" + i.to_string()
+    expect_loc(
+      finder.transcript_path_fs("claude", "/data", ["/p1"], id, ["/w/a", "/w/b"], true, fs).is_none(),
+      "cached claude miss " + id,
+    )
+  }
+  expect_loc(finder.asked() == asked_warm, "24 claude misses issued 0 syscalls, got " + (finder.asked() - asked_warm).to_string())
+  // Present file is still found immediately via placed_in_fs + kept_fs.
+  expect_loc(
+    finder.transcript_path_fs("claude", "/data", ["/p1"], "present", ["/w/a"], true, fs) ==
+    Some("/p1/projects/-w-a/present.jsonl"),
+    "present claude transcript still found",
+  )
+  expect_loc(finder.take_failed_dirs().length() == 0, "claude placed_in caching never pollutes failed_dirs")
 }

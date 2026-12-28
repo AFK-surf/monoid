@@ -116,6 +116,20 @@ fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
   if dt > 0L { cur + dt } else { cur }
 }
 
+struct HistoryPageBatch {
+  conn_token : Int64
+  data_version : Int64
+  total_changes : Int64
+  start_idx : Int
+  end_idx : Int
+  mut valid : Bool
+  unique_keys : Array[base_codec::Json]
+  key_set : Map[String, Bool]
+  vis : Option[Map[String, (Option[String], Bool)]]
+  mut sources_loaded : Bool
+  mut sources : Option[Map[String, locate::BatchHistorySource]]
+}
+
 pub struct HistoriesStepper {
   data : String
   sep : String
@@ -128,6 +142,8 @@ pub struct HistoriesStepper {
   mut stopped : Bool
   mut expired : Bool
   mut sessions : Array[Map[String, base_codec::Json]]
+  mut cur_sess_idx : Int
+  mut page_batch : Option[HistoryPageBatch]
   mut total_sessions : Int
   mut snapshot : Option[HistorySessionSnapshot]
   mut runtime_sources : Option[locate::HistoryRuntimeSources]
@@ -210,6 +226,8 @@ pub fn HistoriesStepper::new(
     stopped: false,
     expired: false,
     sessions: [],
+    cur_sess_idx: 0,
+    page_batch: None,
     total_sessions: 0,
     snapshot: None,
     runtime_sources: None,
@@ -426,6 +444,7 @@ fn HistoriesStepper::add_collect_net_us(
 
 /// Idempotently close any active history session snapshot temp table.
 pub fn HistoriesStepper::close_snapshot(self : HistoriesStepper) -> Unit {
+  self.page_batch = None
   match self.snapshot {
     Some(snap) => {
       snap.close()
@@ -1358,6 +1377,8 @@ fn HistoriesStepper::step_with(
         match (driver.init_sessions)() {
           Ok(rows) => {
             self.sessions = rows
+            self.cur_sess_idx = 0
+            self.page_batch = None
             match self.snapshot {
               None => self.total_sessions = rows.length()
               Some(_) => ()
@@ -1414,6 +1435,8 @@ fn HistoriesStepper::step_with(
           match page_res {
             Ok(more_rows) if more_rows.length() > 0 => {
               self.sessions = more_rows
+              self.cur_sess_idx = 0
+              self.page_batch = None
               self.phase = HistPhase::SessionLoop(0)
               continue
             }
@@ -1421,6 +1444,7 @@ fn HistoriesStepper::step_with(
             Err(e) => return self.fail_with(driver, e)
           }
         }
+        self.cur_sess_idx = sess_idx
         let key = row_field(self.sessions[sess_idx], "key")
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, key)
@@ -1429,6 +1453,7 @@ fn HistoriesStepper::step_with(
         return HistStepResult::Yielded // P12 (`history.mbt:381`)
       }
       HistPhase::AfterSessionPause(sess_idx) => {
+        self.cur_sess_idx = sess_idx
         let session = self.sessions[sess_idx]
         let key = row_field(session, "key")
         if !self.keep_with(driver, is_cancelled) {
@@ -1469,6 +1494,7 @@ fn HistoriesStepper::step_with(
       }
       HistPhase::InFiles(sess_idx, fw) => {
         // Resumed after P10
+        self.cur_sess_idx = sess_idx
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, fw.key)
         }
@@ -1480,6 +1506,7 @@ fn HistoriesStepper::step_with(
       }
       HistPhase::InMentions(sess_idx, ms) => {
         // Resumed after P11 (`history.mbt:236-237`): check keep() before next `text.next`
+        self.cur_sess_idx = sess_idx
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
@@ -1489,6 +1516,166 @@ fn HistoriesStepper::step_with(
     }
   }
   HistStepResult::Finished(None)
+}
+
+fn hist_batch_key_safe(k : base_codec::Json) -> Bool {
+  match k {
+    base_codec::Json::Str(_) | base_codec::Json::Num(_, _) | base_codec::Json::Bool(_) | base_codec::Json::Null => true
+    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => false
+  }
+}
+
+fn hist_page_batch_fresh(b : HistoryPageBatch, db : sql_db::Db) -> Bool {
+  if !b.valid || b.conn_token != db.conn_token() || db.total_changes() != b.total_changes {
+    return false
+  }
+  match db.data_version() {
+    Ok(dv) => dv == b.data_version
+    Err(_) => false
+  }
+}
+
+fn hist_load_page_batch(
+  stepper : HistoriesStepper,
+  db : sql_db::Db,
+) -> Option[HistoryPageBatch] {
+  let total = stepper.sessions.length()
+  if total == 0 {
+    return None
+  }
+  let idx = if stepper.cur_sess_idx < 0 {
+    0
+  } else if stepper.cur_sess_idx >= total {
+    total - 1
+  } else {
+    stepper.cur_sess_idx
+  }
+  let start = (idx / HISTORY_SESSION_BATCH) * HISTORY_SESSION_BATCH
+  let end_raw = start + HISTORY_SESSION_BATCH
+  let end = if end_raw < total { end_raw } else { total }
+  let conn_token = db.conn_token()
+  match stepper.page_batch {
+    Some(existing) if existing.start_idx == start && existing.end_idx == end && existing.conn_token == conn_token => {
+      if hist_page_batch_fresh(existing, db) {
+        return Some(existing)
+      }
+      existing.valid = false
+      return None
+    }
+    _ => ()
+  }
+  let dv0 = match db.data_version() {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  let tc0 = db.total_changes()
+  let unique_keys : Array[base_codec::Json] = []
+  let unique_strs : Array[String] = []
+  let key_set : Map[String, Bool] = Map::new()
+  let mut all_safe = true
+  for i in start..<end {
+    let k = row_field(stepper.sessions[i], "key")
+    if !hist_batch_key_safe(k) {
+      all_safe = false
+      break
+    }
+    let ks = sql_db::stringify_json(k)
+    if key_set.get(ks).is_none() {
+      key_set.set(ks, true)
+      unique_keys.push(k)
+      unique_strs.push(ks)
+    }
+  }
+  if !all_safe || unique_keys.length() == 0 {
+    let invalid = HistoryPageBatch::{
+      conn_token: conn_token,
+      data_version: dv0,
+      total_changes: tc0,
+      start_idx: start,
+      end_idx: end,
+      valid: false,
+      unique_keys: [],
+      key_set: Map::new(),
+      vis: None,
+      sources_loaded: true,
+      sources: None,
+    }
+    stepper.page_batch = Some(invalid)
+    return None
+  }
+  let keys_json = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(unique_keys)))
+  let vis_opt : Option[Map[String, (Option[String], Bool)]] = match db_exists(db, "table", "handed_over") {
+    Ok(has_handed) => {
+      let vis_sql = if has_handed {
+        "SELECT j.key, s.ws, CASE WHEN s.ws GLOB 'handed:*' THEN EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) ELSE 0 END FROM json_each(?1) j JOIN sessions s ON s.key = j.value"
+      } else {
+        "SELECT j.key, s.ws, 0 FROM json_each(?1) j JOIN sessions s ON s.key = j.value"
+      }
+      let vmap : Map[String, (Option[String], Bool)] = Map::new()
+      match db.each_row(
+        vis_sql,
+        [keys_json],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          let ri = cur.i64(0, -1L).to_int()
+          if ri < 0 || ri >= unique_strs.length() {
+            return
+          }
+          let ws_opt = cur.opt_str(1)
+          let handed = cur.is_one(2)
+          vmap.set(unique_strs[ri], (ws_opt, handed))
+        },
+      ) {
+        Ok(_) => Some(vmap)
+        Err(_) => None
+      }
+    }
+    Err(_) => None
+  }
+  let still_clean = db.total_changes() == tc0 && (match db.data_version() {
+    Ok(dv1) => dv1 == dv0
+    Err(_) => false
+  })
+  let batch = HistoryPageBatch::{
+    conn_token: conn_token,
+    data_version: dv0,
+    total_changes: tc0,
+    start_idx: start,
+    end_idx: end,
+    valid: still_clean && vis_opt.is_some(),
+    unique_keys: unique_keys,
+    key_set: key_set,
+    vis: vis_opt,
+    sources_loaded: false,
+    sources: None,
+  }
+  stepper.page_batch = Some(batch)
+  if batch.valid { Some(batch) } else { None }
+}
+
+fn hist_ensure_batch_sources(
+  batch : HistoryPageBatch,
+  db : sql_db::Db,
+) -> Option[Map[String, locate::BatchHistorySource]] {
+  if batch.sources_loaded {
+    return batch.sources
+  }
+  let loaded = match locate::batch_history_sources(db, batch.unique_keys) {
+    Ok(Some(smap)) => Some(smap)
+    _ => None
+  }
+  let still_clean = db.total_changes() == batch.total_changes && (match db.data_version() {
+    Ok(dv1) => dv1 == batch.data_version
+    Err(_) => false
+  })
+  if !still_clean {
+    batch.valid = false
+    batch.sources_loaded = true
+    batch.sources = None
+    return None
+  }
+  batch.sources = loaded
+  batch.sources_loaded = true
+  loaded
 }
 
 pub fn hist_step_prod(
@@ -1505,6 +1692,7 @@ pub fn hist_step_prod(
 ) -> HistStepResult {
   stepper.live_stop_fn = stop_fn
   let eff_stop = fn() -> Bool { stepper.is_stopped_now(is_cancelled) }
+  let mut pair_batch : Option[(String, HistoryPageBatch)] = None
   let driver = HistDriver::{
     now_ms: fn() -> Int64 {
       match now_override {
@@ -1536,7 +1724,42 @@ pub fn hist_step_prod(
     },
     close_snapshot: fn() -> Unit { stepper.close_snapshot() },
     load_profiles: fn() -> Array[(String, String)] { hist_load_profiles(stepper.data, stepper.sep, client) },
-    check_visible: fn(key : base_codec::Json) -> Result[Unit, String] { hist_check_visible(stepper.asker, db, key) },
+    check_visible: fn(key : base_codec::Json) -> Result[Unit, String] {
+      pair_batch = None
+      match hist_load_page_batch(stepper, db) {
+        Some(batch) => {
+          match batch.vis {
+            Some(vmap) => {
+              let ks = sql_db::stringify_json(key)
+              if batch.key_set.get(ks).is_some() {
+                pair_batch = Some((ks, batch))
+                match vmap.get(ks) {
+                  Some((ws_opt, handed)) => {
+                    let ws_json = match ws_opt {
+                      Some(w) => base_codec::json_str(w)
+                      None => base_codec::json_null()
+                    }
+                    let blocked = match ws_opt {
+                      Some(w) => sql_db::is_handed_ws(w) && handed
+                      None => false
+                    }
+                    if hist_visible(stepper.asker, ws_json) && !blocked {
+                      return Ok(())
+                    } else {
+                      return Err("the session changed while searching; search again")
+                    }
+                  }
+                  None => return Err("the session changed while searching; search again")
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      hist_check_visible(stepper.asker, db, key)
+    },
     recheck_hits: fn(hit_sessions : Array[base_codec::Json]) -> Result[Unit, String] {
       let arr_str = sql_db::stringify_json(base_codec::json_arr(hit_sessions))
       let rows = match db.all(
@@ -1556,6 +1779,39 @@ pub fn hist_step_prod(
     },
     history_sources: fn(key : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
       stepper.close_runtime_sources()
+      let paired = pair_batch
+      pair_batch = None
+      let ks = sql_db::stringify_json(key)
+      let batch_opt : Option[HistoryPageBatch] = match paired {
+        Some((pks, b)) if pks == ks && b.valid && b.conn_token == db.conn_token() && db.total_changes() == b.total_changes => Some(b)
+        _ => hist_load_page_batch(stepper, db)
+      }
+      match batch_opt {
+        Some(batch) => {
+          match hist_ensure_batch_sources(batch, db) {
+            Some(smap) => {
+              if batch.key_set.get(ks).is_some() {
+                match smap.get(ks) {
+                  Some(locate::BatchHistorySource::Inline(ss)) => {
+                    let out : Array[Option[(String, String, Option[String])]] = []
+                    for i in 0..<ss.length() {
+                      match ss[i] {
+                        Some(s) => out.push(Some((s.id, s.runtime, s.profile)))
+                        None => out.push(None)
+                      }
+                    }
+                    return Ok(out)
+                  }
+                  Some(locate::BatchHistorySource::Missing) | None => return Ok([])
+                  Some(locate::BatchHistorySource::Overflow) => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
       let rs = match locate::HistoryRuntimeSources::open(db, key) {
         Ok(r) => r
         Err(e) => return Err(e.message)
