@@ -1,0 +1,428 @@
+// Real 4 KiB WAL tests for `store::person_said_after_many` positive `entry_span` admission and
+// `entry_person_row`-before-`thread` ordering on the `fast` paths.
+// Placed in `sqlite_shell` (not `store`) because `sqlite_shell` depends on `store` and holds `sqlite_ffi`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_ffi"
+import "store"
+
+extern "C" fn pap_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn pap_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn pap_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn pap_rmdir(path : Ptr) -> Int = "rmdir"
+
+let PAP_BASE_SPANNED : String = "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2)"
+let PAP_BASE_INDEXED : String = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2)"
+
+fn pap_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("pap: " + msg) }
+}
+
+fn pap_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("pap sql err: " + e.message)
+  }
+}
+
+fn pap_tmp_dir(tag : String) -> (String, String) {
+  let tmp = unsafe { pap_getenv(str_data_ptr("TMPDIR\u{0}")) }
+  let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { pap_mkdtemp(bytes_data_ptr(tmpl)) }) { panic("pap mkdtemp failed") }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
+  (dir, dir + "/account.db")
+}
+
+fn pap_cleanup(dir : String, path : String) -> Unit {
+  let _ = unsafe { pap_unlink(path.as_cstr()) }
+  let _ = unsafe { pap_unlink((path + "-wal").as_cstr()) }
+  let _ = unsafe { pap_unlink((path + "-shm").as_cstr()) }
+  let _ = unsafe { pap_rmdir(dir.as_cstr()) }
+}
+
+fn pap_open_wal(tag : String, path : String, fresh : Bool) -> (sql::Sql, SqliteShell) {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  if fresh { seed_empty_account_file(path) }
+  sh.keep_wal_file(tag, path)
+  let db = pap_ok(store::open_account_db(sh.sh, tag)).db
+  let page = sql::col_int(pap_ok(db.all("PRAGMA page_size"))[0], 0)
+  let mode = sql::col_text(pap_ok(db.all("PRAGMA journal_mode"))[0], 0)
+  pap_must(page == 4096 && mode == "wal", "expected 4096 WAL, got " + page.to_string() + " " + mode)
+  (db, sh)
+}
+
+fn pap_open_cold(tag : String, path : String) -> (sql::Sql, SqliteShell, sqlite_ffi::Db) {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.keep_wal_file(tag, path)
+  let db = pap_ok(store::open_account_db(sh.sh, tag)).db
+  let raw = match sh.db_of(db.id) {
+    Some(d) => d
+    None => panic("pap: missing raw sqlite_ffi::Db")
+  }
+  (db, sh, raw)
+}
+
+fn pap_rootpage(db : sql::Sql, tbl : String) -> Int {
+  let rows = pap_ok(db.all("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = ?", params=[base_codec::json_str(tbl)]))
+  pap_must(rows.length() == 1, "missing table " + tbl)
+  sql::col_int(rows[0], 0)
+}
+
+fn pap_count(db : sql::Sql, q : String) -> Int {
+  sql::col_int(pap_ok(db.all(q))[0], 0)
+}
+
+fn pap_ins_thread(db : sql::Sql, st : String, id : Int, surf : String, pad : String) -> Unit {
+  let _ = pap_ok(db.run(
+    "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,?,?,50,0,0)",
+    params=[base_codec::json_str(st), base_codec::json_int(id), base_codec::json_str(surf), base_codec::json_str(pad)],
+  ))
+}
+
+fn pap_ins_entry(db : sql::Sql, st : String, th : Int, n : Int, ak : String, author : String) -> Unit {
+  let _ = pap_ok(db.run(
+    "INSERT INTO entry(station,thread,n,json) VALUES(?,?,?,json_object('kind','message','authorKind',?,'author',?))",
+    params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(ak), base_codec::json_str(author)],
+  ))
+}
+
+fn pap_keys_sig(m : Map[Int, Bool], n : Int) -> String {
+  let out : Array[String] = []
+  for i in 0..<n {
+    if m.contains(i) { out.push(i.to_string()) }
+  }
+  out.join(",")
+}
+
+fn pap_batch_json(batch : Array[(String, Int, Int)]) -> String {
+  let items : Array[base_codec::Json] = []
+  for a in batch {
+    items.push(base_codec::json_arr([base_codec::json_str(a.0), base_codec::json_int(a.1), base_codec::json_int(a.2)]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(items))
+}
+
+fn pap_assert_eqp_order(db : sql::Sql, q : String, param_json : String, expect_span : Bool, label : String) -> Unit {
+  let rows = pap_ok(db.all("EXPLAIN QUERY PLAN " + q, params=[base_codec::json_str(param_json)]))
+  let lines : Array[String] = []
+  let mut s_pos = -1
+  let mut e_pos = -1
+  let mut t_pos = -1
+  for i, r in rows {
+    let d = sql::col_text(r, 3)
+    lines.push(d)
+    if s_pos < 0 && d.contains("SEARCH s ") { s_pos = i }
+    if e_pos < 0 && d.contains("SEARCH e ") { e_pos = i }
+    if t_pos < 0 && d.contains("SEARCH t ") { t_pos = i }
+  }
+  let plan = lines.join(" | ")
+  if expect_span {
+    pap_must(s_pos >= 0 && e_pos > s_pos && t_pos > e_pos, label + " expected entry_span -> entry_person_row -> thread: " + plan)
+  } else {
+    pap_must(s_pos < 0 && e_pos >= 0 && t_pos > e_pos, label + " expected entry_person_row -> thread: " + plan)
+  }
+}
+
+fn pap_assert_bytecode(db : sql::Sql, q : String, param_json : String, row_page : Int, entry_page : Int, thread_page : Int, label : String) -> Unit {
+  let rows = pap_ok(db.all("EXPLAIN " + q, params=[base_codec::json_str(param_json)]))
+  let cursors : Array[Int] = []
+  let pages : Array[Int] = []
+  let mut not_found = 0
+  let mut saw_row = false
+  let mut saw_entry = false
+  for r in rows {
+    let op = sql::col_text(r, 1)
+    if op == "NotFound" { not_found += 1 }
+    if op == "OpenRead" {
+      let cur = sql::col_int(r, 2)
+      let pg = sql::col_int(r, 3)
+      cursors.push(cur)
+      pages.push(pg)
+      if pg == row_page { saw_row = true }
+      if pg == entry_page { saw_entry = true }
+    } else if op == "DeferredSeek" {
+      let target = sql::col_int(r, 4)
+      let mut pg = -1
+      for i in 0..<cursors.length() {
+        if cursors[i] == target { pg = pages[i] }
+      }
+      pap_must(pg == thread_page, label + " unexpected DeferredSeek target page=" + pg.to_string())
+    }
+  }
+  pap_must(not_found == 0, label + " expected zero NotFound, got " + not_found.to_string())
+  pap_must(saw_row && !saw_entry, label + " must open entry_person_row and avoid entry")
+}
+
+fn pap_measure_ab(path : String, tag : String, use_span : Bool, batch : Array[(String, Int, Int)], want_hits : Int) -> (Int64, Int64, Int64, Int64) {
+  let listed = pap_batch_json(batch)
+  let of_key = fn(r : sql::SqlRow) -> Int { r.col_int(0) }
+  // Base arm on fresh cold connection.
+  let (db_base, sh_base, raw_base) = pap_open_cold(tag + "-base", path)
+  if use_span {
+    db_base.verified_tables.set(store::ENTRY_SPAN_READY, true)
+  } else {
+    db_base.verified_tables.remove(store::ENTRY_SPAN_READY)
+  }
+  db_base.verified_tables.set(store::ENTRY_PERSON_READY, true)
+  let base_sql = if use_span { PAP_BASE_SPANNED } else { PAP_BASE_INDEXED }
+  let b_from = sh_base.ran.length()
+  let bm0 = raw_base.cache_misses()
+  let base_ks = pap_ok(store::rows_typed(db_base, base_sql, [sql::SqlParam::Text(listed)], of_key))
+  let base_miss = raw_base.cache_misses() - bm0
+  pap_must(sh_base.ran.length() == b_from + 1, tag + " base stmt count")
+  let base_steps = sh_base.ran_steps[b_from]
+  let base_map : Map[Int, Bool] = Map::new()
+  for k in base_ks { base_map.set(k, true) }
+  let base_sig = pap_keys_sig(base_map, batch.length())
+  db_base.close()
+  sh_base.dispose()
+
+  // New arm on fresh cold connection using production `store::person_said_after_many`.
+  let (db_new, sh_new, raw_new) = pap_open_cold(tag + "-new", path)
+  if use_span {
+    db_new.verified_tables.set(store::ENTRY_SPAN_READY, true)
+  } else {
+    db_new.verified_tables.remove(store::ENTRY_SPAN_READY)
+  }
+  db_new.verified_tables.set(store::ENTRY_PERSON_READY, true)
+  let n_from = sh_new.ran.length()
+  let nm0 = raw_new.cache_misses()
+  let new_map = pap_ok(store::person_said_after_many(db_new, batch))
+  let new_miss = raw_new.cache_misses() - nm0
+  pap_must(sh_new.ran.length() == n_from + 1, tag + " new stmt count")
+  let new_q = sh_new.ran[n_from]
+  pap_must(new_q.contains("FROM entry_person_row e") && new_q.contains("EXISTS (SELECT 1 FROM thread t"), tag + " unexpected new SQL: " + new_q)
+  let new_steps = sh_new.ran_steps[n_from]
+  let new_sig = pap_keys_sig(new_map, batch.length())
+  pap_must(new_sig == base_sig, tag + " parity mismatch base=" + base_sig + " new=" + new_sig)
+  pap_must(new_map.length() == want_hits, tag + " expected hits=" + want_hits.to_string() + " got=" + new_map.length().to_string())
+  db_new.close()
+  sh_new.dispose()
+  (base_miss, new_miss, base_steps, new_steps)
+}
+
+test "person_said_after_many five-path parity, empty, dedup, NULL max_n, surfaces, and walk boundary" {
+  let (dir, path) = pap_tmp_dir("pap-sem")
+  let (db, sh) = pap_open_wal("pap-sem", path, true)
+  pap_must(db.verified_tables.contains(store::ENTRY_PERSON_READY), "entry_person_row ready")
+  pap_must(db.verified_tables.contains(store::ENTRY_SPAN_READY), "entry_span ready")
+  let st_a = "ws/st:1"
+  let st_b = "ws/st:2"
+  pap_ok(db.exec("BEGIN IMMEDIATE"))
+  pap_ins_thread(db, st_a, 1, "chat", "{}")
+  pap_ins_entry(db, st_a, 1, 2, "person", "lin")
+  pap_ins_entry(db, st_a, 1, 6, "agent", "bot")
+  pap_ins_entry(db, st_a, 1, 8, "person", "lin")
+  pap_ins_thread(db, st_a, 2, "chat", "{}")
+  pap_ins_entry(db, st_a, 2, 3, "person", "lin")
+  pap_ins_entry(db, st_a, 2, 6, "agent", "bot")
+  pap_ins_thread(db, st_a, 3, "slack", "{}")
+  pap_ins_entry(db, st_a, 3, 10, "person", "lin")
+  pap_ins_thread(db, st_a, 4, "feishu", "{}")
+  pap_ins_entry(db, st_a, 4, 10, "person", "lin")
+  pap_ins_thread(db, st_a, 5, "group", "{}")
+  pap_ins_entry(db, st_a, 5, 10, "person", "lin")
+  // Missing thread row with entry n > seq.
+  pap_ins_entry(db, st_a, 99, 10, "person", "lin")
+  // Deleted highest entry leaves entry_span.max_n genuinely NULL while earlier person n=20 remains.
+  pap_ins_thread(db, st_a, 6, "chat", "{}")
+  pap_ins_entry(db, st_a, 6, 1, "person", "lin")
+  pap_ins_entry(db, st_a, 6, 20, "person", "lin")
+  pap_ins_entry(db, st_a, 6, 30, "agent", "bot")
+  let _ = pap_ok(db.run("DELETE FROM entry WHERE station=? AND thread=6 AND n=30", params=[base_codec::json_str(st_a)]))
+  // Natural absent entry_span row on chat thread.
+  pap_ins_thread(db, st_b, 1, "chat", "{}")
+  pap_ins_entry(db, st_b, 1, 12, "person", "lin")
+  let _ = pap_ok(db.run("DELETE FROM entry_span WHERE station=? AND thread=1", params=[base_codec::json_str(st_b)]))
+  // Fallback ANSWER_WALK_MOST = 256 boundary: seq=1 -> n=257 true, n=258 false.
+  pap_ins_thread(db, st_a, 7, "chat", "{}")
+  pap_ins_entry(db, st_a, 7, 257, "person", "lin")
+  pap_ins_thread(db, st_a, 8, "chat", "{}")
+  pap_ins_entry(db, st_a, 8, 258, "person", "lin")
+  pap_ok(db.exec("COMMIT"))
+
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM thread") == 9, "9 threads seeded")
+  let span6 = pap_ok(db.all("SELECT max_n FROM entry_span WHERE station=? AND thread=6", params=[base_codec::json_str(st_a)]))
+  pap_must(span6.length() == 1 && sql::col_opt_int64(span6[0], 0).is_none(), "thread 6 max_n is NULL")
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM entry_span WHERE station='" + st_b + "' AND thread=1") == 0, "st_b/1 has no span")
+
+  let asked : Array[(String, Int, Int)] = [
+    (st_a, 1, 4), // 0: true (n=8)
+    (st_a, 1, 4), // 1: dup true
+    (st_a, 1, 8), // 2: false (n == seq)
+    (st_a, 1, 9), // 3: false (n < seq)
+    (st_a, 1, 9), // 4: dup false
+    (st_a, 2, 4), // 5: false (agent only after seq)
+    (st_a, 3, 1), // 6: false (slack)
+    (st_a, 4, 1), // 7: false (feishu)
+    (st_a, 5, 1), // 8: false (group)
+    (st_a, 99, 1), // 9: false (missing thread)
+    (st_a, 6, 10), // 10: true (max_n NULL, person n=20)
+    (st_a, 6, 20), // 11: false (max_n NULL, n == seq)
+    (st_b, 1, 5), // 12: spanned=false, indexed/fallback=true
+    (st_a, 7, 1), // 13: true on all 5 (seq+256)
+    (st_a, 8, 1), // 14: spanned/indexed=true, fallback=false (seq+257)
+  ]
+  let want_spanned : Array[Bool] = [true, true, false, false, false, false, false, false, false, false, true, false, false, true, true]
+  let want_indexed : Array[Bool] = [true, true, false, false, false, false, false, false, false, false, true, false, true, true, true]
+  let want_fallback : Array[Bool] = [true, true, false, false, false, false, false, false, false, false, true, false, true, true, false]
+
+  let check_mode = fn(label : String, fast : Bool, span : Bool, expect_fb : Bool, want : Array[Bool]) -> Unit {
+    if fast { db.verified_tables.set(store::ENTRY_PERSON_READY, true) } else { db.verified_tables.remove(store::ENTRY_PERSON_READY) }
+    if span { db.verified_tables.set(store::ENTRY_SPAN_READY, true) } else { db.verified_tables.remove(store::ENTRY_SPAN_READY) }
+    pap_must(pap_ok(store::person_said_after_many(db, [])).length() == 0, label + " empty")
+    let from = sh.ran.length()
+    let got = pap_ok(store::person_said_after_many(db, asked))
+    for i, w in want {
+      pap_must(got.contains(i) == w, label + " idx=" + i.to_string() + " got=" + got.contains(i).to_string() + " want=" + w.to_string())
+    }
+    pap_must(pap_ok(store::person_said_after(db, st_a, 1, 4)) == true, label + " single true")
+    pap_must(pap_ok(store::person_said_after(db, st_a, 2, 4)) == false, label + " single false")
+    let mut picked = ""
+    for i in from..<sh.ran.length() {
+      let q = sh.ran[i]
+      if q.contains("json_each(?1)") && (if fast { q.contains("FROM entry_person_row e") } else { q.contains("authorKind") }) {
+        picked = q
+      }
+    }
+    pap_must(picked != "", label + " query captured")
+    if expect_fb { pap_must(!picked.contains("INDEXED BY"), label + " fallback dropped INDEXED BY") }
+  }
+  check_mode("fast+span", true, true, false, want_spanned)
+  check_mode("fast+no_span", true, false, false, want_indexed)
+  check_mode("no_fast+span", false, true, false, want_spanned)
+  check_mode("no_fast+no_span", false, false, false, want_indexed)
+  let _ = pap_ok(db.exec("DROP INDEX entry_person"))
+  check_mode("no_fast+no_index", false, false, true, want_fallback)
+
+  db.close()
+  sh.dispose()
+  pap_cleanup(dir, path)
+}
+
+test "person_said_after_many fast EQP order and bytecode on non-empty thread table" {
+  let (dir, path) = pap_tmp_dir("pap-eqp")
+  let (db, sh) = pap_open_wal("pap-eqp", path, true)
+  let st = "ws/st:1"
+  pap_ok(db.exec("BEGIN IMMEDIATE"))
+  for i in 1..<33 {
+    pap_ins_thread(db, st, i, if i % 4 == 0 { "slack" } else { "chat" }, "{\"title\":\"thread\"}")
+    pap_ins_entry(db, st, i, 2, "person", "lin")
+    pap_ins_entry(db, st, i, 6, "agent", "bot")
+  }
+  pap_ok(db.exec("COMMIT"))
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM thread") == 32, "thread table non-empty")
+  let row_page = pap_rootpage(db, "entry_person_row")
+  let entry_page = pap_rootpage(db, "entry")
+  let thread_page = pap_rootpage(db, "thread")
+  let sample_param = "[[\"ws/st:1\",1,4]]"
+
+  db.verified_tables.set(store::ENTRY_PERSON_READY, true)
+  db.verified_tables.set(store::ENTRY_SPAN_READY, true)
+  let f1 = sh.ran.length()
+  let _ = pap_ok(store::person_said_after_many(db, [(st, 1, 4)]))
+  let q_span = sh.ran[f1]
+  pap_assert_eqp_order(db, q_span, sample_param, true, "fast+span")
+  pap_assert_bytecode(db, q_span, sample_param, row_page, entry_page, thread_page, "fast+span")
+
+  db.verified_tables.remove(store::ENTRY_SPAN_READY)
+  let f2 = sh.ran.length()
+  let _ = pap_ok(store::person_said_after_many(db, [(st, 1, 4)]))
+  let q_idx = sh.ran[f2]
+  pap_assert_eqp_order(db, q_idx, sample_param, false, "fast+no_span")
+  pap_assert_bytecode(db, q_idx, sample_param, row_page, entry_page, thread_page, "fast+no_span")
+
+  db.close()
+  sh.dispose()
+  pap_cleanup(dir, path)
+}
+
+test "person_said_after_many 4-scenario cold-reopen A/B vs base SQL on 4 KiB WAL" {
+  let (dir, path) = pap_tmp_dir("pap-ab")
+  let (db, sh) = pap_open_wal("pap-ab-seed", path, true)
+  let st = "ws/st:1"
+  let sb_pad = StringBuilder::new()
+  for _ in 0..<24 { sb_pad.write_string("0123456789abcdef01234567") }
+  let thread_json = "{\"title\":\"chat-meta\",\"pad\":\"" + sb_pad.to_string() + "\"}"
+  let author_pad = "person-author-0123456789abcdef0123456789abcdef"
+
+  pap_ok(db.exec("BEGIN IMMEDIATE"))
+  // 64 background chats with dense entry_person_row history.
+  for th in 101..<165 {
+    pap_ins_thread(db, st, th, "chat", thread_json)
+    for n in 1..<41 {
+      pap_ins_entry(db, st, th, n, "person", author_pad)
+    }
+  }
+  // Scenario 1: 32 un-fetched new cards (real thread rows, no entry_span row).
+  let s1 : Array[(String, Int, Int)] = []
+  for th in 201..<233 {
+    pap_ins_thread(db, st, th, "chat", thread_json)
+    s1.push((st, th, 1))
+  }
+  // Scenario 2: 32 tail cards (max_n == seq == 10).
+  let s2 : Array[(String, Int, Int)] = []
+  for th in 301..<333 {
+    pap_ins_thread(db, st, th, "chat", thread_json)
+    pap_ins_entry(db, st, th, 10, "person", author_pad)
+    s2.push((st, th, 10))
+  }
+  // Scenario 3: 32 agent-only tail cards (max_n == 14 > seq == 10, no person after 10).
+  let s3 : Array[(String, Int, Int)] = []
+  for th in 401..<433 {
+    pap_ins_thread(db, st, th, "chat", thread_json)
+    pap_ins_entry(db, st, th, 10, "person", author_pad)
+    for n in 11..<15 {
+      pap_ins_entry(db, st, th, n, "agent", "agent-bot")
+    }
+    s3.push((st, th, 10))
+  }
+  // Scenario 4: 32 person-reply tail cards (max_n == 12 > seq == 10, person at 12).
+  let s4 : Array[(String, Int, Int)] = []
+  for th in 501..<533 {
+    pap_ins_thread(db, st, th, "chat", thread_json)
+    pap_ins_entry(db, st, th, 10, "person", author_pad)
+    pap_ins_entry(db, st, th, 11, "agent", "agent-bot")
+    pap_ins_entry(db, st, th, 12, "person", author_pad)
+    s4.push((st, th, 10))
+  }
+  pap_ok(db.exec("COMMIT"))
+
+  // Verify non-empty preconditions before closing seed connection.
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM thread") == 192, "expected 192 threads")
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM entry_span WHERE thread BETWEEN 201 AND 232") == 0, "s1 has no spans")
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM entry_span WHERE thread BETWEEN 301 AND 332 AND max_n = 10") == 32, "s2 max_n == 10")
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM entry_span WHERE thread BETWEEN 401 AND 432 AND max_n = 14") == 32, "s3 max_n == 14")
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM entry_span WHERE thread BETWEEN 501 AND 532 AND max_n = 12") == 32, "s4 max_n == 12")
+  pap_must(pap_count(db, "SELECT COUNT(*) FROM entry_person_row") >= 2560, "dense entry_person_row")
+  let _ = pap_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"))
+  db.close()
+  sh.dispose()
+
+  let (s1bm, s1nm, s1bs, s1ns) = pap_measure_ab(path, "s1-span", true, s1, 0)
+  let (s2bm, s2nm, s2bs, s2ns) = pap_measure_ab(path, "s2-span", true, s2, 0)
+  let (s3bm, s3nm, s3bs, s3ns) = pap_measure_ab(path, "s3-span", true, s3, 0)
+  let (s4bm, s4nm, s4bs, s4ns) = pap_measure_ab(path, "s4-span", true, s4, 32)
+  pap_must(s1nm <= s1bm && s1ns <= s1bs, "s1 regression miss=" + s1bm.to_string() + "->" + s1nm.to_string() + " steps=" + s1bs.to_string() + "->" + s1ns.to_string())
+  pap_must(s2nm <= s2bm && s2ns <= s2bs, "s2 regression miss=" + s2bm.to_string() + "->" + s2nm.to_string() + " steps=" + s2bs.to_string() + "->" + s2ns.to_string())
+  pap_must(s3nm < s3bm && s3ns < s3bs, "s3 expected strict win miss=" + s3bm.to_string() + "->" + s3nm.to_string() + " steps=" + s3bs.to_string() + "->" + s3ns.to_string())
+  pap_must(s4nm <= s4bm && s4ns < s4bs, "s4 expected miss<= and steps< miss=" + s4bm.to_string() + "->" + s4nm.to_string() + " steps=" + s4bs.to_string() + "->" + s4ns.to_string())
+
+  // Single-ready (fast+no_span) A/B check: S1-S3 drop both misses and VM steps sharply; on S4 hits,
+  // SQLite re-evaluates `j.value ->> 0/1` in the second EXISTS (no `entry_span` cursor to reuse),
+  // so cold page misses stay <= Base while VM steps can slightly exceed Base.
+  let (i1bm, i1nm, i1bs, i1ns) = pap_measure_ab(path, "s1-idx", false, s1, 0)
+  let (i2bm, i2nm, i2bs, i2ns) = pap_measure_ab(path, "s2-idx", false, s2, 0)
+  let (i3bm, i3nm, i3bs, i3ns) = pap_measure_ab(path, "s3-idx", false, s3, 0)
+  let (i4bm, i4nm, i4bs, i4ns) = pap_measure_ab(path, "s4-idx", false, s4, 32)
+  pap_must(i1nm <= i1bm && i1ns <= i1bs, "s1 indexed regression")
+  pap_must(i2nm <= i2bm && i2ns <= i2bs, "s2 indexed regression")
+  pap_must(i3nm < i3bm && i3ns < i3bs, "s3 indexed expected strict win")
+  pap_must(i4nm <= i4bm, "s4 indexed expected miss<=")
+  let _ = (i4bs, i4ns)
+  pap_cleanup(dir, path)
+}

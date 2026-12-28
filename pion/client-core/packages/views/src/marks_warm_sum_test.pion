@@ -717,7 +717,19 @@ test "w200 person_said_after_many EQP, dedup and semantics across spanned, index
     picked
   }
   let q_person_row = check_mode("person_row", true, false, want_spanned)
-  w200_assert_thread_before_entry(db, q_person_row, "[[\"ws/st:1\",1,4]]", "person_row")
+  let pr_rows = w200_ok(db.all("EXPLAIN QUERY PLAN " + q_person_row, params=[base_codec::json_str("[[\"ws/st:1\",1,4]]")]))
+  let pr_lines : Array[String] = []
+  let mut s_pos = -1
+  let mut e_pos = -1
+  let mut t_pos = -1
+  for i, r in pr_rows {
+    let d = sql::col_text(r, 3)
+    pr_lines.push(d)
+    if s_pos < 0 && d.contains("SEARCH s ") { s_pos = i }
+    if e_pos < 0 && d.contains("SEARCH e ") { e_pos = i }
+    if t_pos < 0 && d.contains("SEARCH t ") { t_pos = i }
+  }
+  w200_must(s_pos >= 0 && e_pos > s_pos && t_pos > e_pos, "person_row expected entry_span -> entry_person_row -> thread: " + pr_lines.join(" | "))
   db.verified_tables.remove(store::ENTRY_PERSON_READY)
   let q_spanned = check_mode("spanned", false, false, want_spanned)
   w200_assert_thread_before_entry(db, q_spanned, "[[\"ws/st:1\",1,4]]", "spanned")

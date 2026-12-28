@@ -47,17 +47,18 @@ pub fn person_said_after_many(db : sql::Sql, asked : Array[(String, Int, Int)]) 
     (sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(unique_items))), groups)
   }
   let of = fn(r : sql::SqlRow) -> Int { r.col_int(0) }
-  // (where each thread's span is kept whole, only a thread holding entries past what was asked is sought, its thread a
-  // still.fail chat's: non-chat surfaces stop at `thread` PK before touching `entry_person` or `entry`)
+  // (where each thread's span is kept whole, only a thread holding entries past what was asked is sought; on `fast`
+  // `entry_person_row` is probed before `thread` so agent-only tails skip reading `thread` pages, while `!fast` checks
+  // `thread` PK first before touching `entry_person` or `entry`)
   // (`IS` the same as `=` on its key, whose columns are never NULL: still one point read, two NULL checks a row less)
   let fast = db.verified_tables.contains(ENTRY_PERSON_READY)
   let spanned = if fast {
-    "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2)"
+    "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS s.station AND e.thread IS s.thread AND e.n > (j.value ->> 2)) AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS s.station AND t.id IS s.thread AND t.surface = 'chat')"
   } else {
     "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
   }
   let indexed = if fast {
-    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2)"
+    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS (j.value ->> 0) AND e.thread IS (j.value ->> 1) AND e.n > (j.value ->> 2)) AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS (j.value ->> 0) AND t.id IS (j.value ->> 1) AND t.surface = 'chat')"
   } else {
     "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
   }
