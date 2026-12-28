@@ -549,7 +549,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       if current && call is Some(c) && c.unchanged_refusal(sess, reply) { return }
       let made = if epoch == sess.core.account_epoch && (call.is_none() || current) { whole } else { None }
       let target = match (call, reply) {
-        (Some(c), Some(protocol::CoreEvent::Ok(_, _, _))) if current && c.chat == sess.db.table_generation("chat") && c.agent == sess.db.table_generation("chat_agent") => c.target
+        (Some(c), Some(protocol::CoreEvent::Ok(_, _, _))) if current && c.chat_guard.is_current(sess.db) => c.target
         (Some(c), None) if current && tname == "chats" => c.target
         _ => None
       }

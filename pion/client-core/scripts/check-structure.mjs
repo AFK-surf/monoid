@@ -377,8 +377,6 @@ const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
-  "packages/core_runtime/src/call_refresh.pion": 18,
-  "packages/core_runtime/src/dispatch.pion": 2,
   "packages/store/src/chat_held.pion": 1,
   "packages/store/src/chat_list.pion": 13,
   "packages/store/src/chat_marks.pion": 2,
