@@ -59,9 +59,7 @@ fn catalog_rows_equal(a : Map[String, String], b : Map[String, String]) -> Bool 
 }
 
 fn catalog_copy_row_map(src : Map[String, String]) -> Map[String, String] {
-  let out : Map[String, String] = Map::new()
-  for k in src.keys() { out.set(k, src[k]) }
-  out
+  src.copy()
 }
 
 /// Returns a writable row map for leaf `p`, detaching copy-on-write when `p` is

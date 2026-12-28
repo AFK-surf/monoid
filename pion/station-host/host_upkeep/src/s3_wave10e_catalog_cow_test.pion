@@ -59,6 +59,8 @@ test "s3_wave10e: clone_readonly_snapshot shares leaves CoW with bidirectional i
   for p in ["B0", "B1", "B2"] {
     ca_round_must(writer.shared_leaves.contains(p) && snap.shared_leaves.contains(p),
       "clone_readonly_snapshot marks both sides shared: " + p)
+    ca_round_must(physical_equal(writer.loaded[p], snap.loaded[p]),
+      "clone_readonly_snapshot shares same physical leaf map: " + p)
   }
 
   // No-op set and no-op delete must never detach or create snap_base.
@@ -68,7 +70,8 @@ test "s3_wave10e: clone_readonly_snapshot shares leaves CoW with bidirectional i
     "no-op set on snapshot must not detach")
   live_ok(writer.set(k0_old, Some("v0")))
   live_ok(writer.set(k0_miss, None))
-  ca_round_must(writer.shared_leaves.contains("B0") && !writer.dirty.contains("B0"),
+  ca_round_must(writer.shared_leaves.contains("B0") && !writer.dirty.contains("B0") &&
+    physical_equal(writer.loaded["B0"], snap.loaded["B0"]),
     "no-op set on orig must not detach")
 
   // Mutate snap first on B0: snap detaches & saves immutable snap_base; writer stays shared & clean.
@@ -76,6 +79,10 @@ test "s3_wave10e: clone_readonly_snapshot shares leaves CoW with bidirectional i
   live_ok(snap.set(k0_miss, Some("snap-new")))
   ca_round_must(!snap.shared_leaves.contains("B0") && snap.dirty.contains("B0") && snap.snap_base.contains("B0"),
     "snap detaches B0 and records snap_base")
+  ca_round_must(physical_equal(writer.loaded["B0"], snap.snap_base["B0"]) &&
+    !physical_equal(snap.loaded["B0"], writer.loaded["B0"]) &&
+    !physical_equal(snap.loaded["B0"], snap.snap_base["B0"]),
+    "snap B0 detaches to new map while snap_base aliases writer")
   ca_round_must(writer.shared_leaves.contains("B0") && !writer.dirty.contains("B0"),
     "writer B0 remains shared and clean")
   ca_round_must(live_ok(writer.get(k0_old)) == Some("v0") && live_ok(writer.get(k0_miss)).is_none(),
@@ -84,12 +91,15 @@ test "s3_wave10e: clone_readonly_snapshot shares leaves CoW with bidirectional i
     "snap write must not pollute snap_base")
 
   // Clean leaf B2 stays shared on both sides.
-  ca_round_must(writer.shared_leaves.contains("B2") && snap.shared_leaves.contains("B2"),
+  ca_round_must(writer.shared_leaves.contains("B2") && snap.shared_leaves.contains("B2") &&
+    physical_equal(writer.loaded["B2"], snap.loaded["B2"]),
     "untouched leaf B2 stays shared")
 
   // Now mutate writer on B0: writer detaches without polluting snap or snap.snap_base.
   live_ok(writer.set(k0_old, Some("writer-v0")))
-  ca_round_must(!writer.shared_leaves.contains("B0"), "writer detaches B0 on write")
+  ca_round_must(!writer.shared_leaves.contains("B0") &&
+    !physical_equal(writer.loaded["B0"], snap.snap_base["B0"]),
+    "writer detaches B0 on write")
   ca_round_must(live_ok(writer.get(k0_old)) == Some("writer-v0"), "writer sees its own update")
   ca_round_must(live_ok(snap.get(k0_old)) == Some("snap-v0"), "writer write must not pollute snap")
   ca_round_must(snap.snap_base["B0"].get(k0_old) == Some("v0"), "writer write must not pollute snap.snap_base")
@@ -114,16 +124,18 @@ test "s3_wave10e: clone_readonly_snapshot shares leaves CoW with bidirectional i
   let pad = sb.to_string()
   let mut split_k = ""
   let mut si = 0
-  for n in 0..<40 {
+  for n in 0..<100 {
     let (sk, next_si) = w10e_find_b_key("B3", "w10e-split-b3", si)
     si = next_si
     if n == 0 { split_k = sk }
     live_ok(split_writer.set(sk, Some(pad + n.to_string())))
   }
   let snap2 = split_writer.clone_readonly_snapshot()
-  ca_round_must(split_writer.shared_leaves.contains("B3") && snap2.shared_leaves.contains("B3"),
+  ca_round_must(split_writer.shared_leaves.contains("B3") && snap2.shared_leaves.contains("B3") &&
+    physical_equal(split_writer.loaded["B3"], snap2.loaded["B3"]),
     "dirty B3 shared with snap2")
   live_ok(split_writer.commit([], rig.now_ref[0] + 1L))
+  ca_round_must(!split_writer.pages.contains("B3"), "B3 actually split across 4 MiB threshold")
   ca_round_must(split_writer.shared_leaves.length() == 0, "commit release_caches clears shared_leaves")
   ca_round_must(live_ok(snap2.get(split_k)) == Some(pad + "0"),
     "split_page during commit must not clear snap2 shared leaf")
@@ -177,9 +189,13 @@ test "s3_wave10e: seed_unchanged_leaves shares loaded and snap_base CoW and surv
   let cur = live_ok(count_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
   cur.loaded_limit = 64
   cur.seed_unchanged_leaves(prev_snap)
-  ca_round_must(cur.loaded.contains("B4") && cur.shared_leaves.contains("B4") && prev_snap.shared_leaves.contains("B4"),
+  let b4_orig = prev_snap.loaded["B4"]
+  let b5_orig = prev_snap.snap_base["B5"]
+  ca_round_must(cur.loaded.contains("B4") && cur.shared_leaves.contains("B4") && prev_snap.shared_leaves.contains("B4") &&
+    physical_equal(cur.loaded["B4"], b4_orig),
     "B4 seeded from prev_snap.loaded and marked shared on both")
-  ca_round_must(cur.loaded.contains("B5") && cur.shared_leaves.contains("B5"),
+  ca_round_must(cur.loaded.contains("B5") && cur.shared_leaves.contains("B5") &&
+    physical_equal(cur.loaded["B5"], b5_orig),
     "B5 seeded from prev_snap.snap_base and marked shared on cur")
   ca_round_must(cur.loaded["B5"].get(k_base) == Some("b1"),
     "B5 seeded from snap_base holds clean pre-mutation value")
@@ -197,12 +213,15 @@ test "s3_wave10e: seed_unchanged_leaves shares loaded and snap_base CoW and surv
 
   // No-op write leaves shared_leaves set; real write detaches only modified leaf.
   live_ok(cur.set(k_clean, Some("c1")))
-  ca_round_must(cur.shared_leaves.contains("B4"), "no-op set keeps B4 shared")
+  ca_round_must(cur.shared_leaves.contains("B4") && physical_equal(cur.loaded["B4"], b4_orig),
+    "no-op set keeps B4 shared")
   live_ok(cur.set(k_clean, Some("c1-new")))
-  ca_round_must(!cur.shared_leaves.contains("B4") && cur.shared_leaves.contains("B5"),
+  ca_round_must(!cur.shared_leaves.contains("B4") && cur.shared_leaves.contains("B5") &&
+    !physical_equal(cur.loaded["B4"], b4_orig) && physical_equal(cur.loaded["B5"], b5_orig),
     "writing B4 detaches only B4")
   live_ok(cur.set(k_base, Some("b1-new")))
-  ca_round_must(!cur.shared_leaves.contains("B5"), "writing B5 detaches B5")
+  ca_round_must(!cur.shared_leaves.contains("B5") && !physical_equal(cur.loaded["B5"], b5_orig),
+    "writing B5 detaches B5")
   live_ok(cur.commit([], rig.now_ref[0] + 1L))
   ca_round_must(cur.shared_leaves.length() == 0, "commit clears shared_leaves")
 
@@ -215,9 +234,13 @@ test "s3_wave10e: seed_unchanged_leaves shares loaded and snap_base CoW and surv
   let cur2 = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
   cur2.loaded_limit = 64
   cur2.seed_unchanged_leaves(holder_snap)
-  ca_round_must(cur2.shared_leaves.contains("B5"), "cur2 shares B5 from holder_snap.snap_base")
+  ca_round_must(cur2.shared_leaves.contains("B5") &&
+    physical_equal(cur2.loaded["B5"], holder_snap.snap_base["B5"]),
+    "cur2 shares B5 from holder_snap.snap_base")
   live_ok(cur2.set(k_base, Some("cur2-val")))
-  ca_round_must(!cur2.shared_leaves.contains("B5"), "cur2 detaches B5")
+  ca_round_must(!cur2.shared_leaves.contains("B5") &&
+    !physical_equal(cur2.loaded["B5"], holder_snap.snap_base["B5"]),
+    "cur2 detaches B5")
   ca_round_must(holder_snap.snap_base["B5"].get(k_base) == Some("b1-new"),
     "cur2 write must not pollute holder_snap.snap_base")
   ca_round_must(holder_snap.loaded["B5"].get(k_base) == Some("holder-dirty"),

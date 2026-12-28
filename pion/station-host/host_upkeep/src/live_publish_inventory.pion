@@ -12,34 +12,55 @@ let LIVE_STEP_CACHE_MAX_ENTRIES : Int = 262144
 struct LiveStepReuse {
   mut pin : String
   mut verified_at_mono_ms : Int64
+  mut pages : Map[String, String]
   mut present : Map[String, Bool]
   mut absent : Map[String, Bool]
 }
 
 fn LiveStepReuse::new() -> LiveStepReuse {
-  LiveStepReuse::{ pin: "", verified_at_mono_ms: 0L, present: Map::new(), absent: Map::new() }
+  LiveStepReuse::{ pin: "", verified_at_mono_ms: 0L, pages: Map::new(), present: Map::new(), absent: Map::new() }
 }
 
 fn LiveStepReuse::clear(self : LiveStepReuse) -> Unit {
   self.pin = ""
   self.verified_at_mono_ms = 0L
+  self.pages = Map::new()
   self.present = Map::new()
   self.absent = Map::new()
 }
 
+fn live_step_page_same(cat : Catalog, step_pages : Map[String, String], key : String) -> Bool {
+  let b = cat.bucket(key)
+  match step_pages.get(b) {
+    Some(pid) if pid != "" => cat.pages.get(b) == Some(pid)
+    _ => false
+  }
+}
+
+fn live_clear_step_on_err(vp : Option[LiveVerifiedPacks], e : String) -> String {
+  if e != LIVE_STEP_YIELDED {
+    if let Some(v) = vp { v.step.clear() }
+  }
+  e
+}
+
 fn LiveStepReuse::status(
   self : LiveStepReuse, pin : String, sweep_match : Bool, unrefreshed : Bool,
-  native_only : Bool, now_mono_ms : Int64,
+  native_only : Bool, now_mono_ms : Int64, cur_pages : Map[String, String] = Map::new(),
 ) -> String {
-  if self.pin == "" { return "miss:empty" }
-  if pin != self.pin { return "miss:pin" }
+  if self.pin == "" || self.pages.length() == 0 { return "miss:empty" }
   if !sweep_match { return "miss:sweep" }
   if !unrefreshed { return "miss:refreshed" }
   if !native_only { return "miss:legacy" }
   if now_mono_ms < self.verified_at_mono_ms || now_mono_ms - self.verified_at_mono_ms >= LIVE_VERIFIED_PACKS_TTL_MS {
     return "miss:ttl"
   }
-  "hit"
+  if pin == self.pin { return "hit" }
+  for b in cur_pages.keys() {
+    let pid = cur_pages[b]
+    if pid != "" && self.pages.get(b) == Some(pid) { return "hit:partial" }
+  }
+  "miss:pin"
 }
 
 struct LiveInvState {
@@ -351,6 +372,72 @@ fn live_inventory_verified_inner(
   Ok(st)
 }
 
+fn live_seed_step_reuse_from_plan(
+  verified_packs : Option[LiveVerifiedPacks],
+  plan : LivePlan,
+  now_mono_ms : () -> Int64,
+) -> Unit {
+  let vp = match verified_packs { Some(v) => v; None => return }
+  if plan.cat.replayed || plan.legacy.length() > 0 {
+    vp.step.clear()
+    return
+  }
+  if catalog_sweep_seq(plan.view.client.target, plan.view.ws, plan.view.origin) != plan.sweep_seq { return }
+  let pin = match plan.cat.state { Some(s) => s.pin.hash; None => "" }
+  if pin == "" || plan.cat.pages.length() == 0 { return }
+  if vp.sweep_seq != plan.sweep_seq {
+    if vp.packs.length() > 0 || vp.step.pin != "" { return }
+    vp.sweep_seq = plan.sweep_seq
+  }
+  let present_keep : Map[String, Bool] = Map::new()
+  let absent_keep : Map[String, Bool] = Map::new()
+  if !plan.inv_refreshed {
+    for h in plan.inv.present.keys() {
+      if !plan.inv.broken.contains(h) { present_keep.set(h, true) }
+    }
+    for h in plan.inv_absent {
+      if !present_keep.contains(h) && !plan.inv.broken.contains(h) { absent_keep.set(h, true) }
+    }
+  } else {
+    for h in plan.inv.present.keys() {
+      if plan.inv.broken.contains(h) { continue }
+      let ok = if plan.verified_cas.contains(h) {
+        live_same_page(plan.cat, "c:" + h, plan.verified_c_pages, h)
+      } else if plan.verified_small.contains(h) {
+        live_same_page(plan.cat, "c:" + h, plan.verified_c_pages, h) &&
+        live_same_page(plan.cat, "b:s:" + h, plan.verified_b_pages, h)
+      } else if plan.existing.contains(h) {
+        live_init_page_same(plan.cat, plan.init_pages, "c:" + h) &&
+        live_init_page_same(plan.cat, plan.init_pages, "f:" + h) &&
+        live_init_page_same(plan.cat, plan.init_pages, "b:s:" + h)
+      } else {
+        false
+      }
+      if ok { present_keep.set(h, true) }
+    }
+    for h in plan.inv_absent {
+      if present_keep.contains(h) || plan.inv.broken.contains(h) { continue }
+      if live_same_page(plan.cat, "c:" + h, plan.verified_c_pages, h) {
+        absent_keep.set(h, true)
+      }
+    }
+  }
+  if present_keep.length() + absent_keep.length() > LIVE_STEP_CACHE_MAX_ENTRIES {
+    vp.step.clear()
+    return
+  }
+  if present_keep.length() == 0 && absent_keep.length() == 0 {
+    vp.step.clear()
+    return
+  }
+  let ts = if vp.step.pin != "" { vp.step.verified_at_mono_ms } else { now_mono_ms() }
+  vp.step.pin = pin
+  vp.step.verified_at_mono_ms = ts
+  vp.step.pages = plan.cat.pages.copy()
+  vp.step.present = present_keep
+  vp.step.absent = absent_keep
+}
+
 fn live_update_step_reuse(
   verified_packs : Option[LiveVerifiedPacks],
   plan : LivePlan,
@@ -362,8 +449,8 @@ fn live_update_step_reuse(
   now_mono_ms : () -> Int64,
 ) -> Unit {
   let vp = match verified_packs { Some(v) => v; None => return }
-  if !keep || contended || obj_swept || cat.replayed || plan.inv_refreshed ||
-  plan.legacy.length() > 0 || cat.committed_hash == "" {
+  if !keep || obj_swept || cat.replayed || plan.legacy.length() > 0 ||
+  cat.committed_hash == "" || cat.pages.length() == 0 {
     vp.step.clear()
     return
   }
@@ -371,21 +458,27 @@ fn live_update_step_reuse(
     vp.step.clear()
     return
   }
-  let mut absent_count = 0
+  let absent_keep : Map[String, Bool] = Map::new()
   for h in plan.inv_absent {
-    if !inv_present.contains(h) { absent_count += 1 }
+    if inv_present.contains(h) || plan.inv.broken.contains(h) { continue }
+    if !contended && !plan.inv_refreshed {
+      absent_keep.set(h, true)
+    } else if live_same_page(cat, "c:" + h, plan.verified_c_pages, h) {
+      absent_keep.set(h, true)
+    }
   }
-  if inv_present.length() + absent_count > LIVE_STEP_CACHE_MAX_ENTRIES {
+  if inv_present.length() + absent_keep.length() > LIVE_STEP_CACHE_MAX_ENTRIES {
+    vp.step.clear()
+    return
+  }
+  if inv_present.length() == 0 && absent_keep.length() == 0 {
     vp.step.clear()
     return
   }
   let ts = if vp.step.pin != "" { vp.step.verified_at_mono_ms } else { now_mono_ms() }
   vp.step.pin = cat.committed_hash
   vp.step.verified_at_mono_ms = ts
-  vp.step.present.clear()
-  for h in inv_present.keys() { vp.step.present.set(h, true) }
-  vp.step.absent.clear()
-  for h in plan.inv_absent {
-    if !inv_present.contains(h) { vp.step.absent.set(h, true) }
-  }
+  vp.step.pages = cat.pages.copy()
+  vp.step.present = inv_present.copy()
+  vp.step.absent = absent_keep
 }

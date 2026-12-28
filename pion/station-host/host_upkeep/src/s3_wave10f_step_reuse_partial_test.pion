@@ -1,0 +1,798 @@
+// Wave 10F deterministic tests for bucket-level content-addressed `LiveStepReuse`:
+// 1. `stager.logs_left` yield (commit_ms=0) seeds `vp.step` so the next step hits with 0 cold B leaf GETs.
+// 2. Single-bucket concurrent edit produces `hit:partial`, rereads only the changed bucket, and 0 GETs on >=10 untouched buckets.
+// 3. `contended=true` `live_commit_pass` preserves untouched present/absent and drops rotated-bucket absent entries.
+// 4. Full-bucket rotation returns `miss:pin`; bucket split forces rescan of the split child bucket only.
+// 5. `adopt` cold leaf defers `Retry(false)` with 0 locked `leaf_gets`, keeps `vp.step`, and retry hits `hit:partial`.
+// 6. `hit:partial` does not slide TTL, `sweep_seq` clears `vp.step`, completion clears all memory, and non-yield errors clear `vp.step`.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10f_write_logs(rig : LpuRig, label : String, count : Int, size : Int) -> Array[String] {
+  let log_dir = rig.root + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log_dir), "mkdir log_dir")
+  let out : Array[String] = []
+  for i in 0..<count {
+    let bytes = w8h_bytes(label + "-" + i.to_string(), size)
+    let n = (i + 1).to_int64()
+    let name = w8h_batch(n, n, bytes)
+    debug_assert(station_sys::write_file_atomic(log_dir + "/" + name, bytes), "write log " + i.to_string())
+    out.push(name)
+  }
+  out
+}
+
+fn w10f_b_pages(cat : Catalog) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for b in cat.pages.keys() {
+    if b.starts_with("B") {
+      let pid = cat.pages.get(b).unwrap_or("")
+      if pid != "" { out.set(b, pid) }
+    }
+  }
+  out
+}
+
+fn w10f_pick_disjoint_b_hashes(cat : Catalog, cas_files : Map[String, Int64], count : Int) -> Array[String] {
+  let chosen : Array[String] = []
+  let used_b : Map[String, Bool] = Map::new()
+  for h in cas_files.keys() {
+    let cb = cat.bucket("c:" + h)
+    let fb = cat.bucket("f:" + h)
+    if !cb.starts_with("B") || used_b.contains(cb) || used_b.contains(fb) { continue }
+    chosen.push(h)
+    used_b.set(cb, true)
+    used_b.set(fb, true)
+    if chosen.length() >= count { return chosen }
+  }
+  panic("could not pick " + count.to_string() + " disjoint B-bucket hashes")
+}
+
+fn w10f_init(level : S3Level, cat : Catalog) -> LiveInit {
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  LiveInit::{ cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN) }
+}
+
+fn w10f_commit_marker_in_bucket(
+  target : station_replica::NormalizedS3Target,
+  base_send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  cat_ref : Catalog, bucket : String, tag : String, ts_ms : Int64, pin_box : Option[W10dPinBox] = None,
+) -> String {
+  let mut marker_key = ""
+  for i in 0..<20000 {
+    let candidate = "x:" + crypto::sha256_hex((tag + "-" + i.to_string()).to_bytes()).slice(0, 32)
+    if cat_ref.bucket(candidate) == bucket { marker_key = candidate; break }
+  }
+  debug_assert(marker_key != "", "found marker key in bucket " + bucket)
+  let side_client = station_replica::S3Client::new(target, fn() { ts_ms }, base_send)
+  let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let sc = match pin_box { Some(pb) => w10d_open_pinned(side_client, pb); None => lpu_open(side_client) }
+    sc.set(marker_key, Some(crypto::sha256_hex(tag.to_bytes())))?
+    sc.commit([], ts_ms)
+  }, try_only=true, op="w10f_marker")
+  debug_assert(side.is_ok(), "marker commit succeeded in " + bucket)
+  marker_key
+}
+
+fn w10f_commit_cas_repair_in_bucket(
+  target : station_replica::NormalizedS3Target,
+  base_send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  cat_ref : Catalog, hash : String, body : Bytes, p_bucket : String, ts_ms : Int64, pin_box : Option[W10dPinBox] = None,
+) -> String {
+  let sc_client = station_replica::S3Client::new(target, fn() { ts_ms }, base_send)
+  let mut new_rel = ""
+  let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let sc = match pin_box { Some(pb) => w10d_open_pinned(sc_client, pb); None => lpu_open(sc_client) }
+    new_rel = sc.allocate("cas")
+    let mut obj_path = live_key(sc, "cas", new_rel)?
+    for _ in 0..<4096 {
+      if cat_ref.bucket("p:" + obj_path) == p_bucket { break }
+      new_rel = sc.allocate("cas")
+      obj_path = live_key(sc, "cas", new_rel)?
+    }
+    debug_assert(cat_ref.bucket("p:" + obj_path) == p_bucket, "allocated cas p: path in " + p_bucket)
+    sc.allocated.clear()
+    sc.allocated.set(obj_path, true)
+    sc.upload(obj_path, body)?
+    sc.set("c:" + hash, Some(new_rel))?
+    sc.commit([], ts_ms)
+  }, try_only=true, op="w10f_repair_in_b")
+  match side { Ok(()) => (); Err(e) => panic("repair_in_b failed: " + e) }
+  new_rel
+}
+
+fn w10f_commit_cas_in_bucket(
+  target : station_replica::NormalizedS3Target,
+  base_send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  cat_ref : Catalog, bucket : String, tag : String, ts_ms : Int64, pin_box : Option[W10dPinBox] = None,
+) -> String {
+  let mut h = ""
+  for i in 0..<20000 {
+    let candidate = crypto::sha256_hex((tag + "-" + i.to_string()).to_bytes())
+    if cat_ref.bucket("c:" + candidate) == bucket { h = candidate; break }
+  }
+  debug_assert(h != "", "found c: hash in bucket " + bucket)
+  let _ = w10f_commit_cas_repair_in_bucket(target, base_send, cat_ref, h, tag.to_bytes(), bucket, ts_ms, pin_box=pin_box)
+  h
+}
+
+test "s3_wave10f: logs_left yield seeds vp.step at commit_ms=0 and next step hits with 0 cold B leaf GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10f-logs")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let batches = w10f_write_logs(rig, "w10f-log", 3, 2048)
+  let head = station_replica::Head::{ ..lps_head(10L, cas_files, Map::new()), batches: batches }
+
+  let vp = LiveVerifiedPacks::new()
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut in_step = 1
+  let mut saw_put = false
+  let plan_leaf_gets = [0, 0, 0]
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "PUT" && (named.contains("/objects/log/") || named.contains("/objects/cas/")) { saw_put = true }
+    if !saw_put && method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) {
+      plan_leaf_gets[in_step] = plan_leaf_gets[in_step] + 1
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+
+  let ss1 = S3StepStats::new()
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss1), allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(ss1.step_reuse == "miss:empty", "step 1 miss:empty, got " + ss1.step_reuse)
+  debug_assert(ss1.commit_ms == 0L, "logs_left yield skips commit phase, commit_ms=" + ss1.commit_ms.to_string())
+  debug_assert(ss1.uploaded_logs >= 1 && retained.length() >= 1, "logs_left uploaded and retained batch")
+  debug_assert(plan_leaf_gets[1] >= 25, "step 1 cold-scanned B leaves, got " + plan_leaf_gets[1].to_string())
+  debug_assert(vp.step.pin != "" && vp.step.pages.length() >= 40 && vp.step.present.length() >= 60,
+    "logs_left seeded vp.step pages=" + vp.step.pages.length().to_string() + " present=" + vp.step.present.length().to_string())
+  debug_assert(vp.step.verified_at_mono_ms == 1000L, "step 1 anchored verified_at_mono_ms")
+
+  let ss2 = S3StepStats::new()
+  in_step = 2
+  saw_put = false
+  debug_assert(live_ok(live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, retained_logs=Some(retained), has_newer_head=fn() { false },
+    verified_packs=Some(vp), now_mono_ms=fn() { 2000L }, step_stats=Some(ss2))) == 0,
+  "step 2 final commit succeeds")
+  debug_assert(ss2.step_reuse == "hit", "step 2 expected hit after logs_left yield, got " + ss2.step_reuse)
+  debug_assert(plan_leaf_gets[2] == 0, "step 2 must perform 0 cold B leaf GETs, got " + plan_leaf_gets[2].to_string())
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0 && vp.step.present.length() == 0 && vp.step.absent.length() == 0,
+    "final commit cleared vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10f: single-bucket edit yields hit:partial, rereads only changed bucket, 0 GETs on >=10 untouched buckets" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10f-partial")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+
+  let cb = open_cat()
+  let picked = w10f_pick_disjoint_b_hashes(cb, cas_files, 3)
+  let target_h = picked[0]
+  let abs_h = picked[1]
+  let present_h = picked[2]
+  let target_b = cb.bucket("c:" + target_h)
+  let abs_b = cb.bucket("c:" + abs_h)
+  let present_b = cb.bucket("c:" + present_h)
+  debug_assert(target_b != abs_b && target_b != present_b && abs_b != present_b,
+    "target, absent, and present buckets must be pairwise disjoint")
+
+  let old_rel = live_ok(cb.get("c:" + target_h)).unwrap_or("")
+  let old_obj = live_ok(live_key(cb, "cas", old_rel))
+  let objs = rig.bucket.objects_in(target.bucket)
+  let saved_body = objs[old_obj]
+  let _ = objs.remove(old_obj)
+  let _ = rig.paths.remove(target_h)
+  live_ok(cb.set("c:" + abs_h, None))
+  live_ok(cb.commit([], 1700000001000L))
+  let _ = rig.paths.remove(abs_h)
+
+  let before_pages = w10f_b_pages(open_cat())
+  let old_target_pid = before_pages[target_b]
+  let untouched_pid_to_b : Map[String, String] = Map::new()
+  for b in before_pages.keys() {
+    if b != target_b { untouched_pid_to_b.set(before_pages[b], b) }
+  }
+  debug_assert(untouched_pid_to_b.length() >= 10, "expected >=10 untouched B buckets, got " + untouched_pid_to_b.length().to_string())
+  debug_assert(!untouched_pid_to_b.contains(old_target_pid), "target bucket pid disjoint from untouched buckets")
+
+  let batches = w10f_write_logs(rig, "w10f-part-log", 3, 2048)
+  let head = station_replica::Head::{ ..lps_head(10L, cas_files, Map::new()), batches: batches }
+  let vp = LiveVerifiedPacks::new()
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut track_step2 = false
+  let mut saw_put2 = false
+  let mut target_gets = 0
+  let mut untouched_gets = 0
+  let mut new_target_pid = ""
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if track_step2 && method == "PUT" && (named.contains("/objects/log/") || named.contains("/objects/cas/")) { saw_put2 = true }
+    if track_step2 && !saw_put2 && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if !known_roots.contains(id) {
+        if id == new_target_pid { target_gets += 1 }
+        if untouched_pid_to_b.contains(id) { untouched_gets += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(vp.step.present.contains(present_h) && !vp.step.present.contains(target_h) && vp.step.absent.contains(abs_h),
+    "step 1 recorded present_h and absent abs_h while excluding broken target_h")
+
+  let repaired_rel = w10f_commit_cas_repair_in_bucket(target, base_send, open_cat(), target_h, saved_body, target_b, 1700000010000L, pin_box=Some(pin_box))
+  let after_pages = w10f_b_pages(open_cat())
+  new_target_pid = after_pages[target_b]
+  debug_assert(new_target_pid != old_target_pid, "target bucket rotated")
+  for b in before_pages.keys() {
+    if b != target_b {
+      debug_assert(after_pages.get(b) == Some(before_pages[b]), "untouched bucket unchanged: " + b)
+    }
+  }
+  known_roots.set(w10d_root_id(plain_level.client), true)
+
+  let ss2 = S3StepStats::new()
+  track_step2 = true
+  let missing = live_ok(live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, retained_logs=Some(retained), has_newer_head=fn() { false },
+    verified_packs=Some(vp), now_mono_ms=fn() { 2000L }, step_stats=Some(ss2)))
+  debug_assert(ss2.step_reuse == "hit:partial", "expected hit:partial, got " + ss2.step_reuse)
+  debug_assert(target_gets == 1, "changed bucket must be reread once, got " + target_gets.to_string())
+  debug_assert(untouched_gets == 0, "untouched buckets must have 0 GETs, got " + untouched_gets.to_string())
+  debug_assert(missing == 1, "only intentionally absent abs_h remains missing, got " + missing.to_string())
+  debug_assert(live_ok(open_cat().get("c:" + target_h)) == Some(repaired_rel), "repaired binding preserved")
+  debug_assert(live_ok(open_cat().get("c:" + abs_h)).is_none(), "absent abs_h stayed absent")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0, "final commit cleared vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10f: contended=true live_commit_pass preserves untouched present/absent and drops rotated-bucket absent" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10f-contended")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+
+  let cb = open_cat()
+  let picked = w10f_pick_disjoint_b_hashes(cb, cas_files, 3)
+  let rot_abs_h = picked[0]
+  let untouch_abs_h = picked[1]
+  let sample_present_h = picked[2]
+  let rot_b = cb.bucket("c:" + rot_abs_h)
+  let untouch_b = cb.bucket("c:" + untouch_abs_h)
+  let present_b = cb.bucket("c:" + sample_present_h)
+  debug_assert(rot_b != untouch_b && rot_b != present_b && untouch_b != present_b,
+    "rot_b, untouch_b, and present_b must be pairwise disjoint")
+
+  live_ok(cb.set("c:" + rot_abs_h, None))
+  live_ok(cb.set("c:" + untouch_abs_h, None))
+  live_ok(cb.commit([], 1700000001000L))
+  let _ = rig.paths.remove(rot_abs_h)
+  let _ = rig.paths.remove(untouch_abs_h)
+
+  let added = rig.parts("w10f-contended-new-", 1, small=false)
+  let mut new_h = ""
+  for h in added.keys() { new_h = h; break }
+  let check_cat = open_cat()
+  let new_cb = check_cat.bucket("c:" + new_h)
+  debug_assert(new_cb != rot_b && new_cb != untouch_b, "new_h bucket disjoint from absent test buckets")
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = lps_head(10L, next_cas, Map::new())
+
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let cat0 = w10d_open_pinned(plain_level.client, pin_box)
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let init0 = w10f_init(plain_level, cat0)
+  let view0 = init0.view
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(init0.sweep_seq)
+  let plan = match live_ok(live_build_plan(
+    plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init0, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  live_seed_step_reuse_from_plan(Some(vp), plan, fn() { 1000L })
+  debug_assert(vp.step.absent.contains(rot_abs_h) && vp.step.absent.contains(untouch_abs_h),
+    "plan seeded both absent hashes")
+  let anchor_ts = vp.step.verified_at_mono_ms
+
+  // Stage new_h on a p: bucket disjoint from rot_b/untouch_b/present_b, then write side_h inside rot_b.
+  let stager = live_ok(LiveStagedPass::new(view0))
+  let new_bytes = match s3_replica_bytes(rig.paths[new_h]) { Ok(b) => b; Err(e) => panic("read new_h: " + e.why) }
+  let (m, body) = cas_pack(new_bytes)
+  let mut cas_key = stager.allocate("cas")
+  for _ in 0..<256 {
+    let pb = check_cat.bucket("p:" + cas_key)
+    if pb != rot_b && pb != untouch_b && pb != present_b { break }
+    cas_key = stager.allocate("cas")
+  }
+  let cas_pb = check_cat.bucket("p:" + cas_key)
+  debug_assert(cas_pb != rot_b && cas_pb != untouch_b && cas_pb != present_b, "new_h p: bucket disjoint")
+  let sealed = live_ok(station_replica::sfb1_seal(stager.key, stager.ctx("cas/" + m.stored_sha256), body, live_ok(ca_nonce())))
+  let w_cas = live_ok(stager.upload_tracked(cas_key, sealed))
+  stager.cas_order.push(LiveStagedCas::{ stored: m.stored_sha256, path: cas_key, proof: w_cas, uploaded_at_ms: plain_level.client.catalog_time() })
+  stager.sent = 1
+  stager.meta.set(new_h, m)
+  stager.stepped = true
+  let side_h = w10f_commit_cas_in_bucket(target, base_send, check_cat, rot_b, "w10f-side-rot", 1700000010000L, pin_box=Some(pin_box))
+  debug_assert(check_cat.bucket("c:" + side_h) == rot_b, "concurrent block written into rot_b")
+
+  let cstats = LiveCommitStats::new()
+  let out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(plain_level, head, true, Map::new(), Map::new(), false, fn(_) {},
+      open_l, plan, stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      commit_stats=Some(cstats), allow_contended_retry=false,
+      verified_packs=Some(vp), now_mono_ms=fn() { 2000L })
+  }, op="w10f_contended"))
+  match out {
+    Stepped => ()
+    other => panic("expected Stepped, got " + (match other { Committed(_) => "Committed"; Retry(b) => "Retry(" + b.to_string() + ")"; Stepped => "Stepped" }))
+  }
+  debug_assert(cstats.contended, "commit observed contention=true")
+  debug_assert(vp.step.pin != "" && vp.step.pages.length() >= 40, "contended commit preserved vp.step")
+  debug_assert(vp.step.verified_at_mono_ms == anchor_ts, "contended commit did not slide TTL")
+  debug_assert(vp.step.present.contains(sample_present_h) && vp.step.present.length() >= 50,
+    "contended commit kept untouched present entries")
+  debug_assert(vp.step.absent.contains(untouch_abs_h), "contended commit kept untouched bucket absent entry")
+  debug_assert(!vp.step.absent.contains(rot_abs_h), "contended commit dropped rotated-bucket absent entry")
+
+  // Verify the next step reuses vp.step (hit) instead of miss:empty.
+  let cat2 = w10d_open_pinned(plain_level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(plain_level, cat2)
+  let ss2 = S3StepStats::new()
+  let _ = live_ok(live_build_plan(
+    plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init2, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 3000L },
+    step_stats=Some(ss2), allow_inv_yield=false,
+  ))
+  debug_assert(ss2.step_reuse == "hit", "next step after contended commit hit vp.step, got " + ss2.step_reuse)
+
+  // Verify a concurrently written block in plan.inv_absent inside rot_b is never retained as absent.
+  let _ = w10f_commit_cas_repair_in_bucket(target, base_send, check_cat, rot_abs_h, "w10f-rot-written".to_bytes(), rot_b, 1700000011000L, pin_box=Some(pin_box))
+  let after_rot = w10d_open_pinned(plain_level.client, pin_box)
+  after_rot.committed_hash = match after_rot.state { Some(s) => s.pin.hash; None => "" }
+  let inv_present_min : Map[String, Bool] = Map::new()
+  inv_present_min.set(sample_present_h, true)
+  let plan_rot = LivePlan::{ ..plan, inv_absent: [rot_abs_h, untouch_abs_h] }
+  let vp_rot = LiveVerifiedPacks::new()
+  vp_rot.prepare(init0.sweep_seq)
+  live_update_step_reuse(Some(vp_rot), plan_rot, inv_present_min, after_rot, true, false, true, fn() { 4000L })
+  debug_assert(vp_rot.step.pin != "", "vp_rot updated from committed after_rot")
+  debug_assert(!vp_rot.step.absent.contains(rot_abs_h), "concurrently written hash in rotated bucket must not stay absent")
+  debug_assert(vp_rot.step.absent.contains(untouch_abs_h), "untouched absent hash remains cached")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10f: all-bucket rotation returns miss:pin and bucket split forces rescan of split bucket" (w : World) {
+  station_sys::set_world(w)
+  // Part A: rotate every B bucket and assert miss:pin + full cold rescan.
+  let rig_a = LpuRig::new("w10f-rotall")
+  let base_a = rig_a.bucket.send(rig_a.target.bucket)
+  let target_a = rig_a.target
+  let plain_a = lpu_level(target_a, base_a)
+  let open_a = fn() { lpu_open(plain_a.client) }
+  let (cas_a, pages_a) = w10d_seed_pure_cas_split(rig_a, plain_a, open_a, 60)
+  debug_assert(pages_a >= 40, "seeded rotall catalog")
+  let batches_a = w10f_write_logs(rig_a, "w10f-ra", 3, 2048)
+  let head_a = station_replica::Head::{ ..lps_head(10L, cas_a, Map::new()), batches: batches_a }
+
+  let vp_a = LiveVerifiedPacks::new()
+  let retained_a : Map[String, LiveStagedLog] = Map::new()
+  let roots_a : Map[String, Bool] = Map::new()
+  roots_a.set(w10d_root_id(plain_a.client), true)
+  let mut track_a = false
+  let mut saw_put_a = false
+  let mut leaf_gets_a = 0
+  let level_a = lpu_level(target_a, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target_a.bucket, url)
+    if track_a && method == "PUT" && (named.contains("/objects/log/") || named.contains("/objects/cas/")) { saw_put_a = true }
+    if track_a && !saw_put_a && method == "GET" && named.contains("/idx/") && !roots_a.contains(dcu_idx_id(named)) {
+      leaf_gets_a += 1
+    }
+    base_a(method, url, headers, body)
+  })
+  let pin_a = W10dPinBox::from_client(plain_a.client)
+  let open_la = fn() { Ok(w10d_open_pinned(level_a.client, pin_a)) }
+  match live_publish(level_a, rig_a.root, head_a, open_la, w10d_sources(rig_a), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained_a), has_newer_head=fn() { true },
+    verified_packs=Some(vp_a), now_mono_ms=fn() { 1000L }, allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("part A step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  let old_all = open_a().pages.copy()
+  let rot_cat = w10d_open_pinned(plain_a.client, pin_a)
+  let all_buckets = rot_cat.pages.keys()
+  for b in all_buckets {
+    debug_assert(b.starts_with("B"), "pure CAS split catalog only has B buckets, got " + b)
+    let mut mk = ""
+    for i in 0..<40000 {
+      let c = "x:" + crypto::sha256_hex(("ra-" + b + "-" + i.to_string()).to_bytes()).slice(0, 32)
+      if rot_cat.bucket(c) == b { mk = c; break }
+    }
+    debug_assert(mk != "", "generated marker for bucket " + b)
+    live_ok(rot_cat.set(mk, Some(crypto::sha256_hex(("ra-v-" + b).to_bytes()))))
+  }
+  live_ok(rot_cat.commit([], 1700000005000L))
+  let new_all = open_a().pages
+  for b in old_all.keys() {
+    debug_assert(new_all.get(b) != Some(old_all[b]), "bucket must have rotated: " + b)
+  }
+  roots_a.set(w10d_root_id(plain_a.client), true)
+  let ss_a = S3StepStats::new()
+  track_a = true
+  debug_assert(live_ok(live_publish(level_a, rig_a.root, head_a, open_la, w10d_sources(rig_a), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, retained_logs=Some(retained_a), has_newer_head=fn() { false },
+    verified_packs=Some(vp_a), now_mono_ms=fn() { 2000L }, step_stats=Some(ss_a))) == 0,
+  "part A step 2 succeeds")
+  debug_assert(ss_a.step_reuse == "miss:pin", "all-bucket rotation must report miss:pin, got " + ss_a.step_reuse)
+  debug_assert(leaf_gets_a >= 25, "all-bucket rotation must trigger full cold rescan, got " + leaf_gets_a.to_string())
+  brd_rm_rf(rig_a.root)
+
+  // Part B: split one B bucket into child prefixes and assert split bucket is rescanned while untouched buckets stay at 0 GETs.
+  let rig_b = LpuRig::new("w10f-split")
+  let base_b = rig_b.bucket.send(rig_b.target.bucket)
+  let target_b = rig_b.target
+  let plain_b = lpu_level(target_b, base_b)
+  let open_b = fn() { lpu_open(plain_b.client) }
+  let (cas_b, pages_b) = w10d_seed_pure_cas_split(rig_b, plain_b, open_b, 60)
+  debug_assert(pages_b >= 40, "seeded split catalog")
+  let batches_b = w10f_write_logs(rig_b, "w10f-sb", 3, 2048)
+  let head_b = station_replica::Head::{ ..lps_head(10L, cas_b, Map::new()), batches: batches_b }
+
+  let cb_b = open_b()
+  let mut split_h = ""
+  for h in cas_b.keys() {
+    if cb_b.bucket("c:" + h).starts_with("B") { split_h = h; break }
+  }
+  debug_assert(split_h != "", "picked split_h in B bucket")
+  let split_pfx = cb_b.bucket("c:" + split_h)
+  let before_b = w10f_b_pages(cb_b)
+  let untouched_pids_b : Map[String, String] = Map::new()
+  for b in before_b.keys() {
+    if b != split_pfx { untouched_pids_b.set(before_b[b], b) }
+  }
+  debug_assert(untouched_pids_b.length() >= 10, "expected >=10 untouched B buckets")
+
+  let vp_b = LiveVerifiedPacks::new()
+  let retained_b : Map[String, LiveStagedLog] = Map::new()
+  let roots_b : Map[String, Bool] = Map::new()
+  roots_b.set(w10d_root_id(plain_b.client), true)
+  let mut track_b = false
+  let mut saw_put_b = false
+  let mut split_child_gets = 0
+  let mut untouched_gets_b = 0
+  let mut child_pid = ""
+  let level_b = lpu_level(target_b, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target_b.bucket, url)
+    if track_b && method == "PUT" && (named.contains("/objects/log/") || named.contains("/objects/cas/")) { saw_put_b = true }
+    if track_b && !saw_put_b && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if !roots_b.contains(id) {
+        if id == child_pid { split_child_gets += 1 }
+        if untouched_pids_b.contains(id) { untouched_gets_b += 1 }
+      }
+    }
+    base_b(method, url, headers, body)
+  })
+  let pin_b = W10dPinBox::from_client(plain_b.client)
+  let open_lb = fn() { Ok(w10d_open_pinned(level_b.client, pin_b)) }
+  match live_publish(level_b, rig_b.root, head_b, open_lb, w10d_sources(rig_b), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained_b), has_newer_head=fn() { true },
+    verified_packs=Some(vp_b), now_mono_ms=fn() { 1000L }, allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("part B step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+
+  // Split `split_pfx` into `split_pfx + <hex>` child leaf pages.
+  let sc = w10d_open_pinned(plain_b.client, pin_b)
+  let rows = live_ok(sc.page(split_pfx)).copy()
+  match sc.pages.get(split_pfx) { Some(id) => sc.retired.set(sc.path(id), true); None => () }
+  sc.remove_page(split_pfx)
+  let children : Map[String, Map[String, String]] = Map::new()
+  for k in rows.keys() {
+    let cp = catalog_route(k).slice(0, split_pfx.length() + 1)
+    let m = children.get(cp).unwrap_or(Map::new())
+    m.set(k, rows[k])
+    children.set(cp, m)
+  }
+  for cp in children.keys() {
+    let pid = live_ok(sc.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", children[cp])))))
+    sc.set_page(cp, pid)
+  }
+  sc.root_dirty = true
+  live_ok(sc.commit([], 1700000006000L))
+  let after_b = open_b()
+  let child_pfx = after_b.bucket("c:" + split_h)
+  child_pid = after_b.pages.get(child_pfx).unwrap_or("")
+  debug_assert(!after_b.pages.contains(split_pfx) && child_pfx != split_pfx && child_pid != "",
+    "split bucket replaced by child prefix")
+  debug_assert(!live_step_page_same(after_b, vp_b.step.pages, "c:" + split_h),
+    "live_step_page_same must fail closed on split bucket")
+  roots_b.set(w10d_root_id(plain_b.client), true)
+
+  let ss_b = S3StepStats::new()
+  track_b = true
+  debug_assert(live_ok(live_publish(level_b, rig_b.root, head_b, open_lb, w10d_sources(rig_b), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, retained_logs=Some(retained_b), has_newer_head=fn() { false },
+    verified_packs=Some(vp_b), now_mono_ms=fn() { 2000L }, step_stats=Some(ss_b))) == 0,
+  "part B step 2 succeeds")
+  debug_assert(ss_b.step_reuse == "hit:partial", "split bucket keeps hit:partial, got " + ss_b.step_reuse)
+  debug_assert(split_child_gets >= 1, "split child bucket must be rescanned, got " + split_child_gets.to_string())
+  debug_assert(untouched_gets_b == 0, "untouched buckets must have 0 GETs, got " + untouched_gets_b.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig_b.root)
+}
+
+test "s3_wave10f: adopt cold leaf defers Retry(false) with 0 locked leaf_gets, keeps vp.step, and retry hits hit:partial" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10f-cold-adopt")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+
+  let added = rig.parts("w10f-cold-new-", 1, small=false)
+  let mut new_h = ""
+  for h in added.keys() { new_h = h; break }
+  let cb = open_cat()
+  let new_cb = cb.bucket("c:" + new_h)
+  let mut rot_h = ""
+  for h in cas_files.keys() {
+    let b = cb.bucket("c:" + h)
+    if b.starts_with("B") && b != new_cb && b != cb.bucket("f:" + new_h) { rot_h = h; break }
+  }
+  let rot_b = cb.bucket("c:" + rot_h)
+  debug_assert(rot_h != "" && rot_b != new_cb && rot_b != cb.bucket("f:" + new_h), "rot_b disjoint from new_h")
+
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = station_replica::Head::{ ..lps_head(10L, next_cas, Map::new()), batches: [] }
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut locked_leaf_gets = 0
+  let obs_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if catalog_write_locks_held() > 0 && method == "GET" && named.contains("/idx/") {
+      if !known_roots.contains(dcu_idx_id(named)) { locked_leaf_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(obs_level.client, pin_box)) }
+  let cat0 = w10d_open_pinned(obs_level.client, pin_box)
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let init0 = w10f_init(obs_level, cat0)
+  let view0 = init0.view
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(init0.sweep_seq)
+  let plan0 = match live_ok(live_build_plan(
+    obs_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init0, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  live_seed_step_reuse_from_plan(Some(vp), plan0, fn() { 1000L })
+  let saved_pin = vp.step.pin
+  let saved_pages_n = vp.step.pages.length()
+  debug_assert(saved_pin != "" && saved_pages_n >= 40, "vp.step seeded")
+
+  // Stage new_h while leaving its c: leaf cold so live_adopt_cas hits CATALOG_COLD_LEAF_DEFERRED.
+  let stager = live_ok(LiveStagedPass::new(view0))
+  let new_bytes = match s3_replica_bytes(rig.paths[new_h]) { Ok(b) => b; Err(e) => panic("read new_h: " + e.why) }
+  let (m, body) = cas_pack(new_bytes)
+  let mut cas_key = stager.allocate("cas")
+  for _ in 0..<256 {
+    if cb.bucket("p:" + cas_key) != rot_b { break }
+    cas_key = stager.allocate("cas")
+  }
+  debug_assert(cb.bucket("p:" + cas_key) != rot_b, "cas p: bucket disjoint from rot_b")
+  let sealed = live_ok(station_replica::sfb1_seal(stager.key, stager.ctx("cas/" + m.stored_sha256), body, live_ok(ca_nonce())))
+  let w_cas = live_ok(stager.upload_tracked(cas_key, sealed))
+  stager.cas_order.push(LiveStagedCas::{ stored: m.stored_sha256, path: cas_key, proof: w_cas, uploaded_at_ms: plain_level.client.catalog_time() })
+  stager.meta.set(new_h, m)
+  let _ = plan0.cat.loaded.remove(new_cb)
+  let _ = plan0.cat.loaded.remove(cb.bucket("p:" + cas_key))
+
+  let cstats1 = LiveCommitStats::new()
+  let out1 = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(obs_level, head, true, Map::new(), Map::new(), false, fn(_) {},
+      open_l, plan0, stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      commit_stats=Some(cstats1), allow_contended_retry=true, verified_packs=Some(vp))
+  }, op="w10f_cold_adopt"))
+  match out1 {
+    Retry(false) => ()
+    other => panic("expected Retry(false) on cold adopt leaf, got " + (match other { Committed(_) => "Committed"; Stepped => "Stepped"; Retry(b) => "Retry(" + b.to_string() + ")" }))
+  }
+  let leaf_gets1 = match cstats1.cat { Some(c) => c.last_stats.leaf_gets; None => -1 }
+  debug_assert(leaf_gets1 == 0 && locked_leaf_gets == 0,
+    "cold adopt deferral must do 0 locked leaf GETs, got stats=" + leaf_gets1.to_string() + " wire=" + locked_leaf_gets.to_string())
+  debug_assert(vp.step.pin == saved_pin && vp.step.pages.length() == saved_pages_n,
+    "Retry(false) from adopt cold leaf must preserve vp.step")
+
+  // Rotate one unrelated bucket before retry so Phase 1B hits hit:partial; prewrite warms new_cb unlocked.
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), rot_b, "w10f-adopt-rot", 1700000002000L, pin_box=Some(pin_box))
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let cat1 = w10d_open_pinned(obs_level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(obs_level, cat1)
+  let ss_retry = S3StepStats::new()
+  let plan1 = match live_ok(live_build_plan(
+    obs_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    step_stats=Some(ss_retry), allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected retry PlanRetry")
+  }
+  debug_assert(ss_retry.step_reuse == "hit:partial", "retry must hit hit:partial, got " + ss_retry.step_reuse)
+  let pw1 = live_ok(live_prewrite_pass(obs_level, head, Map::new(), false, plan1, stager, None))
+  let cstats2 = LiveCommitStats::new()
+  let out2 = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(obs_level, head, true, Map::new(), Map::new(), false, fn(_) {},
+      open_l, plan1, stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      commit_stats=Some(cstats2), prewrite=Some(pw1), allow_contended_retry=true, verified_packs=Some(vp))
+  }, op="w10f_cold_adopt_retry"))
+  match out2 {
+    Committed(done) => debug_assert(done.missing == 0, "retry commit succeeded with 0 missing")
+    other => panic("expected Committed on retry, got " + (match other { Committed(_) => "Committed"; Stepped => "Stepped"; Retry(b) => "Retry(" + b.to_string() + ")" }))
+  }
+  let leaf_gets2 = match cstats2.cat { Some(c) => c.last_stats.leaf_gets; None => -1 }
+  debug_assert(leaf_gets2 == 0 && locked_leaf_gets == 0, "retry commit must do 0 locked leaf GETs")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0, "final retry commit cleared vp.step")
+  debug_assert(live_ok(open_cat().get("c:" + m.stored_sha256)) == Some(cas_key), "adopted CAS binding persisted")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10f: hit:partial does not slide TTL, sweep_seq clears vp.step, completion and errors clear memory" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10f-ttl")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let cb = open_cat()
+  let picked = w10f_pick_disjoint_b_hashes(cb, cas_files, 1)
+  let target_b = cb.bucket("c:" + picked[0])
+
+  let batches = w10f_write_logs(rig, "w10f-ttl-log", 5, 2048)
+  let head = station_replica::Head::{ ..lps_head(10L, cas_files, Map::new()), batches: batches }
+  let vp = LiveVerifiedPacks::new()
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut in_step = 1
+  let mut saw_put = false
+  let leaf_gets = [0, 0, 0, 0, 0]
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "PUT" && (named.contains("/objects/log/") || named.contains("/objects/cas/")) { saw_put = true }
+    if !saw_put && method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) {
+      leaf_gets[in_step] = leaf_gets[in_step] + 1
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let t0 = 1000L
+
+  // Step 1 anchors verified_at_mono_ms at t0.
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
+    verified_packs=Some(vp), now_mono_ms=fn() { t0 }, allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(vp.step.verified_at_mono_ms == t0, "step 1 anchored at t0")
+
+  // Step 2 after single-bucket rotation hits hit:partial near TTL-1 and must NOT slide timestamp.
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), target_b, "w10f-ttl-rot1", 1700000002000L, pin_box=Some(pin_box))
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let ss2 = S3StepStats::new()
+  in_step = 2; saw_put = false
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
+    verified_packs=Some(vp), now_mono_ms=fn() { t0 + LIVE_VERIFIED_PACKS_TTL_MS - 1L },
+    step_stats=Some(ss2), allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 2 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(ss2.step_reuse == "hit:partial", "step 2 expected hit:partial, got " + ss2.step_reuse)
+  debug_assert(leaf_gets[2] <= 2, "step 2 only reread rotated bucket, got " + leaf_gets[2].to_string())
+  debug_assert(vp.step.verified_at_mono_ms == t0, "hit:partial must not slide TTL")
+
+  // Step 3 at exact t0 + TTL expires with miss:ttl and triggers full cold rescan.
+  let t2 = t0 + LIVE_VERIFIED_PACKS_TTL_MS
+  let ss3 = S3StepStats::new()
+  in_step = 3; saw_put = false
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
+    verified_packs=Some(vp), now_mono_ms=fn() { t2 }, step_stats=Some(ss3), allow_inv_yield=false) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 3 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(ss3.step_reuse == "miss:ttl", "step 3 expected miss:ttl, got " + ss3.step_reuse)
+  debug_assert(leaf_gets[3] >= 25, "step 3 cold-rescanned after TTL expiry, got " + leaf_gets[3].to_string())
+  debug_assert(vp.step.verified_at_mono_ms == t2, "step 3 re-anchored at t2")
+
+  // Step 4 after sweep_seq bump clears vp.step, rescans fully, and final commit clears all memory.
+  debug_assert(vp.step.status(vp.step.pin, false, true, true, t2, cur_pages=vp.step.pages) == "miss:sweep",
+    "unit status reports miss:sweep")
+  catalog_note_sweep(target, "w1", ORIGIN)
+  let ss4 = S3StepStats::new()
+  in_step = 4; saw_put = false
+  debug_assert(live_ok(live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, retained_logs=Some(retained), has_newer_head=fn() { false },
+    verified_packs=Some(vp), now_mono_ms=fn() { t2 + 100L }, step_stats=Some(ss4))) == 0,
+  "step 4 completes after sweep")
+  debug_assert(ss4.step_reuse == "miss:empty", "prepare cleared vp.step on sweep_seq bump, got " + ss4.step_reuse)
+  debug_assert(leaf_gets[4] >= 25, "step 4 cold-rescanned after sweep, got " + leaf_gets[4].to_string())
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0 && vp.step.present.length() == 0 && vp.step.absent.length() == 0,
+    "final commit cleared vp.step completely")
+
+  // Error helper check: LIVE_STEP_YIELDED preserves vp.step while fatal errors clear it.
+  vp.step.pin = "p-err"
+  vp.step.pages.set("B0", "pid0")
+  vp.step.present.set("h0", true)
+  let _ = live_clear_step_on_err(Some(vp), LIVE_STEP_YIELDED)
+  debug_assert(vp.step.pin == "p-err" && vp.step.pages.length() == 1, "LIVE_STEP_YIELDED keeps vp.step")
+  let _ = live_clear_step_on_err(Some(vp), "fatal S3 error")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0 && vp.step.present.length() == 0,
+    "non-yield error clears vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

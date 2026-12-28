@@ -215,18 +215,25 @@ fn live_build_plan(
   }
   let reused_absent : Array[String] = []
   let mut step_matched = false
+  let mut step_partial = false
   if let Some(vp) = verified_packs {
     let cur_pin = match snap.cat.state { Some(s) => s.pin.hash; None => "" }
     let step_st = vp.step.status(
       cur_pin, vp.sweep_seq == init.sweep_seq, snap.mod_seq == init.mod_seq,
-      legacy.length() == 0 && !init.cat.replayed, now_mono_ms(),
+      legacy.length() == 0 && !init.cat.replayed, now_mono_ms(), cur_pages=snap.cat.pages,
     )
     if let Some(ss) = step_stats { ss.step_reuse = step_st }
-    if step_st == "hit" {
+    if step_st == "hit" || step_st == "hit:partial" {
       step_matched = true
+      step_partial = step_st == "hit:partial"
       if vp.step.present.length() > 0 {
         for hash in snap.view.refs(heads).stored.keys() {
-          if vp.step.present.contains(hash) { existing.set(hash, true) }
+          if !vp.step.present.contains(hash) { continue }
+          if !step_partial || (live_step_page_same(snap.cat, vp.step.pages, "c:" + hash) &&
+            live_step_page_same(snap.cat, vp.step.pages, "f:" + hash) &&
+            live_step_page_same(snap.cat, vp.step.pages, "b:s:" + hash)) {
+            existing.set(hash, true)
+          }
         }
       }
     } else {
@@ -238,7 +245,10 @@ fn live_build_plan(
     if let Some(vp) = verified_packs {
       if vp.step.absent.length() > 0 {
         for hash in wanted.keys() {
-          if vp.step.absent.contains(hash) { reused_absent.push(hash) }
+          if !vp.step.absent.contains(hash) { continue }
+          if !step_partial || live_step_page_same(snap.cat, vp.step.pages, "c:" + hash) {
+            reused_absent.push(hash)
+          }
         }
         for hash in reused_absent { let _ = wanted.remove(hash) }
       }

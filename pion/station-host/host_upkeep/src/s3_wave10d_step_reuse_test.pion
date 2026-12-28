@@ -238,9 +238,9 @@ test "s3_wave10d: concurrent pin change clears step reuse and adopts newly repai
   let missing = live_ok(live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false }, verified_packs=Some(vp), now_mono_ms=fn() { 2000L },
     step_stats=Some(ss2)))
-  debug_assert(ss2.step_reuse == "miss:pin", "pin change expected step_reuse=miss:pin, got " + ss2.step_reuse)
+  debug_assert(ss2.step_reuse == "hit:partial", "single-bucket pin change expected step_reuse=hit:partial, got " + ss2.step_reuse)
   debug_assert(missing == 0, "step 2 must adopt concurrently repaired object, got missing=" + missing.to_string())
-  debug_assert(step2_leaf_gets >= 25, "pin change must force full cold rescan, got " + step2_leaf_gets.to_string())
+  debug_assert(step2_leaf_gets <= 4, "single-bucket pin change must only rescan rotated bucket, got " + step2_leaf_gets.to_string())
   debug_assert(vp.step.pin == "" && vp.step.present.length() == 0 && vp.step.absent.length() == 0, "final commit cleared vp.step")
   debug_assert(live_ok(open_cat().get("c:" + target_h)) == Some(repaired_rel), "repaired binding preserved")
   brd_rm_rf(rig.root)
@@ -252,13 +252,14 @@ test "s3_wave10d: pure CAS sweep_seq change invalidates vp.step in prepare" (w :
   let unit_vp = LiveVerifiedPacks::new()
   unit_vp.prepare(5)
   unit_vp.step.pin = "abc"
+  unit_vp.step.pages.set("B0", "p0")
   unit_vp.step.present.set("h1", true)
   unit_vp.step.absent.set("h2", true)
   debug_assert(unit_vp.step.status("abc", false, true, true, 0L) == "miss:sweep", "status reports miss:sweep")
   debug_assert(unit_vp.step.status("abc", true, false, true, 0L) == "miss:refreshed", "status reports miss:refreshed")
   debug_assert(unit_vp.step.status("abc", true, true, false, 0L) == "miss:legacy", "status reports miss:legacy")
   unit_vp.prepare(6)
-  debug_assert(unit_vp.step.pin == "" && unit_vp.step.present.length() == 0 && unit_vp.step.absent.length() == 0, "prepare must clear step-only cache on sweep_seq change")
+  debug_assert(unit_vp.step.pin == "" && unit_vp.step.pages.length() == 0 && unit_vp.step.present.length() == 0 && unit_vp.step.absent.length() == 0, "prepare must clear step-only cache on sweep_seq change")
   debug_assert(unit_vp.sweep_seq == 6, "prepare updates sweep_seq when both packs and step are empty")
 
   let rig = LpuRig::new("w10d-sweep")
@@ -463,7 +464,7 @@ test "s3_wave10d: step.absent reuse skips leaf GET and P0-2 catches concurrent r
   brd_rm_rf(rig.root)
 }
 
-test "s3_wave10d: P2-1 stale_read_err returns Retry(false) keeping vp.packs and clearing vp.step" (w : World) {
+test "s3_wave10d: P2-1 stale_read_err returns Retry(false) keeping vp.packs and vp.step" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("w10d-p21")
   let base_send = rig.bucket.send(rig.target.bucket)
@@ -477,9 +478,10 @@ test "s3_wave10d: P2-1 stale_read_err returns Retry(false) keeping vp.packs and 
   let entries : Map[String, Bool] = Map::new()
   entries.set("b:s:dummy", true)
   debug_assert(vp.record("loc-keep", entries, 1000L), "seed vp.packs")
-  vp.step.pin = "pin-drop"
-  vp.step.present.set("h-drop", true)
-  vp.step.absent.set("a-drop", true)
+  vp.step.pin = "pin-keep"
+  vp.step.pages.set("B0", "p0")
+  vp.step.present.set("h-keep", true)
+  vp.step.absent.set("a-keep", true)
 
   let cat = lpu_open(plain_level.client)
   let view = live_ok(LiveView::new(plain_level.client, "w1", ORIGIN, cat))
@@ -498,7 +500,9 @@ test "s3_wave10d: P2-1 stale_read_err returns Retry(false) keeping vp.packs and 
     _ => panic("P2-1 expected Retry(false)")
   }
   debug_assert(vp.packs.contains("loc-keep"), "P2-1 Retry(false) must preserve vp.packs")
-  debug_assert(vp.step.pin == "" && vp.step.present.length() == 0 && vp.step.absent.length() == 0, "P2-1 Retry(false) must clear vp.step")
+  debug_assert(vp.step.pin == "pin-keep" && vp.step.pages.get("B0") == Some("p0") &&
+    vp.step.present.contains("h-keep") && vp.step.absent.contains("a-keep"),
+    "P2-1 Retry(false) must preserve bucket-addressed vp.step")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
