@@ -91,20 +91,23 @@ fn written_ids_begin(db : sql_db::Db, key : String, turn : String) -> Result[Uni
   Ok(())
 }
 
-// `turn` of `key` ended durably (not `agent_gone` and no runner held): its names go unless unread steers remain for it
-// (written_steers.pion). Read-only fast path avoids taking a write lock when no rows exist; write yields on busy lock
-// and re-checks terminal turn state atomically.
+fn written_ids_delete_guards(has_steers : Bool, has_agents_gone : Bool) -> String {
+  (if has_steers { " AND NOT EXISTS (SELECT 1 FROM main.written_steers ws WHERE ws.session=?1 AND ws.turn=?2)" } else { "" }) +
+  (if has_agents_gone { " AND NOT EXISTS (SELECT 1 FROM main.agents_gone ag WHERE ag.session=?1 AND ag.turn=?2)" } else { "" })
+}
+
+// `turn` of `key` ended durably (not `agent_gone` and no runner held): its names go unless unread steers or an
+// `agents_gone` lookback row remain for it (written_steers.pion, stop_lookback.pion). Read-only fast path avoids taking
+// a write lock when no rows exist; write yields on busy lock and re-checks terminal turn state atomically.
 fn written_ids_end(db : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
   if !written_ids_kept(db)? { return Ok(()) }
   let whose = [base_codec::json_str(key), base_codec::json_str(turn)]
   if db.first("SELECT 1 FROM main.written_ids WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_none() { return Ok(()) }
   let has_steers = written_steers_kept(db)?
   if has_steers && db.first("SELECT 1 FROM main.written_steers WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_some() { return Ok(()) }
-  let del_sql = if has_steers {
-    "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2 AND EXISTS (SELECT 1 FROM main.turns t WHERE t.id=?2 AND t.session_key=?1 AND t.ended_at IS NOT NULL AND COALESCE(t.detail, '') <> 'other: cut off by restart') AND NOT EXISTS (SELECT 1 FROM main.written_steers ws WHERE ws.session=?1 AND ws.turn=?2)"
-  } else {
-    "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2 AND EXISTS (SELECT 1 FROM main.turns t WHERE t.id=?2 AND t.session_key=?1 AND t.ended_at IS NOT NULL AND COALESCE(t.detail, '') <> 'other: cut off by restart')"
-  }
+  let has_agents_gone = db.has_schema("table", "agents_gone")?
+  if has_agents_gone && db.first("SELECT 1 FROM main.agents_gone WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_some() { return Ok(()) }
+  let del_sql = "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2 AND EXISTS (SELECT 1 FROM main.turns t WHERE t.id=?2 AND t.session_key=?1 AND t.ended_at IS NOT NULL AND COALESCE(t.detail, '') <> 'other: cut off by restart')" + written_ids_delete_guards(has_steers, has_agents_gone)
   let _ = station_store::try_now_db(db, fn() -> Result[Int, sql_db::SqlError] { db.run(del_sql, whose) })?
   Ok(())
 }
@@ -121,8 +124,9 @@ let WRITTEN_IDS_PRUNE_TURNS_SQL : String = "SELECT w.turn FROM main.written_ids 
 
 // Prune stale `(session, turn)` pairs across up to `limit` distinct sessions from `main.written_ids` using a PK
 // skip-scan cursor and a single non-blocking transaction (`try_now_db`), never touching active or held sessions, open or
-// restart-cut-off latest turns, or turns with rows in `main.written_steers`. Returns `Some(next_cursor)` while more
-// sessions may remain (advancing even when every session in the batch was skipped), or `None` at end of table.
+// restart-cut-off latest turns, or turns with rows in `main.written_steers` or `main.agents_gone`. Returns
+// `Some(next_cursor)` while more sessions may remain (advancing even when every session in the batch was skipped), or
+// `None` at end of table.
 fn written_ids_prune_stale(db : sql_db::Db, owner : TurnOwner, cursor : Option[String], limit~ : Int = 64) -> Result[Option[String], sql_db::SqlError] {
   if limit <= 0 || owner.leaving() || !written_ids_kept(db)? { return Ok(None) }
   let sessions = match cursor {
@@ -133,6 +137,7 @@ fn written_ids_prune_stale(db : sql_db::Db, owner : TurnOwner, cursor : Option[S
   let last = text_column(sessions[sessions.length() - 1], "session")
   let next_cursor : Option[String] = if sessions.length() < limit { None } else { Some(last) }
   let has_steers = written_steers_kept(db)?
+  let has_agents_gone = db.has_schema("table", "agents_gone")?
   let stale : Array[(String, String)] = []
   for r in sessions {
     let key = text_column(r, "session")
@@ -143,17 +148,15 @@ fn written_ids_prune_stale(db : sql_db::Db, owner : TurnOwner, cursor : Option[S
       let turn = text_column(tr, "turn")
       if seen.contains(turn) { continue }
       seen.set(turn, true)
-      if has_steers && db.first("SELECT 1 FROM main.written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(turn)])?.is_some() { continue }
+      let whose = [base_codec::json_str(key), base_codec::json_str(turn)]
+      if has_steers && db.first("SELECT 1 FROM main.written_steers WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_some() { continue }
+      if has_agents_gone && db.first("SELECT 1 FROM main.agents_gone WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_some() { continue }
       stale.push((key, turn))
     }
   }
   if stale.length() == 0 { return Ok(next_cursor) }
   if owner.leaving() { return Ok(None) }
-  let del_sql = if has_steers {
-    "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2 AND NOT EXISTS (SELECT 1 FROM main.written_steers ws WHERE ws.session=?1 AND ws.turn=?2)"
-  } else {
-    "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2"
-  }
+  let del_sql = "DELETE FROM main.written_ids WHERE session=?1 AND turn=?2" + written_ids_delete_guards(has_steers, has_agents_gone)
   let _ = station_store::try_now_db(db, fn() -> Result[Int, sql_db::SqlError] {
     db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
       let mut n = 0
