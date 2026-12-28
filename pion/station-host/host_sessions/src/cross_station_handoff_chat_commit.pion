@@ -229,6 +229,7 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
     let _ = t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)])
+    suspend_handed_schedules_in_tx(t, key, now_ms)?
     // (its messages are the other station's now)
     let _ = written_ids_forget(t, key)
     Ok(true)

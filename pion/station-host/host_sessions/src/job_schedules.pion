@@ -91,7 +91,7 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
       _ => jobs.schedule_backoff.remove(id)
     }
   }
-  let full = match job_runs::schedules_fire_due(w, db, now, held~) {
+  let full = match job_runs::schedules_fire_due(w, db, now, held~, session_state=schedule_session_state) {
     Ok(r) => {
       for f in r.fired { schedule_run_fired(db, jobs, notices, f) }
       for pair in r.updated { note_job_committed(jobs, pair.0, prev_running=Some(pair.1)) }
@@ -134,6 +134,9 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
   }
   if f.mode == "wake" {
     schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
+    if f.run_id != "" && !notices.holds_run(f.session, f.run_id) {
+      let _ = settle_unheld_schedule_run(db, jobs, f.job_id, f.session, f.run_id, now)
+    }
     note_job_committed(jobs, f.job_id, prev_running=Some(prev_running))
     return
   }
@@ -182,7 +185,12 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
   if code == 0 && prompt.trim() != "" && !stopped {
     let waking_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::schedule_run_waking_in_tx(t, run, now) }).is_ok()
     schedule_tell(jobs, notices, row.session_key, job_runs::schedule_wake_text(row.name, job_id, prompt, manual), run)
-    if waking_ok { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
+    let settled = if run != "" && !notices.holds_run(row.session_key, run) {
+      settle_unheld_schedule_run(db, jobs, job_id, row.session_key, run, now)
+    } else {
+      false
+    }
+    if waking_ok && !settled { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
     return
   }
   let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
@@ -767,12 +775,4 @@ fn schedule_notify_said(db : sql_db::Db, auth : String, body : String) -> Option
   let text = body.trim()
   if text == "" { return None }
   Some((id, if js_json::utf16_len(text) > 4000 { js_json::utf16_slice(text, 0, 4000) } else { text }))
-}
-
-// The wakes of schedules a process before opened but never told (it ended first): told again, each by its run, as
-// this one starts (`schedule_wakes_untold`; InboxNotices keeps one notice a run).
-fn schedule_wakes_retold(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices) -> Unit {
-  for f in job_runs::schedule_wakes_untold(db) {
-    schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
-  }
 }

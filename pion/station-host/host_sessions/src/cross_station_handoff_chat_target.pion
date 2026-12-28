@@ -567,6 +567,7 @@ fn handoff_chat_activate_db(
   delta_deliveries : Array[base_codec::Json],
   delta_letters~ : Array[base_codec::Json] = [],
   delta_letter_deliveries~ : Array[base_codec::Json] = [],
+  now_ms~ : Int64 = -1L,
 ) -> Result[Bool, String] {
   let note = field(meta, "note")
   // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
@@ -592,6 +593,7 @@ fn handoff_chat_activate_db(
       Ok(n) => { if n > 0 { cleared_moved = true } }
       Err(e) => return Err(e.message)
     }
+    resume_suspended_schedules_in_tx(t, session_key, now_ms)?
     match station_store::opened_chats_here(t, session_key) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
