@@ -425,9 +425,6 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_history_focus.pion": 5,
   "packages/sync/src/cc_history_holes.pion": 3,
   "packages/sync/src/cc_history_span.pion": 7,
-  "packages/sync/src/cc_inbox_handled.pion": 1,
-  "packages/sync/src/cc_inbox_marks.pion": 3,
-  "packages/sync/src/cc_inbox_memo.pion": 3,
   "packages/sync/src/cc_job_chats.pion": 2,
   "packages/sync/src/cc_linked_meta.pion": 6,
   "packages/sync/src/cc_list_marks.pion": 8,
@@ -447,7 +444,6 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_station_usage.pion": 2,
   "packages/sync/src/cc_thread_list.pion": 9,
   "packages/sync/src/cc_topics_chat.pion": 2,
-  "packages/sync/src/cc_topics_projects.pion": 5,
   "packages/sync/src/cc_topics_usage.pion": 1,
   "packages/sync/src/cc_topics_workspace.pion": 3,
   "packages/sync/src/cc_touched_refresh.pion": 1,
@@ -484,7 +480,6 @@ const R23_TABLE_GEN_MOST = {
   "packages/views/src/marks_outbox.pion": 2,
   "packages/views/src/marks_preload.pion": 2,
   "packages/views/src/marks_rows.pion": 3,
-  "packages/views/src/project_reads.pion": 2,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.

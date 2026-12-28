@@ -1,0 +1,99 @@
+// Real SQLite regression test for ProjectReads (chat_guard, tag_guard, commit_projects_for) across soon_tx rollback.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn prr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("project_reads_rollback_test: " + msg) }
+}
+
+fn prr_run(db : sql::Sql, stmt : String, params : Array[base_codec::Json] = []) -> Unit {
+  match db.run(stmt, params=params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("project_reads_rollback_test: " + e.message + ": " + stmt)
+  }
+}
+
+fn prr_chat_sql(id : String, project : String, tag : String) -> String {
+  "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, project, waiting, json) VALUES ('ws/a', '" +
+  id + "', '" + id + "', 0, 1.0, 100, 1, '" + project + "', 0, '{\"id\":\"" + id +
+  "\",\"session\":\"" + id + "\",\"project\":\"" + project + "\",\"tags\":[\"" + tag +
+  "\"],\"lastActiveAt\":100}')"
+}
+
+fn prr_has_tag(db : sql::Sql, memo : RowsMemo, tag : String) -> Bool {
+  match tag_station_counts(db, ["ws/a"], owner=Some((memo, 1))) {
+    sql::SqlResult::Ok(each) => {
+      for pair in each {
+        let (_, counts) = pair
+        for k in counts.keys() { if k == tag && counts.get(k).unwrap_or(0) > 0 { return true } }
+      }
+      false
+    }
+    sql::SqlResult::Err(e) => panic("tag_station_counts: " + e.message)
+  }
+}
+
+test "project_reads invalidates chat_guard and tag_guard on soon_tx rollback and rejects rollback-only span" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = match store::open_account_db(sh.sh, "project-reads-rb") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let memo = RowsMemo::new()
+  let noop = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  prr_run(db, prr_chat_sql("c1", "Base", "t-base"))
+  prr_run(db, "INSERT OR REPLACE INTO chat_tag (station, id, tag, archived) VALUES ('ws/a', 'c1', 't-base', 0)")
+
+  // Warm both chat_guard (projects) and tag_guard (tags).
+  let (base_p, _) = match project_counts(db, ["ws/a"], owner=Some((memo, 1))) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("base projects: " + e.message)
+  }
+  prr_must(base_p.contains("Base") && !base_p.contains("Dirty"), "baseline projects")
+  prr_must(prr_has_tag(db, memo, "t-base") && !prr_has_tag(db, memo, "t-dirty"), "baseline tags")
+
+  // Stage uncommitted chat + chat_tag inside soon_tx and read them into cache.
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(noop, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run(prr_chat_sql("c2", "Dirty", "t-dirty"), params=[])
+    b.run("INSERT OR REPLACE INTO chat_tag (station, id, tag, archived) VALUES ('ws/a', 'c2', 't-dirty', 0)", params=[])
+  })
+  let (dirty_p, _) = match project_counts(db, ["ws/a"], owner=Some((memo, 1))) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("dirty projects: " + e.message)
+  }
+  prr_must(dirty_p.contains("Dirty"), "cache absorbed dirty project")
+  prr_must(prr_has_tag(db, memo, "t-dirty"), "cache absorbed dirty tag")
+
+  // Roll back and verify both guards reload the real DB state.
+  db.rollback_soon()
+  prr_must(db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  let (after_p, _) = match project_counts(db, ["ws/a"], owner=Some((memo, 1))) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("after projects: " + e.message)
+  }
+  prr_must(after_p.contains("Base") && !after_p.contains("Dirty"), "post-rollback projects match DB")
+  prr_must(prr_has_tag(db, memo, "t-base") && !prr_has_tag(db, memo, "t-dirty"), "post-rollback tags match DB")
+
+  // Rollback-only divergence: commit_projects_for advances gens[0] to match post-rollback table_generation("chat").
+  // Only soon_rollback_count() rejects the stale cached ProjectReads.
+  let rb1 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(noop, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run(prr_chat_sql("c3", "DirtySpan", "t-span"), params=[])
+  })
+  let g_dirty = db.table_generation("chat")
+  guard begin_summaries(db, ["ws/a"], Some((memo, 1)), true) is Some(held) else { panic("expected cache") }
+  held.projects.save("ws/a", [("DirtySpan", ProjectCounts::{ chat_count: 1, running_count: 0, waiting_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, latest_active_at: 100L })])
+  db.rollback_soon()
+  let g_after = db.table_generation("chat")
+  prr_must(db.soon_rollback_count() == rb1 + 1L && g_after == g_dirty + 1L, "rollback bumped both")
+  memo.commit_projects_for(db, g_dirty, g_after)
+  guard begin_summaries(db, ["ws/a"], Some((memo, 1)), true) is Some(rebuilt) else { panic("expected rebuilt cache") }
+  prr_must(!rebuilt.projects.rows.contains("ws/a"), "rollback-only span rejected by DbGuard")
+  sh.dispose()
+}

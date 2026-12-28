@@ -16,7 +16,7 @@ fn iku_compare(core : ClientCore, state : InboxState, label : String) -> Unit {
 
 fn iku_check(core : ClientCore, state : InboxState, label : String, dirty : Option[Array[String]]) -> Unit {
   guard core.inbox_memo.kept.get(OPS_WS) is Some(h) else { panic(label + ": lost memo") }
-  let current = h.chat_gen == core.db.table_generation("chat")
+  let current = h.chat_guard.is_current(core.db)
   match dirty {
     Some(keys) => {
       ikb_must(current, label + ": missed span")

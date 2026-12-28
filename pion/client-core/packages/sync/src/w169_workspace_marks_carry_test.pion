@@ -66,7 +66,7 @@ fn w169_dirty(c : ClientCore, keys : Array[String]) -> Unit {
   guard c.inbox_memo.kept.get(OPS_WS) is Some(h) else { panic("no kept memo") }
   let actual = h.dirty_keys.keys()
   actual.sort()
-  ikb_must(h.chat_gen == opened_chat_gen(c.db) && actual == keys, "dirty keys " + actual.join(","))
+  ikb_must(h.chat_guard.is_current(c.db) && actual == keys, "dirty keys " + actual.join(","))
 }
 
 test "w169 detach retains marks until forget and a detached optimistic read restores full marks" {
