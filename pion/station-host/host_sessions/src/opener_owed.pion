@@ -140,7 +140,8 @@ fn Remoting::owed_standing(self : Remoting, parent : String, child : String, her
   let on = job_runs::RunsDb::of(self.db)
   let out : Array[base_codec::Json] = []
   let list = match job_runs::opener_owed_list(on,parent,child) { Ok(xs) => xs; Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " is owed is not read: " + e.message); return out } }
-  for o in list {
+  for kept in list {
+    let o = self.notices.marked(parent,kept)
     let id = job_runs::opener_owed_id_of(o)
     match owed_given_over(self.db,self.notices,parent,o) {
       GivenWaits => ()
@@ -250,8 +251,8 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
 }
 
 // Whether leader `parent` here is owed anything still that begins a turn there (`owed_rests`).
-fn leader_owed(db : sql_db::Db, parent : String) -> Result[Bool,sql_db::SqlError] {
-  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)? { if !owed_rests(r.1) { return Ok(true) } }
+fn leader_owed(db : sql_db::Db, notices : InboxNotices, parent : String) -> Result[Bool,sql_db::SqlError] {
+  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)? { if !owed_rests(notices.marked(parent,r.1)) { return Ok(true) } }
   Ok(false)
 }
 

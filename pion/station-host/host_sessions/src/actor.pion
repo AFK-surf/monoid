@@ -979,6 +979,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
+        // (first: what an agent had as its turn ended is looked at with that end in the store)
+        settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
         owed_look(remoting, db, owner)
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         for item in kept_ends_due(owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, item.2, item.3) }
@@ -1004,7 +1006,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
         }
-        settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
         if serving {
           for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
           if cmft_freed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }

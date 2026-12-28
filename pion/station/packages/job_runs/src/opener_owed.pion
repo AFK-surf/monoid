@@ -217,15 +217,19 @@ pub fn opener_owed_back(on : RunsDb, parent : String, child : String, owed : bas
   done(on, "UPDATE opener_owed SET stage='owed',words=?4" + ITS + " AND stage='read' AND (SELECT COUNT(*) FROM opener_owed WHERE parent=?1 AND child=?2 AND stage='owed')<?5", args)
 }
 
-/// What `parent` is owed here now, or (`id`) that alone, begins no turn there by itself from here on (`rests`), or does
-/// again. One owed from now on does.
-pub fn opener_owed_rests(on : RunsDb, parent : String, rests : Bool, id~ : String = "") -> Result[Int, sql_db::SqlError] {
-  let args = [base_codec::json_str(parent)]
-  if id != "" { args.push(base_codec::json_str(id)) }
-  match done(on, "UPDATE opener_owed SET held_turn=" + (if rests { HELD_NOW_SQL } else { "NULL" }) + " WHERE parent=?1 AND stage='owed'" + (if id != "" { " AND id=?2" } else { "" }), args) {
-    Err(e) if no_held(e) => Ok(0)
-    r => r
-  }
+/// What `parent` is owed here now begins no turn there by itself from here on (`rests`), or does again. One owed from now
+/// on does.
+pub fn opener_owed_rests(on : RunsDb, parent : String, rests : Bool) -> Result[Int, sql_db::SqlError] {
+  held_in(on, if rests { HELD_NOW_SQL } else { "NULL" }, "", [base_codec::json_str(parent)])
+}
+
+/// `id` alone does, by `turn`, which had it then ("": it begins one again).
+pub fn opener_owed_rests_by(on : RunsDb, parent : String, id : String, turn : String) -> Result[Int, sql_db::SqlError] {
+  held_in(on, "NULLIF(?3,'')", " AND id=?2", named(parent, id, turn))
+}
+
+fn held_in(on : RunsDb, turn : String, whose : String, args : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+  match done(on, "UPDATE opener_owed SET held_turn=" + turn + " WHERE parent=?1 AND stage='owed'" + whose, args) { Err(e) if no_held(e) => Ok(0); r => r }
 }
 
 /// Nothing is owed leader `parent` here any more: its chat is archived or deleted. One that leads from another station by

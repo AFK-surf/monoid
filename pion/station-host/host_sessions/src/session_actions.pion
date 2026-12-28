@@ -258,12 +258,7 @@ fn stop_session_at(
   let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
   // (what its agent was told begins nothing there by itself any more: notices_rest.pion. A turn under way says so as it
   // ends, of what comes till then too, `finish_stopped_with`; the one that ended by this very `-stop` did)
-  let rest = fn() -> Unit {
-    match ended {
-      Some(e) => if !e.told { owner.notices.rest(key, true, saved=true) }
-      None => if !anyway { notices_rest(db, owner, key) }
-    }
-  }
+  let rest = fn() -> Unit { if (match ended { Some(e) => !e.told; None => !anyway }) { owner.notices.rest(key, true) } }
   let waited = match ended { Some(e) => Some(e.waited); None => None }
   let drop = fn() -> Result[Bool, (Int, String)] {
     match ended {
@@ -566,7 +561,7 @@ fn stop_remote_connect_sessions(
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
-      owner.notices.rest(key, true, saved=true)
+      owner.notices.rest(key, true)
       let _ = stop_put_off_resume(owner, key)
       match suspended_turn {
         Some(_) => {
@@ -676,11 +671,11 @@ fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64, re
 fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true, owner~ : Option[TurnOwner] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   let rests = say && (match owner { Some(o) => o.failover.turn_ends.cleared.get(key) != Some(turn); None => false })
-  let rest = fn(saved : Bool) -> Unit { match owner { Some(o) if rests => o.notices.rest(key,true,saved~); _ => () } }
+  let rest = fn() -> Unit { match owner { Some(o) if rests => o.notices.rest(key,true); _ => () } }
   let has_open_turn = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     Ok(None) => false
-    Err(err) => { rest(false); return Err(err.message) }
+    Err(err) => { rest(); return Err(err.message) }
   }
   // Commit the stopped notice before marking the turn aborted or the session idle so readers never observe the gap.
   if say {
@@ -690,11 +685,11 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
     }
     match say_turn_stopped(db,key,said,now_ms,rests~) {
       Err(err) => {
-        rest(false)
+        rest()
         if owe && has_open_turn { e.owed.owe_quiet(key,turn,"aborted",base_codec::json_str("other: stopped"),now_ms,notice=Some(OwedNotice::Stopped(said))) }
         return Err(err.message)
       }
-      Ok(_) => rest(true)
+      Ok(_) => rest()
     }
   }
   if has_open_turn {
@@ -824,7 +819,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key) || (match station_store::has_pending_db(db,key) { Ok(b) => b; Err(e) => return Err((500,e.message)) })
   let stopped = stop_waits(db,owner,key,held~)?
   if stopped {
-    notices_rest(db,owner,key)
+    owner.notices.rest(key, true)
     told_session(owner,key)
     if held { hold_now(db,owner,key) }
   }

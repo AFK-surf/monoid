@@ -92,7 +92,8 @@ fn unread_went(how : UnreadTurn, name : String, held : Bool) -> GivenOver {
   }
 }
 
-/// `turn` of `key` is over (or, `UnreadNotTaken`, taken up): what it was written and never said that it read.
+/// `turn` of `key` is over (or, `UnreadNotTaken`, taken up): what it was written and never said that it read. How it waits
+/// here is said before it is written, so a store that refuses that changes nothing of it.
 fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, how : UnreadTurn) -> Result[Unit, sql_db::SqlError] {
   for r in owed_unread_of(db, key)? {
     // (looked at again whatever comes of it, a write that fails too)
@@ -105,22 +106,22 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
       GivenUnread(again) => again
       _ => continue
     }
-    let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
     if !again { self.unread.set(id, true) }
-    if self.holds(key, id) { self.told_again(key, id, owed_rests(owed), again) } else if unread_failed(how) { self.failed.set(key, true) }
+    if self.holds(key, id) { self.told_again(key, id, turn, again) } else if unread_failed(how) { self.failed.set(key, true) }
+    let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
   }
   self.kept_settle(key, fn(k : KeptNotice, held : Bool) -> GivenOver { if k.written && k.turn == turn { unread_went(how, k.name, held) } else { GivenWaits } }, failed=unread_failed(how))
   Ok(())
 }
 
-// The one waiting is told again in its place, so what is held with it stays so: whether it rests still (notices_rest.pion),
-// and (`again`) that it may have been read.
-fn InboxNotices::told_again(self : InboxNotices, key : String, id : String, rests : Bool, again : Bool) -> Unit {
+// The one waiting is told again in its place, so what is held with it stays so: whether it rests still, which it does where
+// it was that `turn` its chat was stopped in (notices_rest.pion), and (`again`) that it may have been read.
+fn InboxNotices::told_again(self : InboxNotices, key : String, id : String, turn : String, again : Bool) -> Unit {
   let words = owed_again_words(opener_owed_number(id))
   let notes = self.pending.get(key).unwrap_or([])
   for i in 0..<notes.length() {
     if !(notes[i].owes is Some(o) && o.id() == id) { continue }
-    if !rests { notes[i].held_turn = "" }
+    if notes[i].held_turn != turn { notes[i].held_turn = "" }
     if again && !notes[i].text.starts_with(words) { notes[i] = InboxNotice::{ ..notes[i], text: words + notes[i].text } }
   }
 }

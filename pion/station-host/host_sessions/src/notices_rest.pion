@@ -10,13 +10,13 @@
 // - It rests till it is read, a person asks for what waits, or a turn had it since and did not read it: then it is told as
 //   ever. One given back by a turn that did nothing with it rests on.
 // - What the store does not take of that is in memory as it stands, and written once it does (`save_kept`): no stop waits
-//   for it.
+//   for it. Till then whoever reads what a leader is owed there hears it from here (`marked`), and a hand-over says it.
 import "base_codec"
 import "job_runs"
 import "sql_db"
 
 // All that `key` was told and has not read rests from here on, or no more, in the transaction of what says so of the chat.
-// `InboxNotices::rest` says it here once that is written.
+// `InboxNotices::rest` says so of each here once that is written.
 fn notices_rest_in_tx(t : sql_db::Db, key : String, rests~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
   if t.has_schema("table", "station_notices")? && t.has_column("station_notices", "held_turn")? {
     let _ = t.run("UPDATE station_notices SET held_turn=" + (if rests { job_runs::HELD_NOW_SQL } else { "NULL" }) + " WHERE session=?1", [base_codec::json_str(key)])?
@@ -25,28 +25,59 @@ fn notices_rest_in_tx(t : sql_db::Db, key : String, rests~ : Bool = true) -> Res
   Ok(())
 }
 
-// It rests from now on, by the turn that has it.
-fn InboxNotice::rest_now(self : InboxNotice) -> Unit {
-  self.held_turn = match self.kept { Some(k) if k.turn != "" => k.turn; _ => job_runs::HELD_BY_NONE }
-}
-
-// `saved`: `notices_rest_in_tx` wrote so.
-fn InboxNotices::rest(self : InboxNotices, key : String, rests : Bool, saved~ : Bool) -> Unit {
-  for of in [self.pending, self.given] {
-    for n in of.get(key).unwrap_or([]) {
-      let was = n.held_turn
-      if rests { n.rest_now() } else { n.held_turn = "" }
-      let has = saved && (match n.kept { Some(k) => self.held_col_ready && k.row > 0L; None => true })
-      if !has && n.held_turn != was { self.owe_save(key, n) }
-    }
+// All that `key` was told and has not read rests from now on, each by the turn that has it, or no more. What a leader is
+// owed that a turn has is in the store alone. Each is owed to the store by itself, whatever that took of it with the rest.
+fn InboxNotices::rest(self : InboxNotices, key : String, rests : Bool) -> Unit {
+  let notes : Array[InboxNotice] = []
+  let had : Map[String, String] = Map::new()
+  if self.store is Some(db) && job_runs::opener_owed_to(job_runs::RunsDb::of(db), key) is Ok(rows) {
+    for r in rows { had.set(job_runs::opener_owed_id_of(r.1), owed_had_by(r.1)); notes.push(owed_note(key, r.0, r.1)) }
+  }
+  for of in [self.pending, self.given] { for n in of.get(key).unwrap_or([]) { notes.push(n) } }
+  for n in notes {
+    let by = match (n.kept, n.owes) { (Some(k), _) => k.turn; (_, Some(o)) => had.get(o.id()).unwrap_or(""); _ => "" }
+    n.held_turn = if rests { optional(by).unwrap_or(job_runs::HELD_BY_NONE) } else { "" }
+    self.owe_save(key, n)
   }
   self.save_kept()
 }
 
-// `key` is stopped, or its own try called off, with no turn of it under way to say so as it ends.
-fn notices_rest(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
-  let written = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { notices_rest_in_tx(t, key) })
-  owner.notices.rest(key, true, saved=written.is_ok())
+// `owed` of chat `child`, as its leader `parent` has it here.
+fn owed_note(parent : String, child : String, owed : base_codec::Json) -> InboxNotice {
+  InboxNotice::{
+    id: 0L, at: 0L, text: opener_owed_text(field(owed, "words"), job_runs::opener_owed_id_of(owed), owed_more(owed)), run: "",
+    owes: Some(OwedToOpener::{ child, parent, owed }), kept: None, held_turn: field(owed, "held_turn"),
+  }
+}
+
+// `owed` of leader `parent` as the store has it, with what that has yet to take of whether it rests.
+fn InboxNotices::marked(self : InboxNotices, parent : String, owed : base_codec::Json) -> base_codec::Json {
+  let id = job_runs::opener_owed_id_of(owed)
+  for u in self.unsaved { if u.0 == parent && u.1.owes is Some(o) && o.id() == id { return with_key(owed, "held_turn", base_codec::json_str(u.1.held_turn)) } }
+  owed
+}
+
+// Whether it rests once no turn has it: not one that a turn had only since.
+fn InboxNotice::rests(self : InboxNotice) -> Bool {
+  self.held_turn != "" && !(self.kept is Some(k) && k.turn != "" && k.turn != self.held_turn)
+}
+
+// What a hand-over names: each that waits here, and each that the store has yet to hear rests.
+fn InboxNotices::to_hand(self : InboxNotices) -> Array[(String, InboxNotice)] {
+  let out : Array[(String, InboxNotice)] = []
+  for key in self.pending.keys() { for n in self.pending[key] { out.push((key, n)) } }
+  for u in self.unsaved {
+    let mut named = !u.1.rests()
+    for o in out { if o.0 == u.0 && o.1.same(u.1) { named = true } }
+    if !named { out.push(u) }
+  }
+  out
+}
+
+// What leader `key` is owed that `run` names rests, as the process before handed over (`to_hand`).
+fn InboxNotices::owed_handed(self : InboxNotices, key : String, run : String, held_turn : String) -> Unit {
+  self.owe_save(key, owed_note(key, "", base_codec::json_obj([("id", base_codec::json_str(run.slice(OWED_RUN.length(), run.length()))), ("held_turn", base_codec::json_str(held_turn))])))
+  self.save_kept()
 }
 
 // Whether `owed`, as it is kept, rests, or does once the turn that has it is over with it unread: not where that turn had it

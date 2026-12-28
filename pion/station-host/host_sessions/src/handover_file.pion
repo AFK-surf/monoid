@@ -366,10 +366,11 @@ pub fn redact_password_notice_for_handover(text : String) -> String {
 // `workspace`: the directory of a session, where a call's long answer is kept; `at`: what sets this process' files apart.
 fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : String) { "" }, at~ : Int64 = 0L) -> Map[String, Array[HandedNotice]] {
   let out : Map[String, Array[HandedNotice]] = Map::new()
-  for key in n.pending.keys() {
-    let texts : Array[HandedNotice] = []
-    for x in n.pending[key] { texts.push(HandedNotice::{ text: redact_password_notice_for_handover(x.text), run: x.run_said(), at: x.at, held_turn: x.held_turn }) }
-    if texts.length() > 0 { out.set(key, texts) }
+  for h in n.to_hand() {
+    let (key, x) = h
+    let texts = out.get(key).unwrap_or([])
+    texts.push(HandedNotice::{ text: redact_password_notice_for_handover(x.text), run: x.run_said(), at: x.at, held_turn: if x.rests() { x.held_turn } else { "" } })
+    out.set(key, texts)
   }
   // (a call in the background answers this process alone: one that has not is told so, never left waited for)
   for c in n.moved {
@@ -1011,8 +1012,7 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
       let notice_at = marked.at
       let held_turn = marked.held_turn
       if owner.notices.owed_unread(run) {
-        // (its row may not say so: notices_rest.pion)
-        if held_turn != "" { let _ = job_runs::opener_owed_rests(job_runs::RunsDb::of(db), key, true, id=run.slice(OWED_RUN.length(), run.length())) }
+        if held_turn != "" { owner.notices.owed_handed(key, run, held_turn) }
         continue
       }
       if owner.notices.kept_unread(key, run, text, held_turn~) { owner.inbox_changed = true; continue }

@@ -1,0 +1,225 @@
+// What a chat was told before a person stopped it (notices_rest.pion), its store refusing every change for a while: from
+// whichever step of that on, and into the station's next process, all of it rests, and goes along once with what begins
+// next. The rig is notices_rest_test.pion's.
+
+import "base_codec"
+import "sql_db"
+import "sqlite_ffi"
+
+// Another process holds the store from step `from` till step `to`: 1 its agent goes, 2 its turn is over, 3 to 5 the actor goes
+// on, 6 the station stops, 7 its next process starts, 8 to 10 that goes on, 11 it is let go of.
+struct NrLock {
+  other : sqlite_ffi::Db
+  from : Int
+  to : Int
+  mut held : Bool
+}
+
+fn NrLock::step(self : NrLock, k : Int) -> Unit {
+  let on = self.from <= k && k < self.to
+  if on == self.held { return }
+  self.held = on
+  sched_must(self.other.exec(if on { "BEGIN IMMEDIATE" } else { "ROLLBACK" }).is_ok(), "the lock")
+}
+
+// No change of the store waits for a lock.
+fn NrChat::locks(self : NrChat, from : Int, to : Int) -> NrLock {
+  self.owner.failover.owed = owe_no_wait(self.engine).owed
+  self.db.lock_waits_most(0L, fn() -> Int64 { 1L })
+  NrLock::{ other: match sqlite_ffi::Db::open(self.db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }, from, to, held: false }
+}
+
+// The actor goes on from step `k`, a while later each time.
+fn NrChat::goes_on(self : NrChat, s : Scope, lock : NrLock, k : Int) -> Unit {
+  for i, ms in [0L, 300L, 1000L] { lock.step(k + i); self.later(s, ms) }
+}
+
+// `ms` later, each step of the actor's loop in its place (actor.pion), till nothing has it look again at once.
+fn NrChat::later(self : NrChat, s : Scope, ms : Int64) -> Unit {
+  let (w, db, o) = (self.w, self.db, self.owner)
+  let quiet = fn(_ : String) -> Unit {}
+  let asked_for = fn() -> Bool { self.remote.notified || o.inbox_changed }
+  self.clock.advance(ms)
+  for _ in 0..<8 {
+    settle_owed_ends(Some(w), self.engine, db, o, o.mono_ms())
+    owed_look(self.remote, db, o)
+    if settle_owed_acks(Some(w), db, o, o.mono_ms()) { self.remote.notified = true }
+    if o.notices.save_delay(o.mono_ms()) == 0L { o.notices.save_kept(due=true) }
+    if asked_for() { self.remote.notified = false; let _ = deliver_pending(w, s, self.engine, db, o) }
+    fire_due_waiting(w, s, self.engine, db, o, o.mono_ms())
+    let asked : Array[HeldEndJob] = []
+    let _ = written_held_tick(db, o, fn(j : HeldEndJob) -> Bool { asked.push(j); true }, quiet)
+    for j in asked { if written_held_ended(db, o, j.key, j.id, j.end(), match j.look { Some(l) => l.run(); None => Map::new() }, quiet) { self.remote.notified = true } }
+    if asked_for() || self.engine.owed.delay(o.mono_ms()) == 0L { continue }
+    if !o.failover.cap_queue.is_queued("chat") { return }
+    // (its account's calls, which it waits for, are counted)
+    hcr_counted(w, s, self.engine, db, o, self.clock, 9)
+  }
+  panic("round and round")
+}
+
+// The station's next process, as its actor starts it: the one before was killed, or (`handed`) it stopped and handed over
+// all it had. `starts`: in between.
+fn NrChat::restarts(self : NrChat, s : Scope, handed : Bool, starts : () -> Unit) -> Unit {
+  let (w, db, clock) = (self.w, self.db, self.clock)
+  let mut from = ClaimedHandover::none(self.dir + "/run")
+  if handed {
+    let (left, told) = settle_for_handover_at(Some(w), self.engine, db, self.owner, self.owner.box, fn() -> Int64 { clock.now_wall() }, wait_ms=0L)
+    let _ = hand_over(w, self.dir, db, self.owner, left, told, owed_ends=self.engine.owed.hand_on())
+    from = claim_handover_file(self.dir + "/run", now=clock.now_wall()).0
+    sched_must(from.has_snapshot, "handed over")
+  }
+  starts()
+  clock.advance(1000L)
+  let owner = hcr_process(self.dir, clock, self.launches)
+  sched_must(owner.notices.keep_in(db).is_ok(), "what was told")
+  let engine = SessionEngine::{ ..self.engine, owed: OwedEnds::new() }
+  self.engine = engine
+  owner.failover.owed = engine.owed
+  engine.owed.take_up(from.owed_ends)
+  settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms())
+  adopt_left_turns(w, s, engine, db, owner, from.turns, stop_requested=from.stop_requested, has_snapshot=from.has_snapshot)
+  settle_and_restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
+  let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
+  owner.inbox_changed = true
+  self.goes_by(owner)
+}
+
+fn nr_steerable() -> Running { Running::{ ..r2_make_run("p1", "t1", ["p1"]), steerable: true, opening: false, queue: steer_queue("claude") } }
+
+// What it is told, by `tell`, comes beside the turn under way ("beside"), is written into it and not read ("written"), so by
+// the process before this one ("adopted"), or begins it ("given"): all of it since, or (`rested`) it was stopped with that
+// before.
+fn NrChat::has(self : NrChat, s : Scope, had : String, rested : Bool, words : String, tell : () -> Unit) -> Unit {
+  let (w, db) = (self.w, self.db)
+  if rested { self.was_over(); tell(); self.stops(s, "pressed"); self.clock.advance(1000L) }
+  let now = self.clock.now_wall()
+  if had == "given" {
+    if rested { self.says(20L, "from lin") } else { self.was_over(); tell() }
+    self.begins(s, "1: " + words + (if rested { ", from lin" } else { "" }), "given")
+    sched_must(handle_turn_written(db, self.owner, "chat", self.owner.active["chat"].turn, now).is_ok(), "its prompt")
+    return
+  }
+  r2_seed_turn(db, "chat", "t1", "p1", "message", now - 500L)
+  sched_must(written_ids_begin(db, "chat", "t1").is_ok(), "its names")
+  let run = if had == "beside" { r2_make_run("p1", "t1", ["p1"]) } else { nr_steerable() }
+  self.owner.active.set("chat", run)
+  if !rested { tell() }
+  if had == "beside" { return }
+  sched_must(pt_deliver(w, db, self.owner, "chat", [], [], now).is_ok(), "steered")
+  let raw = wm_taken(run)
+  sched_must(batch_receipt(db, self.owner, "chat", "t1", unpack_steer(raw).0, BatchReceipt::Wrote, now).is_ok(), "written: " + raw)
+  if had == "written" { return }
+  let handed = pending_notices(self.owner.notices)
+  sched_must(unread_left(db, self.owner, "chat", run, now).is_ok(), "left")
+  let next = hcr_process(self.dir, self.clock, self.launches)
+  sched_must(next.notices.keep_in(db).is_ok(), "what was told")
+  let _ = next.failover.hourly_calls.enable_and_request(now)
+  next.failover.owed = self.engine.owed
+  self.goes_by(next)
+  let resumed = nr_steerable()
+  sched_must(written_steers_taken_up(db, next.notices, "chat", resumed, resumed.input).is_ok(), "taken up")
+  next.active.set("chat", resumed)
+  take_up_notices(db, next, handed, now)
+  sched_must(wm_taken(resumed) == wm_waits(1, name=og_wire(raw)), "its runner is asked for it")
+}
+
+// Its turn is over, as the actor hears that its agent went.
+fn NrChat::goes(self : NrChat, s : Scope, lock : NrLock) -> Unit {
+  let (w, db, owner) = (self.w, self.db, self.owner)
+  let turn = owner.active["chat"].turn
+  let given = fn(s : Option[Scope]) -> Unit { if let Some(s) = s { let _ = deliver_pending(w, s, self.engine, db, owner) } }
+  lock.step(1)
+  let _ = actor_handle_ended_with(Some(w), Some(s), self.engine, db, owner, "chat", turn, None, self.dir, self.clock.now_wall(), self.clock.now_mono(), on_stopping=fn(s : Option[Scope], _ : Running) -> Unit {
+    lock.step(2)
+    let _ = finish_stopped(w, self.engine, db, self.dir, "chat", turn, owner=Some(owner))
+    let _ = clear_after_stopped(w, db, owner, "chat", turn)
+    given(s)
+  }, on_finished=given)
+}
+
+test "notices rest: a store that refuses every change for a while, whenever that begins and ends, leaves them resting" (w : World) {
+  // (told that a "job" of it is over, how the chat it leads "ended", or "both"; `rested`, see `has`. "done": what its turn had
+  // and did not read is told by itself then, once, though it had rested before)
+  for c in [
+    ("ended", "adopted", false, "stopped", "here", 1, 2),
+    ("ended", "adopted", false, "stopped", "here", 1, 3),
+    ("ended", "adopted", false, "stopped", "here", 2, 3),
+    ("ended", "adopted", false, "stopped", "here", 2, 5),
+    ("ended", "adopted", true, "stopped", "here", 1, 5),
+    ("ended", "adopted", false, "stopped", "killed", 2, 3),
+    ("ended", "written", true, "stopped", "killed", 2, 5),
+    ("job", "beside", false, "stopped", "killed", 2, 5),
+    ("ended", "given", false, "stopped", "here", 2, 3),
+    ("ended", "beside", false, "stopped", "handed", 2, 8),
+    ("ended", "written", false, "stopped", "handed", 1, 9),
+    ("ended", "adopted", false, "stopped", "handed", 1, 9),
+    ("job", "written", false, "stopped", "handed", 1, 7),
+    ("job", "written", true, "stopped", "handed", 1, 9),
+    ("job", "adopted", false, "stopped", "handed", 1, 11),
+    ("both", "written", false, "stopped", "handed", 1, 5),
+    ("both", "adopted", false, "stopped", "handed", 1, 9),
+    ("ended", "adopted", false, "done", "here", 1, 6),
+    ("ended", "written", true, "done", "here", 1, 3),
+    ("job", "adopted", true, "done", "here", 0, 0),
+    ("job", "adopted", false, "done", "here", 1, 3),
+    ("both", "adopted", false, "done", "here", 1, 3),
+  ] {
+    let (told, had, rested, over, next, from, to) = c
+    let at = told + ", " + had + (if rested { ", rested" } else { "" }) + ", " + over + ", " + next + ", " + from.to_string() + " to " + to.to_string()
+    nr_run(w, "refused " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      let lock = chat.locks(from, to)
+      let words = match told { "job" => "the build"; "ended" => "words of c1"; _ => "the build, words of c1" }
+      chat.has(s, had, rested, words, fn() -> Unit { chat.told(if told == "ended" { "" } else { "the build" }, if told == "job" { "" } else { "c1" }) })
+      chat.later(s, 1L)
+      if over == "done" { jno_must_run(chat.db, "UPDATE turns SET declared='all_done' WHERE id='t1'", []) } else { chat.stops(s, "pressed") }
+      chat.goes(s, lock)
+      // (whoever asks by then whether it is owed anything that begins a turn hears so too)
+      if over == "stopped" { sched_must(leader_owed(chat.db, chat.owner.notices, "chat") is Ok(false), at + ", owed") }
+      chat.goes_on(s, lock, 3)
+      if next != "here" {
+        lock.step(6)
+        chat.restarts(s, next == "handed", fn() -> Unit { lock.step(7) })
+        chat.goes_on(s, lock, 8)
+      }
+      lock.step(11)
+      chat.later(s, 31000L)
+      let went = chat.heard()
+      sched_must(went == (if over == "done" { "1: " + words } else { "" }), at + ", by itself: " + went)
+      if went != "" { chat.turn_over(s, "done"); chat.begins(s, "", at + ", read") }
+      chat.says(30L, "from another")
+      chat.begins(s, "1: " + (if went == "" && had != "given" { words + ", " } else { "" }) + "from another", at + ", with the message")
+      chat.turn_over(s, "done")
+      chat.begins(s, "", at + ", over")
+      let kept = int_column(ma_row(chat.db, "SELECT (SELECT COUNT(*) FROM station_notices WHERE session='chat')+(SELECT COUNT(*) FROM opener_owed WHERE stage='owed') AS n"), "n")
+      sched_must(kept == 0L, at + ": " + kept.to_string() + " kept")
+      let _ = lock.other.close()
+    })
+  }
+}
+
+test "notices rest: where what was said next begins its turn before the end of the stopped one is written, they are written into that" (w : World) {
+  nr_run(w, "begun first", fn(s : Scope, chat : NrChat) -> Unit {
+    let lock = chat.locks(1, 4)
+    chat.has(s, "adopted", false, "words of c1", fn() -> Unit { chat.told("", "c1") })
+    hcr_counted(w, s, chat.engine, chat.db, chat.owner, chat.clock, 9)
+    chat.stops(s, "pressed")
+    chat.goes(s, lock)
+    lock.step(3)
+    chat.later(s, 0L)
+    lock.step(4)
+    chat.says(30L, "from another")
+    // (given as it is said, before the actor goes on)
+    sched_must(deliver_pending(w, s, chat.engine, chat.db, chat.owner).is_ok(), "given")
+    let went = chat.heard()
+    sched_must(went == "1: from another", "said: " + went)
+    chat.later(s, 0L)
+    let line = chat.written_in(s, "said")
+    sched_must(count_occurrences(line, "words of c1") == 1, "written into it: " + line)
+    let run = chat.owner.active["chat"]
+    sched_must(batch_receipt(chat.db, chat.owner, "chat", run.turn, run.queue.seq, BatchReceipt::Through, chat.clock.now_wall()).is_ok(), "read")
+    chat.turn_over(s, "done")
+    chat.begins(s, "", "over")
+    let _ = lock.other.close()
+  })
+}

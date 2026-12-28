@@ -1152,7 +1152,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   own_try_over(owner, key)
   if gives {
     // (a person asks for what waits: none of it rests any more, notices_rest.pion)
-    owner.notices.rest(key, false, saved=false)
+    owner.notices.rest(key, false)
     owner.release_slot(key)
     if past_cap { owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile")) }
     clear_failed_input(owner, key)

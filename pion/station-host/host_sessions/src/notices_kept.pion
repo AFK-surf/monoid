@@ -177,11 +177,13 @@ fn InboxNotices::keeps(self : InboxNotices, key : String, text : String, had : O
 /// whether it rests (notices_rest.pion).
 fn InboxNotices::owe_save(self : InboxNotices, key : String, n : InboxNotice) -> Unit {
   if n.kept.is_none() && n.owes.is_none() { return }
-  let same = fn(u : InboxNotice) -> Bool {
-    match (n.kept, n.owes) { (Some(k), _) => u.kept is Some(had) && had.id == k.id; (_, Some(o)) => u.owes is Some(had) && had.id() == o.id(); _ => false }
-  }
-  for i, u in self.unsaved { if u.0 == key && same(u.1) { self.unsaved[i] = (key, n); return } }
+  for i, u in self.unsaved { if u.0 == key && u.1.same(n) { self.unsaved[i] = (key, n); return } }
   self.unsaved.push((key, n))
+}
+
+// Whether both are the one that is kept, or owed.
+fn InboxNotice::same(self : InboxNotice, n : InboxNotice) -> Bool {
+  match (n.kept, n.owes) { (Some(k), _) => self.kept is Some(had) && had.id == k.id; (_, Some(o)) => self.owes is Some(had) && had.id() == o.id(); _ => false }
 }
 
 fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
@@ -218,7 +220,7 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
       for u in self.unsaved {
         rows.push(match (u.1.kept, u.1.owes) {
           (Some(k), _) => kept_put(t, u.0, u.1, k)?
-          (_, Some(o)) => { let _ = job_runs::opener_owed_rests(job_runs::RunsDb::of(t), u.0, u.1.held_turn != "", id=o.id())?; 0L }
+          (_, Some(o)) => { let _ = job_runs::opener_owed_rests_by(job_runs::RunsDb::of(t), u.0, o.id(), u.1.held_turn)?; 0L }
           _ => 0L
         })
       }
@@ -423,8 +425,8 @@ fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, te
   if run == "" { return false }
   for n in self.given.get(key).unwrap_or([]) {
     if n.run_said() != run { continue }
-    // (its turn says it, but that it rests, which the store did not take: notices_rest.pion)
-    if held_turn != "" && n.held_turn == "" { n.rest_now(); self.owe_save(key, n); self.save_kept() }
+    // (its turn says it, but that it rests once that is over, which the store did not take: notices_rest.pion)
+    if held_turn != "" && n.kept is Some(k) { n.held_turn = k.turn; self.owe_save(key, n); self.save_kept() }
     return true
   }
   let notes = self.pending.get(key).unwrap_or([])

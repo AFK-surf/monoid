@@ -263,7 +263,9 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
     // (a turn began since: nothing to offer to take up again)
     Some(CutOff) => ()
     Some(Stopped(said)) => {
-      // (what its chat had been told rests: each said so by itself as it ended, notices_rest.pion)
+      // (what its chat had been told rests: each said so by itself as it ended, notices_rest.pion, and the store has that
+      // before it says that the turn is over)
+      owner.notices.save_kept()
       let _ = say_turn_stopped(db, o.key, said, o.at)?
     }
     Some(Failed(text, code)) => {
@@ -302,6 +304,8 @@ fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, own
 // What follows a turn's end once the store has it, which was not done as the write failed. `latest` false: a turn began
 // after it, and where the chat stands is that one's to say.
 fn owed_end_told(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedEnd, slack_live : Option[(String, String, String, String, SlackLiveAction) -> Unit], latest : Bool) -> Unit {
+  // (what its agent had and did not read waited for that: opener_owed.pion `owed_given_over`)
+  owner.notices.look = true
   if o.quiet {
     if latest { told_rows(owner, [comma_session_row(o.key)]) }
     return
