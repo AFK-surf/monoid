@@ -180,8 +180,9 @@ fn NrChat::given_up_on(self : NrChat) -> Unit {
 
 fn NrChat::says(self : NrChat, n : Int64, text : String) -> Unit { rwnp_add_person(self.db, "chat", 1L, n, n.to_string() + ".1", text, self.clock.now_wall()) }
 
-// `chat` at `has`, told so far what it was told, and stopped by `stop`.
-fn NrChat::stopped(self : NrChat, s : Scope, has : String, stop : String, at : String) -> Unit {
+// `chat` at `has`, told so far what it was told, and stopped by `stop`. `gone`: its process dies right after the write that
+// says so, so what its notices write by themselves comes no more.
+fn NrChat::stopped(self : NrChat, s : Scope, has : String, stop : String, at : String, gone~ : Bool = false) -> Unit {
   let (w, engine, db, clock) = (self.w, self.engine, self.db, self.clock)
   if has.starts_with("at work") || has == "compacted" {
     let hub = stop == "from the hub"
@@ -190,6 +191,7 @@ fn NrChat::stopped(self : NrChat, s : Scope, has : String, stop : String, at : S
       self.goes_by(owner)
       self.told("the build", "c1")
       if has.ends_with("written") { sched_must(owner.notices.written_into(db, "chat", owner.notices.serial, 0L, "t1", "u1", clock.now_wall()).is_ok(), "written") }
+      if gone { owner.notices.store = None }
       if hub { self.hub_stops() }
     })
     return
@@ -205,6 +207,7 @@ fn NrChat::stopped(self : NrChat, s : Scope, has : String, stop : String, at : S
   }
   if has == "its limit" { self.meets_limit(s) }
   if has == "given up on" { self.begins(s, "", at + ", its agent at work") }
+  if gone { self.owner.notices.store = None }
   self.stops(s, stop)
   if has == "its folder" { nn_comes(w, s, engine, db, self.owner, clock, has) }
   if has == "given up on" { sched_must(turn_gone(self.owner, "chat", "t1"), at + ", its agent went") }
@@ -214,13 +217,14 @@ test "notices rest: what a chat was told before a stop begins nothing by itself,
   // ("at work": told beside the turn under way, or "written" into it and not read; "compacted": beside a compaction; "its
   // limit": given to a turn that met it, and more told as it waits; "its hour": it is queued with them; "its folder": beside
   // a start kept till that is looked at; "given up on": beside what its turn may have read, whose agent ends after the stop;
-  // "idle": told since the inbox was looked at; "new": no turn of it ran yet)
+  // "idle": told since the inbox was looked at; "new": no turn of it ran yet. "gone": killed right after that is written)
   for c in [
     ("at work", "not come to", "here", "a message"),
     ("at work", "asked for", "killed", "a letter"),
     ("at work", "done", "handed", "a notice"),
     ("at work", "pressed", "here", "a notice"),
     ("at work", "from the hub", "killed", "a message"),
+    ("at work", "pressed", "gone", "a letter"),
     ("at work, written", "pressed", "here", "a message"),
     ("at work, written", "done", "killed", "a notice"),
     ("at work, written", "from the hub", "handed", "a letter"),
@@ -241,16 +245,18 @@ test "notices rest: what a chat was told before a stop begins nothing by itself,
     ("given up on", "pressed", "here", "a message"),
     ("idle", "not come to", "here", "a notice"),
     ("idle", "from the hub", "killed", "a message"),
+    ("idle", "done", "gone", "a notice"),
     ("new", "not come to", "here", "a letter"),
     ("new", "done", "killed", "a message"),
     ("new", "pressed", "handed", "a notice"),
     ("new", "from the hub", "handed", "a message"),
+    ("new", "from the hub", "gone", "a message"),
   ] {
     let (has, stop, next, comes) = c
     let at = has + ", " + stop + ", " + next + ", " + comes
     nr_run(w, has + "-" + stop + "-" + next, fn(s : Scope, chat : NrChat) -> Unit {
-      chat.stopped(s, has, stop, at)
-      chat.begins(s, "", at)
+      chat.stopped(s, has, stop, at, gone=next == "gone")
+      if next != "gone" { chat.begins(s, "", at) }
       if next == "here" {
         // (nor does it stand in the queue of its account, and its process let go of takes none of it along)
         let stood = cr_stands(chat.db, chat.owner)
@@ -604,6 +610,7 @@ test "notices rest: a chat whose stop the store refused goes on with all of them
         chat.stops(s, "called off")
         chat.begins(s, "", how + ", called off")
         if how.contains("unwritten") { rn_store_full(chat.db) }
+        if how.ends_with("killed") { chat.owner.notices.store = None }
         let last = match standing_turn(chat.db, "chat") { Ok(Some(r)) => r; _ => panic("nothing to try again") }
         let _ = retry_failed(w, s, chat.engine, chat.db, chat.owner, "chat", "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}")
         if how.contains("unwritten") { rn_store_mended(chat.db) }
@@ -656,7 +663,6 @@ test "notices rest: a stop whose store took or gave nothing just then leaves the
         chat.says(20L, "from lin")
         chat.begins(s, "1: words of c1, from lin", at)
         sched_must(handle_turn_written(db, owner, "chat", owner.active["chat"].turn, chat.clock.now_wall()).is_ok(), at + ", given")
-        owner.notices.save_kept(due=true)
         chat.turn_over(s, "its agent went")
         oo_looked(db, owner, "chat")
         chat.begins(s, "1: words of c1", at + ", not read")
