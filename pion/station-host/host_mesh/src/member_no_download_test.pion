@@ -286,12 +286,15 @@ test "Hub policy tighten via revocations closes active terminal duplex idempoten
     method: "POST", path: "/admin/api/terminals/new/view", headers: [], credential: Some(cred_t2), sse: false, duplex: true,
     raw: base_codec::json_obj([("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))]),
   }
+  let before_203 = p.hub.outbox.length()
   p.hub_member_open(203L, 0, "w1", p.client.key.id, meta_term_2, Bytes::new(0), 0L, t2 + 1L)
-  match hub_test_last(p).payload {
+  debug_assert(p.hub.outbox.length() > before_203, "stream 203 emitted a new Hub frame")
+  let f203 = hub_test_last(p)
+  match f203.payload {
     Res(res_meta, res_body) => {
-      debug_assert(res_meta.status == 403 && res_body.to_string() == NO_DOWNLOAD_BODY, "Hub terminal blocked 403 after tighten")
+      debug_assert(f203.id == 203L && res_meta.status == 403 && res_body.to_string() == NO_DOWNLOAD_BODY, "Hub terminal stream 203 blocked 403 after tighten")
     }
-    _ => panic("expected Hub Res 403 for terminal after tighten")
+    _ => panic("expected Hub Res 403 for terminal stream 203 after tighten")
   }
   debug_assert(duplex_q.items.with_lock(fn(arr) { arr.length() == 0 }), "blocked terminal must not enter duplex_sink")
 
@@ -299,12 +302,15 @@ test "Hub policy tighten via revocations closes active terminal duplex idempoten
     method: "POST", path: "/admin/api/screens/desktop/view", headers: [], credential: Some(cred_t2), sse: false, duplex: true,
     raw: base_codec::json_obj([("screen", base_codec::json_obj([]))]),
   }
+  let before_204 = p.hub.outbox.length()
   p.hub_member_open(204L, 0, "w1", p.client.key.id, meta_screen_2, Bytes::new(0), 0L, t2 + 1L)
-  match hub_test_last(p).payload {
+  debug_assert(p.hub.outbox.length() > before_204, "stream 204 emitted a new Hub frame")
+  let f204 = hub_test_last(p)
+  match f204.payload {
     Res(res_meta, res_body) => {
-      debug_assert(res_meta.status == 403 && res_body.to_string() == NO_DOWNLOAD_BODY, "Hub screen blocked 403 after tighten")
+      debug_assert(f204.id == 204L && res_meta.status == 403 && res_body.to_string() == NO_DOWNLOAD_BODY, "Hub screen stream 204 blocked 403 after tighten")
     }
-    _ => panic("expected Hub Res 403 for screen after tighten")
+    _ => panic("expected Hub Res 403 for screen stream 204 after tighten")
   }
   debug_assert(duplex_q.items.with_lock(fn(arr) { arr.length() == 0 }), "blocked screen must not enter duplex_sink")
 

@@ -3,7 +3,7 @@ import "host_mesh"
 import "station_common"
 
 // Deterministic hard block for organization `no_download` (`no_dl: true` in member JWT).
-// Shared by single-request `member_refused`, `POST /batch` (`batch_open_at` / `batch_line_at`),
+// Shared by single-request `member_refused`, `POST /batch` (`batch_line_at`, used by both streaming and whole-batch paths),
 // and defense-in-depth route guards. Zero overhead when `viewer.no_download == false`.
 
 fn no_download_reply() -> host_http::Reply {
@@ -24,8 +24,7 @@ fn no_download_reply() -> host_http::Reply {
 /// `/inbox-state`, `/folders`, `/status`, `/changed/*`, etc.) remains allowed.
 pub fn no_download_denied_path(method : String, path : String) -> Bool {
   let m = station_common::ascii_lower(method)
-  let q = path.index_of("?")
-  let clean = if q >= 0 { path.slice(0, q) } else { path }
+  let clean = path.split("?")[0]
   let parts : Array[String] = []
   for seg in clean.split("/") {
     if seg != "" { parts.push(seg) }

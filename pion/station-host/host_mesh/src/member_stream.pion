@@ -622,7 +622,6 @@ pub fn screen_id_from_path(path : String) -> Option[String] {
 }
 
 pub let NO_DOWNLOAD_ERROR : String = "download_disabled"
-pub let NO_DOWNLOAD_CODE : String = "org.downloadDisabled"
 pub let NO_DOWNLOAD_BODY : String = "{\"error\":\"download_disabled\",\"code\":\"org.downloadDisabled\"}"
 
 pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method : String, path : String) -> Result[Unit, (Int, String)] {
