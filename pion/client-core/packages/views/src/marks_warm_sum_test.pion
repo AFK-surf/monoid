@@ -639,6 +639,21 @@ fn w200_assert_thread_before_entry(db : sql::Sql, sql_text : String, param_json 
   w200_must(t_pos >= 0 && e_pos > t_pos, label + " expected SEARCH t before entry scan: " + plan)
 }
 
+fn w200_assert_entry_before_thread(db : sql::Sql, sql_text : String, param_json : String, label : String) -> Unit {
+  let rows = w200_ok(db.all("EXPLAIN QUERY PLAN " + sql_text, params=[base_codec::json_str(param_json)]))
+  let lines : Array[String] = []
+  let mut t_pos = -1
+  let mut e_pos = -1
+  for i, r in rows {
+    let d = sql::col_text(r, 3)
+    lines.push(d)
+    if e_pos < 0 && d.contains("SEARCH e ") { e_pos = i }
+    if t_pos < 0 && d.contains("SEARCH t ") { t_pos = i }
+  }
+  let plan = lines.join(" | ")
+  w200_must(e_pos >= 0 && t_pos > e_pos && !plan.contains("entry_span"), label + " expected SEARCH e before SEARCH t without entry_span: " + plan)
+}
+
 test "w200 person_said_after_many EQP, dedup and semantics across spanned, indexed and fallback" {
   let (db, sh, dir, path) = w200_wal_open("w200-person-eqp")
   let st_a = "ws/st:1"
@@ -716,8 +731,8 @@ test "w200 person_said_after_many EQP, dedup and semantics across spanned, index
     if expect_fallback { w200_must(!picked.contains("INDEXED BY"), label + " fallback dropped INDEXED BY") }
     picked
   }
-  let q_person_row = check_mode("person_row", true, false, want_spanned)
-  w200_assert_thread_before_entry(db, q_person_row, "[[\"ws/st:1\",1,4]]", "person_row")
+  let q_person_row = check_mode("person_row", true, false, want_indexed)
+  w200_assert_entry_before_thread(db, q_person_row, "[[\"ws/st:1\",1,4]]", "person_row")
   db.verified_tables.remove(store::ENTRY_PERSON_READY)
   let q_spanned = check_mode("spanned", false, false, want_spanned)
   w200_assert_thread_before_entry(db, q_spanned, "[[\"ws/st:1\",1,4]]", "spanned")
