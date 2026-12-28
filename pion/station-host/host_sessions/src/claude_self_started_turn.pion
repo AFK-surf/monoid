@@ -217,6 +217,8 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
+  // (nor in a conversation that it asked to leave: what goes on goes on in the new one)
+  if !(asks_to_leave(db, owner, key, text_column(row, "runtime_session_id")) is Ok(false)) { return None }
   let thread = match session_notice_thread(db,key) { Ok(Some(t)) => t; Ok(None) => 0L; Err(_) => return None }
   let cmft_prepared = match cmft_prepare_turn(db,owner.cmft,key) {
     Ok(p) => p

@@ -1,13 +1,14 @@
 // One turn compacted as often as `afreshAfterCompactions` says, through the actor (host_sessions compacted_often.pion): told to ask for
 // a new conversation, and never stopped for it. What it asks stands for whatever begins next. A second after its end the chat goes on by
 // itself in a new conversation, which counts from none and reads the old one back: once, and never in the old one, though nothing can
-// begin for a while, or its process or its station is gone meanwhile. A person's stop ends that, a wait goes on where it was said, told
-// or not, and an outside person's chat stays in its conversation.
+// begin for a while, the clock is set back, or its process or its station is gone meanwhile. A person's stop ends that, a wait
+// goes on where it was said, told or not, and an outside person's chat stays in its conversation.
 
 import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "host_sessions"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
@@ -203,7 +204,17 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
     rig.advance_ms(60_000L)
     last = lta_anew(rig, key, if said == "" { LTA_GOES_ON } else { said })
   } }
-  lta_done(rig, last)
+
+  // The clock is set back a minute while it is at work: the turn that asked stays the chat's last by its time, and is gone on from once.
+  lta_grows(rig, last, "back-" + runtime)
+  lta_taken(rig, last)
+  lta_over(rig, last)
+  lta_put(rig, "UPDATE turns SET started_at=started_at+60000,ended_at=ended_at+60000 WHERE id='" + last.turn + "'")
+  rig.advance_ms(1_000L)
+  let once = lta_anew(rig, key, LTA_GOES_ON)
+  once.set_runtime_id("after-" + runtime)
+  lta_done(rig, once)
+  rig_assert(rig.session_field(key, "runtime_session_id") == "after-" + runtime, "in the conversation asked for: " + rig.session_field(key, "runtime_session_id"))
 }
 
 // The station of `rig` is gone all at once, and every process with it (`at_once`), or stops as it is told to; the one after it.
@@ -250,7 +261,9 @@ fn lta_left(w : World, runtime : String, how : String) -> Unit {
     }
     let next = lta_again(w, s, rig, at_once=how.starts_with("gone"), updated~)
     next.advance_ms(60_000L)
-    let on = lta_anew(next, key, if how == "gone, with a word unread" { "one more thing" } else { LTA_GOES_ON })
+    // (one that was cut off is taken up as every other. One whose process went as its station stopped had said its state: over as it said.)
+    let on = lta_anew(next, key, if how.starts_with("gone") { station_drivers::RESUME_AFTER_RESTART } else { LTA_GOES_ON })
+    rig_assert(on.prompt.contains("one more thing") == (how == "gone, with a word unread"), "what was said meanwhile: " + on.prompt)
     rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) == 2L, "once")
     lta_done(next, on)
     next.close()
@@ -281,6 +294,16 @@ fn lta_outside(rig : HubTestRig) -> Unit {
   let next = rig.wait_turn()
   rig_assert(next.key == t.key && next.resume == "outside", "in the same conversation: " + next.resume)
   lta_done(rig, next)
+
+  // (nor once the cache of its account is over, where the station begins anew then)
+  let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
+  rig.write_config("{\"afreshWhenCold\":true,\"afreshAbove\":0," + cfg.slice(1, cfg.length()))
+  let thread = lta_count(rig, "SELECT thread AS n FROM thread_sessions WHERE session=?1", [base_codec::json_str(t.key)])
+  w8_seed_usage_at(rig, t.key, thread.to_string(), (rig.clock.now_wall() - 3L * 3600000L).to_double(), Some(200000.0), "outside")
+  says("p-103", "and now?")
+  let late = rig.wait_turn()
+  rig_assert(late.key == t.key && late.resume == "outside", "in the same conversation yet: " + late.resume)
+  lta_done(rig, late)
 }
 
 fn suite_long_turn_afresh(w : World) -> Unit {
