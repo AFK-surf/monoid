@@ -270,8 +270,13 @@ test "cmft carry: cmft_dispatch refuses new messages once handover starts so in-
 test "cmft carry: skip-scan stays O(1) under stale ANALYZE with 5000+ rows, empty session, and missing frame" (w : World) {
   station_sys::set_world(w)
   let rig = cc_rig("skip-scan-stale")
-  let empty_res = cmft_inbound_frame(rig.db, "channel:c:comma-tt:cmft:router:empty", CC_TK, "f-empty", CC_URL, [("Authorization", "Bearer t")])
+  let empty_key = "channel:c:comma-tt:cmft:router:empty"
+  let empty_res = cmft_inbound_frame(rig.db, empty_key, CC_TK, "f-empty", CC_URL, [("Authorization", "Bearer t")])
   debug_assert(empty_res is None, "empty session returns None")
+  debug_assert(rig.db.run("INSERT INTO cloud_channel_inbound(id,chat_key,thread_key,metadata_json,prompt_text,at) VALUES('f-empty',?1,?2,'{\"role\":\"router\"}','hi',?3)", [base_codec::json_str(empty_key), base_codec::json_str(CC_TK), sql_db::int64_to_json(CC_NOW)]).is_ok(), "seed empty session inbound")
+  let (empty_res2, empty_idx2, empty_fb2, empty_steps2) = cc_measure_indexed(rig.db, empty_key, "f-empty")
+  debug_assert(empty_res2 is None && empty_idx2 && !empty_fb2, "empty session with inbound row uses indexed skip-scan and returns None")
+  debug_assert(empty_steps2 > 0 && empty_steps2 < 100, "empty session main SQL vm_steps < 100: " + empty_steps2.to_string())
   // Seed 1 row and run ANALYZE so sqlite_stat* records a tiny table, then insert 5000 more rows without re-analyzing.
   let _ = cc_frame(rig, rig.old, 1)
   debug_assert(rig.db.exec("ANALYZE").is_ok(), "analyze on 1 row")
@@ -298,10 +303,21 @@ test "cmft carry: skip-scan stays O(1) under stale ANALYZE with 5000+ rows, empt
   debug_assert(steps_miss2 > 0 && steps_miss2 < 300, "missing frame vm_steps bounded: " + steps_miss2.to_string())
   let _ = idx_miss
   let _ = steps_miss
-  // Verify EXPLAIN QUERY PLAN uses all 3 target indexes with no table SCAN or BLOOM FILTER.
+  // Verify EXPLAIN QUERY PLAN uses all 4 expected SEARCH steps with no table/alias SCAN or BLOOM FILTER.
   let plan = cc_carry_explain(rig.db, CMFT_INBOUND_FRAME_INDEXED_SQL, [base_codec::json_str(CC_KEY), base_codec::json_str("f-1")])
-  debug_assert(plan.contains("deliveries_session") && plan.contains("entries_ts") && plan.contains("sqlite_autoindex_deliveries_1"), "plan names all 3 indexes: " + plan)
-  debug_assert(!plan.contains("SCAN deliveries") && !plan.contains("SCAN entries") && !plan.contains("BLOOM FILTER"), "plan has no scan or bloom filter: " + plan)
+  let mut s_ds_init = false
+  let mut s_ds_next = false
+  let mut s_et = false
+  let mut s_pk = false
+  for line in plan.split("\n") {
+    debug_assert(!line.contains("SCAN deliveries") && !line.contains("SCAN entries") && !line.contains("BLOOM FILTER"), "plan has no table scan or bloom filter: " + plan)
+    debug_assert(!line.ends_with("SCAN d") && !line.contains("SCAN d ") && !line.ends_with("SCAN e") && !line.contains("SCAN e "), "plan has no alias scan: " + plan)
+    if line.contains("SEARCH") && line.contains("deliveries_session (session=?)") { s_ds_init = true }
+    if line.contains("SEARCH") && line.contains("deliveries_session (session=? AND thread>?)") { s_ds_next = true }
+    if line.contains("SEARCH") && line.contains("entries_ts (thread=? AND ts=?)") { s_et = true }
+    if line.contains("SEARCH") && line.contains("sqlite_autoindex_deliveries_1 (thread=? AND n=? AND session=?)") { s_pk = true }
+  }
+  debug_assert(s_ds_init && s_ds_next && s_et && s_pk, "plan has all 4 expected SEARCH steps: " + plan)
   rig.db.close()
 }
 
@@ -358,8 +374,13 @@ test "cmft carry: mismatched or missing indexes fall back without INDEXED BY, an
     ("swapped-deliveries", "DROP INDEX deliveries_session; CREATE INDEX deliveries_session ON deliveries (thread, session)"),
     ("desc-deliveries", "DROP INDEX deliveries_session; CREATE INDEX deliveries_session ON deliveries (session, thread DESC)"),
     ("wrong-table-deliveries", "DROP INDEX deliveries_session; CREATE INDEX deliveries_session ON entries (thread, ts)"),
+    ("unique-deliveries", "DROP INDEX deliveries_session; CREATE UNIQUE INDEX deliveries_session ON deliveries (session, thread)"),
+    ("expr-tail-deliveries", "DROP INDEX deliveries_session; CREATE INDEX deliveries_session ON deliveries (session, thread, (n + 0))"),
     ("dropped-deliveries", "DROP INDEX deliveries_session"),
     ("nonpartial-entries", "DROP INDEX entries_ts; CREATE UNIQUE INDEX entries_ts ON entries (thread, ts)"),
+    ("nonunique-entries", "DROP INDEX entries_ts; CREATE INDEX entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL"),
+    ("extra-col-entries", "DROP INDEX entries_ts; CREATE UNIQUE INDEX entries_ts ON entries (thread, ts, n) WHERE ts IS NOT NULL"),
+    ("expr-tail-entries", "DROP INDEX entries_ts; CREATE UNIQUE INDEX entries_ts ON entries (thread, ts, (n + 0)) WHERE ts IS NOT NULL"),
     ("extra-pred-entries", "DROP INDEX entries_ts; CREATE UNIQUE INDEX entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL AND thread > 0"),
     ("nocase-entries", "DROP INDEX entries_ts; CREATE UNIQUE INDEX entries_ts ON entries (thread, ts COLLATE NOCASE) WHERE ts IS NOT NULL"),
     ("comment-entries", "DROP INDEX entries_ts; CREATE UNIQUE INDEX entries_ts ON entries (thread, ts) WHERE /* c */ ts IS NOT NULL"),
@@ -406,5 +427,52 @@ test "cmft carry: mismatched or missing indexes fall back without INDEXED BY, an
   debug_assert(rig.db.exec("DROP TABLE deliveries").is_ok(), "drop deliveries")
   let broken = cmft_inbound_frame(rig.db, CC_KEY, CC_TK, "f-1", CC_URL, [("Authorization", "Bearer t")], log_err=log_fn)
   debug_assert(broken is None && errs.length() == 1 && errs[0].contains("fallback query failed"), "fallback failure is logged visibly")
+  rig.db.close()
+}
+
+test "cmft carry: cmft_take_carried checks index metadata once per batch and downgrades after hint error" (w : World) {
+  station_sys::set_world(w)
+  let rig = cc_rig("batch-check")
+  tt_seed_turn(rig.db, rig.old, CC_KEY, rig.srow, "turn-1", CC_NOW)
+  let (m1, m2, m3) = (cc_frame(rig, rig.old, 1), cc_frame(rig, rig.old, 2), cc_frame(rig, rig.old, 3))
+  cc_take(rig, rig.old, "turn-1", [m1, m2, m3], CC_NOW + 100L)
+  let next = cc_owner(rig.dir)
+  let conn = cc_adopt(rig, next, "turn-1")
+  cc_give(rig, next, rig.old)
+  let single_steps = [0]
+  rig.db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    single_steps[0] = single_steps[0] + vm
+  }))
+  let single_res = cmft_inbound_frame(rig.db, CC_KEY, CC_TK, "f-1", CC_URL, [("Authorization", "Bearer tok-1")])
+  rig.db.set_query_observer(None)
+  debug_assert(single_res is Some(_) && single_steps[0] > 0 && single_steps[0] < 600, "single call vm_steps including metadata check < 600: " + single_steps[0].to_string())
+  let counts = [0, 0, 0, 0]
+  rig.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.contains("pragma_index_list") { counts[0] = counts[0] + 1 }
+    if sql.contains("pragma_index_xinfo") { counts[1] = counts[1] + 1 }
+    if sql.contains("INDEXED BY") { counts[2] = counts[2] + 1 }
+    counts[3] = counts[3] + vm
+  }))
+  cmft_take_carried(rig.db, next.cmft, CC_KEY)
+  rig.db.set_query_observer(None)
+  debug_assert(counts[0] == 1 && counts[1] == 1, "metadata checked once per batch: list=" + counts[0].to_string() + " xinfo=" + counts[1].to_string())
+  debug_assert(counts[2] == 3, "all 3 frames used indexed skip-scan: " + counts[2].to_string())
+  debug_assert(counts[3] > 0 && counts[3] < 1000 && counts[3] < single_steps[0] * 3, "batch vm_steps amortized below 3 single calls: batch=" + counts[3].to_string() + " single=" + single_steps[0].to_string())
+  for n in 1..=3 { debug_assert(cc_token(rig, next, conn, "src-" + n.to_string()) == "Bearer tok-" + n.to_string(), "batch token " + n.to_string()) }
+  // Forced use_indexed=Some(true) still catches hint error, sets hint_failed, and subsequent frames skip INDEXED BY.
+  debug_assert(rig.db.exec("DROP INDEX deliveries_session").is_ok(), "drop deliveries_session")
+  let errs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { errs.push(m) })
+  let hint_failed = [false]
+  let obs = [0, 0]
+  rig.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("INDEXED BY") { obs[0] = obs[0] + 1 }
+    if sql.contains("FROM deliveries d JOIN entries e") { obs[1] = obs[1] + 1 }
+  }))
+  let r1 = cmft_inbound_frame(rig.db, CC_KEY, CC_TK, "f-1", CC_URL, [("Authorization", "Bearer tok-1")], log_err=log_fn, use_indexed=Some(true), hint_failed=Some(hint_failed))
+  debug_assert(r1 is Some(_) && hint_failed[0] && errs.length() == 1 && errs[0].contains("falling back"), "first frame records hint_failed and logs once")
+  let r2 = cmft_inbound_frame(rig.db, CC_KEY, CC_TK, "f-2", CC_URL, [("Authorization", "Bearer tok-2")], log_err=log_fn, use_indexed=Some(!hint_failed[0]), hint_failed=Some(hint_failed))
+  rig.db.set_query_observer(None)
+  debug_assert(r2 is Some(_) && errs.length() == 1 && obs[1] == 2, "second frame skips indexed hint without repeating error: fb=" + obs[1].to_string())
   rig.db.close()
 }

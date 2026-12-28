@@ -309,11 +309,11 @@ fn cmft_inbound_frame_indexes_ok(db : sql_db::Db) -> Bool {
     let name = cmft_exact_text(r, "name").unwrap_or("")
     let uniq = cmft_exact_int(r, "unique")
     let partial = cmft_exact_int(r, "partial")
-    if tbl == "deliveries" && name == "deliveries_session" && partial == Some(0L) {
+    if tbl == "deliveries" && name == "deliveries_session" && uniq == Some(0L) && partial == Some(0L) {
       have_ds = true
     } else if tbl == "deliveries" && name == "sqlite_autoindex_deliveries_1" && uniq == Some(1L) && partial == Some(0L) {
       have_pk = true
-    } else if tbl == "entries" && name == "entries_ts" && partial == Some(1L) {
+    } else if tbl == "entries" && name == "entries_ts" && uniq == Some(1L) && partial == Some(1L) {
       have_et = true
     }
   }
@@ -338,10 +338,10 @@ fn cmft_inbound_frame_indexes_ok(db : sql_db::Db) -> Bool {
       _ => return false
     }
   }
-  ds.length() >= 2 &&
+  ds.length() == 2 &&
   cmft_index_col_ok(ds[0], 0L, "session", true) &&
   cmft_index_col_ok(ds[1], 1L, "thread", true) &&
-  et.length() >= 2 &&
+  et.length() == 2 &&
   cmft_index_col_ok(et[0], 0L, "thread", false) &&
   cmft_index_col_ok(et[1], 1L, "ts", false) &&
   pk.length() == 3 &&
@@ -362,15 +362,23 @@ fn cmft_log_inbound_frame_err(log_err : Option[(String) -> Unit], msg : String) 
   }
 }
 
-fn cmft_inbound_frame_delivery_with(db : sql_db::Db, key : String, frame_id : String, indexed_sql : String, log_err : Option[(String) -> Unit]) -> Option[Map[String, base_codec::Json]] {
+fn cmft_inbound_frame_delivery_with(db : sql_db::Db, key : String, frame_id : String, indexed_sql : String, log_err : Option[(String) -> Unit], use_indexed~ : Option[Bool] = None, hint_failed~ : Option[Array[Bool]] = None) -> Option[Map[String, base_codec::Json]] {
   let params = [base_codec::json_str(key), base_codec::json_str(frame_id)]
-  if cmft_inbound_frame_indexes_ok(db) {
+  let allow_indexed = match use_indexed {
+    Some(v) => v
+    None => cmft_inbound_frame_indexes_ok(db)
+  }
+  if allow_indexed {
     match db.first(indexed_sql, params) {
       Ok(r) => return r
       Err(e) => if !cmft_is_index_hint_error(e.message) {
         cmft_log_inbound_frame_err(log_err, "cmft_inbound_frame: query failed: " + e.message)
         return None
       } else {
+        match hint_failed {
+          Some(f) if f.length() > 0 => f[0] = true
+          _ => ()
+        }
         cmft_log_inbound_frame_err(log_err, "cmft_inbound_frame: indexed query rejected, falling back: " + e.message)
       }
     }
@@ -386,7 +394,7 @@ fn cmft_inbound_frame_delivery_with(db : sql_db::Db, key : String, frame_id : St
 
 /// Frame `frame_id` of session `key` as the store has it, with the token given for it, and where its delivery stands:
 /// None while no turn took it, else its (delivered_at, rowid). None for one that is no ordinary Router's message.
-fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_id : String, cft_url : String, cft_headers : Array[(String, String)], log_err~ : Option[(String) -> Unit] = None) -> Option[(CmftFrameToken, Option[(Int64, Int64)])] {
+fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_id : String, cft_url : String, cft_headers : Array[(String, String)], log_err~ : Option[(String) -> Unit] = None, use_indexed~ : Option[Bool] = None, hint_failed~ : Option[Array[Bool]] = None) -> Option[(CmftFrameToken, Option[(Int64, Int64)])] {
   let inbound = match db.first("SELECT thread_key, metadata_json FROM cloud_channel_inbound WHERE id=?1 AND chat_key=?2 LIMIT 1", [base_codec::json_str(frame_id), base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return None
@@ -397,7 +405,7 @@ fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_
   }
   let inbound_tk = { let s = text_column(inbound, "thread_key"); if s != "" { s } else { thread_key } }
   if !cmft_is_ordinary_router(meta, inbound_tk) { return None }
-  let dr = match cmft_inbound_frame_delivery_with(db, key, frame_id, CMFT_INBOUND_FRAME_INDEXED_SQL, log_err) {
+  let dr = match cmft_inbound_frame_delivery_with(db, key, frame_id, CMFT_INBOUND_FRAME_INDEXED_SQL, log_err, use_indexed=use_indexed, hint_failed=hint_failed) {
     Some(r) => r
     None => return None
   }
@@ -429,8 +437,10 @@ fn cmft_take_carried(db : sql_db::Db, state : CmftState, key : String) -> Unit {
   let turn = match state.turns.get(key) { Some(t) if t.ordinary_router && !t.window_untrusted => Some(t); _ => None }
   let thread_key = match state.turns.get(key) { Some(t) => t.thread_key; None => station_connects::cloud_channel_thread_key(key).unwrap_or("") }
   let taken : Array[(Int64, Int64, CmftFrameToken)] = []
+  let mut use_indexed = cmft_inbound_frame_indexes_ok(db)
+  let hint_failed = [false]
   for g in given {
-    match cmft_inbound_frame(db, key, thread_key, g.frame_id, g.url, g.headers) {
+    match cmft_inbound_frame(db, key, thread_key, g.frame_id, g.url, g.headers, use_indexed=Some(use_indexed), hint_failed=Some(hint_failed)) {
       Some((f, None)) => state.stage_frame(key, f)
       Some((f, Some((at, rid)))) => match turn {
         Some(t) if at > t.after_at || (at == t.after_at && rid > t.after_rowid) => {
@@ -443,6 +453,7 @@ fn cmft_take_carried(db : sql_db::Db, state : CmftState, key : String) -> Unit {
       }
       None => ()
     }
+    if hint_failed[0] { use_indexed = false }
   }
   match turn {
     Some(t) if taken.length() > 0 => {
