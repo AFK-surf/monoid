@@ -7,6 +7,10 @@ import "sync"
 // (`core_runtime_bridge.c`: 0 in every app, which keeps `hub_wire.pion`'s own).
 extern "C" fn pion_core_e2e_hub_timeout_ms(which : Int) -> Int
 
+/// The pool's watcher that says the diagnostics shown again (`HubClientPool::watch`: a key no station's `ws/station`
+/// nor a Hub row's `hub-row:<ws>` is).
+let HUB_DIAG_WATCH : String = "station-diag"
+
 fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::HubClientPool {
   match sess.hub_pool {
     Some(pool) if !temporary => pool
@@ -75,6 +79,10 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
         let parts = st.split("/")
         parts.length() == 2 && pool.station_sleeping(parts[0], parts[1])
       }
+      // (a station's life heard at the Hub: its diagnostics, where shown, say how the Hub keeps it)
+      pool.watch(HUB_DIAG_WATCH, fn() -> Unit {
+        if !sess.stopped && sess.core.db_account_sub == Some(account) { sess.core.hub_presence_moved() }
+      })
       sess.core.set_hub_connector_pool(Some(pool), fn() -> Unit {
         if !sess.stopped {
           emit_topic_refresh(sess, "connects")
@@ -96,6 +104,7 @@ fn take_hub_pool(sess : RuntimeSession) -> Option[sync::HubClientPool] {
   sess.core.local_outbox.station_sleeping = fn(_ : String) -> Bool { false }
   sess.core.set_hub_connector_pool(None, fn() {})
   if pool is Some(value) {
+    value.unwatch(HUB_DIAG_WATCH)
     value.set_connector_changed(fn(_ : String, _ : Bool) -> Unit {})
     value.set_on_rtt(None)
     value.set_on_online_station(None)

@@ -531,6 +531,8 @@ fn fixture_reset() -> Unit {
   fx_station_update_failed.v = false
   fx_station_updated.v = false
   fx_maple_updating.v = false
+  fx_maple_asleep.v = ""
+  fx_maple_waking.v = false
   fx_station_back.v = ""
   fx_station_override.v = false
   fx_unprotected.v = false
@@ -1352,6 +1354,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-incompatible" => fx.willow_incompatible = true
     // (Maple gone for its update: the core's `updating` problem and words, never 离线's)
     "settings-stations-updating" => fx_maple_updating.v = true
+    // (Maple a serverless station that is not up: the Hub keeps it asleep, a person's ask to wake it is under way, or
+    // the Hub says its last wake failed, its link answering `station_sleeping` each time: its page's 概览)
+    "settings-station-serverless-asleep" | "settings-station-serverless-waking" | "settings-station-serverless-wakefailed" => {
+      fx_maple_asleep.v = if mode == "settings-station-serverless-wakefailed" { "wake_failed" } else { "sleeping" }
+      fx_maple_waking.v = mode == "settings-station-serverless-waking"
+      station_parts.put("ws1/st2", "overview")
+    }
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
     "settings-stations-tasks-doing" => fx_rigs.mode_doing = true
     // (the workspace's plugins with Willow, their station, away: sffixture's plugins_fixture.pion)
@@ -2160,6 +2169,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
+    "settings-station-serverless-asleep" | "settings-station-serverless-waking" | "settings-station-serverless-wakefailed" => "station:ws1/st2"
     "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-asking-full-capped" | "settings-stations-add-full-capped" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-add-install-early-failed" | "settings-stations-add-install-coming" | "settings-stations-add-install-waiting" | "settings-stations-add-install-failed" | "settings-stations-add-install-done" | "settings-stations-add-install-quiet" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
@@ -3255,6 +3265,21 @@ fn fx_os_icon(id : String) -> Bool {
 }
 
 ///|
+/// Maple's connection diagnostics as the core says them of a serverless station that is not up (`stationDiag`): what
+/// its link says (each try answered `station_sleeping`, counted as a miss) and how the Hub keeps it (`asleep`, with
+/// why its last wake failed); none of any other Maple.
+fn fx_maple_diag() -> codec::Json {
+  if fx_maple_asleep.v == "" {
+    return codec::Json::Null
+  }
+  let out : Array[(String, codec::Json)] = [("detail", str("station_sleeping")), ("cloudStatus", str("正常")), ("retryText", str("已连续失败 12 次 · 下次重试 15:52:10（每 10 分钟）")), ("addresses", codec::Json::Array([])), ("relayNodeText", str("中继 7/8")), ("hopsSummary", str("本机已连上中继 · 中继无法连上 Maple")), ("hops", codec::Json::Array([obj([("status", str("ok"))]), obj([("status", str("error"))])])), ("ways", codec::Json::Array([])), ("copyText", str("Station: Maple (st2)\nCause: unreached\nDetail: station_sleeping\nHub: " + fx_maple_asleep.v)), ("asleep", str(fx_maple_asleep.v))]
+  if fx_maple_asleep.v == "wake_failed" {
+    out.push(("asleepWhy", str("station_not_connecting: L4ES sandbox state running (rev 7, data retained)")))
+  }
+  obj(out)
+}
+
+///|
 fn fx_station(address : String) -> codec::Json {
   let id = station_name(address)
   let renamed = fx.names.get(id)
@@ -3363,8 +3388,8 @@ fn fx_station(address : String) -> codec::Json {
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
     let up = !fixture_copies_away(id) && (fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2"))
-    obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); out.push(// (away, as Willow away says it)
-      ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
+    obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", if fx_maple_asleep.v != "" { obj([("state", str("offline")), ("cause", str("unreached")), ("message", str("station_sleeping"))]) } else { obj([("state", str(if up { "online" } else { "offline" }))]) })); out.push(("diag", fx_maple_diag())); out.push(// (away, as Willow away says it)
+      ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else if fx_maple_asleep.v != "" { "12 分钟前在线" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_asleep.v != "" { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("无法连接：可能已离线，或受中继、防火墙影响"))])]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
       [("host", obj([("hostname", str(if id == "st3" { "cedar" } else { "maple" })), ("os", str(if id == "st3" { "win32" } else { "darwin" })), ("arch", str(if id == "st3" { "x64" } else { "arm64" })), ("cpus", codec::Json::Number(8.0, Option::None)), ("cpuModel", str(if id == "st3" { "Intel i7" } else { "Apple M3" })), ("load", codec::Json::Number(0.4, Option::None)), ("uptimeSec", codec::Json::Number(0.0, Option::None)), ("stationRssBytes", codec::Json::Number(0.0, Option::None)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("summary", str("")), ("line", str("")), ("facts", codec::Json::Array([])), ("uptimeText", str("")), ("madeOf", str("")), ("usage", str("")), ("stationText", str("")), ("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", codec::Json::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
     } else {
       []
@@ -4265,7 +4290,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") || mode.starts_with("settings-first-station-l4es-") {
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") || mode.starts_with("settings-station-serverless-") || mode.starts_with("settings-first-station-l4es-") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -4952,6 +4977,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "doing" if fx.lock_doing != "" =>
     Some(obj([("doing", codec::Json::Array([obj([("call", str(fx.lock_doing)), ("stage", str("running")), ("params", obj([("workspace", str(fx.lock_doing_ws))]))])]))]),)
     "doing" if rigs_fixture_doing(mode) is Some(d) => Some(d)
+    "doing" if fx_maple_waking.v =>
+    Some(obj([("doing", codec::Json::Array([obj([("call", str("client.wake")), ("stage", str("running")), ("params", obj([("asleep", str("ws1/st2"))]))])]))]),)
     "doing" => Some(obj([("doing", if fx.protecting {
       codec::Json::Array([obj([("call", str("lock.joinStation")), ("stage", str("running")), ("params", obj([("workspace", str("ws1")), ("station", str("st2"))]))])])
     } else if fx.key_giving {

@@ -4909,6 +4909,15 @@ let words_keys : String =
 "web-pages.stations.agentEnvCount\u{1e}" +
 "web-pages.stations.agentEnvLead\u{1e}" +
 "web-pages.stations.agentEnvNone\u{1e}" +
+"web-pages.stations.asleep.failed\u{1e}" +
+"web-pages.stations.asleep.failedWhy\u{1e}" +
+"web-pages.stations.asleep.note\u{1e}" +
+"web-pages.stations.asleep.state\u{1e}" +
+"web-pages.stations.asleep.title\u{1e}" +
+"web-pages.stations.asleep.wake\u{1e}" +
+"web-pages.stations.asleep.waking\u{1e}" +
+"web-pages.stations.asleep.wakingNote\u{1e}" +
+"web-pages.stations.asleep.wakingTitle\u{1e}" +
 "web-pages.stations.context.afreshCompactions\u{1e}" +
 "web-pages.stations.context.afreshCompactionsCount\u{1e}" +
 "web-pages.stations.context.afreshCompactionsCustom\u{1e}" +
@@ -10679,6 +10688,15 @@ let zh_packed : String =
 "{n} 个变量\u{1f}{n} 个变量\u{1e}" +
 "此 station 启动的 agent、登录和任务都会加载这些变量，常用于设置 HTTP 代理。每行一个「变量名=值」，可直接粘贴 .env 内容，打码的值保持原样即不修改。Profile 中的同名变量优先。保存后，空闲的 agent 进程会重新启动，运行中的在本轮结束后生效。\u{1e}" +
 "未设置\u{1e}" +
+"唤醒失败：这台无服务器 Station 没有上线。可以重试；仍然失败请让工作区管理员到 L4ES 检查它的沙箱。\u{1e}" +
+"失败原因：{why}\u{1e}" +
+"它空闲时会自动休眠，有新消息或任务时自动唤醒。也可以现在唤醒它。\u{1e}" +
+"休眠中\u{1e}" +
+"这台无服务器 Station 正在休眠\u{1e}" +
+"唤醒\u{1e}" +
+"正在唤醒\u{1e}" +
+"它的沙箱正在启动，可能要几分钟。上线后此页会自动更新；没能上线会在这里说明。\u{1e}" +
+"正在唤醒这台无服务器 Station\u{1e}" +
 "连续压缩后自动换新上下文\u{1e}" +
 "{n} 次\u{1e}" +
 "自定义…\u{1e}" +
@@ -16449,6 +16467,15 @@ let zh_tw_packed : String =
 "{n} 個變數\u{1f}{n} 個變數\u{1e}" +
 "此 station 啟動的 agent、登入和任務都會載入這些變數，常用於設定 HTTP 代理伺服器。每行一個「變數名=值」，可直接貼上 .env 內容，遮罩的值保持原樣即不修改。Profile 中的同名變數優先。儲存後，閒置的 agent 處理程序會重新啟動，執行中的在本輪結束後生效。\u{1e}" +
 "未設定\u{1e}" +
+"喚醒失敗：這台無伺服器 Station 沒有上線。可以重試；仍然失敗請讓工作區管理員到 L4ES 檢查它的沙箱。\u{1e}" +
+"失敗原因：{why}\u{1e}" +
+"它閒置時會自動休眠，有新訊息或任務時自動喚醒。也可以現在喚醒它。\u{1e}" +
+"休眠中\u{1e}" +
+"這台無伺服器 Station 正在休眠\u{1e}" +
+"喚醒\u{1e}" +
+"正在喚醒\u{1e}" +
+"它的沙箱正在啟動，可能要幾分鐘。上線後此頁會自動更新；沒能上線會在這裡說明。\u{1e}" +
+"正在喚醒這台無伺服器 Station\u{1e}" +
 "連續壓縮後自動換新上下文\u{1e}" +
 "{n} 次\u{1e}" +
 "自訂…\u{1e}" +
@@ -22219,6 +22246,15 @@ let en_packed : String =
 "{n} variables\u{1f}{n} variable\u{1e}" +
 "Agents, logins and tasks started by this station load these variables, commonly to set an HTTP proxy. One NAME=value per line; you can paste a .env file. Leave a masked value as it is to keep it. A Profile's variable of the same name takes precedence. After saving, idle agent processes restart; running ones pick up the change after their current turn.\u{1e}" +
 "Not set\u{1e}" +
+"Wake failed: this serverless station did not come up. Try again. If it fails again, ask a workspace admin to check its sandbox in L4ES.\u{1e}" +
+"Reason: {why}\u{1e}" +
+"It sleeps when idle and wakes when a message or a task comes. You can also wake it now.\u{1e}" +
+"Asleep\u{1e}" +
+"This serverless station is asleep\u{1e}" +
+"Wake\u{1e}" +
+"Waking\u{1e}" +
+"Its sandbox is starting. This can take a few minutes. This page updates when it is up, and says so here if it does not come up.\u{1e}" +
+"Waking this serverless station\u{1e}" +
 "Start afresh after repeated compactions\u{1e}" +
 "{n} times\u{1e}" +
 "Custom…\u{1e}" +
@@ -27989,6 +28025,15 @@ let ja_packed : String =
 "{n} 個の変数\u{1f}{n} 個の変数\u{1e}" +
 "この station が起動する agent、サインイン、タスクにこれらの変数が読み込まれます（HTTP プロキシの設定などによく使われます）。1 行につき 1 つ「NAME=value」の形式で入力し、.env の内容をそのまま貼り付けることもできます。マスク表示された値はそのままにすれば変更されません。Profile に同名の変数がある場合はそちらが優先されます。保存すると待機中の agent プロセスは再起動し、実行中のものは現在のターン終了後に反映されます。\u{1e}" +
 "未設定\u{1e}" +
+"起動に失敗しました：このサーバーレス Station はオンラインになりませんでした。再試行してください。それでも失敗する場合は、ワークスペース管理者に L4ES でサンドボックスを確認してもらってください。\u{1e}" +
+"失敗の理由：{why}\u{1e}" +
+"アイドル時は自動でスリープし、新しいメッセージやタスクが来ると自動で起動します。今すぐ起動することもできます。\u{1e}" +
+"スリープ中\u{1e}" +
+"このサーバーレス Station はスリープ中です\u{1e}" +
+"起動\u{1e}" +
+"起動中\u{1e}" +
+"サンドボックスを起動しています。数分かかることがあります。オンラインになるとこのページが自動で更新され、起動できなかった場合はここに表示されます。\u{1e}" +
+"このサーバーレス Station を起動しています\u{1e}" +
 "連続圧縮後に自動でコンテキストを切り替え\u{1e}" +
 "{n} 回\u{1e}" +
 "カスタム…\u{1e}" +
@@ -33759,6 +33804,15 @@ let ko_packed : String =
 "변수 {n}개\u{1f}변수 {n}개\u{1e}" +
 "이 station에서 시작하는 agent, 로그인, 작업에 이 환경 변수가 로드되며 주로 HTTP 프록시 설정에 사용됩니다. 한 줄에 하나씩 '변수명=값' 형식으로 입력하며 .env 내용을 그대로 붙여넣을 수 있습니다. 마스킹된 값은 그대로 두면 변경되지 않습니다. 같은 이름의 변수는 Profile의 값이 우선합니다. 저장하면 유휴 상태인 agent 프로세스는 재시작되고, 실행 중인 프로세스는 현재 턴이 끝난 뒤 적용됩니다.\u{1e}" +
 "설정 안 됨\u{1e}" +
+"깨우기 실패: 이 서버리스 Station이 온라인이 되지 않았습니다. 다시 시도하세요. 계속 실패하면 워크스페이스 관리자에게 L4ES에서 샌드박스를 확인해 달라고 요청하세요.\u{1e}" +
+"실패 이유: {why}\u{1e}" +
+"유휴 상태에서는 자동으로 절전하고, 새 메시지나 작업이 오면 자동으로 깨어납니다. 지금 깨울 수도 있습니다.\u{1e}" +
+"절전 중\u{1e}" +
+"이 서버리스 Station은 절전 중입니다\u{1e}" +
+"깨우기\u{1e}" +
+"깨우는 중\u{1e}" +
+"샌드박스를 시작하는 중이며 몇 분 걸릴 수 있습니다. 온라인이 되면 이 페이지가 자동으로 갱신되고, 올라오지 못하면 여기에 표시됩니다.\u{1e}" +
+"이 서버리스 Station을 깨우는 중입니다\u{1e}" +
 "반복 압축 후 자동으로 새 컨텍스트 시작\u{1e}" +
 "{n}회\u{1e}" +
 "사용자 지정…\u{1e}" +

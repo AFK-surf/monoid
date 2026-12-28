@@ -31,6 +31,7 @@ fn sdv_input(
   version : Option[String] = None,
   last_seen_sec : Option[Int64] = None,
   net : Option[(String, Option[String])] = None,
+  asleep : Option[(String, String)] = None,
 ) -> StationDiagInput {
   StationDiagInput::{
     id: "st1",
@@ -42,6 +43,7 @@ fn sdv_input(
     peer_diag: peer,
     net,
     cloud_down,
+    asleep,
     now_ms: SDV_NOW,
     utc_offset_min: 480,
     brand: "still.fail",
@@ -216,7 +218,7 @@ test "station diag: without the mesh's record nothing of it is said; a link down
     "\"relayNodeText\":\"中继\",\"hopsSummary\":\"本机已连上中继 · Willow 已离线\"," +
     "\"hops\":[{\"status\":\"ok\"},{\"status\":\"error\"}]," +
     "\"waysKind\":null,\"ways\":[],\"copyText\":\"Station: Willow (st1)\\nCause: station — station 已离线，请在该机器上确认 still.fail 正在运行\\n" +
-    "Chain: This device --[ok: 已连上]--> 中继 --[error: 已离线]--> Willow (本机已连上中继 · Willow 已离线)\\nCloud: 正常\"}",
+    "Chain: This device --[ok: 已连上]--> 中继 --[error: 已离线]--> Willow (本机已连上中继 · Willow 已离线)\\nCloud: 正常\",\"asleep\":null,\"asleepWhy\":null}",
     "degraded, nothing made up: " + s,
   )
   // a link said `connecting` after `offline` is down too
@@ -236,4 +238,23 @@ test "station diag: not back since its update says for how long; no relay reache
   sdv_must(j_str(v, "hopsSummary") == "本机已连上中继 · Willow 更新后还没连上", "chain: " + j_str(v, "hopsSummary"))
   let relays_down = sdv_diag(sdv_input(link, peer=Some(PeerDiag::{ relays: [("https://relay-tyo.still.fail", false)], lan: [], tailnet: [], attempts: [] })))
   sdv_must(!j_str(relays_down, "hopsSummary").contains("本机已连上中继"), "no relay: " + j_str(relays_down, "hopsSummary"))
+}
+
+test "station diag: a serverless station is said as its Hub keeps it, with why its last wake failed" {
+  let sleeping = sdv_link("offline", cause=Some("station"), message=Some("station_sleeping"))
+  let none = sdv_diag(sdv_input(sleeping))
+  sdv_must(base_codec::json_get(none, "asleep") is None || base_codec::json_get(none, "asleep") is Some(base_codec::Json::Null), "no Hub keeps it: not said")
+  sdv_must(!j_str(none, "copyText").contains("Hub: "), "nor in the text to copy")
+  let asleep = sdv_diag(sdv_input(sleeping, asleep=Some(("sleeping", ""))))
+  sdv_must(j_str(asleep, "asleep") == "sleeping", "asleep")
+  sdv_must(base_codec::json_get(asleep, "asleepWhy") is None || base_codec::json_get(asleep, "asleepWhy") is Some(base_codec::Json::Null), "no why of one asleep")
+  sdv_must(j_str(asleep, "copyText").contains("\nHub: sleeping\n") || j_str(asleep, "copyText").ends_with("\nHub: sleeping"), "copied")
+  // (what its link says stays as it is: the page words the station by `asleep`)
+  sdv_must(sdv_hops(asleep) == sdv_hops(none) && j_str(asleep, "detail") == "station_sleeping", "its link's own diagnostics unchanged")
+  let failed = sdv_diag(sdv_input(sleeping, asleep=Some(("wake_failed", "station_not_connecting: L4ES sandbox state running (rev 7)"))))
+  sdv_must(j_str(failed, "asleep") == "wake_failed", "failed to wake")
+  sdv_must(j_str(failed, "asleepWhy") == "station_not_connecting: L4ES sandbox state running (rev 7)", "why, as the Hub says it")
+  sdv_must(j_str(failed, "copyText").contains("Hub: wake_failed (station_not_connecting: L4ES sandbox state running (rev 7))"), "copied with why")
+  let lost = sdv_diag(sdv_input(sleeping, asleep=Some(("offline", ""))))
+  sdv_must(j_str(lost, "asleep") == "offline", "gone without a word")
 }
