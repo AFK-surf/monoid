@@ -178,5 +178,17 @@ test "chat organize personal query reads JSON pinFolder until folder columns and
     ran[from_ready + 1].contains("c.pin_folder IS NULL") && !ran[from_ready + 1].contains(json_pred),
     "ready tie SQL: " + ran[from_ready + 1],
   )
+  let at = ran.length()
+  db.indexes_later.set("chat_source", true)
+  let selected = fn() { query_chat_organize_rows(db, ["ws/st1"], false, 80, personal=true, sources=Some(["a","b"])) }
+  chat_org_must(selected() is sql::SqlResult::Err(_) && ran.length() == at, "deferred index never scans")
+  db.indexes_later.remove("chat_source")
+  db.verified_tables.set(CHAT_FOLDERS_TASK, false)
+  chat_org_must(selected() is sql::SqlResult::Err(_) && ran.length() == at, "stale columns never scan")
+  db.verified_tables.set(CHAT_FOLDERS_TASK, true)
+  chat_org_must(selected() is sql::SqlResult::Ok(_), "ready")
+  let query = ran[at]
+  chat_org_must(query.contains("ORDER BY c.last_active DESC, c.ord, c.id LIMIT ?3") && query.contains("c.pinned_at IS NULL"), "exclude top pins")
+  chat_org_must(query.contains("c.station = s.value AND c.pin_folder IS f.value") && query.contains("INDEXED BY chat_source"), query)
   db.close()
 }

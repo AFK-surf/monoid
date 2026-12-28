@@ -1,0 +1,211 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Rank duplicates by stable ID in the whole directory, even in search results.
+fn organize_marker(page : sfbase::FoldersSnapshot, folder : sfbase::FolderRow) -> String {
+  let mut rank = 1
+  let mut duplicate = false
+  for other in page.items {
+    if other.name != folder.name || other.id == folder.id { continue }
+    duplicate = true
+    if other.id < folder.id { rank += 1 }
+  }
+  if duplicate { "#" + rank.to_string() } else { "" }
+}
+
+fn organize_label(page : sfbase::FoldersSnapshot, folder : sfbase::FolderRow) -> String {
+  let mark = organize_marker(page, folder)
+  if mark == "" { folder.name } else { mark + " · " + folder.name }
+}
+
+fn organize_missing_words(ids : Array[String]) -> String {
+  if ids.length() == 1 && og().known.get(ids[0]) is Some(name) {
+    return sf::t("web-main.folders.target_deleted") + " · " + name
+  }
+  sf::t("web-main.folders.missing_count", args=[("n", ids.length().to_string())])
+}
+
+// This picker edits only the draft. Each query owns its page subscriptions.
+fn organize_picker(src : sfbase::Source, ws : String, from : view::View, title : String, selected : (String) -> Bool, pick : (sfbase::FolderRow) -> Unit, done? : () -> Unit) -> Unit {
+  let query = signals::signal("")
+  let field = ui::Field::new()
+  sf::panel_nodes(title, from=.Node(from), w=320.0, focus=false, most=fn() { 420.0 }, fn(body, close) {
+    let all = sfbase::FolderListChain::new(ws)
+    let names = sfbase::Source::{ ..src, gates_opens: fn() { false } }
+    organize_directory(body, all, names)
+    let directory = signals::computed(fn(_) { all.read(names) }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    body.gap(.Is(8.0), loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+    sf::panel_search_input_node(body, field, fn() { sf::t("common.search") }, edited=fn(q) { query.set(q.trim()) }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+    body.pick(at_once=true, fn() { query.get() }, fn(list, q) {
+      let chain = sfbase::FolderListChain::new(ws, q=q)
+      chain.bind(list, src)
+      let snap = fn() { chain.read(src) }
+      list.each(fn() { snap().items }, fn(f) { f.id }, fn(row, item) {
+        let label = fn() { organize_label(directory.get(), item.get()) }
+        let on = fn() { selected(item.get().id) }
+        let lead = fn(b : view::View) { folder_mark_node(b, fn() { item.get().icon }, 14.0) }
+        if done.is_some() {
+          sf::check_row_node(row, label, on, fn(_) { pick(item.untracked()) }, lead=lead, card_words=true, compact=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+        } else {
+          proj_picker_item_row(row, label, on, fn() { let f = item.untracked(); close(); pick(f) }, lead=lead)
+        }
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+      list.show(at_once=true, fn() { snap().has_more }, fn(row) {
+        proj_picker_action_row(row, "chevron-down", fn() { sf::t("web-pages.projects.load_more") }, fn() { chain.load_more(src) })
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+      list.show(at_once=true, fn() { snap().error.is_some() }, fn(row) {
+        proj_picker_action_row(row, "refresh", fn() { sf::t("web-main.folders.retry") }, fn() { chain.retry(src) })
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+      list.show(at_once=true, fn() { snap().items.is_empty() && !snap().loading && snap().error.is_none() }, fn(row) {
+        sf::words_node(row, fn() { sf::t("web-main.folders.no_matches") }, fn() { sf::theme().rows.note }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+  }, foot_visible=fn() { done.is_some() }, foot=fn(f, close) {
+    sf::foot_spacer_node(f, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    if done is Some(commit) {
+      sf::button_node(f, fn() { sf::t("common.done") }, fn() { close(); commit() }, tone=.Primary, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+    }
+  })
+}
+
+// An incomplete directory cannot tell a deleted folder from a later page.
+// Keep its subscriptions out of the sheet's opening gate.
+fn organize_directory(k : view::View, chain : sfbase::FolderListChain, names : sfbase::Source, needed~ : () -> Bool = fn() { true }) -> Unit {
+  chain.bind(k, names)
+  k.reacts(fn() {
+    if !needed() { return -1 }
+    let page = chain.read(names)
+    for row in page.items { og().known.set(row.id, row.name) }
+    if page.has_more && !page.loading && page.error.is_none() { page.items.length() } else { -1 }
+  }, fn(count) { if count >= 0 { chain.load_more(names) } })
+}
+
+fn organize_missing(page : sfbase::FoldersSnapshot, ids : Array[String]) -> Array[String] {
+  if page.loading || page.has_more || page.error.is_some() { return [] }
+  collections::arr_filter(ids, fn(id) { !collections::arr_iter(page.items).any(fn(row) { row.id == id }) })
+}
+
+fn organize_scope_row(body : view::View, src : sfbase::Source, ws : String, title : () -> String, selection : signals::Signal[Array[String]], missing : () -> Array[String], page : () -> sfbase::FoldersSnapshot) -> Unit {
+  body.box(fn(row) {
+    sf::style_node(row, fn() { ui::css("w=Full gap=S1") }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    let at = signals::ref_new(row)
+    let link = sf::link_node(row, title, fn() {
+      // Resizing the parent while the picker is open moves its anchor under the pointer.
+      let pending = signals::signal(selection.untracked())
+      organize_picker(src, ws, at.v, signals::untracked(title), fn(id) { pending.get().contains(id) }, fn(f) {
+        og().known.set(f.id, f.name)
+        let prior = pending.untracked()
+        pending.set(if prior.contains(f.id) { collections::arr_filter(prior, fn(x) { x != f.id }) } else { collections::arr_concat(prior, [f.id]) })
+      }, done=fn() { selection.set(pending.untracked()) })
+    }, chevron=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    at.v = link
+    let summary = fn() {
+      let ids = selection.get()
+      if ids.is_empty() { return sf::t("web-main.folders.none_selected") }
+      let directory = page()
+      for f in directory.items {
+        if f.id != ids[0] { continue }
+        let label = organize_label(directory, f)
+        if ids.length() == 1 { return label }
+        return sf::t("web-main.folders.selection_summary", args=[("name", label), ("n", ids.length().to_string())])
+      }
+      og().known.get(ids[0]).unwrap_or(sf::t("web-main.folders.reading"))
+    }
+    // Reserve the same line before and after Done, even at large text sizes.
+    sf::words_node(row, summary, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    .cuts(.Is(true), loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+  }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+  body.show(at_once=true, fn() { !missing().is_empty() }, fn(row) {
+    sf::words_node(row, fn() { organize_missing_words(missing()) }, fn() { proj_picker_err }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+  }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+}
+
+fn organize_inset(parent : view::View, build : (view::View) -> Unit) -> Unit {
+  parent.box(fn(line) {
+    sf::style_node(line, fn() { ui::css("w=Full gap=S2").then(sf::panel_words_in_node(line)) }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    build(line)
+  }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+}
+
+fn organize_setup(src : sfbase::Source, ws : String, from : sf::Anchor, retry~ : Bool = false) -> Unit {
+  if !retry { og().known.clear() }
+  let initial = if retry { og().options.v } else { (true, [], [], false) }
+  let loose = signals::signal(initial.0)
+  let sources = signals::signal(initial.1)
+  let targets = signals::signal(initial.2)
+  let only = signals::signal(initial.3)
+  let empty = fn() { !loose.get() && sources.get().is_empty() }
+  let chain = sfbase::FolderListChain::new(ws)
+  let names = sfbase::Source::{ ..src, gates_opens: fn() { false } }
+  let page = fn() { chain.read(names) }
+  let chosen = fn() { !sources.get().is_empty() || !targets.get().is_empty() }
+  let stale_sources = fn() { if sources.get().is_empty() { [] } else { organize_missing(page(), sources.get()) } }
+  let stale_targets = fn() { if targets.get().is_empty() { [] } else { organize_missing(page(), targets.get()) } }
+  let stale = fn() { !stale_sources().is_empty() || !stale_targets().is_empty() }
+  let waiting = fn() { chosen() && page().error.is_none() && (page().loading || page().has_more) }
+  let needs_target = fn() { only.get() && targets.get().is_empty() }
+  let blocked = fn() { empty() || needs_target() || stale() || waiting() || (chosen() && page().error.is_some()) }
+  sf::panel_nodes(sf::t("web-main.folders.organize"), from=from, w=360.0, focus=false, ruled=true, fn(body, _) {
+    sf::style_node(body, fn() { ui::css("w=Full gap=S2") }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    organize_inset(body, fn(line) {
+      sf::words_node(line, fn() { sf::t("web-main.folders.scope") }, fn() { org_count_words }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+    })
+    sf::check_row_node(body, fn() { sf::t("web-main.projects.unclassified") }, fn() { loose.get() }, fn(on) { loose.set(on) }, card_words=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    organize_inset(body, fn(line) {
+      organize_scope_row(line, src, ws, fn() { sf::t("web-main.folders.sources") }, sources, stale_sources, page)
+      line.show(at_once=true, empty, fn(row) {
+        sf::words_node(row, fn() { sf::t("web-main.folders.source_required") }, fn() { proj_picker_err }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    })
+    organize_inset(body, fn(line) {
+      line.box(fn(heading) {
+        sf::style_node(heading, fn() { ui::css("pt=S3") }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+        sf::words_node(heading, fn() { sf::t("web-main.folders.destination") }, fn() { org_count_words }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+      organize_scope_row(line, src, ws, fn() { sf::t("web-main.folders.targets") }, targets, stale_targets, page)
+    })
+    // The selection can go empty and be filled again. A chain parked with
+    // its last selection would report an empty directory on the next pick.
+    organize_directory(body, chain, names, needed=chosen)
+    body.show(at_once=true, fn() { chosen() && page().error.is_some() }, fn(row) {
+      proj_picker_action_row(row, "refresh", fn() { sf::t("web-main.folders.retry") }, fn() { chain.retry(src) })
+    }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    body.show(at_once=true, stale, fn(row) {
+      organize_inset(row, fn(line) {
+        sf::link_node(line, fn() { sf::t("web-main.folders.remove_deleted") }, fn() {
+          let a = signals::untracked(stale_sources)
+          let b = signals::untracked(stale_targets)
+          sources.set(collections::arr_filter(sources.untracked(), fn(id) { !a.contains(id) }))
+          targets.set(collections::arr_filter(targets.untracked(), fn(id) { !b.contains(id) }))
+        }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    // Keep the sheet at the same height when the first target is selected.
+    // A strict scope that lost its last target can still be cleared explicitly.
+    sf::check_row_node(body, fn() { sf::t("web-main.folders.only") }, fn() { only.get() }, fn(on) { only.set(on) }, disabled=fn() { !only.get() && targets.get().is_empty() }, card_words=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    organize_inset(body, fn(line) {
+      sf::note_in_turn_node(line, fn() {
+        if needs_target() { sf::t("web-main.folders.target_required") } else if targets.get().is_empty() { sf::t("web-main.folders.auto") } else if only.get() { sf::t("web-main.folders.keep") } else { sf::t("web-main.folders.prefer") }
+      }, fn() {
+        [sf::t("web-main.folders.auto"), sf::t("web-main.folders.prefer"), sf::t("web-main.folders.keep"), sf::t("web-main.folders.target_required")]
+      }, fn() {
+        let note = sf::theme().rows.note
+        if needs_target() { note.then(ui::text_style(color=.Danger)) } else { note }
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    })
+  }, foot=fn(f, close) {
+    sf::foot_spacer_node(f, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+    sf::button_node(f, fn() { sf::t("web-main.folders.cancel") }, close, tone=.Plain, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+    sf::button_node(f, fn() { sf::t("web-main.folders.start") }, fn() {
+      if signals::untracked(blocked) { return }
+      close()
+      organize_start(src, ws, from=from, loose=loose.untracked(), sources=sources.untracked(), targets=targets.untracked(), only=only.untracked())
+    }, disabled=blocked, busy=waiting, tone=.Primary, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+  })
+}

@@ -612,6 +612,9 @@ test "chats_view_panel exposes organize entry for writable chat list and cancels
   if !fp_row_has_icon(org_btn.rect, "/icon/sparks/") { panic("organize action row must draw sparks icon") }
   t.click(.Button, label=sf::t("web-main.folders.organize"))
   t.run_for(ui::move_most_ms)
+  if !calls.is_empty() { panic("setup sent a plan") }
+  t.click(.Button, label=sf::t("web-main.folders.start"))
+  t.run_for(ui::move_most_ms)
   if filter_menu_open() { panic("expected filter menu closed after clicking organize") }
   if !(calls == ["folders.organizePlan"]) { panic("expected folders.organizePlan call") }
   if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { panic("expected organize stage Asking") }
@@ -631,6 +634,9 @@ test "chats_view_panel exposes organize entry for writable chat list and cancels
   t.click(.Button, label="open-org-filter")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 { panic("setup sent a plan") }
+  t.click(.Button, label=sf::t("web-main.folders.start"))
   t.run_for(ui::move_most_ms)
   og().stage.set(.Applying)
   t.click(.Button, label="open-org-filter")
@@ -706,6 +712,9 @@ test "arc_filter_list exposes organize entry, cancels when asking, and hides whi
   if !fp_row_has_icon(org_btn.rect, "/icon/sparks/") { cleanup(); panic("arc_filter_list organize row must draw sparks icon") }
   t.click(.Button, label=sf::t("web-main.folders.organize"))
   t.run_for_exact(ui::move_most_ms)
+  if !calls.is_empty() { panic("setup sent a plan") }
+  t.click(.Button, label=sf::t("web-main.folders.start"))
+  t.run_for_exact(ui::move_most_ms)
   if filter_menu_open() { cleanup(); panic("expected arc_filter_list closed after clicking organize") }
   if !(calls == ["folders.organizePlan"]) { cleanup(); panic("expected folders.organizePlan call from arc_filter_list") }
   if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { cleanup(); panic("expected organize stage Asking from arc_filter_list") }
@@ -725,6 +734,8 @@ test "arc_filter_list exposes organize entry, cancels when asking, and hides whi
   t.click(.Button, label="open-arc-org")
   t.run_for_exact(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.folders.start"))
   t.run_for_exact(ui::move_most_ms)
   og().stage.set(.Applying)
   t.click(.Button, label="open-arc-org")

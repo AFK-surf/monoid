@@ -40,6 +40,14 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
     let undo = move_ask(inbox,2L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"home\",\"pinned\":false,\"expectFolder\":null}]}")
     let result = batch_pin(t,undo,[])?
     if json_count(prop(result,"skipped"),0L) != Some(1L) { panic("undo overwrote a newer move") }
+    let swap = fn(from_id : String, to_id : String) {
+      move_ask(inbox,4L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"home\",\"pinned\":true,\"folder\":\"" + to_id + "\",\"expectPinned\":true,\"expectFolder\":\"" + from_id + "\"}]}")
+    }
+    let moved = batch_pin(t,swap(id,"f_other"),[])?
+    if !b::json_stringify(moved).contains("\"pinned\":true,\"folder\":\"" + id + "\"") { panic("missing original folder") }
+    if json_count(prop(batch_pin(t,swap(id,"f_stale"),[])?,"skipped"),0L) != Some(1L) { panic("stale folder") }
+    if json_count(prop(batch_pin(t,swap("f_other",id),[])?,"applied"),0L) != Some(1L) { panic("undo folder") }
+    let _ = t.run("UPDATE pins SET at=4 WHERE viewer=?1 AND session='home'",[email])?
     let _ = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
     let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('r1','home','message',1,2,'completed','all_done')",[])?
     if initial_folder_instructions(t,"home",ask.viewer.workspace).is_some() { panic("move injected a prompt") }
@@ -63,5 +71,56 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
     Ok(())
   })
   if let Err(e) = check { panic(e.message) }
+  db.close()
+}
+
+test "personal folders: a deletion committed before undo cannot promote the chat on replay" (w : World) {
+  station_sys::set_world(w)
+  let db = events_db(scratch("folder-undo-replay"))
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = fn(items : String) { move_ask(inbox,1L,"/sessions/batch-pin",body="{\"items\":[" + items + "]}") }
+  let viewer = ask("").viewer
+  let keys = [b::json_str(viewer.workspace),b::json_str(viewer.sub)]
+  let email = b::json_str(viewer.email)
+  let save = fn(gone : Bool) {
+    let live = fn(id : String) { b::json_obj([("id",b::json_str(id)),("name",b::json_str(id)),("rev",b::json_int64(1L)),("updatedAt",b::json_int64(1L))]) }
+    let removed = b::json_obj([("id",b::json_str("A")),("gone",b::json_bool(true)),("rev",b::json_int64(2L)),("updatedAt",b::json_int64(2L))])
+    let doc = b::json_obj([("folders",b::json_obj([("A",if gone { removed } else { live("A") }),("B",live("B"))]))])
+    let events : Array[b::Json] = []
+    let result = db.tx(fn(t : sql_db::Db) -> Result[(b::Json,Bool),sql_db::SqlError] { save_folders(t,keys,email,viewer.home,doc,events) })
+    guard result is Ok((saved,_)) && is_gone_record(prop(prop(saved,"folders"),"A")) == gone && events.is_empty() else { panic("unexpected folder cleanup") }
+  }
+  let batch = fn(items : String, applied : Int, skipped : Int) {
+    let events : Array[b::Json] = []
+    let result = db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,ask(items),events) })
+    guard result is Ok(reply) else { panic("batch refused") }
+    if events.length() != applied || json_count(prop(reply,"applied"),0L) != Some(applied.to_int64()) || json_count(prop(reply,"skipped"),0L) != Some(skipped.to_int64()) { panic(b::json_stringify(reply)) }
+    guard prop(reply,"previous") is Arr(rows) && rows.length() == applied + skipped else { panic("previous") }
+    rows
+  }
+  let still_in_b = fn() {
+    guard db.first("SELECT folder FROM pins WHERE viewer=?1 AND session='home'",[email]) is Ok(Some(row)) && text_column(row,"folder") == "B" else { panic("lost B") }
+  }
+  save(false)
+  let _ = batch("{\"session\":\"home\",\"pinned\":true,\"folder\":\"A\"}",1,0)
+  let _ = batch("{\"session\":\"home\",\"pinned\":true,\"folder\":\"B\",\"expectPinned\":true,\"expectFolder\":\"A\"}",1,0)
+  save(true)
+  let undo = batch("{\"session\":\"home\",\"pinned\":true,\"folder\":\"A\",\"expectPinned\":true,\"expectFolder\":\"B\"}",0,1)
+  if !(prop(undo[0],"skipped") is Bool(true)) || !(prop(undo[0],"deleted") is Bool(true)) || field(undo[0],"folder") != "B" { panic("missing deletion reason") }
+  still_in_b()
+  save(true)
+  still_in_b()
+
+  // A new folder can reach the station after the batch that uses it.
+  guard db.exec("UPDATE sessions SET ws=NULL WHERE key='there'") is Ok(_) else { panic("second chat") }
+  let mixed = batch("{\"session\":\"home\",\"pinned\":true,\"folder\":\"A\"},{\"session\":\"there\",\"pinned\":true,\"folder\":\"fresh\",\"expectPinned\":false,\"expectFolder\":null}",1,1)
+  if !(prop(mixed[0],"deleted") is Bool(true)) || prop(mixed[1],"skipped") is Bool(true) { panic("mixed batch order") }
+  still_in_b()
+  guard db.first("SELECT folder FROM pins WHERE viewer=?1 AND session='there'",[email]) is Ok(Some(row)) && text_column(row,"folder") == "fresh" else { panic("new folder refused") }
+  let stale = batch("{\"session\":\"home\",\"pinned\":true,\"folder\":\"fresh\",\"expectFolder\":\"other\"}",0,1)
+  if prop(stale[0],"deleted") is Bool(true) { panic("concurrent move counted as deletion") }
+  still_in_b()
+  let _ = batch("{\"session\":\"home\",\"pinned\":false,\"folder\":\"A\",\"expectFolder\":\"B\"}",1,0)
+  guard db.first("SELECT folder FROM pins WHERE viewer=?1 AND session='home'",[email]) is Ok(None) else { panic("unpin refused") }
   db.close()
 }

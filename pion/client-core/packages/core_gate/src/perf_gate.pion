@@ -313,7 +313,7 @@ fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
 fn check_organize_gate(name : String, a : gate_session::GateCount, b : gate_session::GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
   ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
   // perf_fixture assigns each row a distinct last_active so the tie query never fires; personal/unlocked stay at 1 SQL.
-  let max_stmts = if name == "organize.unsorted" { 3 } else { 1 }
+  let max_stmts = if name == "organize.unsorted" { 3 } else if name.starts_with("organize.sources") { 2 } else { 1 }
   ensure(
     a.statements >= 1 && a.statements <= max_stmts && b.statements <= max_stmts,
     name + " uses at most " + max_stmts.to_string() + " statement(s) (" + a.statements.to_string() + "→" + b.statements.to_string() + ")",
@@ -456,6 +456,50 @@ fn t_cold_open(g : PerfGate, _world : World) -> Result[Unit, String] {
     ensure(g.opened[k] > 0, x + ": the chat has its messages (" + g.opened[k].to_string() + ")")?
     let flush = count_of(g.measured[k], "openChat.flush")
     ensure(flush.transactions <= 1, x + ": what it buffered goes in one transaction at most (" + flush.transactions.to_string() + ")")?
+  }
+  Ok(())
+}
+
+// Keep the requested scope fixed while unrelated chats triple. A LIMIT
+// above a full index walk returns just as few rows, so check VM steps too.
+fn t_organize_sources(g : PerfGate, world : World) -> Result[Unit, String] {
+  for i in 0..<g.dbs.length() {
+    let w = g.dbs[i]
+    let n = if i == 0 { 1000 } else { 3000 }
+    let _ = w.gs.run(
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<?1) " +
+      "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,hidden,led,json) " +
+      "SELECT ?2,'source-'||i,0,i,i+10000,'source-'||i,i,0,0,json_object('thread',i+10000,'lastActiveAt',i) FROM r",
+      [ji(n), js(w.stations[0].address)],
+    )?
+  }
+  for shape in ["even", "sparse", "empty"] {
+    for w in g.dbs {
+      let hit = if shape == "even" { "1" } else if shape == "sparse" { "ord<=160" } else { "0" }
+      let folder = "CASE WHEN id NOT LIKE 'source-%' OR NOT (" + hit + ") THEN 'other' WHEN ord%2=0 THEN 'src' END"
+      w.gs.exec("UPDATE chat SET pin_folder=" + folder + ", json=json_set(json,'$.pinFolder'," + folder + ")")?
+    }
+    for mode in ["only", "mixed", "unclassified"] {
+      let name = "organize.sources." + shape + "." + mode
+      let counts : Array[(Int, gate_session::GateCount)] = []
+      for w in g.dbs {
+        let plan = w.gs.plan(store::sql_organize_selected(), [])?
+        let detail = joined(plan, "; ")
+        ensure(bad_of(plan).is_empty() && detail.contains("chat_source (station=? AND pin_folder=?)"), name + " " + detail)?
+        counts.push(counted(w.gs, name, fn() -> Result[Int, String] {
+          let ids = if mode == "unclassified" { [] } else { ["src"] }
+          op_organize(w.gs, [w.stations[0]], false, true, 80, sources=Some(ids), loose=mode != "only")
+        })?)
+      }
+      let a = counts[0].1
+      let b = counts[1].1
+      let n = if shape == "empty" { 0 } else { 80 }
+      let vm = name + " VM steps " + a.vm.to_string() + " -> " + b.vm.to_string()
+      io_println(world, vm)
+      check_organize_gate(name, a, b, counts[0].0, counts[1].0, n)?
+      ensure(a.rows == (if mode == "mixed" { 3 } else { 2 }) * n && b.rows == a.rows && b.bytes <= a.bytes + 1024, name + " grows")?
+      ensure(a.vm > 0 && b.vm <= a.vm + 100 && b.vm <= 200 + n * 160, vm)?
+    }
   }
   Ok(())
 }
@@ -1389,6 +1433,7 @@ fn perf_main(world : World, root : String) -> Int {
         ("workspaceMarks reads every station's alerts in one statement cold and none again until an overview moves", t_workspace_marks),
         ("a TypeScript core's write on thread drops the digests it makes stale, and the rest survive a cold open", t_thread_digest),
         ("physical SQLite dirty_pages and real COMMIT regression gates", t_physical),
+        ("organize sources use bounded index seeks at 1x and 3x for even, sparse and empty folders", t_organize_sources),
       ]
       for i in 0..<tests.length() {
         let (name, t) = tests[i]

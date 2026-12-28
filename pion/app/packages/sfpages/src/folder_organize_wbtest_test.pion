@@ -3,10 +3,10 @@
 /// there keeps its prompt), its chats moved into the one there; each new folder sent once.
 test "folders: a new folder renamed as one there is, or as another new one, is never sent to be made" {
   organize_reset()
-  og().existing.insert("board")
-  let mv = fn(t : Double, p : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, name: p, title: "" } }
+  organize_edit("界面打磨", "board", [{ id: "board-id", name: "board", icon: "" }])
+  let mv = fn(t : Double, p : String) -> sfbase::OrganizeMove { { station: "ws1/st1", folder: "", origin: "", thread: t, name: p, title: "" } }
   og().plan.set(sfbase::OrganizePlan::{
-    new_folders: [{ name: "界面打磨", note: "" }, { name: "发布与运维", note: "" }, { name: "测试", note: "" }],
+    new_folders: [{ name: "界面打磨", draft: "", note: "" }, { name: "发布与运维", draft: "", note: "" }, { name: "测试", draft: "", note: "" }],
     moves: [mv(1.0, "界面打磨"), mv(2.0, "发布与运维"), mv(3.0, "测试")],
   })
   og().fields.set("界面打磨", ui::Field::new(text="board"))
@@ -16,6 +16,7 @@ test "folders: a new folder renamed as one there is, or as another new one, is n
   let p = organize_chosen()
   let names = collections::arr_map(p.new_folders, fn(f) { f.name })
   if !(names == ["设计"]) { panic("only 设计 made, once: \{names.join(",")}") }
+  if p.moves[0].folder != "board-id" { panic("rename must use existing ID") }
   let into = collections::arr_map(p.moves, fn(m) { m.name })
   if !(into == ["board", "设计", "设计"]) { panic("moved into the folders as named: \{into.join(",")}") }
   organize_reset()
@@ -27,7 +28,7 @@ test "folders: a new folder renamed as one there is, or as another new one, is n
 test "folders: a chat past the list's window called by the plan's title" {
   organize_reset()
   og().rows.set("ws1/st1|7", ("首页的列表改成按天分组", "ws1/st1/c1"))
-  let at = fn(t : Double, title : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, name: "x", title } }
+  let at = fn(t : Double, title : String) -> sfbase::OrganizeMove { { station: "ws1/st1", folder: "", origin: "", thread: t, name: "x", title } }
   if organize_move_title(at(7.0, "旧标题")) != "首页的列表改成按天分组" { panic("as the list has it") }
   if organize_move_title(at(8.0, "窗口外的对话")) != "窗口外的对话" { panic("as the plan asked of it") }
   if organize_move_title(at(9.0, "")) != "ws1/st1 #9" { panic("by station and thread only with no title") }
@@ -62,7 +63,7 @@ test "folders: the tidy-up card, an act and a drag are each window's shell's own
 }
 
 ///|
-fn check_organize_preview(w : Double, h : Double, platform : Int, count : Int) -> Unit {
+fn check_organize_preview(w : Double, h : Double, platform : Int, count : Int, identified~ : Bool = false) -> Unit {
   sf::set_words(sfbase::fill)
   sf::presenters_reset()
   organize_reset()
@@ -72,7 +73,7 @@ fn check_organize_preview(w : Double, h : Double, platform : Int, count : Int) -
   }, w=w, h=h, platform=platform, loc="src/sfpages/folder_organize_wbtest_test.pion:69@stillfail")
   let moves : Array[sfbase::OrganizeMove] = []
   for i in 0..<count {
-    moves.push({ station: "ws1/st1", thread: i.to_double() + 1.0, name: "Folder \{i / 4}", title: "Chat \{i}" })
+    moves.push({ station: "ws1/st1", folder: if identified { "id-" + (i / 4).to_string() } else { "" }, origin: "", thread: i.to_double() + 1.0, name: "Folder \{i / 4}", title: "Chat \{i}" })
   }
   og().ws.set("ws1")
   organize_load(sfbase::OrganizePlan::{ new_folders: [], moves })
@@ -113,6 +114,10 @@ test "organize preview: desktop scrolls to the last chat above Apply" {
 }
 
 ///|
+test "organize preview: phone scrolls to the last chat with folder IDs" {
+  check_organize_preview(390.0, 844.0, 2, 40, identified=true)
+}
+
 test "organize preview: phone scrolls to the last chat above Apply" {
   check_organize_preview(390.0, 844.0, 2, 40)
 }
@@ -128,7 +133,7 @@ test "organize preview: closed while it is applied, which goes on" {
     sf::presented_nodes(root, loc="src/sfpages/folder_organize_wbtest_test.pion:150@stillfail")
   }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/folder_organize_wbtest_test.pion:148@stillfail")
   og().ws.set("ws1")
-  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves: [{ station: "ws1/st1", thread: 1.0, name: "Folder", title: "Chat" }] })
+  organize_load(sfbase::OrganizePlan::{ new_folders: [], moves: [{ station: "ws1/st1", folder: "", origin: "", thread: 1.0, name: "Folder", title: "Chat" }] })
   organize_preview(sfbase::made_source(), "ws1", .Unanchored)
   t.run_for(ui::move_most_ms)
   if t.find(sf::t("web-main.folders.cancel")) is None { panic("Cancel before it is applied") }
@@ -142,4 +147,326 @@ test "organize preview: closed while it is applied, which goes on" {
   if !(og().stage.untracked() is .Applying) { panic("what is applied goes on") }
   sf::presenters_reset()
   organize_reset()
+}
+
+test "organize redirects merge by ID, retain individual exclusions and drop unused drafts" {
+  organize_reset()
+  let mv = fn(n : Double, id : String, origin : String) {
+    sfbase::OrganizeMove::{ station: "ws1/st1", thread: n, folder: id, origin, name: if id == "" { "New" } else { "Same" }, title: "Chat" }
+  }
+  organize_load({ new_folders: [{ name: "New", draft: "draft", note: "" }], moves: [mv(1.0, "", "a"), mv(2.0, "", ""), mv(3.0, "a", ""), mv(4.0, "b", "")] })
+  let a = sfbase::FolderRow::{ id: "a", name: "Same", icon: "" }
+  let b = sfbase::FolderRow::{ ..a, id: "b" }
+  og().left_moves.set([3])
+  organize_redirect("draft:New", Some(0), b)
+  if organize_targets().length() != 3 || organize_chosen().moves[0].folder != "b" { panic("single redirect") }
+  organize_redirect("draft:New", None, a)
+  if organize_targets().length() != 2 || !organize_chosen().new_folders.is_empty() { panic("empty draft") }
+  organize_redirect("id:b", None, a)
+  let chosen = organize_chosen()
+  if organize_targets().length() != 1 || chosen.moves.length() != 2 || chosen.moves[0].thread != 2.0 { panic("no-op or excluded chat included") }
+  organize_reset()
+}
+
+test "organize setup and preview pick folders on desktop, narrow and touch without writes" {
+  for size in [(1280.0, 0), (360.0, 0), (390.0, 2)] {
+    sf::set_words(sfbase::fill)
+    sf::presenters_reset()
+    organize_reset()
+    let base = fp_source()
+    let calls : Array[codec::Json] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, params, _) {
+      if name != "folders.organizePlan" { panic(name) }
+      calls.push(params)
+    }, topic_read: fn(name, params) {
+      if name != "folders" { return (base.topic_read)(name, params) }
+      let row = fn(id : String) { settings::obj([("id", codec::Json::String(id)), ("name", codec::Json::String("Same"))]) }
+      sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([row("a"), row("b")]))])), error: None, version: 1 }
+    } }
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), w=size.0, h=760.0, platform=size.1)
+    let settle = fn() {
+      t.run_for(ui::move_most_ms)
+      let faults = t.audit()
+      if !faults.is_empty() { panic(faults.join(" | ")) }
+    }
+    let click = fn(label : String) { t.click(.Button, label=label); settle() }
+    let tick = fn(label : String) { t.click(.Checkbox, label=label); settle() }
+    let open = fn() { organize_setup(src, "ws1", .Unanchored); settle() }
+    open()
+    let x_of = fn(label : String) {
+      for word in t.words() { if word.0 == label { return word.1 } }
+      panic("missing " + label)
+    }
+    let check_left = fn(label : String) {
+      let x = x_of(label)
+      // A sheet centers its title and gives the body its own safe inset.
+      let title = if size.0 > 600.0 { x_of(sf::t("web-main.folders.organize")) } else { x_of(sf::t("web-main.folders.scope")) }
+      if size.0 <= 600.0 && (title < 16.0 || title > 32.0) { panic("sheet inset") }
+      if (x - title).abs() > 1.0 { panic("\{size.0} \{label} at \{x} vs \{title}") }
+    }
+    for key in ["scope", "destination", "auto"] { check_left(sf::t("web-main.folders." + key)) }
+    for key in ["sources", "targets"] { check_left(sf::t("web-main.folders." + key)) }
+    if !t.get(.Checkbox, label=sf::t("web-main.folders.only")).disabled { panic("strict mode without a target") }
+    tick(sf::t("web-main.projects.unclassified"))
+    check_left(sf::t("web-main.folders.source_required"))
+    if t.find(sf::t("web-main.folders.source_required")) is None { panic("empty selection") }
+    click(sf::t("web-main.folders.sources"))
+    let pick_still = fn(label : String) {
+      let done = sf::t("common.done")
+      let button_y = fn() {
+        for word in t.words() { if word.0 == done { return word.2 } }
+        panic("missing Done")
+      }
+      let before = button_y()
+      tick(label)
+      if (button_y() - before).abs() > 1.0 { panic("picker moved during selection") }
+    }
+    pick_still("#1 · Same")
+    click(sf::t("common.done"))
+    click(sf::t("web-main.folders.targets"))
+    pick_still("#2 · Same")
+    click(sf::t("common.done"))
+    tick(sf::t("web-main.folders.only"))
+    click(sf::t("web-main.folders.start"))
+    if calls.length() != 1 { panic("one plan") }
+    let sent = Some(calls[0])
+    if settings::flag(sent, "unclassified") || settings::text(sent, "targetMode") != "only_selected" || settings::items(sent, "sourceFolders") != [codec::Json::String("a")] || settings::items(sent, "targetFolders") != [codec::Json::String("b")] { panic("wrong scope") }
+    organize_close()
+    open()
+    click(sf::t("web-main.folders.cancel"))
+    if calls.length() != 1 { panic("cancel wrote") }
+    og().ws.set("ws1")
+    organize_load({ new_folders: [{ name: "New", draft: "new", note: "" }], moves: [{ station: "ws1/st1", thread: 1.0, name: "New", folder: "", origin: "", title: "An unusually long chat title that still leaves room for the action" }] })
+    organize_preview(src, "ws1", .Unanchored)
+    settle()
+    if collections::arr_filter(t.words(), fn(w) { w.0 == sf::t("web-main.folders.move_short") }).length() != 2 { panic("missing visible move actions") }
+    for key in ["move_group", "move_chat"] {
+      let rect = t.get(.Button, label=sf::t("web-main.folders." + key)).rect
+      if rect.2 < 40.0 || rect.3 < 40.0 || rect.0 + rect.2 > size.0 { panic("move action does not fit") }
+    }
+    click(sf::t("web-main.folders.move_chat"))
+    t.tap_text("#1 · Same")
+    settle()
+    if organize_chosen().moves[0].folder != "a" { panic("single") }
+    click(sf::t("web-main.folders.move_group"))
+    t.tap_text("#2 · Same")
+    settle()
+    if organize_chosen().moves[0].folder != "b" { panic("group") }
+    click(sf::t("web-main.folders.cancel"))
+    if calls.length() != 1 || organize_shown("ws1") { panic("preview dismissal") }
+    let empty = sf::t("web-main.folders.organize_none")
+    og().stage.set(.Refused(empty))
+    organize_preview(src, "ws1", .Unanchored)
+    settle()
+    if size.0 > 600.0 { check_left(empty) }
+    click(sf::t("web-main.folders.retry"))
+    check_left(sf::t("web-main.folders.scope"))
+    click(sf::t("web-main.folders.cancel"))
+    sf::presenters_reset()
+    organize_reset()
+  }
+}
+
+test "organize edits use the live directory, never a later collision or stale sidebar name" {
+  organize_reset()
+  let row = fn(id : String, name : String) { sfbase::FolderRow::{ id, name, icon: "" } }
+  let m = sfbase::OrganizeMove::{ station: "ws1/st1", thread: 1.0, name: "Draft", folder: "", origin: "a", title: "Chat" }
+  organize_load({ new_folders: [{ name: "Draft", draft: "f_draft", note: "" }], moves: [m] })
+  let edit = fn(label : String, items : Array[sfbase::FolderRow]) {
+    og().fields.set("Draft", ui::Field::new(text=label))
+    organize_edit("Draft", label, items)
+    organize_chosen()
+  }
+  let current = [row("a", "Renamed"), row("b", "Draft")]
+  let clash = edit("Draft", current)
+  if clash.new_folders[0].draft != "f_draft" || clash.moves[0].folder != "" { panic("collision captured creation") }
+  let prior = edit("Former", current)
+  if prior.moves[0].folder != "" || prior.new_folders[0].name != "Former" { panic("stale name") }
+  let same = edit("Renamed", current)
+  if !same.moves.is_empty() || !same.new_folders.is_empty() || !organize_stays(m) { panic("return to origin") }
+  let ambiguous = edit("Twin", [row("a", "Twin"), row("b", "Twin")])
+  if !ambiguous.new_folders.is_empty() || ambiguous.moves[0].folder != "" || og().merges.get("Draft") != Some("") { panic("ambiguous") }
+  let merged = edit("Former", [row("b", "Former")])
+  if merged.moves[0].folder != "b" || !merged.new_folders.is_empty() { panic("unique merge") }
+  organize_reset()
+}
+
+test "organize preview follows renames across directory pages and keeps the edited ID" {
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  organize_reset()
+  let version = signals::signal(1)
+  let base = fp_source()
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "folders" { return (base.topic_read)(name, params) }
+    let v = version.get()
+    let second = params.get("cursor").is_some()
+    let label = if second { if v == 1 { "AX" } else { "Renamed" } } else if v == 1 { "Old" } else { "Renamed" }
+    let row = settings::obj([("id", codec::Json::String(if second { "second" } else { "first" })), ("name", codec::Json::String(label))])
+    let rows = if second && v == 3 { [] } else { [row] }
+    let page = [("items", codec::Json::Array(rows))]
+    if !second { page.push(("nextCursor", codec::Json::String("next"))) }
+    sfbase::Topic::{ value: Some(settings::obj(page)), error: None, version: v }
+  } }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), w=1280.0, h=820.0, platform=0)
+  og().ws.set("ws1")
+  let chat = sfbase::OrganizeMove::{ station: "ws1/st1", thread: 1.0, name: "A", folder: "", origin: "second", title: "One" }
+  organize_load({ new_folders: [{ name: "A", draft: "f_a", note: "" }], moves: [chat, { ..chat, thread: 2.0, origin: "", title: "Two" }, { ..chat, thread: 3.0, name: "Old", folder: "first", title: "Three" }] })
+  organize_preview(src, "ws1", .Unanchored)
+  t.run_for(ui::move_most_ms)
+  let lead = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == sf::t("web-main.folders.preview_new") }))
+  t.tap(lead.1 + lead.3 + 30.0, lead.2 + lead.4 / 2.0)
+  t.type_text("X")
+  t.run_for(ui::move_most_ms)
+  let chosen = organize_chosen()
+  if chosen.moves.length() != 2 || chosen.moves[0].folder != "second" || !chosen.new_folders.is_empty() || t.find(sf::t("web-main.folders.stays")) is None { panic("second page not resolved") }
+  version.set(2)
+  t.run_for(ui::move_most_ms)
+  if t.find("#2 · Renamed") is None || t.find("#1 · Renamed") is None || organize_chosen().moves[0].folder != "second" { panic("renamed duplicate: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("/")) }
+  version.set(3)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.folders.target_deleted")) is None || organize_chosen().moves[0].folder != "second" { panic("deleted merge retargeted") }
+  sf::presenters_reset()
+  organize_reset()
+}
+
+test "organize removes deleted sources and destinations after retry without leaving strict mode" {
+  for retry in [true, false] {
+    sf::set_words(sfbase::fill)
+    sf::presenters_reset()
+    organize_reset()
+    let base = fp_source()
+    let gone = signals::signal(false)
+    let calls : Array[codec::Json] = []
+    let src = sfbase::Source::{ ..base, call: fn(name, params, _) {
+      if name != "folders.organizePlan" { panic(name) }
+      calls.push(params)
+    }, topic_read: fn(name, params) {
+      if name != "folders" { return (base.topic_read)(name, params) }
+      let row = fn(id : String) { settings::obj([("id", codec::Json::String(if id == "A" { "f_deleted" } else { id })), ("name", codec::Json::String(id))]) }
+      let items = if gone.get() { [row("B"), row("C")] } else { [row("A"), row("B"), row("C")] }
+      sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array(items))])), error: None, version: if gone.get() { 2 } else { 1 } }
+    } }
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), w=if retry { 1280.0 } else { 390.0 }, h=820.0, platform=if retry { 0 } else { 2 })
+    let settle = fn() {
+      t.run_for(ui::move_most_ms)
+      let faults = t.audit()
+      if !faults.is_empty() { panic(faults.join(" | ")) }
+    }
+    let click = fn(label : String) { t.click(.Button, label=label); settle() }
+    let tick = fn(label : String) { t.click(.Checkbox, label=label); settle() }
+    let start = sf::t("web-main.folders.start")
+    let remove = sf::t("web-main.folders.remove_deleted")
+    sfbase::folders_organize_plan(src, "ws1", true, [], [], true, fn(r, _) {
+      if r != Err(sf::t("web-main.folders.target_required")) { panic("empty strict pool must fail closed") }
+    })
+    if !calls.is_empty() { panic("sent automatic plan for empty strict pool") }
+    organize_setup(src, "ws1", .Unanchored)
+    settle()
+    tick(sf::t("web-main.projects.unclassified"))
+    click(sf::t("web-main.folders.sources"))
+    tick("A")
+    if retry { tick("C") }
+    click(sf::t("common.done"))
+    click(sf::t("web-main.folders.targets"))
+    tick("A")
+    click(sf::t("common.done"))
+    tick(sf::t("web-main.folders.only"))
+    if retry {
+      click(start)
+      if calls.length() != 1 { panic("first plan") }
+      og().stage.set(.Refused(sf::t("web-main.folders.organize_none")))
+      organize_preview(src, "ws1", .Unanchored)
+      settle()
+    }
+    gone.set(true)
+    settle()
+    if retry { click(sf::t("web-main.folders.retry")) }
+    let deleted = sf::t("web-main.folders.target_deleted") + " · A"
+    if collections::arr_filter(t.words(), fn(w) { w.0 == deleted }).length() != 2 { panic("missing stale sources or targets") }
+    if !t.get(.Button, label=start).disabled { panic("deleted selection accepted") }
+    click(remove)
+    if !t.get(.Button, label=start).disabled { panic("empty strict target accepted") }
+    if t.find(sf::t("web-main.folders.target_required")) is None || t.find(sf::t("web-main.folders.auto")) is Some(_) { panic("strict mode lost") }
+    if retry {
+      if t.find("C") is None { panic("valid source lost") }
+    } else {
+      if t.find(sf::t("web-main.folders.source_required")) is None { panic("empty source not reported") }
+      click(sf::t("web-main.folders.sources"))
+      tick("C")
+      click(sf::t("common.done"))
+      if !t.get(.Button, label=start).disabled { panic("replacing just the source enabled an automatic plan") }
+    }
+    click(sf::t("web-main.folders.targets"))
+    tick("B")
+    click(sf::t("common.done"))
+    click(start)
+    if calls.length() != (if retry { 2 } else { 1 }) { panic("missing replacement plan: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("/")) }
+    let body = Some(calls[calls.length() - 1])
+    if settings::text(body, "targetMode") != "only_selected" || settings::items(body, "sourceFolders") != [codec::Json::String("C")] || settings::items(body, "targetFolders") != [codec::Json::String("B")] { panic("stale ID or strict mode lost") }
+    organize_close()
+    sf::presenters_reset()
+    organize_reset()
+  }
+}
+
+test "organize warns when the writing station cannot safely move a filed chat" {
+  organize_reset()
+  let reply = settings::obj([("upgrade", codec::Json::True)])
+  let src = sfbase::Source::{ ..fp_source(), call: fn(_, _, done) { done(Ok(reply)) } }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), w=390.0, h=820.0, platform=2)
+  organize_start(src, "ws1", loose=false, sources=["f_missing"])
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-main.folders.upgrade")) is None || !sfbase::organize_applied_of(reply).upgrade { panic("upgrade reason lost") }
+  if organize_missing_words(["f_missing"]).contains("f_missing") { panic("uncached id exposed") }
+  t.click(.Button, label=sf::t("web-main.folders.cancel"))
+  t.run_for(ui::move_most_ms)
+}
+
+test "organize setup reserves one summary line at large text sizes" {
+  sf::set_words(sfbase::fill)
+  for lang in ["zh", "en"] {
+    for width in [1280.0, 320.0, 360.0, 440.0] {
+      sf::presenters_reset()
+      organize_reset()
+      let base = fp_source()
+      let long_name = "InternationalizationAndDocumentation"
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name != "folders" { return (base.topic_read)(name, params) }
+        let row = fn(id : String, label : String) { settings::obj([("id", codec::Json::String(id)), ("name", codec::Json::String(label))]) }
+        let items = [row("a", "Same"), row("b", "Same"), row("c", long_name)]
+        sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array(items))])), error: None, version: 1 }
+      } }
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), env=[("STILLFAIL_LOCALE", lang)], w=width, h=844.0, platform=if width <= 440.0 { 2 } else { 0 })
+      t.set_font_scale(1.3)
+      let settle = fn() { t.run_for(ui::move_most_ms) }
+      organize_setup(src, "ws1", .Unanchored)
+      settle()
+      let source = if lang == "en" { "Include chats from folders" } else { "重整已有文件夹" }
+      let target = if lang == "en" { "Choose destination folders" } else { "选择目标文件夹" }
+      let y = fn(label : String) { t.get(.Button, label=label).rect.1 }
+      let before = (y(source), y(target))
+      let audit = fn() { if !t.audit().is_empty() { panic(lang + width.to_string() + t.audit().join("/")) } }
+      let pick = fn(link : String, labels : Array[String]) {
+        t.click(.Button, label=link)
+        settle()
+        audit()
+        for label in labels { t.click(.Checkbox, label=label); settle(); audit() }
+        t.click(.Button, label=sf::t("common.done"))
+        settle()
+        if (y(source) - before.0).abs() > 1.0 || (y(target) - before.1).abs() > 1.0 { panic("selection resized the panel") }
+        audit()
+      }
+      pick(source, ["#1 · Same"])
+      let (_, sy) = collections::opt_unwrap(t.find("#1 · Same"))
+      if sy <= y(source) + 12.0 || sy >= y(target) { panic("summary must be below the link") }
+      pick(target, [long_name])
+      let long = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with("International") }))
+      if long.2 <= y(target) + 12.0 || long.4 > 32.0 || long.1 + long.3 > width { panic("long summary outside its line") }
+      pick(source, ["#2 · Same"])
+      if t.find(sf::t("web-main.folders.selection_summary", args=[("name", "#1 · Same"), ("n", "2")])) is None { panic("missing multiple selection") }
+      t.click(.Button, label=sf::t("web-main.folders.cancel"))
+      settle()
+    }
+  }
 }

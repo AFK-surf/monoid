@@ -441,6 +441,10 @@ fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, 
   (false, !name.starts_with("chat_counts_"))
 }
 
+// Only visible personal chats belong in a source window. Equality on station
+// and folder leaves the complete activity and tie order, including NULL folders.
+let CHAT_SOURCE_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_source ON chat (station, pin_folder, last_active DESC, ord, id) WHERE archived = 0 AND pinned_at IS NULL AND coalesce(hidden, 0) = 0 AND coalesce(led, 0) = 0 AND thread IS NOT NULL"
+
 let CHAT_PIN_FOLDER_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_pin_folder ON chat (station, pin_folder, id, thread, session, pinned_at, last_active, ord, mine, hidden, led, watched, unread, project, state, created_at) WHERE archived = 0 AND pin_folder IS NOT NULL"
 
 // An index of `chat` is written by every commit that moves one of its columns, so each keeps only what its reads ask.
@@ -480,6 +484,7 @@ let chat_station_active_ddl : String = "CREATE INDEX IF NOT EXISTS chat_station_
 pub fn sql_chat_tag_ddl() -> String {
   CHAT_COUNTS_TABLE + "\n" +
   "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade() + ";\n" +
+  CHAT_SOURCE_INDEX + ";\n" +
   CHAT_PIN_FOLDER_INDEX + ";\n" +
   CHAT_PROJECT_FOLDER_INDEX + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
@@ -585,6 +590,7 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_station_archive_top", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive_top ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"),
     ("chat_station_archive_project_top", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive_project_top ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"),
     ("chat_tag_archive_top", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_archive_top ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1 AND archived_mark = 1 AND led = 0"),
+    ("chat_source", "chat", CHAT_SOURCE_INDEX),
   ]
 }
 
@@ -930,7 +936,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_project","chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_window","chat_tag_unread","chat_tag_station","chat_tag_row","chat_agent_row","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
+  ["chat_project","chat_source","chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_window","chat_tag_unread","chat_tag_station","chat_tag_row","chat_agent_row","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but

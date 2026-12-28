@@ -1058,6 +1058,7 @@ fn FakeDb::chat_schema_rows(self : FakeDb, rows : Array[base_codec::Json], full 
   if self.chat_unread_idx {
     let present = if full { base_codec::json_null() } else { base_codec::json_str("present") }
     fake_push_obj(rows, full, "table", "chat_counts", "chat_counts", base_codec::json_str(CHAT_COUNTS_TABLE))
+    fake_push_obj(rows, full, "index", "chat", "chat_source", present)
     fake_push_obj(rows, full, "index", "chat", "chat_pin_folder", base_codec::json_str(sqlite_kept_ddl(CHAT_PIN_FOLDER_INDEX)))
     fake_push_obj(rows, full, "index", "chat", "chat_project_folder", base_codec::json_str(sqlite_kept_ddl(CHAT_PROJECT_FOLDER_INDEX)))
     fake_push_obj(rows, full, "index", "chat", "chat_project_active", base_codec::json_str("CREATE INDEX chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"))

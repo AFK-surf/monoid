@@ -304,7 +304,7 @@ pub fn flip_watch(v : view::View, days : () -> Array[sfbase::ChatDay], collapsed
       for it in d.items {
         let k = "r/" + sfbase::row_name(it)
         match collections::ordered_map_get_mapkey(wanted, k) {
-          Some(want) if want == here || (d.group_folder.is_some() && want == "label:" + d.label) => wanted.remove(k)
+          Some(want) if want == here => wanted.remove(k)
           _ => ()
         }
       }
@@ -314,7 +314,7 @@ pub fn flip_watch(v : view::View, days : () -> Array[sfbase::ChatDay], collapsed
         let gone : Array[String] = []
         while true {
           match (into.next)() {
-            Some((k, want)) => if want == here || (d.group_folder.is_some() && want == "label:" + d.label) { gone.push(k) }
+            Some((k, want)) => if want == here { gone.push(k) }
             None => break
           }
         }

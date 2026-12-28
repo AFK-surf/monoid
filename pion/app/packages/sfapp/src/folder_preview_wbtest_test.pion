@@ -4,6 +4,8 @@ test "folders: organizing keeps the sidebar in place and ignores the answer afte
   let y = fn() { t.get(.Link, label="周报的模板").rect.1 }
   let before = y()
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(400.0)
   if (y() - before).abs() > 0.5 { panic("request moved the sidebar") }
   t.click(.Button, label="取消")
@@ -16,6 +18,8 @@ test "folders: a partial plan retries only failed moves and one undo restores bo
   let (t, src) = folder_desk("projects-arc")
   sffixture::fx_arc_plan_says.v = "foldersfail"
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1400.0)
   let plan = sfpages::organize_chosen()
   let failed = collections::arr_filter(plan.moves, fn(m) { m.name == "界面打磨" })
@@ -48,6 +52,8 @@ test "folders: a long preview scrolls independently and keeps its controls reach
   let y = fn() { t.get(.Link, label="周报的模板").rect.1 }
   let before = y()
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1500.0)
   if sfpages::organize_chosen().moves.length() != 50 { panic("expected 50 moves") }
   let apply = t.get(.Button, label="应用整理").rect
@@ -68,6 +74,8 @@ test "folders: reduced motion keeps feedback and undo available" {
   let (t, src) = folder_desk("projects-arc-zero")
   t.set_reduce_motion(true)
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(250.0)
@@ -88,6 +96,8 @@ test "folders: scrolling away while waiting leaves the plan and offscreen destin
   let start = y()
   sticky_scroll_by(t, 150.0, 250.0, 900.0)
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   sticky_scroll_by(t, 150.0, 250.0, -900.0)
   if (y() - start).abs() > 0.5 || t.query(.Button, label="应用整理") is Some(_) { panic("the late preview interrupted the reader") }
   t.click(.Button, label="查看")
@@ -117,6 +127,8 @@ test "folders: the selection and request agree for one or eight chats" {
     let (t, _) = folder_desk("projects-arc")
     if size == 8 { preview_extra_moves(6) }
     t.click(.Button, label="一键整理")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="开始整理")
     t.run_for(1400.0)
     if size == 1 {
       t.click(.Button, label="不新建这个文件夹")
@@ -135,6 +147,8 @@ test "folders: exiting a partial preview by cancel or outside keeps the successf
     let (t, src) = folder_desk("projects-arc")
     sffixture::fx_arc_plan_says.v = "foldersfail"
     t.click(.Button, label="一键整理")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="开始整理")
     t.run_for(1400.0)
     let plan = sfpages::organize_chosen()
     let before = collections::arr_map(plan.moves, fn(m) { folder_of_title(src, m.title) })
@@ -159,12 +173,103 @@ test "folders: Comma preview footer keeps its corners in light and dark" {
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, dark=dark, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folder_preview_wbtest_test.pion:159@stillfail")
     t.run_for(first_page_ms + ui::move_most_ms)
     t.click(.Button, label="一键整理")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="开始整理")
     t.run_for(1400.0)
     if t.get(.Button, label="应用整理").rect.3 != 32.0 { panic("changed Comma button height") }
     if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
     t.click(.Button, label="应用整理")
-    t.run_for(900.0)
+    let pressed = t.time()
+    while t.time() - pressed < 900.0 {
+      t.frame()
+      if t.find(sf::t("web-main.folders.name_conflict")) is Some(_) { panic("successful apply conflicts with its own draft") }
+    }
     t.click(.Button, label="撤销")
     t.run_for(1000.0)
   }
+}
+
+test "organize mixed sources through retry, explicit redirect, partial success and undo" {
+  let (t, src) = folder_desk("projects-arc")
+  let click = fn(label : String) { t.click(.Button, label=label); t.run_for(ui::move_most_ms) }
+  let tick = fn(label : String) { t.click(.Checkbox, label=label); t.run_for(ui::move_most_ms) }
+  click("一键整理")
+  click("重整已有文件夹")
+  tick("board")
+  click(sf::t("common.done"))
+  click("选择目标文件夹")
+  tick("release-qa")
+  click(sf::t("common.done"))
+  tick("仅限所选文件夹")
+  for reason in ["none", "unreached"] {
+    sffixture::fx_arc_plan_says.v = reason
+    click("开始整理")
+    t.run_for(1200.0)
+    click("重试")
+    if t.find("board") is None || t.find("release-qa") is None { panic("retry reset the selection") }
+  }
+  sffixture::fx_arc_plan_says.v = "partial"
+  click("开始整理")
+  t.run_for(1200.0)
+  if sffixture::fx_arc_requests.length() != 3 { panic("plans") }
+  for req in sffixture::fx_arc_requests {
+    let r = Some(req)
+    if !settings::flag(r, "unclassified") || settings::text(r, "targetMode") != "only_selected" || settings::items(r, "sourceFolders") != [codec::Json::String("board")] || settings::items(r, "targetFolders") != [codec::Json::String("release-qa")] { panic("lost scope") }
+  }
+  click("将整组移至已有文件夹")
+  click("design-review")
+  let plan = sfpages::organize_chosen()
+  if plan.moves.length() < 3 || plan.moves[2].origin != "board" { panic("missing filed chat") }
+  click("应用整理")
+  t.run_for(600.0)
+  let sent = settings::items(Some(sffixture::fx_arc_last_apply[0]), "moves")
+  for i, m in sent {
+    if settings::text(Some(m), "folder") != "design-review" || settings::field(Some(m), "project").is_some() || settings::text(Some(m), "originFolder") != plan.moves[i].origin { panic("wrong destination or snapshot \{i} " + settings::text(Some(m), "folder") + " expected origin " + plan.moves[i].origin) }
+  }
+  sffixture::fx_arc_plan_says.v = ""
+  click("重试")
+  t.run_for(600.0)
+  if settings::items(Some(sffixture::fx_arc_last_apply[1]), "moves").length() != 1 || !sfbase::toast_words().contains("1 个没能移动") { panic("lost skip: " + sfbase::toast_words()) }
+  click("撤销")
+  t.run_for(600.0)
+  let undone = settings::items(Some(sffixture::fx_arc_last_apply[2]), "moves")
+  if undone.length() != sent.length() - 1 { panic("undo count") }
+  for m in undone {
+    if settings::text(Some(m), "expectFolder") != "design-review" || !settings::flag(Some(m), "expectPinned") { panic("undo CAS") }
+  }
+  for m in plan.moves { if folder_of_title(src, m.title) != m.origin { panic("wrong origin: " + m.title) } }
+}
+
+test "organize picker numbers only real duplicates across pages, selection and search" {
+  let (t, _) = folder_desk("projects-arc-paged")
+  let settle = fn() {
+    t.run_for(ui::move_most_ms)
+    for word in t.words() { if word.0.contains("f_paged_") { panic("internal id in picker") } }
+  }
+  let click = fn(label : String) { t.click(.Button, label=label); settle() }
+  click("一键整理")
+  click("选择目标文件夹")
+  let check = fn(label : String) { t.get(.Checkbox, label=label) |> ignore }
+  check("monoid")
+  check("#1 · Same")
+  check("Release")
+  click(sf::t("web-pages.projects.load_more"))
+  check("Research")
+  check("#1 · Same")
+  check("#2 · Same")
+  t.click(.Checkbox, label="#2 · Same")
+  settle()
+  click(sf::t("common.done"))
+  if t.find("#2 · Same") is None { panic("selected name missing") }
+  click("选择目标文件夹")
+  t.click(.TextField, label=sf::t("common.search"))
+  t.type_text("same")
+  settle()
+  check("#1 · Same")
+  check("#2 · Same")
+  if t.find("Release") is Some(_) { panic("query not applied") }
+  t.click(.Checkbox, label="#1 · Same")
+  settle()
+  click(sf::t("common.done"))
+  if t.find("#2 · Same 等 2 个") is None { panic("multiple names lost") }
 }

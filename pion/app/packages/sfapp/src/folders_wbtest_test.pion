@@ -162,6 +162,8 @@ test "folders: 一键整理 at the unclassified's heading on a desktop, collapsi
   let (cx, _, _, _) = org()
   if (cx - ox).abs() > 0.5 { panic("after collapse all, 一键整理 where it was: \{cx} vs \{ox}") }
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(200.0)
   if t.find("正在分析对话并生成整理方案…") is None && t.find("整理建议") is None { panic("一键整理 pressed begins a tidy-up") }
   let _ = src
@@ -317,6 +319,8 @@ test "folders: the tidy-up planned, a folder renamed and a chat left out, applie
   for p in folder_periods {
     let (t, src) = folder_desk("projects-arc-zero", ms=p)
     t.click(.Button, label="一键整理")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="开始整理")
     t.run_for(200.0)
     if t.find("正在分析对话并生成整理方案…") is None { panic("asking said (\{p})") }
     t.run_for(1000.0)
@@ -470,6 +474,8 @@ test "folders: a tidy-up with a folder there and one made: 撤销 restores each 
   }
   let before = locks()
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -490,6 +496,8 @@ test "folders: a tidy-up with a folder there and one made: 撤销 restores each 
 test "folders: a tidy-up whose new folders no station made moves nothing into them and says no success" {
   let (t, src) = folder_desk("projects-arc-zero-foldersfail")
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -565,6 +573,8 @@ fn folder_row_of(src : sfbase::Source, title : String) -> (String, Int) {
 test "folders: 撤销 lets be a chat another device moved since, and keeps the empty personal folder" {
   let (t, src) = folder_desk("projects-arc-zero")
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -588,6 +598,8 @@ test "folders: 撤销 lets be a chat another device moved since, and keeps the e
 test "folders: 撤销 keeps a folder it made whose prompt another device saved since, its chats put back all the same" {
   let (t, src) = folder_desk("projects-arc-zero")
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -610,6 +622,8 @@ test "folders: a tidy-up that moves nothing keeps the folders it made" {
   // (every move refused by the made-up stations, its folders made)
   let (t, _) = folder_desk("projects-arc-zero-movesfail")
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -622,6 +636,8 @@ test "folders: a tidy-up that moves nothing keeps a folder it made the stations 
   let (t, _) = folder_desk("projects-arc-zero-movesfail")
   sffixture::fx_arc_unversioned.v = "界面打磨"
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -635,6 +651,8 @@ test "folders: 撤销 keeps a folder it made the stations said no version of, it
   let (t, src) = folder_desk("projects-arc-zero")
   sffixture::fx_arc_unversioned.v = "界面打磨"
   t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="开始整理")
   t.run_for(1200.0)
   t.click(.Button, label="应用整理")
   t.run_for(ui::move_most_ms * 3.0)
@@ -1132,7 +1150,7 @@ test "folders: a full folder a chat was moved out of takes another dragged in, t
 fn folder_tidy_undo(t : ui::Tester, src : sfbase::Source, moved : Array[String], into : String, after_apply : () -> Unit) -> Unit {
   let moves = collections::arr_map(moved, fn(x) {
     let (st, th) = folder_row_of(src, x)
-    sfbase::OrganizeMove::{ station: st, thread: th.to_double(), name: into, title: x }
+    sfbase::OrganizeMove::{ folder: into, origin: "", station: st, thread: th.to_double(), name: into, title: x }
   })
   let taken : signals::Ref[Array[codec::Json]] = signals::ref_new([])
   sfbase::folders_organize_apply(src, "ws1", sfbase::OrganizePlan::{ new_folders: [], moves }, fn(r) {

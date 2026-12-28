@@ -59,6 +59,7 @@ fn batch_pin(db : sql_db::Db, ask : host_mesh::MemberAsk, pins : Array[b::Json])
   guard prop(ask.json(),"items") is Arr(items) && items.length() <= 200 else { return Err(bad) }
   let viewer = b::json_str(ask.viewer.email)
   let previous : Array[b::Json] = []
+  let mut folders : Option[b::Json] = None
   let now = sql_db::int64_to_json(events_now())
   for item in items {
     guard prop(item,"session") is Str(session) && prop(item,"pinned") is Bool(pinned) else { return Err(bad) }
@@ -77,6 +78,18 @@ fn batch_pin(db : sql_db::Db, ask : host_mesh::MemberAsk, pins : Array[b::Json])
     if let Some(e) = b::json_get(item,"expectFolder") {
       guard sql_db::pin_folder(e) is Some(v) else { return Err(bad) }
       skip = skip || !b::json_eq(old,v)
+    }
+    // A new folder may reach this station after its first pin. Only an explicit
+    // deletion in this transaction rules out the destination.
+    if !skip && pinned && ask.viewer.sub != "" && folder is Str(id) {
+      if folders.is_none() {
+        let keys = [b::json_str(ask.viewer.workspace),b::json_str(ask.viewer.sub)]
+        folders = Some(prop(folder_doc(db,keys)?,"folders"))
+      }
+      if folders is Some(rows) && is_gone_record(prop(rows,id)) {
+        skip = true
+        fields.push(("deleted",b::json_bool(true)))
+      }
     }
     if skip { fields.push(("skipped",b::json_bool(true))) }
     previous.push(b::json_obj(fields))
