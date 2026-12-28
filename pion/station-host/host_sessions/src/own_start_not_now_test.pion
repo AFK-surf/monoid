@@ -159,7 +159,7 @@ test "own start, not now: what the store does not say goes on, once, as soon as 
       let read_again = if why == "sessions" || why.starts_with("the ") { os_unread(db, dir, why) } else { fn() -> Unit { } }
       if why == "away" { os_keeps(dir, "W2") }
       if why == "its room" { sched_must(owner.rooms.start("chat", true), "held") }
-      if why == "held" { owner.failover.held_runners.set("chat", HeldRunner::{ id: "left", who: None, at: 0L, due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away: false, look: None, gone: false }) }
+      if why == "held" { owner.failover.held_runners.set("chat", HeldRunner::{ id: "left", who: None, at: 0L, due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away: false, look: None, gone: false, notices_upto: 0L }) }
       if why.starts_with("refused") { cl_none_begins(db, half=why != "refused") }
       nn_comes(w, s, engine, db, owner, clock, has)
       nn_alone(w, s, engine, db, owner, clock, dir, ms=10000L)

@@ -608,6 +608,70 @@ test "notices_kept_lazy: R5 mixed t2 and plain notice C in one failed turn do no
   }
 }
 
+test "notices_kept_lazy: R6 deferred HeldRunner settlement preserves notices_upto for mixed t2 and plain notice C" (w : World) {
+  station_sys::set_world(w)
+  for persist_c in [false, true] {
+    for b_while_waiting in [false, true] {
+      let tag = (if persist_c { "push" } else { "keep" }) + (if b_while_waiting { "-wait" } else { "-after" })
+      let a = og_station(w, "st-lazy-r6-" + tag)
+      let name = a.steered(w)
+      wid_file(a.data, wid_answer(1000L))
+      let b = a.again(w)
+      if persist_c && b.owner.notices.store.is_none() {
+        debug_assert(b.owner.notices.keep_in(b.db).is_ok(), "keep_in for persisted C")
+      }
+      let (run, told) = b.takes_up("p1")
+      debug_assert(told == wm_waits(1, name~), "still waited for: " + told)
+      b.ends("c", "t2")
+      if persist_c {
+        debug_assert(b.owner.notices.push(b.db, "p", "OLD_PLAIN_C", 60999L) is Ok(true), "push persisted C")
+      } else {
+        b.owner.notices.keep("p", "OLD_PLAIN_C", 60999L)
+      }
+      let p_pre = b.owner.notices.pending.get("p").unwrap_or([])
+      debug_assert(p_pre.length() == 2 && p_pre[0].id == 1L && p_pre[1].id == 2L, tag + ": precondition t2=1 C=2")
+      debug_assert(pt_deliver(w, b.db, b.owner, "p", [], [], WID_AT + 1L).is_ok(), "steer t2 + C")
+      let raw = wm_taken(run)
+      debug_assert(raw.contains("words of t2") && raw.contains("OLD_PLAIN_C"), raw)
+      debug_assert(batch_receipt(b.db, b.owner, "p", "p1", 2, BatchReceipt::Wrote, WID_AT + 1L).is_ok(), "Wrote t2 + C")
+      // Exited puts the run into held_runners instead of running sync owed_read_by.
+      let _ = actor_handle_ended_with(Some(w), None, b.engine, b.db, b.owner, "p", "p1", Some(AGENT_EXITED), b.data, 61000L, 10000L, fail_kind=TurnFailKind::Exited)
+      jno_must_run(b.db, "UPDATE turns SET ended_at=COALESCE(ended_at,61000),detail=COALESCE(detail,'exited: " + AGENT_EXITED + "') WHERE id='p1'", [])
+      debug_assert(b.owner.failover.held_runners.contains("p"), tag + ": entered held_runners")
+      debug_assert(b.owner.failover.held_runners["p"].notices_upto == 2L, tag + ": held notices_upto=2")
+      if b_while_waiting {
+        b.owner.notices.keep("p", "NEW_B_WAITING", 61005L)
+      }
+      b.looked()
+      debug_assert(!b.owner.failover.held_runners.contains("p"), tag + ": left held_runners after looked")
+      debug_assert(b.owner.notices.failed.get("p") == Some(2L), tag + ": deferred settlement folded notices_upto=2")
+      let turns : Array[String] = []
+      let started : Array[String] = []
+      debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61006L).is_ok(), "deliver before owed_look")
+      debug_assert(turns.length() == 0, tag + ": held before owed_look")
+      b.remote.notified = false
+      owed_look(b.remote, b.db, b.owner)
+      debug_assert(!b.owner.notices.failed.contains("p"), tag + ": failed cleared after owed_look")
+      if b_while_waiting {
+        let nv = pending_newest_for(b.db, b.owner, "p")
+        debug_assert(nv is Ok(Some(v)) && b.owner.failed_input.get("p") != Some(v), tag + ": B arriving while waiting must not be pinned")
+        debug_assert(b.remote.notified, tag + ": wakes deliver_pending for B")
+        debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61007L).is_ok(), "deliver B arrived while waiting")
+        debug_assert(turns.length() == 1 && started[0].contains("NEW_B_WAITING"), tag + ": B wakes normally")
+      } else {
+        let nv = pending_newest_for(b.db, b.owner, "p")
+        debug_assert(nv is Ok(Some(v)) && b.owner.failed_input.get("p") == Some(v), tag + ": pins t2 + C + t1")
+        debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61007L).is_ok(), "deliver after owed_look")
+        debug_assert(turns.length() == 0, tag + ": must NOT auto-restart on [t2, C, t1]")
+        b.owner.notices.keep("p", "NEW_B_AFTER", 61010L)
+        debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61011L).is_ok(), "deliver B after settlement")
+        debug_assert(turns.length() == 1 && started[0].contains("NEW_B_AFTER"), tag + ": B after settlement wakes normally")
+      }
+      b.close()
+    }
+  }
+}
+
 test "notices_kept_lazy: P1-2 keep_in is atomic when each_row fails mid-stream" {
   let db = notices_store()
   insert_turn(db, "t1", 1100L)

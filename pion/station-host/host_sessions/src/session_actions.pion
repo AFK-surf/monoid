@@ -181,9 +181,6 @@ fn keeps_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool
 
 fn running_notices_upto(run : Running) -> Int64 {
   let mut upto = run.queue.notices_given()
-  for batch in run.queue.written {
-    if batch.pending.notices_upto > upto { upto = batch.pending.notices_upto }
-  }
   if let Some(p) = run.pending {
     if p.notices_upto > upto { upto = p.notices_upto }
   }
