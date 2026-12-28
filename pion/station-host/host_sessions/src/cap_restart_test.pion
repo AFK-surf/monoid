@@ -237,11 +237,11 @@ fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::
     // Deleting any row in thread=1 fires `thread_state_drop` / `sidebar_said_delete` for the whole thread,
     // so whenever extra entries existed or (1,1) changed we re-insert (1,1) to rebuild all read indexes.
     let e_ok = t.first("SELECT 1 FROM entries WHERE NOT (thread=1 AND n=1) LIMIT 1", [])?.is_none() &&
-      t.first("SELECT 1 FROM entries WHERE thread=1 AND n=1 AND kind='message' AND target IS NULL AND ts='1.1' AND author_kind='person' AND author='lin@example.com' AND text='hi' AND attachments IS NULL AND quotes IS NULL AND declared IS NULL AND at=1 AND client IS NULL AND profile IS NULL AND runtime IS NULL AND options IS NULL AND card IS NULL AND proposal IS NULL AND agent_identity IS NULL AND change IS NULL AND letter IS NULL AND notice IS NULL AND from_bot IS NULL", [])?.is_some() &&
-      t.first("SELECT 1 FROM thread_state WHERE thread!=1 LIMIT 1", [])?.is_none() &&
-      t.first("SELECT 1 FROM thread_people WHERE thread!=1 LIMIT 1", [])?.is_none() &&
-      t.first("SELECT 1 FROM thread_state WHERE thread=1 AND last_n=1 AND said_n=1 AND person_n=1 AND letters=0 LIMIT 1", [])?.is_some() &&
-      t.first("SELECT 1 FROM thread_people WHERE thread=1 AND author='lin@example.com' AND first_n=1 LIMIT 1", [])?.is_some()
+    t.first("SELECT 1 FROM entries WHERE thread=1 AND n=1 AND kind='message' AND target IS NULL AND ts='1.1' AND author_kind='person' AND author='lin@example.com' AND text='hi' AND attachments IS NULL AND quotes IS NULL AND declared IS NULL AND at=1 AND client IS NULL AND profile IS NULL AND runtime IS NULL AND options IS NULL AND card IS NULL AND proposal IS NULL AND agent_identity IS NULL AND change IS NULL AND letter IS NULL AND notice IS NULL AND from_bot IS NULL", [])?.is_some() &&
+    t.first("SELECT 1 FROM thread_state WHERE thread!=1 LIMIT 1", [])?.is_none() &&
+    t.first("SELECT 1 FROM thread_people WHERE thread!=1 LIMIT 1", [])?.is_none() &&
+    t.first("SELECT 1 FROM thread_state WHERE thread=1 AND last_n=1 AND said_n=1 AND person_n=1 AND letters=0 LIMIT 1", [])?.is_some() &&
+    t.first("SELECT 1 FROM thread_people WHERE thread=1 AND author='lin@example.com' AND first_n=1 LIMIT 1", [])?.is_some()
     if !e_ok {
       if t.first("SELECT 1 FROM thread_state WHERE thread!=1 LIMIT 1", [])?.is_some() {
         let _ = t.run("DELETE FROM thread_state WHERE thread!=1", [])?
