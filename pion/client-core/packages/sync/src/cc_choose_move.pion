@@ -163,7 +163,7 @@ fn ClientCore::choose_had_elsewhere(
                 if takes.contains(a) { continue }
                 if let Some(d) = self.overview_persisted_if_held(a) {
                   takes.set(a, match d { Some(ov) => can_take(ov); None => false })
-                } else if a.starts_with(ws + "/") {
+                } else {
                   ws_missing.push(a)
                 }
               }

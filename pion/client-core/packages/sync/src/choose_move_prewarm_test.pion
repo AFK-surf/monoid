@@ -7,6 +7,7 @@ import "base_codec"
 import "core_bus"
 import "present"
 import "protocol"
+import "sql"
 import "sqlite_shell"
 import "store"
 
@@ -160,7 +161,7 @@ fn cmp_other_title(ev : Option[protocol::CoreEvent], id : String) -> String {
   }
 }
 
-test "choose move prewarm: route start skips full overview reads and batches models" {
+test "choose move prewarm: route start skips full overview reads and reads models lazily" {
   let (core, dbs, _) = ns_open(8)
   cmp_seed_cluster(core, 8)
   let stations = cmp_stations(8)
@@ -338,7 +339,7 @@ test "choose move prewarm: list=true shared model avoids cold overview reads" {
   ch_must(cmp_has_model(moved, "gemini-4-neon"), "shared model listed")
   ch_must(cmp_full_ov_reads(dbs, s1) == 0, "shared model full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
   ch_must(cmp_model_batch_reads(dbs, s1) == 0, "shared model batch reads == 0, got " + cmp_model_batch_reads(dbs, s1).to_string())
-  ch_must(cmp_model_one_reads(dbs, s1) <= 2, "shared model single reads <= 2, got " + cmp_model_one_reads(dbs, s1).to_string())
+  ch_must(cmp_model_one_reads(dbs, s1) == 1, "shared model single reads == 1, got " + cmp_model_one_reads(dbs, s1).to_string())
   dbs.dispose()
 }
 
@@ -395,5 +396,58 @@ test "choose move prewarm: only=true filters exact model and keeps tie-break ord
   ch_must(ch_s(only_xs[0], "model") == "shared-model", "only=true exact model")
   ch_must(!cmp_has_model(only_xs, "other-model-2"), "only=true excludes other-model-2")
   ch_must(ch_s(only_xs[0], "from") == "st3" && ch_s(present::cj_at(only_xs[0], "fromStation"), "station") == pcs_address(3), "only=true keeps tie-break st3, got " + base_codec::json_stringify(only_xs[0]))
+  dbs.dispose()
+}
+
+test "choose elsewhere: lent_made cached objects are never mutated across route and busy calls" {
+  let (core, dbs, _) = ns_open(3)
+  cmp_seed_cluster(core, 3)
+  let stations = cmp_stations(3)
+  let src = pcs_address(1)
+  let first = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "start", true, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(first, "gemini-4-neon"), "first start call returns gemini-4-neon")
+  let runs_before = core.choose.models_runs
+  let second = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(core.choose.models_runs == runs_before, "second call hits lent_made cache")
+  let mut checked = false
+  for x in second {
+    if ch_s(x, "model") != "gemini-4-neon" { continue }
+    let borrow = present::cj_at(x, "borrow")
+    ch_must(ch_s(borrow, "route") == "move", "borrow.route updated to move, got " + ch_s(borrow, "route"))
+    ch_must(!present::cj_true(borrow, "busy"), "borrow.busy updated to false")
+    let mut borrow_n = 0
+    let mut avail_n = 0
+    for f in present::cj_fields(x) {
+      if f.0 == "borrow" { borrow_n += 1 }
+      if f.0 == "availability" { avail_n += 1 }
+    }
+    ch_must(borrow_n == 1 && avail_n == 1, "no duplicate borrow/availability keys: borrow=" + borrow_n.to_string() + " availability=" + avail_n.to_string())
+    checked = true
+  }
+  ch_must(checked, "second move call includes gemini-4-neon")
+  dbs.dispose()
+}
+
+test "choose move prewarm: station_part_batch Err falls back per station and keeps healthy targets" {
+  let (core, dbs, _) = ns_open(8)
+  cmp_seed_cluster(core, 8)
+  let stations = cmp_stations(8)
+  let src = pcs_address(1)
+  sci_run(core.db, "UPDATE station_part SET chat = NULL WHERE address = '" + pcs_address(5) + "'")
+  sci_run(core.db, "DROP TABLE station_overview_field")
+  ns_true_cold(core)
+  let batch = store::station_part_batch(core.db, [pcs_address(4), pcs_address(5)], "chat")
+  ch_must(batch is sql::SqlResult::Err(_), "dropped station_overview_field makes station_part_batch return Err")
+  ns_true_cold(core)
+  let moved = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(!cmp_has_model(moved, "gemini-4-flash-5"), "failing st5 excluded")
+  ch_must(cmp_has_model(moved, "gemini-4-flash-4"), "healthy st4 preserved")
+  ch_must(cmp_has_model(moved, "gemini-4-neon"), "healthy default target st8 preserved")
   dbs.dispose()
 }
