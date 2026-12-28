@@ -1386,6 +1386,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   ui::set_tree_theme(sf::ui_theme_now)
   // (the window's sides beside the system's bars kept, all of it between: sides.mbt; what root has directly as `over`
   // (the layers over the whole window, full_layers_node) is not in that padding: each takes the sides itself)
+  // Sync `sf::native_able()` and expected `sf::native_bars.on` on window resize/rotation/fold
+  // or system-bars changes (same frame, with no permanent per-frame hook).
+  root.reacts(fn() { (root.window(), ui::system_bars()) }, fn(_) { sfdesk::native_frame_sync() })
   root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)

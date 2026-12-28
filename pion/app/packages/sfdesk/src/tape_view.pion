@@ -428,6 +428,50 @@ fn tape_moves_from(at : Double, change : () -> Unit, velocity_px? : Double) -> U
 }
 
 ///|
+/// Retargets an in-flight tape move across a native-rail handoff/fallback (`side_kept_key` flip) while
+/// preserving the currently presented pane boundary (`x + col`) and its velocity, so the handle does not
+/// jump when `rail_left()` appears or disappears.
+fn tape_retarget_rail(at : Double, change : () -> Unit) -> Unit {
+  signals::untracked(fn() {
+    let x_old = tape_x_at(tape_room_now(), at)
+    let col_old = tape_col_at(at)
+    let page = tape_page_at(at)
+    let behind = [tape_behind_at(TapePane::Side, at), tape_behind_at(TapePane::Page, at), tape_behind_at(TapePane::Panel, at)]
+    let old_v = if tape_goes.way.goes_at(at) {
+      ((tape_goes.x[1] - tape_goes.x[0]) + (tape_goes.col[1] - tape_goes.col[0])) * tape_goes.way.at(at).1
+    } else {
+      0.0
+    }
+    change()
+    let to = tape_to_of(tape_room_now())
+    let x = x_old + col_old - to.col
+    tape_goes.x[0] = x
+    tape_goes.x[1] = to.x
+    tape_goes.col[0] = to.col
+    tape_goes.col[1] = to.col
+    tape_goes.page[0] = page
+    tape_goes.page[1] = to.page
+    if (to.page - page).abs() > 0.5 {
+      match sfbase::app.nav.top() {
+        .Chat(r) => sfbase::column_sets_off(r.station + "\u{1}" + r.session)
+        _ => ()
+      }
+    }
+    for i in 0..<3 {
+      tape_goes.behind[2 * i] = behind[i]
+      tape_goes.behind[2 * i + 1] = to.behind[i]
+    }
+    let far = sf::dmax((to.x - x).abs(), (to.page - page).abs())
+    let dx = to.x - x
+    let v_norm = if dx.abs() > 1.0 { sf::dmax(-6.0, sf::dmin(6.0, old_v / dx)) } else { 0.0 }
+    tape_goes.way.put(0.0, loc="src/sfdesk/tape_view.pion@stillfail")
+    tape_goes.way.go(1.0, sf::comma_move_unit(over=far), velocity=v_norm, at=at, loc="src/sfdesk/tape_view.pion@stillfail")
+    tape_said()
+    tape_rest_at(tape_goes.way.ends_at())
+  })
+}
+
+///|
 /// Where what the tape moves goes changed with no cause of a move (the window, an edge dragged, the keyboard, a side
 /// panel shown as its chat's view came): there at once, the move going on (if one goes) for the rest of it.
 fn tape_put(to : TapeTo) -> Unit {
@@ -790,7 +834,11 @@ fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit 
     if !tape_take_ask(at) {
       let to = tape_to_of(tape_room_now())
       if to != tape_committed() {
-        tape_put(to)
+        if !tape_goes.rest.untracked() && to.col != tape_goes.col[1] {
+          tape_retarget_rail(at, fn() { })
+        } else {
+          tape_put(to)
+        }
       }
     }
   })
@@ -940,15 +988,18 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   })
   v.reacts(fn() { (panel_own.leaving.get(), (tape_goes.panel_of)() is None) }, fn(_) { tape_left() })
   // the sidebar as it was left (side_take), once the prefs are read: the tape moved to it from where it is then, as the
-  // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
+  // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, nor a native rail handoff/fallback
+  // (side_kept_key flipping between "\nside" and "\ntabs"), which settles in the same frame when at rest or retargets
+  // while preserving the presented pane boundary when a tape move is already in flight
   let side_took = signals::ref_new(false)
+  let side_kind = signals::ref_new("")
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + side_kept_key()
-      _ => ""
+      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => (w.id, side_kept_key())
+      _ => ("", "")
     }
   }, fn(key) {
-    if key == "" {
+    if key.0 == "" {
       return
     }
     let take = fn() {
@@ -957,12 +1008,24 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         Option::None => ()
       }
     }
-    if side_took.v && !wide.edge_held.get() {
+    let rail_changed = side_took.v && key.1 != side_kind.v
+    if rail_changed && wide.edge_held.untracked() {
+      wide.edge_held.set(false)
+    }
+    if rail_changed {
+      if !tape_goes.rest.untracked() {
+        tape_retarget_rail(v.cause_at(), take)
+      } else {
+        take()
+        tape_put(tape_to_of(tape_room_now()))
+      }
+    } else if side_took.v && !wide.edge_held.get() {
       tape_moves_from(v.cause_at(), take)
     } else {
       take()
     }
     side_took.v = true
+    side_kind.v = key.1
   })
   // the tape as each change has it, at its moment (tape_settle): what is asked of it, what the shown chat and its side
   // panel ask, the page waited for come or its wait over, where things go
@@ -1150,8 +1213,12 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     row.box(fn(edges) {
       edges.over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
       // (the one in the other's place at once: what a finger takes at the tape's edge, nothing that is seen open)
-      edges.show(at_once=true, fn() { wide.tape_at.get() == Side }, fn(e) {
-        tape_side_edge(e, edges, src, tips, edges_on.side)
+      // Key by `side_kept_key()` so a native-rail handoff/fallback cleanly tears down and rebuilds the
+      // edge node, discarding pointer capture, double-tap history, `held`, and over-drag pull visuals.
+      edges.pick(at_once=true, fn() { if wide.tape_at.get() == Side { side_kept_key() } else { "" } }, fn(e, k) {
+        if k != "" {
+          tape_side_edge(e, edges, src, tips, edges_on.side)
+        }
       }, loc="src/sfdesk/tape_view.pion@stillfail")
       edges.show(at_once=true, fn() { wide.tape_at.get() == Panel && tape_shown_side() is Some(_) }, fn(e) {
         tape_panel_edge(e, edges, tips, edges_on.panel)
@@ -1753,6 +1820,7 @@ fn tape_side_edge(n : view::View, holder : view::View, src : sfbase::Source, tip
       tape_take_ask(at) |> ignore
     }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/tape_view.pion@stillfail")
   })
+  n.owns(fn() { wide.edge_held.set(false) }) |> ignore
 }
 
 ///|
