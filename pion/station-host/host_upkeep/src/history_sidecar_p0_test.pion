@@ -373,7 +373,7 @@ test "history_sidecar_p0: writer isolation, strict DDL foreign DB rejection, con
   hssc_assert(rsnap.files_count == 2L, "w2 did not reset w1 meta; files_count=2 got=" + rsnap.files_count.to_string())
   hssc_assert(hssc_ok_str(w2.verify_integrity(), "race integrity"), "integrity ok after two writers")
 
-  // 4-32 MiB single line indexed as `unindexed=1` and recalled cleanly; >32 MiB returns `line_exceeds_parse_limit`.
+  // 4-32 MiB single line indexed cleanly and recalled; >32 MiB returns `line_exceeds_parse_limit`.
   let big45 = dir + "/big45.jsonl"
   let pad45 = hssc_repeat_str("b", 4500000)
   hssc_write_text(big45, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:05Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"mega45_needle " + pad45 + "\"}]}}\n")
@@ -731,7 +731,7 @@ test "history_sidecar_p0: v4 integrity_check partial index, dup paths, truncate-
   let icw = hssc_ok_str(builders_search::HistorySidecarWriter::open(ic_db, main_db), "open ic db")
   let big_unidx = dir + "/unidx.jsonl"
   let big_pad = hssc_repeat_str("u", 4300000)
-  hssc_write_text(big_unidx, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ic_tok " + big_pad + "\"}]}}\n")
+  hssc_write_text(big_unidx, "{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_ic\",\"name\":\"TodoWrite\",\"input\":{\"note\":\"ic_tok " + big_pad + "\"}}]}}\n")
   let big_w = hssc_file_stable_wall(w, big_unidx)
   let _ = hssc_ok_str(icw.index_file(big_unidx, "claude", world=Some(w), wall_ms=big_w), "idx unindexed line")
   hssc_ok_str(icw.write_seal(), "checkpoint ic db")

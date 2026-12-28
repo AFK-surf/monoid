@@ -1,0 +1,660 @@
+// Regression tests for post-checkpoint trusted-commit bridging, base64 oversized-line
+// indexing, staged-resume preemption/continuation, trust-mode metadata guard, and
+// multi-entry stage boundaries:
+// 1. maybe_ckpt_after_seal (sync_off=true chunk seal + checkpoint+truncate without .seal)
+//    keeps open_fast and cached reader.query(allow_full_verify=false) Ok with 0 full verify,
+//    while external .db/-wal tampering still returns Err("not_verified").
+// 2. try_verify_seal_in_snapshot and ensure_seal_unlinked bridge trust before .seal unlink
+//    so open_fast succeeds with 0 full verify across seal-verified opens and unlinks.
+// 3. >4 MiB base64 image + small text JSONL stays unindexed=0 with 0 block/source reads on
+//    unrelated queries; >4 MiB pure searchable text stays unindexed=1 with 0-FN recall.
+// 4. racy_retry preemption with has_in_session_staged() enqueues urgent continuation and
+//    finishes on the same open writer without reopening or advancing the clock.
+// 5. >6-segment chunked delta drains continuously via urgent queue with 0 backoff and 0 dead bids.
+// 6. Trust-mode same-length mid-file rewrite outside 4 KiB anchors rejects staged resume.
+// 7. 3-entry-per-line stage boundary preserves SUM(blocks.entry_count) == files.total_entries
+//    and last-line recall; resumed_staged handles concurrent append; same-length inode swap
+//    rejects staged resume with 0 orphan blocks.
+
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rhsv9_repeat(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn rhsv9_make_multi3_line(idx : Int, tag : String) -> String {
+  let a = idx.to_string()
+  let b = ((idx * 1597334677) & 0xFFFFFF).to_string()
+  let c = ((idx * 1103515245 + 12345) & 0xFFFFFF).to_string()
+  let pad = "0123456789abcdef0123456789abcdef"
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" +
+  tag + " m0_" + a + " k" + b + " " + pad +
+  "\"},{\"type\":\"text\",\"text\":\"" +
+  tag + " m1_" + a + " v" + c + " " + pad +
+  "\"},{\"type\":\"text\",\"text\":\"" +
+  tag + " m2_" + a + " end_" + a + " " + pad +
+  "\"}]}}\n"
+}
+
+fn rhsv9_make_codex_exec(cid : String) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"" +
+  cid +
+  "\",\"input\":\"tools.a({})\\ntools.b({})\"}}" +
+  "\n"
+}
+
+fn rhsv9_make_codex_msg(txt : String) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"" +
+  txt +
+  "\"}}\n"
+}
+
+fn rhsv9_copy_file(w : World, src : String, dst : String) -> Unit {
+  let data = match fs::read_file(w, src) {
+    Ok(b) => b
+    Err(e) => panic("read_file " + src + ": " + e.message)
+  }
+  match fs::write_file(w, dst, data) {
+    Ok(()) => ()
+    Err(e) => panic("write_file " + dst + ": " + e.message)
+  }
+}
+
+fn rhsv9_write_seal_for_copy(w : World, db_path : String, meta_crc : String) -> String {
+  let (fid, sz, mt) = match sql_db::file_stat_of(db_path) {
+    Some(s) => s
+    None => panic("file_stat_of " + db_path)
+  }
+  let seal_p = db_path.slice(0, db_path.length() - 3) + ".seal"
+  let body = "v=1\nfile_id=" + fid + "\nfile_size=" + sz.to_string() + "\nmtime_ns=" + mt.to_string() + "\nmeta_crc=" + meta_crc + "\n"
+  match fs::write_file(w, seal_p, body.to_bytes()) {
+    Ok(()) => seal_p
+    Err(e) => panic("write seal: " + e.message)
+  }
+}
+
+fn rhsv9_query_block_stats(db_path : String, fpath : String) -> (Int64, Int64, Int64, Int64) {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("open db: " + e.message)
+  }
+  let mut fid = 0L
+  let mut total_entries = 0L
+  let mut blk_cnt = 0L
+  let mut unidx_cnt = 0L
+  let mut sum_entries = 0L
+  let _ = db.each_row_args(
+    "SELECT fid, total_entries FROM files WHERE path = ?1 AND status = 0 LIMIT 1",
+    [sql_db::SqlArg::Str(fpath)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      fid = cur.i64(0, 0L)
+      total_entries = cur.i64(1, 0L)
+    },
+  )
+  let _ = db.each_row_args(
+    "SELECT COUNT(*), COALESCE(SUM(unindexed), 0), COALESCE(SUM(entry_count), 0) FROM blocks WHERE fid = ?1",
+    [sql_db::SqlArg::I64(fid)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      blk_cnt = cur.i64(0, 0L)
+      unidx_cnt = cur.i64(1, 0L)
+      sum_entries = cur.i64(2, 0L)
+    },
+  )
+  db.close()
+  (blk_cnt, unidx_cnt, sum_entries, total_entries)
+}
+
+test "history_sidecar_v9: maybe_ckpt_after_seal and wal_checkpoint preserve trust while external tamper fails closed" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-ckpt-trust")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let seal_p = dir + "/history-v2-1.seal"
+  let main_p = dir + "/stillfail.db"
+
+  // Seed small file 1 with sync_off=true so writer is initialized and trusted before chunk seal.
+  let f1 = dir + "/seed1.jsonl"
+  rhs_write(f1, rhs_make_line("2026-10-18T08:00:00Z", "seed alpha V9_CKPT_SEED_01"))
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr.set_synchronous_off().is_ok(), "set_synchronous_off")
+  match wr.index_file(f1, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("index f1 failed")
+  }
+  // Open a cached reader before chunk 0 seals and triggers maybe_ckpt_after_seal.
+  let rd_cached = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast pre-seal: " + e)
+  }
+
+  // Write file 2 with >= 520 blocks (520 * 32 = 16640 lines) so committing seals chunk 0 and runs maybe_ckpt_after_seal.
+  let f2 = dir + "/seal_chunk0.jsonl"
+  let sb = StringBuilder::new()
+  sb.write_string(rhs_make_line("2026-10-18T08:01:00Z", "chunk seal needle V9_CKPT_HIT_77"))
+  for i in 1..<16640 {
+    sb.write_string(rhs_make_line("2026-10-18T08:01:00Z", "ck_" + i.to_string()))
+  }
+  rhs_write(f2, sb.to_string())
+  match wr.index_file(f2, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks >= 520, "expected >= 520 blocks")
+    _ => panic("index f2 failed")
+  }
+  let snap = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(snap.sealed_max_chunk >= 0L, "chunk 0 sealed and maybe_ckpt_after_seal ran")
+  debug_assert(sql_db::file_stat_of(seal_p).is_none(), ".seal still absent after maybe_ckpt_after_seal")
+
+  let fv_before = builders_search::history_sidecar_full_verify_count()
+  // Newly opened open_fast MUST succeed without not_verified and with 0 full integrity_check.
+  let rd_new = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast after maybe_ckpt_after_seal failed: " + e)
+  }
+  match rd_new.query(["v9_ckpt_hit_77"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() >= 1, "rd_new hit")
+    _ => panic("rd_new.query failed after maybe_ckpt_after_seal")
+  }
+  // Already-cached reader MUST also succeed with allow_full_verify=false (monotonic commit_gen + trusted stamp).
+  match rd_cached.query(["v9_ckpt_hit_77"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() >= 1, "rd_cached hit")
+    _ => panic("rd_cached.query failed after maybe_ckpt_after_seal")
+  }
+  match rd_cached.collect_file(w, f2, "claude", ["v9_ckpt_hit_77"], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1 && st.files_exact == 1 && st.files_fallback == 0, "rd_cached collect_file exact hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("rd_cached collect_file fallback: " + e)
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full integrity_check after maybe_ckpt_after_seal")
+  rd_new.close()
+
+  // write_seal -> unlink .seal: wal_checkpoint_truncate_checked also refreshes trusted commit.
+  debug_assert(wr.write_seal(wall_ms=wall).is_ok(), "write_seal ok")
+  debug_assert(sql_db::unlink_file(seal_p), "unlink .seal after write_seal")
+  let rd_post_seal = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast after wal_checkpoint_truncate_checked failed: " + e)
+  }
+  match rd_post_seal.query(["v9_ckpt_seed_01"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() >= 1, "post-ckpt query hit")
+    _ => panic("post-ckpt query failed")
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "zero full verify after wal_checkpoint_truncate_checked")
+  rd_post_seal.close()
+
+  // Security invariant: external SQLite write modifying .db/-wal after maybe_ckpt_after_seal MUST fail closed with not_verified.
+  let ext = match sql_db::Db::attach_isolated(hp, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let st_before_ext = ext.file_stamp_bound()
+  debug_assert(ext.exec("UPDATE files SET updated_at = updated_at + 1 WHERE status = 0").is_ok(), "external wal write")
+  let st_after_ext = ext.file_stamp_bound()
+  debug_assert(st_before_ext != st_after_ext, "external write must advance file_stamp_bound")
+  ext.close()
+  match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("external tamper must be rejected by open_fast") }
+    Err(e) => panic("expected not_verified after external tamper, got: " + e)
+  }
+  match rd_cached.query(["v9_ckpt_hit_77"], allow_full_verify=false, wall_ms=wall) {
+    Err("not_verified") => ()
+    _ => panic("cached reader must reject external tamper with not_verified")
+  }
+  rd_cached.close()
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: try_verify_seal_in_snapshot and ensure_seal_unlinked bridge trust before commit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-seal-bridge")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let main_p = dir + "/stillfail.db"
+  let hp_src = dir + "/history-v2-1.db"
+  let f1 = dir + "/s1.jsonl"
+  rhs_write(f1, rhs_make_line("2026-10-18T08:00:00Z", "seal bridge token V9_SB_TOK_11"))
+
+  let wr0 = match builders_search::HistorySidecarWriter::open(hp_src, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr0.index_file(f1, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("seed build failed")
+  }
+  let meta_crc = match wr0.meta_snapshot() { Ok(s) => s.meta_crc; Err(e) => panic(e) }
+  debug_assert(wr0.write_seal(wall_ms=wall).is_ok(), "write_seal src")
+  wr0.close()
+
+  // Part A: copy sealed DB to a fresh inode (unseen in HISTORY_TRUSTED_COMMITS / HISTORY_INPROC_SEALS).
+  let hp_copy = dir + "/history-v2-2.db"
+  rhsv9_copy_file(w, hp_src, hp_copy)
+  let seal_copy = rhsv9_write_seal_for_copy(w, hp_copy, meta_crc)
+
+  let fv0 = builders_search::history_sidecar_full_verify_count()
+  let rd_v = match builders_search::HistorySidecarReader::open(hp_copy, verify=true, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open(verify=true) on fresh sealed copy failed: " + e)
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "try_verify_seal_in_snapshot skipped full verify")
+  // Unlink .seal right after try_verify_seal_in_snapshot: open_fast must still succeed via trusted commit.
+  debug_assert(sql_db::unlink_file(seal_copy), "unlink copy seal")
+  let rd_fast = match builders_search::HistorySidecarReader::open_fast(hp_copy, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast after try_verify_seal_in_snapshot + unlink failed: " + e)
+  }
+  match rd_fast.query(["v9_sb_tok_11"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "trusted hit on copy")
+    _ => panic("query failed on copy")
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "0 full verify across copy bridge")
+  rd_fast.close()
+  // External write on hp_copy after mode-3 bridge must still fail closed with not_verified.
+  let ext_c = match sql_db::Db::attach_isolated(hp_copy, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext_c.exec("UPDATE files SET updated_at = updated_at + 1 WHERE status = 0").is_ok(), "external write on hp_copy")
+  ext_c.close()
+  match builders_search::HistorySidecarReader::open_fast(hp_copy, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("external write on hp_copy must fail closed") }
+    Err(e) => panic("expected not_verified on hp_copy external write, got: " + e)
+  }
+  rd_v.close()
+
+  // Part B: fresh sealed inode opened by writer; ensure_seal_unlinked bridges trust before .seal unlink.
+  let hp_br = dir + "/history-v2-3.db"
+  rhsv9_copy_file(w, hp_src, hp_br)
+  let seal_br = rhsv9_write_seal_for_copy(w, hp_br, meta_crc)
+  let wr_br = match builders_search::HistorySidecarWriter::open(hp_br, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  let rd_br_cached = match builders_search::HistorySidecarReader::open_fast(hp_br, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast on hp_br via seal failed: " + e)
+  }
+  let f2 = dir + "/s2.jsonl"
+  rhs_write(f2, rhs_make_line("2026-10-18T08:02:00Z", "second file V9_SB_TOK_22"))
+  match wr_br.index_file(f2, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("index f2 on hp_br failed")
+  }
+  debug_assert(sql_db::file_stat_of(seal_br).is_none(), "ensure_seal_unlinked removed .seal")
+  let rd_br_new = match builders_search::HistorySidecarReader::open_fast(hp_br, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast after ensure_seal_unlinked failed: " + e)
+  }
+  match rd_br_cached.query(["v9_sb_tok_22"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.candidate_blocks() == 1, "cached reader saw new file")
+    _ => panic("cached reader query failed after ensure_seal_unlinked")
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "0 full verify across writer seal unlink")
+  rd_br_new.close()
+  rd_br_cached.close()
+  wr_br.close()
+
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: >4 MiB base64 image line stays indexed while >4 MiB searchable text stays unindexed" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-base64-unidx")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+
+  // File A: >4 MiB raw line containing a base64 image block + tiny searchable text block.
+  let f_b64 = dir + "/b64_img.jsonl"
+  let b64_payload = rhsv9_repeat("QUJD", 1100000)
+  let b64_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"" +
+  b64_payload +
+  "\"}},{\"type\":\"text\",\"text\":\"diagram caption V9_B64_NEEDLE_77\"}]}}\n"
+  debug_assert(b64_line.length().to_int64() > 4194304L, "base64 raw line > 4 MiB")
+  rhs_write(f_b64, b64_line)
+
+  // File B: >4 MiB pure searchable text via unclipped TodoWrite tool_use.
+  let f_txt = dir + "/huge_todo.jsonl"
+  let huge_note = rhsv9_repeat("x", 4250000)
+  let txt_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"tu1\",\"name\":\"TodoWrite\",\"input\":{\"note\":\"" +
+  huge_note +
+  " V9_HUGE_TEXT_88\"}}]}}\n"
+  debug_assert(txt_line.length().to_int64() > 4194304L, "huge TodoWrite raw line > 4 MiB")
+  rhs_write(f_txt, txt_line)
+
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr.index_file(f_b64, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks == 1, "b64 file 1 block")
+    _ => panic("index f_b64 failed")
+  }
+  match wr.index_file(f_txt, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks == 1, "huge text file 1 block")
+    _ => panic("index f_txt failed")
+  }
+
+  let (b64_blks, b64_unidx, _, _) = rhsv9_query_block_stats(hp, f_b64)
+  debug_assert(b64_blks == 1L && b64_unidx == 0L, "base64 image line must have unindexed == 0")
+  let (txt_blks, txt_unidx, _, _) = rhsv9_query_block_stats(hp, f_txt)
+  debug_assert(txt_blks == 1L && txt_unidx == 1L, ">4 MiB pure searchable text must have unindexed == 1")
+
+  let rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  // Target word hits base64 file.
+  rhsv8_assert_hit(rd, w, f_b64, "v9_b64_needle_77", wall, true)
+  // Unrelated word skips base64 file with 0 blocks_read and 0 source_bytes_read.
+  match rd.collect_file(w, f_b64, "claude", ["v9_completely_absent_999"], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 0 && st.blocks_read == 0 && st.source_bytes_read == 0L && st.files_exact == 1 && st.files_skipped == 1, "unrelated query reads 0 bytes from base64 block")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback on unrelated query: " + e)
+  }
+  // Huge pure searchable text line still has 0-FN recall.
+  rhsv8_assert_hit(rd, w, f_txt, "v9_huge_text_88", wall, true)
+
+  rd.close()
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: racy_retry preemption with staged rows continues on same writer and >6-segment delta needs 0 backoff" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v9-preempt-multiseg")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w-s"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let f_seed = dir + "/prof/projects/-w-s/seed.jsonl"
+  rhs_write(f_seed, rhs_make_line("2026-10-18T08:00:00Z", "seed V9_PREEMPT_SEED"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'seed','W');").is_ok(),
+    "seed s1",
+  )
+
+  let mut now_v = 100000L
+  let now_fn = fn() -> Int64 { now_v }
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+
+  // racy_retry item popped with from_urgent==false while wr.has_in_session_staged() gets preempted by fg_writes.
+  let f_preempt = dir + "/prof/projects/-w-s/preempt_staged.jsonl"
+  let preempt_sz = rhsv8_write_rich(f_preempt, 4718592L, "V9_PR_HEAD", "V9_PR_MID", "V9_PR_TAIL")
+  let wr = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall) {
+    Ok(x) => x
+    Err(e) => panic("ensure_writer_open: " + e)
+  }
+  st.need_prune_on_open = false
+  let mut c1 = 0
+  match wr.index_file(f_preempt, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; c1 > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected staged cancel for preempt_staged")
+  }
+  debug_assert(wr.has_in_session_staged(), "wr has in_session_staged")
+  let opens_before = st.open_writer_count
+  st.enqueue_racy_retry(f_preempt, "claude", now_v, force_rebuild=false, attempts=0)
+  now_v = now_v + 4000L
+
+  // Preempt right inside index_one_history_sidecar_file via fg_writes (arm on 2nd wall_override call in step).
+  let wall_calls = [0]
+  let fg_wall_fn = Some(fn() -> Int64 {
+    wall_calls[0] = wall_calls[0] + 1
+    if wall_calls[0] == 2 {
+      b.fg_writes.store(1)
+    }
+    wall
+  })
+  let step_busy = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=fg_wall_fn, w_opt=Some(w))
+  debug_assert(match step_busy { Err(e) => is_step_busy(e); Ok(_) => false }, "preempted racy_retry returns busy")
+  debug_assert(st.racy_retry.length() == 1 && builders_search::history_sidecar_urgent_pending() == 1, "preempted staged racy_retry enqueued urgent continuation")
+  st.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), reason="recoverable_drop")
+  debug_assert(st.writer.is_some() && st.open_writer_count == opens_before, "recoverable_drop kept staged writer open")
+  b.fg_writes.store(0)
+
+  // Next step WITHOUT advancing now_v drains urgent continuation on the SAME open writer.
+  let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
+  debug_assert(st.open_writer_count == opens_before, "finished staged file on same open writer without reopen")
+  debug_assert(!wr.has_in_session_staged() && st.racy_retry.length() == 0, "staged cleared and racy_retry removed")
+  let preempt_rows = rhsv8_read_rows_for_path(hp, f_preempt)
+  debug_assert(preempt_rows.length() == 1 && preempt_rows[0].4 == 0 && preempt_rows[0].1 == preempt_sz, "preempted staged file indexed full")
+
+  // Multi-segment (> 6 segments) large codex delta drains to Exact without advancing clock.
+  let f_mseg = dir + "/prof/projects/-w-s/mseg_codex.jsonl"
+  let base_sb = StringBuilder::new()
+  let key_pad = rhsv9_repeat("k", 230)
+  for k in 0..<40 {
+    base_sb.write_string(rhsv9_make_codex_exec("cid_" + k.to_string() + "_" + key_pad))
+  }
+  base_sb.write_string(rhsv9_make_codex_msg("codex base V9_MSEG_BASE"))
+  rhs_write(f_mseg, base_sb.to_string())
+  builders_search::enqueue_history_sidecar_path(f_mseg, runtime="codex", force_rebuild=false)
+  let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
+  let snap_mseg_0 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+
+  // Append 200 blocks (~6400 short lines) with ~10 KiB ReadState -> >= 7 delta segments via HISTORY_STAGE_FLUSH_RS_BYTES.
+  let app_sb = StringBuilder::new()
+  for m in 0..<6400 {
+    app_sb.write_string(rhsv9_make_codex_msg("msg_" + m.to_string()))
+  }
+  app_sb.write_string(rhsv9_make_codex_msg("final needle V9_MSEG_END_99"))
+  rhs_append_inplace(client, f_mseg, app_sb.to_string())
+  let mseg_full_sz = match sql_db::file_stat_of(f_mseg) { Some(s) => s.1; None => 0L }
+
+  builders_search::enqueue_history_sidecar_path(f_mseg, runtime="codex", force_rebuild=false)
+  let mut delta_steps = 0
+  for _ in 0..<24 {
+    let prev_d = st.cnt_delta
+    let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
+    if st.cnt_delta > prev_d {
+      delta_steps = delta_steps + 1
+    }
+    debug_assert(st.racy_retry.length() == 0, "chunked delta must not enter racy_retry")
+    if builders_search::history_sidecar_urgent_pending() == 0 {
+      break
+    }
+  }
+  debug_assert(delta_steps >= 7, "expected >= 7 continuous delta segments without clock advance, got " + delta_steps.to_string())
+  let mseg_rows = rhsv8_read_rows_for_path(hp, f_mseg)
+  debug_assert(mseg_rows.length() == 1 && mseg_rows[0].1 == mseg_full_sz && mseg_rows[0].2 == mseg_full_sz, "multi-segment file caught up to full size")
+  let snap_mseg_1 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert((snap_mseg_1.next_bid - snap_mseg_0.next_bid) == (snap_mseg_1.blocks_count - snap_mseg_0.blocks_count), "multi-segment delta zero dead bids")
+  let rd_mseg = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  match rd_mseg.collect_file(w, f_mseg, "codex", ["v9_mseg_end_99"], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, cst) => {
+      debug_assert(hs.length() == 1 && cst.files_exact == 1 && cst.files_appended == 0, "multi-segment final needle Exact hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("multi-segment fallback: " + e)
+  }
+  rd_mseg.close()
+
+  b.stop()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: trust mid-rewrite reject, 3-entry stage boundary, resumed_staged append, and same-length swap" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-guard-boundaries")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+
+  // Trust mode same-length mid-file rewrite (outside 4 KiB head/tail anchors, mtime bumped) rejects staged resume.
+  let f_mid = dir + "/trust_mid.jsonl"
+  let _ = rhsv8_write_rich(f_mid, 4718592L, "V9_MID_HEAD_01", "V9_MID_OLD_01", "V9_MID_TAIL_01")
+  let mid_meta0 = match fs::lstat(w, f_mid) { Ok(m) => m; Err(_) => panic("lstat f_mid") }
+  let mut mc1 = 0
+  match wr.index_file(f_mid, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { mc1 = mc1 + 1; mc1 > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected staged cancel for f_mid")
+  }
+  let mid_rows0 = rhsv8_read_rows_for_path(hp, f_mid)
+  let mid_old_fid = mid_rows0[0].0
+  let mid_idx0 = mid_rows0[0].1
+  debug_assert(mid_idx0 > 65536L, "staged offset well past 4 KiB head anchor")
+  let mid_bytes = match fs::read_file(w, f_mid) { Ok(b) => b; Err(_) => panic("read f_mid") }
+  let mid_str = mid_bytes.to_string()
+  let mut patch_off = -1
+  let target_tok = "V9_MID_HEAD_01"
+  let _ = target_tok
+  // Find offset of a fill token strictly between 16 KiB and mid_idx0 - 16 KiB so 4 KiB anchors remain untouched.
+  let needle_m = "fill r200 "
+  let mut pos_s = 0
+  let n_m = mid_str.length() - needle_m.length()
+  while pos_s <= n_m {
+    if mid_str.slice(pos_s, pos_s + needle_m.length()) == needle_m {
+      patch_off = pos_s
+      break
+    }
+    pos_s = pos_s + 1
+  }
+  debug_assert(patch_off > 16384 && patch_off.to_int64() < mid_idx0 - 16384L, "patch_off strictly inside anchors")
+  let new_mid_tok = "V9_MID_NEW"
+  debug_assert(new_mid_tok.length() == needle_m.length(), "same-length mid rewrite")
+  rhsl_write_at_inplace(client, f_mid, patch_off.to_int64(), new_mid_tok)
+  // Bump mtime while keeping exact file size and inode.
+  debug_assert(fs::set_times(w, f_mid, mid_meta0.mtime_ms + 5000L, mid_meta0.mtime_ms + 5000L).is_ok(), "bump mtime")
+  match wr.index_file(f_mid, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => debug_assert(fid != mid_old_fid, "trust mode rejected same-length mid rewrite")
+    _ => panic("expected fresh rebuild after trust mid rewrite")
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_mid).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after mid rewrite")
+  let rd_mid = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_mid, w, f_mid, "v9_mid_new", wall, true)
+  rd_mid.close()
+
+  // 3-entry-per-line JSONL stage boundary preserves exact entry count and last line before staged_idx.
+  let f_m3 = dir + "/multi3.jsonl"
+  let m3_lines : Array[String] = []
+  let m3_ends : Array[Int64] = []
+  let m3_sb = StringBuilder::new()
+  let mut m3_off = 0L
+  let mut m3_i = 0
+  while m3_off < 4718592L {
+    let l = rhsv9_make_multi3_line(m3_i, "V9M3")
+    m3_sb.write_string(l)
+    m3_off = m3_off + l.length().to_int64()
+    m3_lines.push(l)
+    m3_ends.push(m3_off)
+    m3_i = m3_i + 1
+  }
+  rhs_write(f_m3, m3_sb.to_string())
+  let mut m3c = 0
+  match wr.index_file(f_m3, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { m3c = m3c + 1; m3c > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected staged cancel for multi3")
+  }
+  let m3_rows1 = rhsv8_read_rows_for_path(hp, f_m3)
+  let m3_fid = m3_rows1[0].0
+  let m3_staged_idx = m3_rows1[0].1
+  let mut boundary_line_idx = -1
+  for li in 0..<m3_ends.length() {
+    if m3_ends[li] == m3_staged_idx {
+      boundary_line_idx = li
+      break
+    }
+  }
+  debug_assert(boundary_line_idx > 0, "staged_idx aligns to exact multi3 line end")
+  match wr.index_file(f_m3, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, final_sz)) => {
+      debug_assert(fid == m3_fid && final_sz == m3_off, "multi3 resumed same fid to full size")
+    }
+    _ => panic("expected multi3 IndexedFull")
+  }
+  let (_, _, m3_sum_ent, m3_tot_ent) = rhsv9_query_block_stats(hp, f_m3)
+  debug_assert(m3_sum_ent == m3_tot_ent && m3_tot_ent == (m3_lines.length() * 3).to_int64(), "SUM(blocks.entry_count) == files.total_entries == 3 * lines")
+  let boundary_tok = "end_" + boundary_line_idx.to_string()
+  let rd_m3 = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_m3, w, f_m3, boundary_tok, wall, true)
+  rd_m3.close()
+
+  // resumed_staged file grows via in-place append before resume -> resumes same fid, 0 dead bids, recalls appended token.
+  let f_gr = dir + "/staged_grow.jsonl"
+  let _ = rhsv8_write_rich(f_gr, 4718592L, "V9_GR_HEAD", "V9_GR_MID", "V9_GR_TAIL")
+  let snap_gr0 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  let mut grc = 0
+  match wr.index_file(f_gr, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { grc = grc + 1; grc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected staged cancel for staged_grow")
+  }
+  let gr_fid = rhsv8_read_rows_for_path(hp, f_gr)[0].0
+  let gr_app = rhs_make_line("2026-10-18T08:10:00Z", "appended during staged resume V9_GR_APPENDED_99")
+  rhs_append_inplace(client, f_gr, gr_app)
+  let gr_full_sz = match sql_db::file_stat_of(f_gr) { Some(s) => s.1; None => 0L }
+  match wr.index_file(f_gr, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, final_sz)) => {
+      debug_assert(fid == gr_fid && final_sz == gr_full_sz, "resumed same fid across concurrent append")
+    }
+    _ => panic("expected IndexedFull for staged_grow")
+  }
+  let snap_gr1 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert((snap_gr1.next_bid - snap_gr0.next_bid) == (snap_gr1.blocks_count - snap_gr0.blocks_count), "0 dead bids across resumed_staged append")
+  let rd_gr = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_gr, w, f_gr, "v9_gr_appended_99", wall, true)
+  rd_gr.close()
+
+  // Same-length inode swap (identical size & anchors, new inode) rejects staged resume with 0 orphan blocks.
+  let f_eq = dir + "/eq_swap.jsonl"
+  let eq_sz = rhsv8_write_rich(f_eq, 4718592L, "V9_EQ_HEAD", "V9_EQ_MID_OLD", "V9_EQ_TAIL")
+  let mut eqc = 0
+  match wr.index_file(f_eq, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { eqc = eqc + 1; eqc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected staged cancel for eq_swap")
+  }
+  let eq_old_fid = rhsv8_read_rows_for_path(hp, f_eq)[0].0
+  let eq_raw = match fs::read_file(w, f_eq) { Ok(b) => b; Err(_) => panic("read eq_swap") }
+  let eq_str = eq_raw.to_string()
+  let mut eq_pos = -1
+  let eq_old = "V9_EQ_MID_OLD"
+  let eq_new = "V9_EQ_MID_NEW"
+  let eq_lim = eq_str.length() - eq_old.length()
+  let mut ep = 0
+  while ep <= eq_lim {
+    if eq_str.slice(ep, ep + eq_old.length()) == eq_old {
+      eq_pos = ep
+      break
+    }
+    ep = ep + 1
+  }
+  debug_assert(eq_pos > 0, "found V9_EQ_MID_OLD")
+  let replaced = eq_str.slice(0, eq_pos) + eq_new + eq_str.slice(eq_pos + eq_old.length(), eq_str.length())
+  debug_assert(replaced.length().to_int64() == eq_sz, "same byte length for inode swap")
+  // Write to a sibling path and rename over f_eq to guarantee a brand-new inode with exact same size.
+  let f_eq_tmp = dir + "/eq_swap_new.jsonl"
+  rhs_write(f_eq_tmp, replaced)
+  debug_assert(fs::rename(w, f_eq_tmp, f_eq).is_ok(), "rename new inode over eq_swap")
+  match wr.index_file(f_eq, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, final_sz)) => {
+      debug_assert(fid != eq_old_fid && final_sz == eq_sz, "same-length inode swap rejected staged resume")
+    }
+    _ => panic("expected fresh rebuild after same-length inode swap")
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_eq).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after same-length inode swap")
+  let rd_eq = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_eq, w, f_eq, "v9_eq_mid_new", wall, true)
+  rd_eq.close()
+
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

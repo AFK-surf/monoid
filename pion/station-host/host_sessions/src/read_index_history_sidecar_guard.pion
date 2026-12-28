@@ -1,5 +1,5 @@
 // Single-source-of-truth pointer checks, ownership-verified per-generation removal,
-// unified abandon/backoff transitions, and racy-retry peek helpers for history_sidecar.
+// and unified abandon/backoff transitions for history_sidecar.
 // Also provides shared unreadable/non-regular file checks for jobs/entries sidecar cleanup.
 
 import "builders_search"
@@ -79,14 +79,6 @@ fn HistorySidecarWorkerState::enter_backoff(
   true
 }
 
-fn HistorySidecarWorkerState::racy_idle_result(self : HistorySidecarWorkerState, now : Int64) -> Bool {
-  if (self.active_is_new && self.active_gen > 0L) || !self.scan_done || self.writer.is_some() {
-    return false
-  }
-  builders_search::history_sidecar_urgent_pending() == 0 &&
-  self.next_racy_retry_wait_ms(now) != Some(0L)
-}
-
 fn choose_initial_history_gen(dir : String) -> Result[(Int64, Bool), String] {
   let max_db_g = list_history_sidecar_max_gen(dir, db_only=true)?
   if max_db_g > 0L {
@@ -128,45 +120,6 @@ fn choose_resumable_history_compaction_gen(dir : String, cur_g : Int64) -> Resul
     }
   }
   Ok(None)
-}
-
-/// Peeks the first due racy retry item WITHOUT popping it when stable (so early returns in
-/// health checks never drop due items). Only when `history_file_time_is_stable` reports `Ok(false)`
-/// does it remove and re-enqueue at `retry_att + 1` (or drop at cap), returning `Some(idle)`
-/// using the unified `racy_idle_result`.
-fn history_racy_path_is_unstable(fpath : String, wall_ms : Int64) -> Bool {
-  match builders_search::history_file_time_is_stable(fpath, wall_ms) {
-    Ok(false) => true
-    Ok(true) => false
-    Err(_) => if builders_search::history_path_is_missing(fpath) {
-      builders_search::history_file_time_is_stable(fpath + ".zst", wall_ms) is Ok(false)
-    } else { false }
-  }
-}
-
-fn HistorySidecarWorkerState::precheck_due_racy_retry(
-  self : HistorySidecarWorkerState,
-  now : Int64,
-  wall_ms : Int64,
-) -> Option[Bool] {
-  let mut due_idx = -1
-  for i in 0..<self.racy_retry.length() {
-    if self.racy_retry[i].2 <= now {
-      due_idx = i
-      break
-    }
-  }
-  if due_idx < 0 { return None }
-  let (fpath, rt, _, force_rebuild, retry_att) = self.racy_retry[due_idx]
-  if rt == "" { return None }
-  if history_racy_path_is_unstable(fpath, wall_ms) {
-    let _ = self.racy_retry.remove(due_idx)
-    let eff_force = force_rebuild || self.racy_retry_has_force_rebuild(fpath)
-    self.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force, attempts=retry_att + 1)
-    Some(self.racy_idle_result(now))
-  } else {
-    None
-  }
 }
 
 fn history_stat_regular_non_symlink(path : String) -> Result[Bool, String] {

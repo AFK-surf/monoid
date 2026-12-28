@@ -46,9 +46,12 @@
 //   `files.indexed_size`, the compressed file size in `files.head_crc`, and the seek-table IEEE CRC32
 //   in `files.tail_crc` (`prefix_crc = 0`). Archived files are matched strictly (no append-only
 //   delta) and EOF bytes without `\n` are discarded to match production `lines=true` semantics.
-// - Zero false negatives: blocks from lines > `HISTORY_MAX_SINGLE_LINE_BYTES` (4 MiB) or exceeding
+// - Zero false negatives: blocks from lines whose extracted searchable text exceeds
+//   `HISTORY_MAX_SINGLE_LINE_BYTES` (4 MiB) or whose unique 3-grams exceed
 //   `HISTORY_MAX_GRAMS_PER_BLOCK` (16384) are recorded with `unindexed = 1` and unconditionally
-//   unioned into candidate spans. Every write commit bumps monotonic `commit_gen` (covered by
+//   unioned into candidate spans (large raw lines with small searchable text, such as base64 image
+//   attachments, still index normally under the 16384 unique-gram bound). Every write commit bumps
+//   monotonic `commit_gen` (covered by
 //   `meta_crc` and `files`), queries verify `meta_crc` and salted CRC32 of every touched posting
 //   blob, and any detected corruption marks the opaque handle and sidecar path suspect across
 //   writer, reader, and seal helpers. Integrity verification runs `PRAGMA integrity_check`
@@ -1340,6 +1343,7 @@ pub struct HistorySidecarWriter {
   priv mut used_sync_off : Bool
   priv in_session_staged_fids : Map[Int64, Bool]
   priv mut last_committed_while_growing : Bool
+  priv mut last_delta_partial_cap : Bool
 }
 
 /// Read-only handle for an independent `history_sidecar` SQLite database.
@@ -1424,6 +1428,9 @@ fn HistorySidecarCore::ensure_seal_unlinked(self : HistorySidecarCore) -> Result
       HistorySealOwner::Owned(_, _, _) | HistorySealOwner::SameFidCorrupt => ()
     }
   }
+  if self.verified_dv >= 0L && self.verified_commit_gen >= 0L && self.verified_meta_crc != "" {
+    self.record_trusted_commit_if_stable(Some(self.verified_dv), self.verified_commit_gen, self.verified_meta_crc)
+  }
   history_clear_inproc_seal(self.file_id)
   if !sql_db::unlink_file(sidecar_seal_path_for_db(self.db_path)) {
     return Err("seal_unlink_failed")
@@ -1439,6 +1446,34 @@ fn HistorySidecarCore::file_identity_matches(self : HistorySidecarCore) -> Bool 
   sql_db::file_id_of(self.db_path) == Some(self.file_id)
 }
 
+fn HistorySidecarCore::trusted_commit_stamp(self : HistorySidecarCore) -> Option[(Int64, Int64, Int64, Int64)] {
+  if self.closed || !is_real_file_path(self.db_path) || !self.file_identity_matches() {
+    return None
+  }
+  match self.db.file_stamp_bound() {
+    Some(s) => Some(s)
+    None => {
+      // A freshly opened WAL-mode DB with an empty/absent `-wal` has `szPage == 0` in `-shm`
+      // until the first write tx, so `file_stamp_bound()` returns `None`. Bind an empty-WAL
+      // mode-3 stamp (disjoint from C modes 1 and 2) to `(file_id, empty_wal, size, mtime_ns, ctime)`.
+      if !history_wal_absent_or_empty(self.db_path) {
+        return None
+      }
+      let (live_fid, db_sz, db_mt) = match sql_db::file_stat_of(self.db_path) {
+        Some(s) if s.0 == self.file_id => s
+        _ => return None
+      }
+      let _ = live_fid
+      let (ct_ms, ct_ns) = match history_file_ctime_of(self.db_path) {
+        Ok(c) => c
+        Err(_) => return None
+      }
+      let w0 = (3L << 32) | (ct_ns.to_int64() & 0xFFFFFFFFL)
+      Some((w0, db_sz, db_mt, ct_ms))
+    }
+  }
+}
+
 fn HistorySidecarCore::record_trusted_commit_if_stable(
   self : HistorySidecarCore,
   pre_dv_opt : Option[Int64],
@@ -1448,32 +1483,37 @@ fn HistorySidecarCore::record_trusted_commit_if_stable(
   if self.closed || self.is_suspect() || !self.file_identity_matches() {
     return
   }
-  let pre_st = match self.db.file_stamp_bound() {
+  let pre_st = match self.trusted_commit_stamp() {
     Some(s) => s
     None => return
   }
-  let ok = match self.db.read_snapshot_err(
-    fn(e : sql_db::SqlError) -> String { e.message },
-    fn() -> Result[Bool, String] {
-      match pre_dv_opt {
-        Some(expected_dv) => {
-          let dv = match self.db.data_version() { Ok(v) => v; Err(e) => return Err(e.message) }
-          if dv != expected_dv {
-            return Ok(false)
-          }
+  let check_live = fn() -> Result[Bool, String] {
+    match pre_dv_opt {
+      Some(expected_dv) => {
+        let dv = match self.db.data_version() { Ok(v) => v; Err(e) => return Err(e.message) }
+        if dv != expected_dv {
+          return Ok(false)
         }
-        None => ()
       }
-      let raw_meta = meta_get_all(self.db)?
-      let meta = parse_history_meta(raw_meta)?
-      let live_crc = compute_history_meta_crc(meta).to_string()
-      Ok(meta.commit_gen == cgen && live_crc == crc)
-    },
-  ) {
-    Ok(b) => b
-    Err(_) => false
+      None => ()
+    }
+    let raw_meta = meta_get_all(self.db)?
+    let meta = parse_history_meta(raw_meta)?
+    let live_crc = compute_history_meta_crc(meta).to_string()
+    Ok(meta.commit_gen == cgen && live_crc == crc)
   }
-  if ok && self.file_identity_matches() && self.db.file_stamp_bound() == Some(pre_st) {
+  let ok = if self.db.autocommit() {
+    match self.db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, check_live) {
+      Ok(b) => b
+      Err(_) => false
+    }
+  } else {
+    match check_live() {
+      Ok(b) => b
+      Err(_) => false
+    }
+  }
+  if ok && self.file_identity_matches() && self.trusted_commit_stamp() == Some(pre_st) {
     history_record_trusted_commit(self.file_id, cgen, crc, pre_st)
   }
 }
@@ -1810,14 +1850,14 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_outcome(
 ) -> Result[HistoryVerifyOutcome, String] {
   self.check_usable()?;
   let is_real = is_real_file_path(self.db_path)
-  let pre_st = if is_real { self.db.file_stamp_bound() } else { None }
+  let pre_st = if is_real { self.trusted_commit_stamp() } else { None }
   let mut post_st : Option[(Int64, Int64, Int64, Int64)] = None
   let res = self.db.read_snapshot_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[HistoryVerifyOutcome, String] {
       let out = history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)?
       if out is HistoryVerifyOutcome::Verified(_, _, _, _, _) && is_real && self.file_identity_matches() {
-        post_st = self.db.file_stamp_bound()
+        post_st = self.trusted_commit_stamp()
       }
       Ok(out)
     },
@@ -1831,6 +1871,7 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_outcome(
         (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
           history_record_trusted_commit(self.file_id, cgen, crc, s1)
         }
+        (None, Some(_)) => self.record_trusted_commit_if_stable(Some(dv), cgen, crc)
         _ => ()
       }
       Ok(HistoryVerifyOutcome::Verified(dv, tc, cgen, crc, ready))
@@ -1905,93 +1946,131 @@ fn HistorySidecarCore::run_verified_read[T](
   allow_full_verify~ : Bool = true,
   wall_ms~ : Int64 = 0L,
 ) -> Result[T, String] {
-  self.check_usable()?;
-  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-    Some(r) => return Err(r)
-    None => ()
-  }
   let is_real = is_real_file_path(self.db_path)
-  let pre_st = if is_real { self.db.file_stamp_bound() } else { None }
-  let snap_res = self.read_snapshot_with_budget(
-    now_ms, deadline_ms,
-    fn() -> Result[T, String] {
-      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-        Some(r) => return Err(r)
-        None => ()
-      }
-      let dv = match self.db.data_version() {
-        Ok(v) => v
-        Err(e) => return Err(if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
-      }
-      let tc = self.db.total_changes()
-      let raw_meta = match meta_get_all(self.db) {
-        Ok(m) => m
-        Err(e) => return Err(if history_is_sqlite_corrupt_msg(e) { "corrupt_sqlite:" + e } else { "sidecar_error:" + e })
-      }
-      let meta = parse_history_meta(raw_meta)?
-      let crc = compute_history_meta_crc(meta).to_string()
-      if self.verified_dv >= 0L &&
-      dv == self.verified_dv &&
-      tc == self.verified_tc &&
-      meta.commit_gen == self.verified_commit_gen &&
-      crc == self.verified_meta_crc {
-        return f(meta)
-      }
-      if self.verified_dv < 0L || (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc) {
-        // Benign `write_seal()` / `wal_checkpoint_truncate()` (or first open of a sealed DB)
-        // validates `.seal` inside this held snapshot before falling back to full scan.
-        if self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
+  let mut snap_try = 0
+  while snap_try < 3 {
+    self.check_usable()?;
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    let pre_st = if is_real { self.trusted_commit_stamp() } else { None }
+    let mut retry_stamp_race = false
+    let mut bridge_trusted : Option[(Int64, Int64, String)] = None
+    let snap_res = self.read_snapshot_with_budget(
+      now_ms, deadline_ms,
+      fn() -> Result[T, String] {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+        let dv = match self.db.data_version() {
+          Ok(v) => v
+          Err(e) => return Err(if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
+        }
+        let tc = self.db.total_changes()
+        let raw_meta = match meta_get_all(self.db) {
+          Ok(m) => m
+          Err(e) => return Err(if history_is_sqlite_corrupt_msg(e) { "corrupt_sqlite:" + e } else { "sidecar_error:" + e })
+        }
+        let meta = parse_history_meta(raw_meta)?
+        let crc = compute_history_meta_crc(meta).to_string()
+        if self.verified_dv >= 0L &&
+        dv == self.verified_dv &&
+        tc == self.verified_tc &&
+        meta.commit_gen == self.verified_commit_gen &&
+        crc == self.verified_meta_crc {
+          return f(meta)
+        }
+        if self.verified_dv < 0L || (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc) {
+          // Benign `write_seal()` / `wal_checkpoint_truncate()` (or first open of a sealed DB)
+          // validates `.seal` inside this held snapshot before falling back to full scan.
+          if self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
+            self.initialized = true
+            self.record_verified_vals(dv, tc, meta.commit_gen, crc)
+            if is_real && self.file_identity_matches() {
+              match (pre_st, self.trusted_commit_stamp()) {
+                (Some(s1), Some(s2)) if s1 == s2 => {
+                  history_record_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
+                }
+                (None, Some(_)) => bridge_trusted = Some((dv, meta.commit_gen, crc))
+                _ => ()
+              }
+            }
+            return f(meta)
+          }
+        }
+        if is_real && !self.file_identity_matches() {
+          return Err("sidecar_file_replaced")
+        }
+        let post_st = if is_real { self.trusted_commit_stamp() } else { None }
+        let gen_ok = self.verified_dv < 0L ||
+        meta.commit_gen > self.verified_commit_gen ||
+        (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc)
+        let id_ok = !self.is_suspect() && self.file_identity_matches()
+        let trusted_ok = id_ok &&
+        gen_ok &&
+        match (pre_st, post_st) {
+          (Some(s1), Some(s2)) => s1 == s2 && history_is_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
+          _ => false
+        }
+        if trusted_ok {
           self.initialized = true
           self.record_verified_vals(dv, tc, meta.commit_gen, crc)
           return f(meta)
         }
-      }
-      if is_real && !self.file_identity_matches() {
-        return Err("sidecar_file_replaced")
-      }
-      let trusted_ok = !self.is_suspect() &&
-      (self.verified_dv < 0L || meta.commit_gen > self.verified_commit_gen) &&
-      self.file_identity_matches() &&
-      match (pre_st, if is_real { self.db.file_stamp_bound() } else { None }) {
-        (Some(s1), Some(s2)) => s1 == s2 && history_is_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
-        _ => false
-      }
-      if trusted_ok {
-        self.initialized = true
-        self.record_verified_vals(dv, tc, meta.commit_gen, crc)
-        return f(meta)
-      }
-      if !allow_full_verify {
-        return Err("not_verified")
-      }
-      match history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)? {
-        HistoryVerifyOutcome::Verified(vdv, vtc, vcgen, vcrc, _) => {
-          let post_st = if is_real && self.file_identity_matches() { self.db.file_stamp_bound() } else { None }
-          self.initialized = true
-          self.clear_suspect()
-          self.record_verified_vals(vdv, vtc, vcgen, vcrc)
-          match (pre_st, post_st) {
-            (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
-              history_record_trusted_commit(self.file_id, vcgen, vcrc, s1)
+        if !allow_full_verify {
+          if snap_try < 2 && id_ok && gen_ok {
+            match (pre_st, post_st) {
+              (Some(s1), Some(s2)) if s1 != s2 => {
+                retry_stamp_race = true
+              }
+              _ => ()
             }
-            _ => ()
           }
-          f(meta)
+          return Err("not_verified")
         }
-        HistoryVerifyOutcome::Incompatible(r) => Err(r)
-        HistoryVerifyOutcome::Corrupt(_) => Err("sidecar_corrupt")
+        match history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)? {
+          HistoryVerifyOutcome::Verified(vdv, vtc, vcgen, vcrc, _) => {
+            let verify_post_st = if is_real && self.file_identity_matches() { self.trusted_commit_stamp() } else { None }
+            self.initialized = true
+            self.clear_suspect()
+            self.record_verified_vals(vdv, vtc, vcgen, vcrc)
+            match (pre_st, verify_post_st) {
+              (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
+                history_record_trusted_commit(self.file_id, vcgen, vcrc, s1)
+              }
+              (None, Some(_)) => bridge_trusted = Some((vdv, vcgen, vcrc))
+              _ => ()
+            }
+            f(meta)
+          }
+          HistoryVerifyOutcome::Incompatible(r) => Err(r)
+          HistoryVerifyOutcome::Corrupt(_) => Err("sidecar_corrupt")
+        }
+      },
+    )
+    if retry_stamp_race {
+      snap_try = snap_try + 1
+      continue
+    }
+    match snap_res {
+      Ok(v) => {
+        match bridge_trusted {
+          Some((bdv, bcgen, bcrc)) => self.record_trusted_commit_if_stable(Some(bdv), bcgen, bcrc)
+          None => ()
+        }
+        return Ok(v)
       }
-    },
-  )
-  match snap_res {
-    Ok(v) => Ok(v)
-    Err(r) => {
-      if history_is_corrupt_err(r) || history_is_sqlite_corrupt_msg(r) {
-        self.invalidate()
+      Err(r) => {
+        if history_is_corrupt_err(r) || history_is_sqlite_corrupt_msg(r) {
+          self.invalidate()
+        }
+        return Err(r)
       }
-      Err(r)
     }
   }
+  Err("not_verified")
 }
 
 fn HistorySidecarCore::meta_snapshot(self : HistorySidecarCore) -> Result[HistorySidecarMetaSnapshot, String] {
@@ -2242,6 +2321,8 @@ fn HistorySidecarCore::try_verify_seal_in_snapshot(self : HistorySidecarCore, wa
     Some((live_fid, live_sz, live_mt)) if live_fid == self.file_id && live_sz == expected_sz && live_mt == expected_mt => ()
     _ => return false
   }
+  let pre_st = self.trusted_commit_stamp()
+  let mut post_st : Option[(Int64, Int64, Int64, Int64)] = None
   let cap = self.db.read_snapshot_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[Option[(Int64, Int64, Int64, String)], String] {
@@ -2256,6 +2337,9 @@ fn HistorySidecarCore::try_verify_seal_in_snapshot(self : HistorySidecarCore, wa
       if crc != s_crc || !self.seal_matches_in_held_snapshot(meta, crc, eff_wall) {
         return Ok(None)
       }
+      if self.file_identity_matches() {
+        post_st = self.trusted_commit_stamp()
+      }
       Ok(Some((dv, tc, meta.commit_gen, crc)))
     },
   )
@@ -2263,6 +2347,13 @@ fn HistorySidecarCore::try_verify_seal_in_snapshot(self : HistorySidecarCore, wa
     Ok(Some((dv, tc, cgen, crc))) => {
       self.initialized = true
       self.record_verified_vals(dv, tc, cgen, crc)
+      match (pre_st, post_st) {
+        (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
+          history_record_trusted_commit(self.file_id, cgen, crc, s1)
+        }
+        (None, Some(_)) => self.record_trusted_commit_if_stable(Some(dv), cgen, crc)
+        _ => ()
+      }
       true
     }
     _ => false
@@ -2915,6 +3006,7 @@ pub fn HistorySidecarWriter::open(
         used_sync_off: false,
         in_session_staged_fids: Map::new(),
         last_committed_while_growing: false,
+        last_delta_partial_cap: false,
       })
     }
     Err(e) => {
@@ -2967,6 +3059,10 @@ pub fn HistorySidecarWriter::last_committed_while_growing(self : HistorySidecarW
   self.last_committed_while_growing
 }
 
+pub fn HistorySidecarWriter::last_delta_partial_cap(self : HistorySidecarWriter) -> Bool {
+  self.last_delta_partial_cap
+}
+
 fn HistorySidecarWriter::cleanup_in_session_staged(
   self : HistorySidecarWriter,
   staged_fid : Int64,
@@ -3003,10 +3099,25 @@ fn classify_history_seal_checkpoint(rc : Int, log : Int, ckpt : Int, post_seal :
   Err("seal_checkpoint_failed:" + rc.to_string())
 }
 
+fn HistorySidecarWriter::record_verified_trusted_commit(self : HistorySidecarWriter) -> Unit {
+  if self.core.verified_dv >= 0L && self.core.verified_commit_gen >= 0L && self.core.verified_meta_crc != "" {
+    self.core.record_trusted_commit_if_stable(
+      Some(self.core.verified_dv),
+      self.core.verified_commit_gen,
+      self.core.verified_meta_crc,
+    )
+  }
+}
+
 pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidecarWriter) -> Result[Unit, String] {
   self.core.check_usable()?;
   let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
-  classify_history_seal_checkpoint(rc, log, ckpt, false)
+  let res = classify_history_seal_checkpoint(rc, log, ckpt, false)
+  match res {
+    Ok(()) | Err("seal_checkpoint_busy") => self.record_verified_trusted_commit()
+    Err(_) => ()
+  }
+  res
 }
 
 fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, sealed_any : Bool) -> Result[Unit, String] {
@@ -3014,12 +3125,17 @@ fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, seal
     return Ok(())
   }
   let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
-  classify_history_seal_checkpoint(rc, log, ckpt, true)
+  let res = classify_history_seal_checkpoint(rc, log, ckpt, true)
+  if res.is_ok() {
+    self.record_verified_trusted_commit()
+  }
+  res
 }
 
 pub fn HistorySidecarWriter::close(self : HistorySidecarWriter) -> Unit {
   self.in_session_staged_fids.clear()
   self.last_committed_while_growing = false
+  self.last_delta_partial_cap = false
   self.core.close()
 }
 
@@ -4328,9 +4444,13 @@ fn HistoryBlockPacker::feed_line(
       (self.parse_line)(self.runtime, record, self.state, self.entries_buf)?
       let n_entries = self.entries_buf.length()
       let hts : Array[String] = []
+      let mut total_ht_bytes = 0L
       for ei in 0..<n_entries {
         match history_text(self.entries_buf[ei]) {
-          Some(ht) => hts.push(ht)
+          Some(ht) => {
+            total_ht_bytes = total_ht_bytes + ht.to_bytes().length().to_int64()
+            hts.push(ht)
+          }
           None => ()
         }
       }
@@ -4344,7 +4464,7 @@ fn HistoryBlockPacker::feed_line(
         return Ok(())
       }
       let is_oversized_single = line_raw_len > HISTORY_BLOCK_MAX_RAW_BYTES
-      let exceeds_gram_line_cap = line_raw_len > HISTORY_MAX_SINGLE_LINE_BYTES
+      let exceeds_gram_line_cap = total_ht_bytes > HISTORY_MAX_SINGLE_LINE_BYTES
       if is_oversized_single {
         self.flush_open()
         let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
@@ -4396,7 +4516,11 @@ fn HistoryBlockPacker::feed_line(
       self.blk_end = line_end_off
       self.blk_end_entry = self.cur_idx
       self.blk_searchable = self.blk_searchable + hts.length()
-      if !self.blk_unindexed {
+      if exceeds_gram_line_cap {
+        self.blk_unindexed = true
+        self.blk_seen.clear()
+        self.blk_grams.clear()
+      } else if !self.blk_unindexed {
         for ht in hts {
           if !add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
             self.blk_unindexed = true
@@ -5458,6 +5582,7 @@ fn HistorySidecarWriter::index_file_inner(
   deadline_ms : Int64,
 ) -> Result[HistoryIndexFileOutcome, String] {
   self.last_committed_while_growing = false
+  self.last_delta_partial_cap = false
   let meta = self.ensure_initialized()?;
   if parser_tag != meta.parser_tag || parser_tag != self.core.parser_tag {
     return Err("parser_tag_changed")
@@ -5747,24 +5872,28 @@ fn HistorySidecarWriter::index_plain_file(
           match decode_read_state(srec.end_read_state) {
             Ok(decoded_state) => {
               if trust_append_only {
-                match verify_plain_anchors(w, f, srec.indexed_size, srec.head_crc, srec.tail_crc) {
-                  Ok((hb, tb, _)) => {
-                    match fs::file_metadata(w, f) {
-                      Ok(post_a) if meta_same_or_appended(post_a, live_meta) => {
-                        cur_fid = srec.fid
-                        prev_commit_gen = srec.commit_gen
-                        first_batch = false
-                        start_off = srec.indexed_size
-                        start_entries = srec.total_entries
-                        start_state = decoded_state
-                        anchor = RollingAnchor::with_prefix(hb, tb, srec.indexed_size, srec.prefix_crc)
-                        resumed_staged = true
-                        can_resume = true
+                let trust_meta_ok = meta_matches_exact_file(live_meta, srec) ||
+                (live_meta.size > srec.observed_size && meta_mtime_not_before(live_meta, srec))
+                if trust_meta_ok {
+                  match verify_plain_anchors(w, f, srec.indexed_size, srec.head_crc, srec.tail_crc) {
+                    Ok((hb, tb, _)) => {
+                      match fs::file_metadata(w, f) {
+                        Ok(post_a) if meta_same_or_appended(post_a, live_meta) => {
+                          cur_fid = srec.fid
+                          prev_commit_gen = srec.commit_gen
+                          first_batch = false
+                          start_off = srec.indexed_size
+                          start_entries = srec.total_entries
+                          start_state = decoded_state
+                          anchor = RollingAnchor::with_prefix(hb, tb, srec.indexed_size, srec.prefix_crc)
+                          resumed_staged = true
+                          can_resume = true
+                        }
+                        _ => ()
                       }
-                      _ => ()
                     }
+                    Err(_) => ()
                   }
-                  Err(_) => ()
                 }
               } else {
                 match verify_plain_full_prefix_crc(
@@ -5809,86 +5938,87 @@ fn HistorySidecarWriter::index_plain_file(
   let mut saw_complete_line = resumed_staged
   let mut packer = HistoryBlockPacker::new(runtime, parse_line, start_entries, start_state, skip_noise_lines)
 
-  // At most 2 passes: if an append delta hits stage limits before making any progress, fall back to a staged rebuild.
-  let mut pass = 0
-  let mut restarted_from_delta = false
+  if is_delta {
+    cur_fid = match existing_opt { Some(r) => r.fid; None => 0L }
+  }
   let mut delta_partial_cap = false
-  while pass < 2 {
-    if pass == 1 {
-      is_delta = false
-      is_rebuild = true
-      start_off = 0L
-      start_entries = 0L
-      start_state = ReadState::new()
-      anchor = RollingAnchor::new()
-      cur_fid = 0L
-      prev_commit_gen = 0L
-      first_batch = true
-      resumed_staged = false
-      total_blocks_added = 0
-      indexed_size = 0L
-      saw_complete_line = false
-      packer = HistoryBlockPacker::new(runtime, parse_line, 0L, ReadState::new(), skip_noise_lines)
-    } else if is_delta {
-      cur_fid = match existing_opt { Some(r) => r.fid; None => 0L }
-    }
-    let mut pending : Array[Byte] = []
-    let mut pending_off = start_off
-    let mut read_pos = start_off
-    restarted_from_delta = false
-    delta_partial_cap = false
+  let mut pending : Array[Byte] = []
+  let mut pending_off = start_off
+  let mut read_pos = start_off
 
-    while read_pos < scan_end {
-      match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
-        Some(stop_err) => {
-          // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
-          return Err(stop_err)
-        }
-        None => ()
+  while read_pos < scan_end {
+    match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
+      Some(stop_err) => {
+        // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
+        return Err(stop_err)
       }
-      let rem = scan_end - read_pos
-      let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
-      let chunk = match read_slice_exact(w, f, read_pos, take) {
-        Ok(c) => c
-        Err(e) => {
+      None => ()
+    }
+    let rem = scan_end - read_pos
+    let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
+    let chunk = match read_slice_exact(w, f, read_pos, take) {
+      Ok(c) => c
+      Err(e) => {
+        if !first_batch && cur_fid > 0L {
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+        }
+        return Err(e)
+      }
+    }
+    let mut line_start = 0
+    for i in 0..<take {
+      if chunk[i] == (0x0A as Byte) {
+        saw_complete_line = true
+        let full_len = pending.length() + (i - line_start + 1)
+        if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
           if !first_batch && cur_fid > 0L {
             self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
           }
-          return Err(e)
+          return Err("line_exceeds_parse_limit")
         }
-      }
-      let mut line_start = 0
-      for i in 0..<take {
-        if chunk[i] == (0x0A as Byte) {
-          saw_complete_line = true
-          let full_len = pending.length() + (i - line_start + 1)
-          if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
+        let line_bytes = if pending.length() == 0 {
+          if line_start == 0 && i + 1 == take {
+            chunk
+          } else {
+            let sub = Bytes::new(i - line_start + 1)
+            chunk.blit_to(sub, line_start, 0, i - line_start + 1)
+            sub
+          }
+        } else {
+          let merged = concat_byte_slices(pending, chunk, line_start, i - line_start + 1)
+          if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
+            pending = []
+          } else {
+            pending.clear()
+          }
+          merged
+        }
+        anchor.feed(line_bytes, 0, line_bytes.length())
+        let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
+        match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
+          Ok(()) => ()
+          Err(e) => {
             if !first_batch && cur_fid > 0L {
               self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
             }
-            return Err("line_exceeds_parse_limit")
+            return Err(e)
           }
-          let line_bytes = if pending.length() == 0 {
-            if line_start == 0 && i + 1 == take {
-              chunk
-            } else {
-              let sub = Bytes::new(i - line_start + 1)
-              chunk.blit_to(sub, line_start, 0, i - line_start + 1)
-              sub
+        }
+        pending_off = pending_off + full_len.to_int64()
+        indexed_size = pending_off
+        line_start = i + 1
+        if packer.needs_stage_flush(is_delta) {
+          if is_delta {
+            if indexed_size < scan_end {
+              delta_partial_cap = true
             }
-          } else {
-            let merged = concat_byte_slices(pending, chunk, line_start, i - line_start + 1)
-            if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
-              pending = []
-            } else {
-              pending.clear()
-            }
-            merged
+            break
           }
-          anchor.feed(line_bytes, 0, line_bytes.length())
-          let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
-          match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
-            Ok(()) => ()
+          // Close any open block so committed blocks cover [0..indexed_size) without gaps on resume.
+          packer.flush_open()
+          let (hc, tc, pc) = anchor.crcs()
+          let end_rs = match encode_read_state_bounded(packer.state) {
+            Ok(s) => s
             Err(e) => {
               if !first_batch && cur_fid > 0L {
                 self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
@@ -5896,118 +6026,86 @@ fn HistorySidecarWriter::index_plain_file(
               return Err(e)
             }
           }
-          pending_off = pending_off + full_len.to_int64()
-          indexed_size = pending_off
-          line_start = i + 1
-          if packer.needs_stage_flush(is_delta) {
-            if is_delta {
-              if indexed_size > start_off {
-                if indexed_size < scan_end {
-                  delta_partial_cap = true
-                }
-              } else {
-                restarted_from_delta = true
-              }
-              break
-            }
-            // Close any open block so committed blocks cover [0..indexed_size) without gaps on resume.
-            packer.flush_open()
-            let (hc, tc, pc) = anchor.crcs()
-            let end_rs = match encode_read_state_bounded(packer.state) {
-              Ok(s) => s
-              Err(e) => {
-                if !first_batch && cur_fid > 0L {
+          let stage_rec = HistorySidecarFileRec::{
+            fid: cur_fid,
+            path,
+            runtime,
+            is_zst: false,
+            dev: live_meta.dev,
+            ino: live_meta.ino,
+            indexed_size,
+            observed_size: live_meta.size,
+            mtime_ms: live_meta.mtime_ms,
+            mtime_nsec: live_meta.mtime_nsec,
+            ctime_ms: live_meta.ctime_ms,
+            ctime_nsec: live_meta.ctime_nsec,
+            head_crc: hc,
+            tail_crc: tc,
+            prefix_crc: pc,
+            total_entries: packer.cur_idx,
+            end_read_state: end_rs,
+            trust_level: 0,
+            status: 1,
+            commit_gen: 0L,
+            updated_at: now_ms,
+          }
+          match commit_history_blocks_batch_tx(
+            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
+          ) {
+            Ok((afid, added, cgen, sealed_any, has_more)) => {
+              cur_fid = afid
+              prev_commit_gen = cgen
+              first_batch = false
+              self.in_session_staged_fids.set(cur_fid, true)
+              total_blocks_added = total_blocks_added + added
+              packer.staged_blocks.clear()
+              packer.staged_postings = 0
+              packer.staged_rs_bytes = 0
+              match self.maybe_ckpt_after_seal(sealed_any) {
+                Ok(()) => ()
+                Err(e) => {
                   self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  return Err(e)
                 }
-                return Err(e)
               }
-            }
-            let stage_rec = HistorySidecarFileRec::{
-              fid: cur_fid,
-              path,
-              runtime,
-              is_zst: false,
-              dev: live_meta.dev,
-              ino: live_meta.ino,
-              indexed_size,
-              observed_size: live_meta.size,
-              mtime_ms: live_meta.mtime_ms,
-              mtime_nsec: live_meta.mtime_nsec,
-              ctime_ms: live_meta.ctime_ms,
-              ctime_nsec: live_meta.ctime_nsec,
-              head_crc: hc,
-              tail_crc: tc,
-              prefix_crc: pc,
-              total_entries: packer.cur_idx,
-              end_read_state: end_rs,
-              trust_level: 0,
-              status: 1,
-              commit_gen: 0L,
-              updated_at: now_ms,
-            }
-            match commit_history_blocks_batch_tx(
-              self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
-            ) {
-              Ok((afid, added, cgen, sealed_any, has_more)) => {
-                cur_fid = afid
-                prev_commit_gen = cgen
-                first_batch = false
-                self.in_session_staged_fids.set(cur_fid, true)
-                total_blocks_added = total_blocks_added + added
-                packer.staged_blocks.clear()
-                packer.staged_postings = 0
-                packer.staged_rs_bytes = 0
-                match self.maybe_ckpt_after_seal(sealed_any) {
+              if has_more {
+                match self.catch_up_sealed_chunks() {
                   Ok(()) => ()
                   Err(e) => {
                     self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                     return Err(e)
                   }
                 }
-                if has_more {
-                  match self.catch_up_sealed_chunks() {
-                    Ok(()) => ()
-                    Err(e) => {
-                      self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
-                      return Err(e)
-                    }
-                  }
-                }
               }
-              Err(e) => {
-                if !first_batch && cur_fid > 0L {
-                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
-                }
-                return Err(e)
+            }
+            Err(e) => {
+              if !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
+              return Err(e)
             }
           }
         }
       }
-      if restarted_from_delta || delta_partial_cap {
-        break
-      }
-      if line_start < take {
-        if pending.length() == 0 {
-          pending_off = read_pos + line_start.to_int64()
-        }
-        if pending.length().to_int64() + (take - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-          if !first_batch && cur_fid > 0L {
-            self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
-          }
-          return Err("line_exceeds_parse_limit")
-        }
-        for j in line_start..<take {
-          pending.push(chunk[j])
-        }
-      }
-      read_pos = read_pos + take.to_int64()
     }
-    if restarted_from_delta {
-      pass = pass + 1
-      continue
+    if delta_partial_cap {
+      break
     }
-    break
+    if line_start < take {
+      if pending.length() == 0 {
+        pending_off = read_pos + line_start.to_int64()
+      }
+      if pending.length().to_int64() + (take - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
+        if !first_batch && cur_fid > 0L {
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+        }
+        return Err("line_exceeds_parse_limit")
+      }
+      for j in line_start..<take {
+        pending.push(chunk[j])
+      }
+    }
+    read_pos = read_pos + take.to_int64()
   }
 
   let post_meta = match fs::file_metadata(w, f) {
@@ -6208,8 +6306,11 @@ fn HistorySidecarWriter::index_plain_file(
         Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
         None => ()
       }
-      if committed_while_growing || delta_partial_cap {
+      if committed_while_growing {
         self.last_committed_while_growing = true
+      }
+      if delta_partial_cap {
+        self.last_delta_partial_cap = true
       }
       self.maybe_ckpt_after_seal(sealed_any)?;
       if has_more { self.catch_up_sealed_chunks()? }
