@@ -217,13 +217,6 @@ fn LinkRoom::is_wake(self : LinkRoom, text : String) -> Bool {
   host_link::is_wake(self.lang, text, self.task)
 }
 
-/// A wake of the room, waiting for its agent as any station notice does. One waiting already is that one: a station
-/// started anew hands it on, and its room rings again.
-fn link_wake(db : sql_db::Db, owner : TurnOwner, room : LinkRoom, text : String, now_ms : Int64) -> Bool {
-  if note_waits(owner, room.session, text) { return false }
-  match owner.notices.push(db, room.session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
-}
-
 /// The room's wakes not taken yet are let go of, and given back: nothing wakes its agent for a room it is out of, or
 /// one that stands still.
 fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
@@ -355,7 +348,8 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
     }
     Status(s) => { room.status = Some(s); told_link(owner, room); false }
     NeverEntered => { if room.out().is_none() && !delete(room) { link_out(owner, room, "expired", now_ms) }; false }
-    Wake(text) => room.out().is_none() && link_wake(db, owner, room, text, now_ms)
+    // (one waiting already is that one: a station started anew hands it on, and its room rings again)
+    Wake(text) => room.out().is_none() && wake_with(db, owner, room.session, text, now_ms)
     _ => false
   }
 }

@@ -58,6 +58,15 @@ fn InboxNotices::told_since(self : InboxNotices, key : String, at : Int64) -> In
   match self.stops.get(key) { Some(s) if at <= s.at => s.at + 1L; _ => at }
 }
 
+// `key` is told `n`, which waits for it, again at `at`. Where it rests it is told anew by that (true): `n` itself, for with
+// another in its place the next process would tell both if the store did not let go of it.
+fn InboxNotices::told_again(self : InboxNotices, key : String, n : InboxNotice, at : Int64) -> Bool {
+  if !self.rests(key, n.told()) { return false }
+  n.at = self.told_since(key, at)
+  if n.kept is Some(k) { k.again = false; self.owe_save(key, n); self.save_kept() }
+  true
+}
+
 // A person stopped `key`, and `turn` with it: all that it was told and has not read rests from here on, whatever has it.
 fn InboxNotices::rest(self : InboxNotices, key : String, now : Int64, turn~ : String = "") -> Unit {
   let mut at = self.told_since(key, now)

@@ -233,6 +233,52 @@ test "notices rest: a store that refuses every change for a while, whenever that
   }
 }
 
+test "notices rest: what rings again after a stop begins a turn, once, though it was given to a turn that did nothing with it" (w : World) {
+  for has in ["told", "its limit"] { for next in ["here", "handed"] {
+    let at = has + ", " + next
+    nr_run(w, "rung " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      let rings = fn() -> Bool { wake_with(chat.db, chat.owner, "chat", "the tests", chat.clock.now_wall()) }
+      chat.was_over()
+      sched_must(rings() && !rings(), at + ", rung")
+      if has == "its limit" {
+        chat.begins(s, "1: the tests", at)
+        chat.turn_over(s, has)
+      }
+      chat.stops(s, "pressed")
+      if next == "handed" { chat.next(handed=true) }
+      chat.begins(s, "", at + ", stopped")
+      sched_must(rings() && !rings(), at + ", rung again")
+      chat.begins(s, "1: the tests", at + ", then")
+      chat.turn_over(s, "done")
+      sched_must(rings(), at + ", rung once that was read")
+      chat.begins(s, "1: the tests", at + ", since")
+    })
+  } }
+}
+
+test "notices rest: what rings again as a turn since the stop is about to begin with it is told by that, once, or begins the next where that turn did nothing" (w : World) {
+  for how in ["done", "its limit"] { for next in ["here", "handed"] {
+    let at = how + ", " + next
+    nr_run(w, "rung as it begins " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      let rings = fn() -> Bool { wake_with(chat.db, chat.owner, "chat", "the tests", chat.clock.now_wall()) }
+      chat.was_over()
+      sched_must(rings(), at + ", rung")
+      chat.stops(s, "pressed")
+      if next == "handed" { chat.next(handed=true) }
+      chat.says(20L, "from lin")
+      chat.begins(s, "1: the tests, from lin", at + ", with the message")
+      sched_must(rings() && !rings(), at + ", rung again")
+      chat.turn_over(s, how)
+      if how == "its limit" {
+        // (the message is taken back, and its context cleared, so nothing waits for that limit)
+        os_taken_back(chat.db)
+        sched_must(clear_session(w, chat.db, chat.owner, "chat", "", "en", fn() -> Result[Unit, (Int, String)] { panic("no turn is under way") }).is_ok(), "cleared")
+      }
+      chat.begins(s, if how == "done" { "" } else { "1: the tests" }, at + ", over")
+    })
+  } }
+}
+
 test "notices rest: what comes after a stop begins a turn though the store has yet to take that stop" (w : World) {
   for told in ["the tests", "words of c2"] {
     nr_run(w, "yet to take " + told, fn(s : Scope, chat : NrChat) -> Unit {
