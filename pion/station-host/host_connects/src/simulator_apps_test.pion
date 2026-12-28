@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "station_ops"
@@ -68,7 +70,7 @@ test "CoreSimulator does to an app what is asked of the one shown, as the device
   let _ = station_sys::rmdir(folder)
 }
 
-test "CoreSimulator refuses an install or an uninstall asked while the other is under way on that device, even where its turn comes only after; another of its kind, another device's, and one asked after go on" (w : World) {
+test "CoreSimulator refuses an install or an uninstall while the other is under way on that device, and an uninstall asked then even where its turn comes only after; another of its kind, another device's, and one asked after go on" (w : World) {
   station_sys::set_world(w)
   let dir = make_temp_dir("sim-turns")
   let (simctl,mode,log) = sim_test_fake_simctl(dir)
@@ -87,8 +89,8 @@ test "CoreSimulator refuses an install or an uninstall asked while the other is 
     debug_assert(verb != "install" || station_sys::lstat_raw(path).is_none(),"what was sent here is not kept, installed or not")
     said
   }
-  for one in [("install",SIM_TEST_INSTALLED,"uninstall","200 {} list uninstall",4),("uninstall","200 {} list uninstall","install",SIM_TEST_INSTALLED,2)] {
-    let (verb,done,other,other_done,steps) = one
+  for one in [("install",SIM_TEST_INSTALLED,"uninstall","200 {} list uninstall",SIM_TEST_BUSY,4),("uninstall","200 {} list uninstall","install",SIM_TEST_INSTALLED,SIM_TEST_INSTALLED,2)] {
+    let (verb,done,other,other_done,other_late,steps) = one
     let mut asked = 0
     let mut during = 0L
     if verb == "install" { debug_assert(write_atomic_bytes(path,"an app".to_bytes()),"send it here") }
@@ -103,14 +105,14 @@ test "CoreSimulator refuses an install or an uninstall asked while the other is 
     })
     sim_test_same(said,done,verb)
     debug_assert(asked == steps,"asked at each step")
-    sim_test_same(ask(device,other,during),SIM_TEST_BUSY,"an "+other+" asked during an "+verb+", its turn after it")
+    sim_test_same(ask(device,other,during),other_late,"an "+other+" asked during an "+verb+", its turn after it")
     sim_test_same(ask(of_its_name,other,during),other_done,"another device's "+other+" asked during an "+verb)
     sim_test_same(ask(device,other,now()),other_done,"an "+other+" asked after an "+verb)
   }
   sim_test_rm_files([simctl,mode,log,dir+"/reply.json"],[dir])
 }
 
-test "CoreSimulator is asked through its screen's address by when that was asked" (w : World) {
+test "CoreSimulator is asked through its screen's address by when that was asked: here, or by a member, whose request waited since" (w : World) {
   station_sys::set_world(w)
   let screens = android_follow_screens()
   android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
@@ -119,14 +121,21 @@ test "CoreSimulator is asked through its screen's address by when that was asked
     // (the station stopping, so no command is run)
     let stop = host_runtime::CancelToken::new()
     host_runtime::cancel(stop)
-    let ask = fn(asked_at : Int64) -> String {
-      let said = handle.simulator_screen_request(w,stop,sim_test_words(),"POST","/screens/"+device.id+"/uninstall","{\"app\":\"test.demo\"}",false,"Lin",asked_at)
-      said.status.to_string()+" "+said.body
-    }
-    let before = clock_monotonic_us()
-    debug_assert(handle.simulators.app_work(device.id,false,before,fn() { () }) is Some(_),"an app installed")
-    sim_test_same(ask(before)+" ",SIM_TEST_BUSY,"asked before it was")
-    sim_test_same(ask(clock_monotonic_us()+1L),SIM_TEST_NOT_DONE,"asked after it: gone on with")
+    let (path,body) = ("/screens/"+device.id+"/uninstall","{\"app\":\"test.demo\"}")
+    let said = fn(reply : host_http::Reply) -> String { reply.status.to_string()+" "+reply.body }
+    let here = fn(asked_at : Int64) -> String { said(handle.simulator_screen_request(w,stop,sim_test_words(),"POST",path,body,false,"Lin",asked_at)) }
+    let lin = host_mesh::Viewer::{managed_by_org:false,org_mode:"",sub:"lin",email:"lin@example.com",name:"Lin",role:"owner",workspace:"w1",device:"dev-1",home:true,lock_base:None,lock_proof:None}
+    let asks = fn(role : String) -> host_mesh::MemberAsk { host_mesh::MemberAsk::new(host_mesh::Viewer::{..lin,role:role},"POST",path,"{}",body,1L,host_mesh::PlaneInbox::new()) }
+    let member = fn(ask : host_mesh::MemberAsk) -> String { said(handle.simulator_member_request(w,stop,sim_test_words(),ask)) }
+    let (before,waits) = (clock_monotonic_us(),asks("member"))
+    debug_assert(handle.simulators.app_work(device.id,None,fn() { () }) is Some(_),"an app installed")
+    sim_test_same(here(before)+" ",SIM_TEST_BUSY,"asked before it was")
+    sim_test_same(member(waits)+" ",SIM_TEST_BUSY,"asked by a member before it was")
+    let ended = clock_monotonic_us()
+    while clock_monotonic_us() <= ended { () }
+    sim_test_same(here(clock_monotonic_us()),SIM_TEST_NOT_DONE,"asked after it: gone on with")
+    sim_test_same(member(asks("member")),SIM_TEST_NOT_DONE,"asked by a member after it: gone on with")
+    debug_assert(member(asks("viewer")).starts_with("403 "),"a read-only member takes nothing off")
   })
   android_follow_close(screens)
 }

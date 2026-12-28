@@ -95,22 +95,26 @@ pub struct MemberAsk {
   came : MemberCame
 }
 
-// When the whole request was here (wall ms), the way it came (`direct`, `relay`, `hub`, `local`) and, where its headers no
-// longer say it, its sender's `traceparent`.
+// When the whole request was here (wall ms, and µs on the monotonic clock), the way it came (`direct`, `relay`, `hub`,
+// `local`) and, where its headers no longer say it, its sender's `traceparent`.
 struct MemberCame {
   at : Int64
+  at_us : Int64
   way : String
   parent : String
 }
 
-fn MemberCame::now(way : String, parent~ : String = "") -> MemberCame { MemberCame::{ at: clock_now_ms_host(), way, parent } }
+fn MemberCame::now(way : String, parent~ : String = "") -> MemberCame { MemberCame::{ at: clock_now_ms_host(), at_us: clock_monotonic_us(), way, parent } }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox, came~ : Option[(Int64, String)] = None) -> MemberAsk {
-  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), came: match came { Some((at, way)) => MemberCame::{ at, way, parent: "" }; None => MemberCame::now("local") } }
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, completion: None, once: None, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), came: match came { Some((at, way)) => MemberCame::{ ..MemberCame::now(way), at }; None => MemberCame::now("local") } }
 }
 
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
+
+/// When the whole request was here (µs on the monotonic clock), however long it then waited for its turn.
+pub fn MemberAsk::came_us(self : MemberAsk) -> Int64 { self.came.at_us }
 
 // A message posted to a chat (`POST /threads/:id/messages`).
 fn is_message_post(method : String, path : String) -> Bool {

@@ -57,14 +57,14 @@ fn with_simulator_app(app : String, name : String, listed : () -> Result[String,
   Ok(true)
 }
 
-// `work`, which installs an app on the device `id` or (`off`) takes one off it, asked at `asked_at`: None, nothing done, where
-// the other was under way there at any time since then. What was asked of the app shown would take off the one just
-// installed, or bring back the one just taken off. By the device's id: one started again meanwhile is the same.
-fn[T] SimulatorScreens::app_work(self : SimulatorScreens, id : String, off : Bool, asked_at : Int64, work : () -> T) -> Option[T] {
-  let (mine,other) = if off { ("off "+id,"on "+id) } else { ("on "+id,"off "+id) }
+// `work`, which installs an app on the device `id` or, asked at `off`, takes one off it: None, nothing done, where the other
+// is under way there, or an install has ended since `off`: that was asked of the app shown then, and would take off the one
+// just installed. By the device's id: one started again meanwhile is the same.
+fn[T] SimulatorScreens::app_work(self : SimulatorScreens, id : String, off : Option[Int64], work : () -> T) -> Option[T] {
+  let (mine,other) = if off.is_some() { ("off "+id,"on "+id) } else { ("on "+id,"off "+id) }
   let begun = self.app_works.with_lock(fn(all) {
     let (under_way,ended) = all.get(other).unwrap_or((0,0L))
-    if under_way > 0 || ended >= asked_at { return false }
+    if under_way > 0 || (off is Some(asked_at) && ended >= asked_at) { return false }
     let (now,last) = all.get(mine).unwrap_or((0,0L))
     all.set(mine,(now+1,last))
     true

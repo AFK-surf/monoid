@@ -31,7 +31,6 @@ struct MemberScreens {
   ask : host_mesh::MemberAsk
   path : String
   data : String
-  asked_at : Int64 // (the monotonic clock: a full pool may keep it waiting)
 }
 
 fn member_screen_sources(connects : host_connects::ConnectsHandle, db : sql_db::Db, viewer : host_mesh::Viewer) -> Result[Array[host_connects::BrowserScreenInfo],String] {
@@ -72,8 +71,7 @@ fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::Can
     return self.connects.close_android_screen(w,stop,words,self.path)
   }
   if parts.length() >= 4 && host_connects::simulator_screen_id(parts[2]).is_some() {
-    let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
-    return self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),name,self.asked_at)
+    return self.connects.simulator_member_request(w,stop,words,ask)
   }
   let db = match sql_db::Db::attach(self.data+"/stillfail.db") {
     Ok(db) => db

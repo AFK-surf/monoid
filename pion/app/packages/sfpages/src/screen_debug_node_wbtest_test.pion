@@ -3058,14 +3058,16 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
 }
 
 ///|
-test "the key that takes an app off, pressed while the app was at a standstill, as the question came or as it stood there, and heard only after, before the next frame or after it: it takes nothing off; it can be pressed by itself once the question was drawn, however late or long that took, and stood there for a double click's time, and one press then takes the app off" {
+test "the key that takes an app off, pressed while the app was at a standstill, as the question came or as it stood there, and heard or let go only after, before the next frame or after it: it takes nothing off; it can be pressed by itself once the question was drawn, however late or long that took, and stood there for a double click's time, and one press then takes the app off" {
   for how in [("a phone", 390.0, 844.0, 2), ("a small phone", 320.0, 568.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     let (where_, w, h, platform) = how
     let (r, ways) = rs_rig(w, h, platform)
     if w > 1000.0 { rs_pane(r, true) }
     let taken = fn() { r.told("screen.uninstall").length() }
+    let hand = fn(up : Bool, at : (Double, Double, Double, Double), made : Double) { r.t.touch_at(if up { 2 } else { 0 }, at.0 + at.2 / 2.0, at.1 + at.3 / 2.0, made) |> ignore }
     let pressed = fn(at : (Double, Double, Double, Double), made : Double) {
-      for up in [false, true] { r.t.touch_at(if up { 2 } else { 0 }, at.0 + at.2 / 2.0, at.1 + at.3 / 2.0, if up { made + 60.0 } else { made }) }
+      hand(false, at, made)
+      hand(true, at, made + 60.0)
     }
     // (asked whether to, by a press heard `late`, the frame that draws it `long_` in the making: when that was made)
     let ask = fn(late : Double, long_ : Double) {
@@ -3101,6 +3103,15 @@ test "the key that takes an app off, pressed while the app was at a standstill, 
     let tap = fn() { r.t.tap(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0) }
     takes("left alone", 0, tap)
     let mut n = 1
+    // (gone down on it while it was faint, heard at once, and let go once it can be pressed)
+    ask(0.0, 0.0) |> ignore
+    r.t.run_for(900.0)
+    faint("held from while it was faint", n)
+    hand(false, key, r.t.time())
+    comes("held from while it was faint", 200.0)
+    hand(true, key, r.t.time())
+    takes("held from while it was faint", n, tap)
+    n += 1
     for drawn in [false, true] {
       let tag = if drawn { "heard after a frame" } else { "heard before a frame" }
       let at = ask(0.0, 0.0)
@@ -3122,15 +3133,22 @@ test "the key that takes an app off, pressed while the app was at a standstill, 
         r.t.draw()
       }
       for made in [800.0, 960.0, 1200.0, 1600.0] { if drawn || made < 1500.0 { pressed(key, at + made) } }
+      // (and one that went down just before that frame was done, heard before it or after, and is let go after it)
+      let down = r.t.time() - 20.0
+      if !drawn { hand(false, key, down) }
       r.t.draw()
+      r.t.advance(60.0)
+      if drawn { hand(false, key, down) }
+      hand(true, key, down + 60.0)
       takes("at a standstill as it stood there, \{tag}", n, tap)
       n += 1
     }
-    // (by the keys, that come to it only once it can be pressed: both heard then)
+    // (by the keys, that come to it only once it can be pressed: both heard then, after one of the hand's that is no answer)
     let at = ask(0.0, 0.0)
     r.t.run_for(700.0)
     r.t.advance(800.0)
     r.t.draw()
+    pressed(key, at + 1460.0)
     let mut turns = 0
     while !rs_key(r, rs_off()).focused {
       turns += 1
@@ -3154,6 +3172,33 @@ test "the key that takes an app off, pressed while the app was at a standstill, 
       n += 1
     }
     if w > 1000.0 { rs_pane(r, false) }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "the key that takes an app off, ready and pressed by what says no time of its own, as what a program made may: it takes the app off, by the hand or by Enter" {
+  for how in ["the hand", "Enter"] {
+    let (r, _) = rs_rig(1280.0, 800.0, 0)
+    rs_pane(r, true)
+    rs_more(r)
+    rs_press(r, rs_word("uninstall"))
+    rs_press(r, "Other")
+    r.t.run_for(ui::move_most_ms + ui::double_click_ms + 100.0)
+    let key = rs_key(r, rs_off()).rect
+    if how == "Enter" {
+      let mut turns = 0
+      while !rs_key(r, rs_off()).focused {
+        turns += 1
+        if turns > 12 { panic("the keys never come to it") }
+        r.t.key_told(ui::key_tab, 0, r.t.time())
+      }
+      r.t.key_told(ui::key_enter, 0, 0.0)
+    } else {
+      for kind in [0, 2] { r.t.touch_at(kind, key.0 + key.2 / 2.0, key.1 + key.3 / 2.0, 0.0) }
+    }
+    if r.told("screen.uninstall").length() != 1 { panic("\{how}: not taken off") }
+    rs_pane(r, false)
     screen_done(r.t)
   }
 }

@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "http"
@@ -411,7 +412,13 @@ fn simulator_empty(result : Result[String,String]) -> Result[String,String] {
   Ok("{}")
 }
 
-// `asked_at`: when the client asked (the monotonic clock), however long it then waited for its turn.
+/// `simulator_screen_request` for a member, by when what they ask was here.
+pub fn ConnectsHandle::simulator_member_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, ask : host_mesh::MemberAsk) -> host_http::Reply {
+  let by = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
+  self.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),by,ask.came_us())
+}
+
+// `asked_at`: when what is asked was here (the monotonic clock), however long it then waited for its turn.
 pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, method : String, uri : String, raw : String, read_only : Bool, by : String, asked_at : Int64) -> host_http::Reply {
   let question = uri.index_of("?")
   let path = if question < 0 { uri } else { uri.slice(0,question) }
@@ -521,7 +528,7 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
     ("POST","screenshot") => done(device.shot(w,stop))
     ("POST","install") => {
       let path = tab_string(args,"path")
-      match simulators.app_work(device.id,false,asked_at,fn() { device.install(w,stop,path,run) }) {
+      match simulators.app_work(device.id,None,fn() { device.install(w,stop,path,run) }) {
         Some(Ok(Some(id))) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
         Some(Ok(None)) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
         Some(Err(e)) => done(Err(e))
@@ -541,7 +548,7 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
           }
         })
       }
-      match if verb == "uninstall" { simulators.app_work(device.id,true,asked_at,act) } else { Some(act()) } {
+      match if verb == "uninstall" { simulators.app_work(device.id,Some(asked_at),act) } else { Some(act()) } {
         Some(Ok(true)) => simulator_response(200,"{}")
         Some(Ok(false)) => screen_admin_error(404,words.tr("station.screen.noApp",[]))
         Some(Err(e)) => done(Err(e))

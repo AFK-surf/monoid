@@ -26,12 +26,15 @@ SESSIONS = "pion/station-host/host_sessions/src/"
 CONNECTS = "pion/station-host/host_connects/src/"
 
 SCREEN_MEMBER = (SESSIONS + "members.pion", [
-    'bits[1] == "screens"', "MemberScreens(MemberScreens::{connects,ask,path,data:owner.data,asked_at:clock_monotonic_us()})",
+    'bits[1] == "screens"', "MemberScreens(MemberScreens::{connects,ask,path,data:owner.data})",
 ])
 SCREEN_POOL = (SESSIONS + "pool.pion", ["Some(MemberScreens(job)) => job.run(w, stop_tok)"])
 SCREEN_REPLY = (SESSIONS + "member_screens.pion", ["let rep = self.read(w,stop)", "self.ask.answer(rep.status"])
 SIM_CALL = (SESSIONS + "member_screens.pion", [
-    "host_connects::simulator_screen_id(parts[2]).is_some()", "self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),name,self.asked_at)",
+    "host_connects::simulator_screen_id(parts[2]).is_some()", "self.connects.simulator_member_request(w,stop,words,ask)",
+])
+SIM_ASKED = (CONNECTS + "simulator_screens.pion", [
+    "self.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),by,ask.came_us())",
 ])
 
 BROWSER_MEMBER = (SESSIONS + "members.pion", [
@@ -53,9 +56,9 @@ SCREEN_MOUNTS = [
     {"fn": "MemberScreens::read", "file": SESSIONS + "member_screens.pion", "prefix": "", "strip": "", "methods": None,
      "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY]},
     {"fn": "ConnectsHandle::simulator_screen_request", "file": CONNECTS + "simulator_screens.pion", "prefix": "", "strip": "",
-     "methods": None, "route_prefix": ("screens",), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL]},
+     "methods": None, "route_prefix": ("screens",), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL, SIM_ASKED]},
     {"fn": "simulator_actions", "file": CONNECTS + "simulator_screens.pion", "prefix": "", "strip": "", "methods": None,
-     "segments": (("screens",), 3, "verb"), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL,
+     "segments": (("screens",), 3, "verb"), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL, SIM_ASKED,
          (CONNECTS + "simulator_screens.pion", ['let verb = parts[3]', 'if parts.length() != 4',
              "simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording,asked_at)"])],
     },
