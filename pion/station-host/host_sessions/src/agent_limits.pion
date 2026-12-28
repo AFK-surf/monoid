@@ -314,6 +314,7 @@ fn feishu_connect_owned_by_starter(
   home_ws : String,
 ) -> Bool {
   if connect_id == "" || connect_id == "chat" { return false }
+  if remote_connect_of(data, connect_id).is_some() { return false }
   match local_connect_of_ws(data, connect_id, want_ws, home_ws) {
     Some(c) if c.kind == "feishu" && c.owner_email != "" => {
       let starter = resolve_session_starter(db, session)
@@ -431,8 +432,17 @@ fn starter_owned_feishu_connects(
   let starter = resolve_session_starter(db, session)
   if starter.email == "" { return out }
   let home_opt = home_ws_opt(home_ws)
+  let remote_hosted : Map[String, Bool] = Map::new()
+  match remote_connects_kept(data) {
+    Obj(fs) => {
+      for kv in fs {
+        if field(kv.1, "station") != "" { remote_hosted.set(kv.0, true) }
+      }
+    }
+    _ => ()
+  }
   for c in host_connects::read_connects_config_path(data) {
-    if remote_connect_of(data, c.id).is_some() { continue }
+    if remote_hosted.contains(c.id) { continue }
     if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && c.owner_email != "" && c.owner_email == starter.email {
       out.push(c)
     }
