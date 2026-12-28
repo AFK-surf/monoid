@@ -155,7 +155,7 @@ fn silent_failed(
       let s = net_apart(owner, key, net_seconds(secs), now_mono_ms)
       net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.silentRetrying")
       engine.app.gen().counters.now = now_ms.to_double()
-      waits_to_retry(engine, db, key, run.turn, net_words(w_opt, owner.data, "station.wait.network"))
+      waits_to_retry(db, key, run.turn, net_words(w_opt, owner.data, "station.wait.network"))
       engine.end_or_owe(key, run.turn, "failed", base_codec::json_str(unread_detail(owner, key, run, "network: " + error_msg)), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(s.to_double()))
       owner.release_slot(key)
       owner.borrow.sync_local_active(owner)
@@ -170,11 +170,15 @@ fn silent_failed(
   }
 }
 
-// What the turn `turn` of `key` waits for as the station tries it again itself, said in `words`. A new conversation that its
-// agent had asked for is asked for no more, nor said as what the turn needs (compacted_often.pion).
-fn waits_to_retry(engine : SessionEngine, db : sql_db::Db, key : String, turn : String, words : String) -> Unit {
-  if asking_turn(db, key, turn) is Ok(Some(row)) { let _ = ask_let_go(db, key, row) }
-  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(words), base_codec::json_bool(false)])
+// What the turn `turn` of `key` waits for as the station tries it again itself, said in `words`. In the same write, a new
+// conversation that its agent had asked for is asked for no more: with the words, it would be read as what the turn needs
+// (compacted_often.pion).
+fn waits_to_retry(db : sql_db::Db, key : String, turn : String, words : String) -> Unit {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if asking_turn(t, key, turn)? is Some(row) { ask_let_go(t, key, row)? }
+    let _ = t.run_outflow_session("UPDATE turns SET wait_for=?2,wait_watch=0 WHERE id=?1", [base_codec::json_str(turn), base_codec::json_str(words)], key)?
+    Ok(())
+  })
 }
 
 // A start whose prompt never went, made again after `secs`, its chat told by `notice`: its messages held until then, and
@@ -203,7 +207,7 @@ fn net_start_again(
   engine.app.gen().counters.now = now_ms.to_double()
   // (waiting; a person's 重试 makes it now, `retry_wait_now`; `network:` is
   // what waiting_timers.pion reads a wait of this kind by, a restart's too)
-  waits_to_retry(engine, db, key, run.turn, net_words(w_opt, owner.data, "station.wait.network"))
+  waits_to_retry(db, key, run.turn, net_words(w_opt, owner.data, "station.wait.network"))
   engine.end_or_owe(key, run.turn, "failed", base_codec::json_str("network: " + error_msg), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
   owner.release_slot(key)
   owner.borrow.sync_local_active(owner)
@@ -235,7 +239,7 @@ fn net_retry_wait(
   keep_start(db, owner, key, run)
   net_tell(w_opt, db, owner, key, run.turn, now_ms)
   engine.app.gen().counters.now = now_ms.to_double()
-  waits_to_retry(engine, db, key, run.turn, net_words(w_opt, owner.data, "station.wait.network"))
+  waits_to_retry(db, key, run.turn, net_words(w_opt, owner.data, "station.wait.network"))
   engine.end_or_owe(key, run.turn, "failed", base_codec::json_str(unread_detail(owner, key, run, "network: " + error_msg)), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
   owner.release_slot(key)
   owner.borrow.sync_local_active(owner)

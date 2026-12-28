@@ -102,16 +102,22 @@ test "a turn that asked and that the station tries again itself is said to need 
     ("overloaded", "cc1", "Server overloaded", TurnFailKind::Overloaded),
     ("credits", "api1", "402 Insufficient credits", TurnFailKind::Other),
   ]
-  for how in ways { for asks in [true, false] {
-    let (key, turn) = ("s-" + how.0 + "-" + asks.to_string(), "t-" + how.0 + "-" + asks.to_string())
+  // (kept: the store does not take that it asks no more. It is not said what it waits for then, or it would need the ask for that)
+  for how in ways { for says in ["asks", "asks-kept", "waits"] {
+    let (asks, kept) = (says != "waits", says == "asks-kept")
+    let (key, turn) = ("s-" + how.0 + "-" + says, "t-" + how.0 + "-" + says)
     fo_seed_session(db, key, "claude", how.1, 0, "NULL", "opus")
     r2_seed_turn(db, key, turn, how.1, "message", 1000L)
-    co_put(db, "UPDATE turns SET declared='waiting',wait_seconds=1,need=?2,wait_for=NULLIF(?3,'') WHERE id=?1", [base_codec::json_str(turn), base_codec::json_str(if asks { "afresh rs-1" } else { "build 42" }), base_codec::json_str(if asks { "" } else { "build 42" })])
+    let said = if asks { ["afresh rs-1", "", "0"] } else { ["build 42", "build 42", "1"] }
+    co_put(db, "UPDATE turns SET declared='waiting',wait_seconds=1,need=?2,wait_for=NULLIF(?3,''),wait_watch=CAST(?4 AS INTEGER) WHERE id=?1", [base_codec::json_str(turn), base_codec::json_str(said[0]), base_codec::json_str(said[1]), base_codec::json_str(said[2])])
     owner.active.set(key, r2_make_run(how.1, turn, [how.1]))
+    let takes = if kept { co_keeps(db, "need") } else { fn() -> Unit { } }
     cac_check(actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(how.2), dir, 2000L, 2000L, fail_kind=how.3), turn + ": tried again")
+    takes()
     let row = dreg_turn_row(db, key, turn)
-    cac_check(text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && is_retrying_wait(row), turn + " waits: " + text_column(row, "detail"))
-    cac_check(text_column(row, "need") == (if asks { "" } else { "build 42" }) && text_column(row, "wait_for") != "" && text_column(row, "wait_for") != "build 42", turn + " needs: " + text_column(row, "need") + ", waits for: " + text_column(row, "wait_for"))
+    cac_check(text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && is_retrying_wait(row) && int_column(row, "wait_watch") == 0L, turn + " waits: " + text_column(row, "detail"))
+    let (needs, waits_for) = (text_column(row, "need"), text_column(row, "wait_for"))
+    cac_check(if kept { needs_afresh(row) && asks_for(row) == "" } else { needs == (if asks { "" } else { "build 42" }) && waits_for != "" && waits_for != "build 42" }, turn + " needs: " + needs + ", waits for: " + waits_for)
   } }
   engine.close()
 }

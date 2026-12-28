@@ -5,6 +5,7 @@
 import "base_codec"
 import "host_runtime"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // The store does not take that what the turn's row says in `part` of an ask is let go of, till what is given back is called.
@@ -161,7 +162,11 @@ test "what a turn read as its station went takes back what it had asked by then,
     let at = runtime + (if notice { ", a notice" } else { "" }) + ", " + noted + (if since { ", asked since" } else { "" }) + (if named { ", named: " } else { ": " })
     let (engine, db, owner, _) = ar_asked(w, "over " + at, runtime)
     cac_check(db.set_busy_timeout_ms(0).is_ok(), "no wait for a lock")
+    // (beside it goes a note that is noted as written, whether it was read or not)
+    let beside = noted == "not read" || (!read && !notice)
+    if beside { cac_check(station_store::set_moved_note(db, CO_KEY, "<chat-moved>moved here</chat-moved>").is_ok(), at + "a note") }
     let line = ar_writes(w, db, owner, 1, notice, at)
+    cac_check(line.contains("moved here") == beside, at + "with the note: " + line)
     let goes = fn() -> Unit { cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1"), at + "handed over") }
     let mark = if runtime == "codex" { mark_known(steer_mark(line), "41", text=codex_text_name(wo_text(line))) } else { steer_mark(line) }
     if noted == "as told" || noted == "not read" { let _ = ar_says(db, owner, false) }
