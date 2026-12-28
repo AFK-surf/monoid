@@ -1,0 +1,127 @@
+import "station_sys"
+
+fn x11_test_dir() -> String {
+  let suffix = match station_sys::random_hex(8) { Ok(s) => s; Err(e) => panic(e) }
+  let path = station_sys::tmpdir() + "/sf-x11-" + suffix
+  debug_assert(station_sys::mkdir_exclusive(path))
+  path
+}
+
+fn x11_check_sentinel(path : String) -> Unit {
+  match station_sys::read_file_strict(path) {
+    Ok(bytes) => debug_assert(bytes.to_string() == "keep")
+    Err(_) => panic("missing sentinel")
+  }
+}
+
+test "X11 cleanup removes hidden and read-only trees and links without touching their targets" (w : World) {
+  station_sys::set_world(w)
+  let root = x11_test_dir()
+  let outside = x11_test_dir()
+  let dir = root + "/browser/session"
+  debug_assert(x11_pool_create_run_dir(root, dir).is_ok())
+  debug_assert(station_sys::write_file_mode(outside + "/sentinel", "keep".to_bytes(), 384))
+  for name in [".config", ".cache", ".local/share", ".mozilla"] {
+    let sub = dir + "/home/" + name
+    debug_assert(station_sys::mkdir_p(sub))
+    debug_assert(station_sys::write_file_mode(sub + "/.state", "data".to_bytes(), 384))
+  }
+  if station_sys::os_name() != "win32" {
+    debug_assert(station_sys::chmod(dir + "/home/.cache", 320))
+    debug_assert(station_sys::symlink(dir + "/missing", dir + "/dangling"))
+    debug_assert(station_sys::symlink(outside, dir + "/external", true))
+  }
+  debug_assert(x11_pool_cleanup_run_dir(w, root, dir, "shutdown").is_ok())
+  debug_assert(station_sys::lstat_raw(dir).is_none())
+  x11_check_sentinel(outside + "/sentinel")
+  debug_assert(x11_pool_cleanup_run_dir(w, root, dir, "shutdown").is_ok(), "already removed")
+  debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), outside, "test").is_ok())
+  debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), root, "test").is_ok())
+}
+
+fn x11_test_failed_start(w : World, root : String, dir : String, owned : Bool) -> Result[Unit, String] {
+  let browser = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic(e) }
+  let ready : Channel[Result[String, String]] = Channel::new(1)
+  let done : Channel[Bool] = Channel::new(1)
+  let result = x11_pool_finish(w, root, dir, owned, Err("startup failed"), browser, ready, done, fn() -> Unit { panic("unexpected shutdown notification") })
+  debug_assert(browser.is_closed())
+  debug_assert(ready.try_recv() is Ok(Some(Err("startup failed"))))
+  debug_assert(done.try_recv() is Ok(None))
+  result
+}
+
+test "X11 cleanup leaves an existing session alone after a name collision" (w : World) {
+  station_sys::set_world(w)
+  let root = x11_test_dir()
+  let dir = root + "/browser/session"
+  debug_assert(station_sys::mkdir_p(dir))
+  debug_assert(station_sys::write_file_mode(dir + "/sentinel", "keep".to_bytes(), 384))
+  let created = x11_pool_create_run_dir(root, dir)
+  debug_assert(created.is_err())
+  debug_assert(x11_test_failed_start(w, root, dir, created.is_ok()).is_ok())
+  x11_check_sentinel(dir + "/sentinel")
+  debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), root, "test").is_ok())
+}
+
+test "X11 cleanup reports a replaced parent and still completes the failed worker" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "win32" {
+    let root = x11_test_dir()
+    let outside = x11_test_dir()
+    let dir = root + "/browser/session"
+    debug_assert(x11_pool_create_run_dir(root, dir).is_ok())
+    debug_assert(station_sys::mkdir_exclusive(outside + "/session"))
+    let sentinel = outside + "/session/sentinel"
+    debug_assert(station_sys::write_file_mode(sentinel, "keep".to_bytes(), 384))
+    debug_assert(station_sys::rmdir(dir) && station_sys::rmdir(root + "/browser"))
+    debug_assert(station_sys::symlink(outside, root + "/browser", true))
+    debug_assert(x11_test_failed_start(w, root, dir, true).is_err())
+    debug_assert(x11_pool_create_run_dir(root, root + "/browser/new").is_err())
+    debug_assert(!fs_exists(w, outside + "/new"))
+    x11_check_sentinel(sentinel)
+    debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), root, "test").is_ok())
+    debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), outside, "test").is_ok())
+  }
+}
+
+test "X11 cleanup resolves the data root before creating a session" (w : World) {
+  station_sys::set_world(w)
+  let raw = x11_test_dir()
+  let root = match x11_pool_resolve_data_root(raw + "/") { Ok(path) => path; Err(e) => panic(e) }
+  debug_assert(Some(root) == station_sys::realpath(raw))
+  debug_assert(x11_pool_resolve_data_root("").is_err())
+  debug_assert(x11_pool_resolve_data_root("/").is_err())
+  debug_assert(x11_pool_resolve_data_root(raw + "/missing").is_err())
+  debug_assert(x11_pool_resolve_data_root(".").unwrap_or("") == station_sys::realpath(".").unwrap_or("missing"))
+  debug_assert(station_sys::mkdir_exclusive(root + "/child"))
+  debug_assert(x11_pool_resolve_data_root(root + "/child/..").unwrap_or("") == root)
+  for invalid in [root + "/", root + "//child", ".", "./child", root + "/child/..", root + "/./child"] {
+    debug_assert(x11_pool_create_run_dir(invalid, invalid + "/browser/session").is_err())
+  }
+  for name in ["", ".", "..", "nested/name", "nested\\name", "../other", "bad\x00name"] {
+    debug_assert(x11_pool_create_run_dir(root, root + "/browser/" + name).is_err())
+  }
+  debug_assert(x11_pool_create_run_dir(root, root + "/other").is_err())
+  debug_assert(!fs_exists(w, root + "/browser") && !fs_exists(w, root + "/child/browser"))
+  let dir = root + "/browser/session"
+  debug_assert(x11_pool_create_run_dir(root, dir).is_ok())
+  debug_assert(x11_pool_cleanup_run_dir(w, root, dir, "shutdown").is_ok())
+  debug_assert(!fs_exists(w, dir))
+  debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), raw, "test").is_ok())
+}
+
+test "X11 cleanup failure at shutdown still notifies the owner and closes done" (w : World) {
+  station_sys::set_world(w)
+  let root = x11_test_dir()
+  let browser = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic(e) }
+  browser.end("tab_closed")
+  let ready : Channel[Result[String, String]] = Channel::new(1)
+  let done : Channel[Bool] = Channel::new(1)
+  let notified = [0]
+  // The remover must refuse the root itself.
+  let cleanup = x11_pool_finish(w, root, root, true, Ok(()), browser, ready, done, fn() -> Unit { notified[0] = notified[0] + 1 })
+  debug_assert(cleanup.is_err() && notified[0] == 1)
+  debug_assert(done.try_recv() is Ok(None))
+  debug_assert(ready.try_recv().is_err() && browser.reason() == "tab_closed")
+  debug_assert(station_sys::rmdir(root))
+}
