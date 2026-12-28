@@ -643,7 +643,7 @@ fn Mesh::race_reconnect(self : Mesh, race : Race, why : String) -> Unit {
   race.reconnected = true
   let own = race.span.own_fn
   own("reconnect_ms", SpanValue::Int(self.now_ms() - race.started_at))
-  self.tell_network_change(why, reconnect=true, target=race.wake_target)
+  self.tell_network_change(why, RelayAsk::Unanswered, target=race.wake_target)
 }
 
 /// The race's relays reconnected `wait_ms` from now (`race_reconnect`) where by then the old link has not answered and

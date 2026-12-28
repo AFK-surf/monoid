@@ -1073,7 +1073,25 @@ impl Inner {
             "iroh.networkChange" => {
                 let Some((endpoint, kept, permit)) = self.endpoint_op(id_of(a)?)? else { return Ok(Answer::json(json!({}))) };
                 let reconnect_relays = a.get("reconnectRelays").and_then(Value::as_bool).unwrap_or(false);
-                let _ = kept.guarded_with(permit, async move { Ok(endpoint.wake(reconnect_relays).await) }).await;
+                // (a link of before the wake did not answer: the relays dialled since it woke are left alone)
+                let spare_since_wake = a.get("spareSinceWake").and_then(Value::as_bool).unwrap_or(false);
+                let _ = kept
+                    .guarded_with(permit, async move {
+                        if reconnect_relays && spare_since_wake {
+                            endpoint.reconnect_relays_from_before_wake().await;
+                        } else {
+                            endpoint.wake(reconnect_relays).await;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                Ok(Answer::json(json!({})))
+            }
+            // The process woke: noted for `spareSinceWake`, nothing looked at or dialled.
+            "iroh.noteWake" => {
+                if let Some((endpoint, _, _)) = self.endpoint_op(id_of(a)?)? {
+                    endpoint.note_wake();
+                }
                 Ok(Answer::json(json!({})))
             }
             "iroh.close" => {
