@@ -835,7 +835,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       Ok(_) => ()
       Err(e) => host_upkeep::station_log_warn(w, "updates", "whether the station updates itself was not settled", [("error", base_codec::json_str(e))])
     }
-    let release_said = start_updates(w,owners,loose,data,app,updates,plane,token,moves.logins)
+    let release_said = start_updates(w,owners,loose,data,app,updates,plane,token,moves.logins,node_lock=Some(actors.node_lock))
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { tracker.enter("updates_changes"); while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } }; tracker.leave("updates_changes") })
     let runtime_logins = moves.logins

@@ -218,6 +218,7 @@ for rel in station/browser-run.mjs "station/stillfail-station-pion$x"; do
   [ -f "$app/$rel" ] && [ -s "$app/$rel" ] || { echo "station-bundle.sh: the release lacks $rel" >&2; exit 1; }
 done
 [ -d "$app/station/skills" ] && [ -n "$(ls -A "$app/station/skills" 2> /dev/null)" ] || { echo "station-bundle.sh: the release lacks station/skills" >&2; exit 1; }
-for rel in NODE_VERSION station/main.js station/admin-cli.js station/pion-rules station/mesh.node; do
+[ ! -e "$app/NODE_VERSION" ] && [ ! -L "$app/NODE_VERSION" ] || { echo "station-bundle.sh: the release must not hold NODE_VERSION (station releases no longer bundle Node)." >&2; exit 1; }
+for rel in station/main.js station/admin-cli.js station/pion-rules station/mesh.node; do
   [ ! -e "$app/$rel" ] && [ ! -L "$app/$rel" ] || { echo "station-bundle.sh: the release holds the retired Node station's $rel. Run pnpm --dir station run build before bundling." >&2; exit 1; }
 done

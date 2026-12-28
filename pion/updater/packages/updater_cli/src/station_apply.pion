@@ -20,9 +20,9 @@ let MKDIR_TIMEOUT_MS : Int64 = 5000L
 let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
 // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
-pub let STATION_APPLY_ABI : Int = 2
-pub let STATION_APPLY_REV : Int = 2
-let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=2;"
+pub let STATION_APPLY_ABI : Int = 3
+pub let STATION_APPLY_REV : Int = 1
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=3;rev=1;"
 let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
 let SERVICE_TEMPLATE_REV_FILE : String = "service-template-rev"
 let SERVICE_TEMPLATE_REV_PREFIX : String = "# STILLFAIL_SERVICE_TEMPLATE_REV="
@@ -1648,7 +1648,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       }
     }
   } else if !updater_sys::exists(join_path(staged, "node")) {
-    // 7-day in-place upgrade compatibility (until 2027-01-03): when NODE_VERSION is absent, fresh installs stay
+    // 7-day in-place upgrade compatibility (until 2027-01-04): when NODE_VERSION is absent, fresh installs stay
     // zero-Node and upgrades best-effort preserve an existing opts.app/node with zero downloads (never exit 75).
     let node_root = join_path(opts.data, "node")
     let staged_node = join_path(staged, "node")
@@ -1677,6 +1677,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
                 }
               }
             } else {
+              let _ = updater_sys::rm_rf(staged_node)
               sa_log(opts, "best-effort preserve legacy node.exe failed")
             }
           } else {
@@ -1746,9 +1747,11 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               if updater_sys::link_or_copy(prev_node_bin, dst_bin) {
                 let _ = updater_sys::set_exec(dst_bin)
               } else {
+                let _ = updater_sys::rm_rf(staged_node)
                 sa_log(opts, "best-effort copy legacy node binary failed")
               }
             } else {
+              let _ = updater_sys::rm_rf(staged_node)
               sa_log(opts, "best-effort create staged node/bin failed")
             }
           }

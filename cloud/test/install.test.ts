@@ -1281,6 +1281,75 @@ test("a Node release updated in place to a release without NODE_VERSION preserve
   }
 });
 
+test("in-place upgrade without NODE_VERSION canonicalizes trailing slashes, relative symlinks, and symlinked data roots and clears partial cp -RP", () => {
+  const cases = [
+    { name: "trailing slash", alias: false, makeTarget: (realData: string) => `${join(realData, "node", "v24.21.0")}/` },
+    { name: "relative symlink", alias: false, makeTarget: () => "../node/v24.21.0" },
+    { name: "symlinked HOME/$cur alias", alias: true, makeTarget: (realData: string) => join(realData, "node", "v24.21.0") },
+  ];
+  for (const tc of cases) {
+    const m = machine();
+    try {
+      const realData = join(m.home, ".stillfail");
+      const realApp = join(realData, "app");
+      const nodeAt = join(realData, "node", "v24.21.0", "bin", "node");
+      mkdirSync(join(realData, "mesh"), { recursive: true });
+      mkdirSync(join(realData, "node", "v24.21.0", "bin"), { recursive: true });
+      mkdirSync(join(realData, "node", "v20.11.0", "bin"), { recursive: true });
+      mkdirSync(join(realApp, "station"), { recursive: true });
+      writeFileSync(join(realData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+      writeFileSync(nodeAt, "#!/bin/sh\necho v24.21.0\n", { mode: 0o755 });
+      writeFileSync(join(realData, "node", "v20.11.0", "bin", "node"), "#!/bin/sh\necho v20.11.0\n", { mode: 0o755 });
+      writeFileSync(join(realApp, "VERSION"), "node-1\n");
+      writeFileSync(join(realApp, "NODE_VERSION"), "24.21.0\n");
+      symlinkSync(tc.makeTarget(realData), join(realApp, "node"));
+      let envHome = m.home;
+      if (tc.alias) {
+        const aliasHome = join(m.root, "alias-home");
+        symlinkSync(m.home, aliasHome);
+        envHome = aliasHome;
+      }
+      const f = feed(m);
+      const res = m.run([], { ...f.serve("mb-canon", null), HOME: envHome }, bundledInstallScript("zh"));
+      assert.equal(res.status, 0, `${tc.name}: ${res.out}`);
+      assert.doesNotMatch(res.said, /releases\/node\//, `${tc.name}: zero Node downloads`);
+      assert.equal(existsSync(join(realApp, "NODE_VERSION")), false, `${tc.name}: NODE_VERSION removed`);
+      assert.ok(lstatSync(join(realApp, "node")).isSymbolicLink(), `${tc.name}: symlink preserved`);
+      assert.ok(existsSync(nodeAt), `${tc.name}: v24.21.0 preserved (not dangling)`);
+      assert.equal(realpathSync(join(realApp, "node")), realpathSync(join(realData, "node", "v24.21.0")), `${tc.name}: target intact`);
+      assert.deepEqual(readdirSync(join(realData, "node")), ["v24.21.0"], `${tc.name}: stale v20.11.0 pruned`);
+    } finally {
+      m.done();
+    }
+  }
+
+  // Fallback cp -R after a partial cp -RP failure must clear $tmp/stillfail/node first (no node/node nesting).
+  const m = machine();
+  try {
+    const data = join(m.home, ".stillfail");
+    const app = join(data, "app");
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    mkdirSync(join(app, "node", "bin"), { recursive: true });
+    mkdirSync(join(app, "station"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(app, "node", "bin", "node"), "#!/bin/sh\necho copied\n", { mode: 0o755 });
+    writeFileSync(join(app, "VERSION"), "node-1\n");
+    writeFileSync(
+      join(m.root, "stub", "cp"),
+      '#!/bin/sh\nif [ "$1" = "-RP" ]; then mkdir -p "$3/partial"; exit 1; fi\nexec /bin/cp "$@"\n',
+      { mode: 0o755 },
+    );
+    const f = feed(m);
+    const res = m.run([], f.serve("mb-cp", null), bundledInstallScript("zh"));
+    assert.equal(res.status, 0, res.out);
+    assert.ok(existsSync(join(app, "node", "bin", "node")), "copied node binary preserved");
+    assert.equal(existsSync(join(app, "node", "node")), false, "no nested app/node/node");
+    assert.equal(existsSync(join(app, "node", "partial")), false, "partial cp -RP output cleared");
+  } finally {
+    m.done();
+  }
+});
+
 test("a station from before the MoonBit station's release (17902afdac's bundled installer) updates to one with no Node: handed to the release's own installer, no Node fetched or linked, the Node before pruned", () => {
   const m = machine();
   const data = join(m.home, ".stillfail");

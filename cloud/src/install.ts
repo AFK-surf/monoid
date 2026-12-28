@@ -915,7 +915,7 @@ fi
 printf '%s\n' "$channel" > "$tmp/stillfail/CHANNEL"
 
 # Current releases carry no NODE_VERSION and no bundled Node: fresh installs stay zero-Node, while in-place upgrades
-# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 2027-01-03.
+# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 2027-01-04.
 # Legacy releases carrying NODE_VERSION keep their runtime in node/v<version> beside the data and link it at <app>/node.
 node_dir=""
 need_put_node=""
@@ -980,24 +980,33 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   take_node
   ln -s "$node_dir" "$tmp/stillfail/node"
 elif [ ! -e "$tmp/stillfail/node" ] && [ ! -L "$tmp/stillfail/node" ] && [ -x "$app/node/bin/node" ]; then
-  # 7-day in-place upgrade compatibility (until 2027-01-03): preserve existing <app>/node with zero downloads
+  # 7-day in-place upgrade compatibility (until 2027-01-04): preserve existing <app>/node with zero downloads
   # so Wave 2's hook .mjs shims continue to run; fresh installs have no <app>/node and stay zero-Node.
   if [ -L "$app/node" ]; then
     prev_node_target=$(readlink "$app/node" 2>/dev/null || true)
     if [ -n "$prev_node_target" ]; then
       ln -s "$prev_node_target" "$tmp/stillfail/node" || true
-      prev_node_clean="\${prev_node_target%/}"
-      case "$prev_node_clean" in
-        "$cur/node"/v[0-9]*)
-          case "\${prev_node_clean#"$cur/node"/}" in
-            */*) ;;
-            *) node_dir="$prev_node_clean" ;;
-          esac
-          ;;
+      case "$prev_node_target" in
+        /*) prev_node_abs=$(cd "$prev_node_target" 2>/dev/null && pwd -P || true) ;;
+        *) prev_node_abs=$(cd "$app/$prev_node_target" 2>/dev/null && pwd -P || true) ;;
       esac
+      cur_node_real=$(cd "$cur/node" 2>/dev/null && pwd -P || true)
+      if [ -n "$prev_node_abs" ] && [ -n "$cur_node_real" ]; then
+        case "$prev_node_abs" in
+          "$cur_node_real"/v[0-9]*)
+            case "\${prev_node_abs#"$cur_node_real"/}" in
+              */*) ;;
+              *) node_dir="$cur/node/\${prev_node_abs#"$cur_node_real"/}" ;;
+            esac
+            ;;
+        esac
+      fi
     fi
   elif [ -d "$app/node" ]; then
-    cp -RP "$app/node" "$tmp/stillfail/node" 2>/dev/null || cp -R "$app/node" "$tmp/stillfail/node" 2>/dev/null || true
+    if ! cp -RP "$app/node" "$tmp/stillfail/node" 2>/dev/null; then
+      rm -rf "$tmp/stillfail/node"
+      cp -R "$app/node" "$tmp/stillfail/node" 2>/dev/null || true
+    fi
   fi
 fi
 # Legacy station runtime Nodes (v[0-9]*) no release runs on any more; preserve station-owned node-v* and global.
