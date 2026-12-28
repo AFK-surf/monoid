@@ -1010,7 +1010,11 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
       let run = marked.run
       let notice_at = marked.at
       let held_turn = marked.held_turn
-      if owner.notices.owed_unread(run) { continue }
+      if owner.notices.owed_unread(run) {
+        // (its row may not say so: notices_rest.pion)
+        if held_turn != "" { let _ = job_runs::opener_owed_rests(job_runs::RunsDb::of(db), key, true, id=run.slice(OWED_RUN.length(), run.length())) }
+        continue
+      }
       if owner.notices.kept_unread(key, run, text, held_turn~) { owner.inbox_changed = true; continue }
       // (one whose row is gone is any other)
       owner.notices.waking = if run.starts_with(KEPT_RUN) { "" } else { run }

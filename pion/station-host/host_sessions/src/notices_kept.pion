@@ -173,10 +173,14 @@ fn InboxNotices::keeps(self : InboxNotices, key : String, text : String, had : O
   }
 }
 
-/// `n` of session `key` stands otherwise than the store has it: written by the next `save_kept`.
+/// `n` of session `key` stands otherwise than the store has it: written by the next `save_kept`. Of what a leader is owed,
+/// whether it rests (notices_rest.pion).
 fn InboxNotices::owe_save(self : InboxNotices, key : String, n : InboxNotice) -> Unit {
-  let k = match n.kept { Some(k) => k; None => return }
-  for i, u in self.unsaved { if u.1.kept is Some(had) && had.id == k.id { self.unsaved[i] = (key, n); return } }
+  if n.kept.is_none() && n.owes.is_none() { return }
+  let same = fn(u : InboxNotice) -> Bool {
+    match (n.kept, n.owes) { (Some(k), _) => u.kept is Some(had) && had.id == k.id; (_, Some(o)) => u.owes is Some(had) && had.id() == o.id(); _ => false }
+  }
+  for i, u in self.unsaved { if u.0 == key && same(u.1) { self.unsaved[i] = (key, n); return } }
   self.unsaved.push((key, n))
 }
 
@@ -211,7 +215,13 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
   let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
-      for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
+      for u in self.unsaved {
+        rows.push(match (u.1.kept, u.1.owes) {
+          (Some(k), _) => kept_put(t, u.0, u.1, k)?
+          (_, Some(o)) => { let _ = job_runs::opener_owed_rests(job_runs::RunsDb::of(t), u.0, u.1.held_turn != "", id=o.id())?; 0L }
+          _ => 0L
+        })
+      }
       Ok(())
     })
   }, wait_ms=wait_ms.to_int())
@@ -389,7 +399,8 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
   if over.length() + back.length() + unsure.length() == 0 { return }
   for n in unsure { if n.kept is Some(k) { k.again = true } }
   for n in back { unsure.push(n) }
-  for n in unsure { if n.kept is Some(k) { k.from(); self.owe_save(key, n) } }
+  // (a turn that had it since its chat was stopped ends its rest: notices_rest.pion)
+  for n in unsure { if n.kept is Some(k) { if n.held_turn != k.turn { n.held_turn = "" }; k.from(); self.owe_save(key, n) } }
   self.drop_notes(over)
   for of in [self.given, self.pending] { notes_less(of, key, over) }
   if away {
@@ -410,8 +421,12 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
 /// The process before said that `text`, which `run` names, was not read: told as new. False: none here is that one.
 fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, held_turn~ : String = "") -> Bool {
   if run == "" { return false }
-  // (its turn, which goes on here, says it)
-  for n in self.given.get(key).unwrap_or([]) { if n.run_said() == run { return true } }
+  for n in self.given.get(key).unwrap_or([]) {
+    if n.run_said() != run { continue }
+    // (its turn says it, but that it rests, which the store did not take: notices_rest.pion)
+    if held_turn != "" && n.held_turn == "" { n.rest_now(); self.owe_save(key, n); self.save_kept() }
+    return true
+  }
   let notes = self.pending.get(key).unwrap_or([])
   for i, n in notes {
     let k = match n.kept { Some(k) => k; None => continue }

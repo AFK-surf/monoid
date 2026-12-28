@@ -107,18 +107,21 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
     }
     let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
     if !again { self.unread.set(id, true) }
-    if self.holds(key, id) { if again { self.mark_again(key, id) } } else if unread_failed(how) { self.failed.set(key, true) }
+    if self.holds(key, id) { self.told_again(key, id, owed_rests(owed), again) } else if unread_failed(how) { self.failed.set(key, true) }
   }
   self.kept_settle(key, fn(k : KeptNotice, held : Bool) -> GivenOver { if k.written && k.turn == turn { unread_went(how, k.name, held) } else { GivenWaits } }, failed=unread_failed(how))
   Ok(())
 }
 
-// The one waiting says that it may have been read, in its place: what is held with it stays so.
-fn InboxNotices::mark_again(self : InboxNotices, key : String, id : String) -> Unit {
+// The one waiting is told again in its place, so what is held with it stays so: whether it rests still (notices_rest.pion),
+// and (`again`) that it may have been read.
+fn InboxNotices::told_again(self : InboxNotices, key : String, id : String, rests : Bool, again : Bool) -> Unit {
   let words = owed_again_words(opener_owed_number(id))
   let notes = self.pending.get(key).unwrap_or([])
   for i in 0..<notes.length() {
-    if notes[i].owes is Some(o) && o.id() == id && !notes[i].text.starts_with(words) { notes[i] = InboxNotice::{ ..notes[i], text: words + notes[i].text } }
+    if !(notes[i].owes is Some(o) && o.id() == id) { continue }
+    if !rests { notes[i].held_turn = "" }
+    if again && !notes[i].text.starts_with(words) { notes[i] = InboxNotice::{ ..notes[i], text: words + notes[i].text } }
   }
 }
 

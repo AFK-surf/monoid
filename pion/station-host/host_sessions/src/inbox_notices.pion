@@ -15,7 +15,8 @@ struct InboxNotice {
   owes : Option[OwedToOpener]
   // (its row in the store: notices_kept.pion)
   kept : Option[KeptNotice]
-  // The failed/cancelled turn that held this notice when it was queued ("" = fresh).
+  // It begins no turn by itself, a person having stopped the chat since it was told: by the turn that had it then, or by none
+  // ("": it does; notices_rest.pion).
   mut held_turn : String
 }
 
@@ -103,6 +104,12 @@ fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
 }
 
 fn InboxNotices::waits_for(self : InboxNotices, key : String) -> Bool { self.pending.get(key) is Some(notes) && notes.length() > 0 }
+
+// Whether any of them begins a turn by itself (notices_rest.pion).
+fn InboxNotices::rouses(self : InboxNotices, key : String) -> Bool {
+  for n in self.pending.get(key).unwrap_or([]) { if n.held_turn == "" { return true } }
+  false
+}
 
 fn InboxNotices::holds(self : InboxNotices, key : String, owed : String) -> Bool {
   for note in self.pending.get(key).unwrap_or([]) { if note.owes is Some(o) && o.id() == owed { return true } }

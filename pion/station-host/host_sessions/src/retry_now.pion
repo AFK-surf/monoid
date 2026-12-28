@@ -62,15 +62,15 @@ fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   }
 }
 
-// What waits for `key`, up to `batch`, held where 取消 left it so and no mark here says it, or where all of it is what it was
-// told before a person stopped it (`only_resting`).
-// Returns `Ok(true)` while held, `Ok(false)` when not stopped so or when new input arrived.
+// What waits for `key`, up to `batch`, held where 取消 left it so and no mark here says it.
+// Returns `Ok(true)` while held, `Ok(false)` when not stopped-while-waiting or when new input arrived.
 fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatch) -> Result[Bool, sql_db::SqlError] {
   if owner.active.contains(key) { return Ok(false) }
   let last = match standing_turn(db, key)? {
-    Some(r) if was_left(r) => r
-    _ => return only_resting(db, owner, key, batch)
+    Some(r) => r
+    None => return Ok(false)
   }
+  if !was_left(last) { return Ok(false) }
   let ref_ = turn_hold_ref_of(last)
   let pending_held = if !ref_.stamped && ref_.turn_id != "" {
     match owner.failover.pending_held_stamps.get(key) {
@@ -97,7 +97,7 @@ fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatc
     }
     if !found {
       for n in owner.notices.pending.get(key).unwrap_or([]) {
-        if n.held_turn != ref_.turn_id && (n.at <= 0L || n.at >= ref_.ended_at) { found = true; break }
+        if n.held_turn == "" && (n.at <= 0L || n.at >= ref_.ended_at) { found = true; break }
       }
     }
     found
@@ -165,8 +165,9 @@ fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   if begins_held(owner, key) || moving_here(owner, key) { return Some(Err(RetryFailedErr::RetryBusy(409, "session is busy"))) }
   match asked {
     Some(any) => if !any { return None }
-    None => match has_pending_delivery_checked(db, key, notices=Some(owner.notices)) {
-      Ok(true) => ()
+    None => match has_pending_delivery_checked(db, key, notices=Some(owner.notices), resting=true) {
+      // (a person asks for what waits: none of it rests any more)
+      Ok(true) => owner.notices.rest(key, false, saved=false)
       Ok(false) => return None
       Err(err) => return Some(Err(RetryFailedErr::RetryTransient(500, err)))
     }
@@ -265,15 +266,15 @@ fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[Strin
   let ask = fn(t : sql_db::Db, back : Bool) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=?1 AND outcome='failed' AND detail='other: stopped while waiting'", [sql_db::row_val(last, "id")], key)?
     if back { let _ = station_store::put_back(t, key, ended=Some(ended))? }
-    // (nor do the notices it held rest any more: notices_rest.pion)
-    notices_held_in_tx(t, key, "")
+    // (nor does what its agent was told before rest any more: notices_rest.pion)
+    notices_rest_in_tx(t, key, rests=false)
   }
   let any = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
     let back = match station_store::aside_gives(t, key, ended) { Ok(b) => b; Err(err) => return Err(err.message) }
-    if !back && !has_pending_delivery_checked(t, key, notices=Some(owner.notices))? { return Ok(false) }
+    if !back && !has_pending_delivery_checked(t, key, notices=Some(owner.notices), resting=true)? { return Ok(false) }
     match ask(t, back) { Ok(_) => Ok(true); Err(err) => Err(err.message) }
   }, fn(err : sql_db::SqlError) -> String { err.message })?
-  if any { owner.notices.rest(key, "", saved=true) }
+  if any { owner.notices.rest(key, false, saved=true) }
   Ok(any)
 }
 

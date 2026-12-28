@@ -176,7 +176,12 @@ fn rests_here(owner : TurnOwner, key : String) -> Bool {
 // to end, no wait and nothing here (`rests_here`), leaves it so.
 fn keeps_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool, sql_db::SqlError] {
   let held = match owner.failed_input.get(key) { Some(newest) => newest; None => return Ok(false) }
-  match pending_newest_for(db, owner, key) { Ok(newest) => Ok(newest == Some(held)); Err((_, why)) => Err(sql_db::sql_error(-1, why)) }
+  match pending_newest_for(db, owner, key) {
+    // (all that waits rests already: notices_rest.pion)
+    Ok(None) => Ok(owner.notices.waits_for(key))
+    Ok(newest) => Ok(newest == Some(held))
+    Err((_, why)) => Err(sql_db::sql_error(-1, why))
+  }
 }
 
 // What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not. `all`: given
@@ -208,13 +213,22 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
 }
 
 // A person's stop is a stop: a change of `key`'s run or an afresh asked before it, or its account's hour that its turn was
-// being stopped for, takes nothing up again (`stop_for_switch_now`, `stop_for_afresh`, hourly_calls.pion).
+// being stopped for, takes nothing up again (`stop_for_switch_now`, `stop_for_afresh`, hourly_calls.pion), and a `-clear`
+// asked before it makes it no less of one (`TurnEnds::cleared`).
 fn goes_on_no_more(owner : TurnOwner, key : String) -> Unit {
   cancel_model_switch(owner,key)
   let _ = owner.switching.remove(key)
   let _ = owner.failover.rate_cap_stops.remove(key)
   match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
   let _ = owner.afresh_pending.remove(key)
+  let _ = owner.failover.turn_ends.cleared.remove(key)
+}
+
+// Whether no person's stop ends `turn`, under way in `key` and stopping: it goes on after it, or its context is cleared.
+fn stopped_for_else(owner : TurnOwner, key : String, turn : String) -> Bool {
+  if owner.switching.get(key) == Some(turn) || owner.failover.turn_ends.cleared.get(key) == Some(turn) { return true }
+  if owner.failover.rate_cap_stops.get(key) is Some(r) && r.0 == turn { return true }
+  match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false }
 }
 
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
@@ -242,11 +256,13 @@ fn stop_session_at(
   // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
   // its login or its folder has none yet: their chat stands by its wait still)
   let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
-  match ended {
-    Some(e) => owner.notices.rest(key, e.turn, saved=true)
-    // (that turn says so as it ends, of what comes till then too: `finish_stopped_with`)
-    None if anyway => ()
-    None => if let Err(e) = notices_rest(db, owner, key) { return Err((500, e.message)) }
+  // (what its agent was told begins nothing there by itself any more: notices_rest.pion. A turn under way says so as it
+  // ends, of what comes till then too, `finish_stopped_with`; the one that ended by this very `-stop` did)
+  let rest = fn() -> Unit {
+    match ended {
+      Some(e) => if !e.told { owner.notices.rest(key, true, saved=true) }
+      None => if !anyway { notices_rest(db, owner, key) }
+    }
   }
   let waited = match ended { Some(e) => Some(e.waited); None => None }
   let drop = fn() -> Result[Bool, (Int, String)] {
@@ -258,6 +274,8 @@ fn stop_session_at(
   if stop_suspended_auth_turn(db, owner, key, now_ms) || stop_pending_connect_settle(db, owner, key, now_ms) {
     cancel_model_switch(owner,key)
     let _ = stop_waits(db, owner, key, anyway=true, ended=waited)
+    // (that start is over whatever the store takes)
+    rest()
     let _ = drop()?
     clear_failed_input(owner, key)
     post_notice()?
@@ -268,6 +286,7 @@ fn stop_session_at(
     Some(run) => {
       let _ = stop_waits(db, owner, key, anyway~, ended=waited)?
       let _ = drop()?
+      rest()
       clear_failed_input(owner, key)
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
@@ -308,6 +327,7 @@ fn stop_session_at(
         None => rests && !stopped_wait && (match keeps_failed(db, owner, key) { Ok(b) => b; Err(e) => return Err((500, e.message)) })
       }
       let dropped = if keep_failed_retry { false } else { drop()? }
+      rest()
       if !keep_failed_retry { clear_failed_input(owner, key) }
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
@@ -403,12 +423,10 @@ fn stop_remote_connect_sessions(
     let mut is_dup = false
     let effects : Array[(String, Bool, Bool, Bool, Option[Int64], Option[String], Bool, Option[(String, Int)])] = []
     let post_jobs : Array[(String, Bool, Bool, Bool, Int)] = []
-    let rests : Map[String, String] = Map::new()
     let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       is_dup = false
       effects.clear()
       post_jobs.clear()
-      rests.clear()
       if hub_inbox_check_dup_tx(t, hub_inbox_key, now_ms, relay_key=hub_relay_key)? {
         is_dup = true
         return Ok(())
@@ -420,7 +438,7 @@ fn stop_remote_connect_sessions(
           Some(_) => ()
           None => return Err(sql_db::sql_error(-1, "unknown session " + key))
         }
-        rests.set(key, notices_rest_in_tx(t, key)?)
+        notices_rest_in_tx(t, key)?
         let active_run = owner.active.get(key)
         let is_active = active_run.is_some()
         let suspended_turn = peek_suspended_turn(owner, key)
@@ -548,7 +566,7 @@ fn stop_remote_connect_sessions(
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
-      owner.notices.rest(key, rests[key], saved=true)
+      owner.notices.rest(key, true, saved=true)
       let _ = stop_put_off_resume(owner, key)
       match suspended_turn {
         Some(_) => {
@@ -643,10 +661,10 @@ fn stop_remote_connect_sessions(
   Ok(())
 }
 
-// `rests`: the turn by which what the station told the chat till now rests ("" none: notices_rest.pion).
-fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64, rests~ : String = "") -> Result[Bool,sql_db::SqlError] {
+// `rests`: what the station told the chat till now rests from here on (notices_rest.pion).
+fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64, rests~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    if rests != "" { notices_held_in_tx(t,key,rests)? }
+    if rests { notices_rest_in_tx(t,key)? }
     post_session_notice_in_tx(t,said,key,"station.notice.stopped",false,at)
   })
 }
@@ -657,8 +675,8 @@ fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64, re
 // `owner`: whose notices are the chat's here, which begin nothing there by themselves any more.
 fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true, owner~ : Option[TurnOwner] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
-  let rests = match owner { Some(_) if say => stands_by(db,key,turn); _ => "" }
-  let rest = fn(saved : Bool) -> Unit { match owner { Some(o) if rests != "" => o.notices.rest(key,rests,saved~); _ => () } }
+  let rests = say && (match owner { Some(o) => o.failover.turn_ends.cleared.get(key) != Some(turn); None => false })
+  let rest = fn(saved : Bool) -> Unit { match owner { Some(o) if rests => o.notices.rest(key,true,saved~); _ => () } }
   let has_open_turn = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     Ok(None) => false
@@ -806,8 +824,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key) || (match station_store::has_pending_db(db,key) { Ok(b) => b; Err(e) => return Err((500,e.message)) })
   let stopped = stop_waits(db,owner,key,held~)?
   if stopped {
-    // (canceled by now: what the store does not take of this is written later)
-    if notices_rest(db,owner,key) is Err(_) { owner.notices.rest(key,text_column(last,"id"),saved=false) }
+    notices_rest(db,owner,key)
     told_session(owner,key)
     if held { hold_now(db,owner,key) }
   }

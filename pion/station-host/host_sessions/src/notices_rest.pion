@@ -1,79 +1,57 @@
 // What the station told a chat before a person stopped it begins no turn there by itself any more. It is not lost: it waits,
 // and goes along once with whatever begins next (a message, a letter, a notice come since, a person's press).
-// - A stop takes effect as the turn under way ends, so what came till then is before it, and so is what was written into that
-//   turn and not read. With no turn under way it takes effect at once.
-// - Each of them says so itself, by the turn its chat stood by as it was stopped (`held_turn`: `InboxNotice`, its row in
-//   `station_notices`, and `opener_owed` for what a leader is owed). So the next turn makes it void, the next stop says it
-//   anew of all that waits then, and one told again, by this process or the next, is no new one.
-// - Nothing else goes by it: not what is handed with a turn, nor whether that turn read it.
+// - A stop takes effect once, as its chat is told so: with a turn under way as that ends, so what came till then is before
+//   it, and so is what was written into that turn and not read; with none at once. A `-stop` done after the turn that ended
+//   by it says nothing anew of what came in between (`TurnEnds::stops_told`), and a `-clear`, which ends a turn that waits
+//   too, is no stop (`TurnEnds::cleared`).
+// - Each of them says so itself (`held_turn`: `InboxNotice`, its row in `station_notices`, and `opener_owed` for what a
+//   leader is owed), by the turn that had it then, or as one that none had: never by the turn its chat stands by, which a
+//   place in its account's queue changes, and which there may be none of.
+// - It rests till it is read, a person asks for what waits, or a turn had it since and did not read it: then it is told as
+//   ever. One given back by a turn that did nothing with it rests on.
+// - What the store does not take of that is in memory as it stands, and written once it does (`save_kept`): no stop waits
+//   for it.
 import "base_codec"
 import "job_runs"
 import "sql_db"
 
-// All that `key` was told and has not read is held by `turn` from here on ("": by none, a person having asked for it), in the
-// transaction of what says so of the chat. `InboxNotices::rest` says it here once that is written.
-fn notices_held_in_tx(t : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+// All that `key` was told and has not read rests from here on, or no more, in the transaction of what says so of the chat.
+// `InboxNotices::rest` says it here once that is written.
+fn notices_rest_in_tx(t : sql_db::Db, key : String, rests~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
   if t.has_schema("table", "station_notices")? && t.has_column("station_notices", "held_turn")? {
-    let _ = t.run("UPDATE station_notices SET held_turn=NULLIF(?2,'') WHERE session=?1", [base_codec::json_str(key), base_codec::json_str(turn)])?
+    let _ = t.run("UPDATE station_notices SET held_turn=" + (if rests { job_runs::HELD_NOW_SQL } else { "NULL" }) + " WHERE session=?1", [base_codec::json_str(key)])?
   }
-  let _ = job_runs::opener_owed_held(job_runs::RunsDb::of(t), key, turn)?
+  let _ = job_runs::opener_owed_rests(job_runs::RunsDb::of(t), key, rests)?
   Ok(())
 }
 
-// `key` is stopped: `notices_held_in_tx` by the turn it stands by, which is given back ("": it had none, nothing to say it by).
-fn notices_rest_in_tx(t : sql_db::Db, key : String) -> Result[String, sql_db::SqlError] {
-  let turn = match standing_turn(t, key)? { Some(last) => text_column(last, "id"); None => "" }
-  if turn != "" { notices_held_in_tx(t, key, turn)? }
-  Ok(turn)
+// It rests from now on, by the turn that has it.
+fn InboxNotice::rest_now(self : InboxNotice) -> Unit {
+  self.held_turn = match self.kept { Some(k) if k.turn != "" => k.turn; _ => job_runs::HELD_BY_NONE }
 }
 
-// `saved`: `notices_held_in_tx` wrote so.
-fn InboxNotices::rest(self : InboxNotices, key : String, turn : String, saved~ : Bool) -> Unit {
+// `saved`: `notices_rest_in_tx` wrote so.
+fn InboxNotices::rest(self : InboxNotices, key : String, rests : Bool, saved~ : Bool) -> Unit {
   for of in [self.pending, self.given] {
     for n in of.get(key).unwrap_or([]) {
-      n.held_turn = turn
-      if n.kept is Some(k) && !(saved && self.held_col_ready && k.row > 0L) { self.owe_save(key, n) }
+      let was = n.held_turn
+      if rests { n.rest_now() } else { n.held_turn = "" }
+      let has = saved && (match n.kept { Some(k) => self.held_col_ready && k.row > 0L; None => true })
+      if !has && n.held_turn != was { self.owe_save(key, n) }
     }
   }
   self.save_kept()
 }
 
-// `key` is stopped with no turn of it under way: written now, or the stop refused. But one kept till something is there (its
-// login looked at, its connection set up) is over all the same: said here alone then, and written as the store takes changes.
-fn notices_rest(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit, sql_db::SqlError] {
-  match db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] { notices_rest_in_tx(t, key) }) {
-    Ok(turn) => owner.notices.rest(key, turn, saved=true)
-    Err(err) => {
-      let kept = match owner.failover.turn_ends.pending_connect_settle.get(key) { Some(p) => p.run.turn; None => peek_suspended_turn(owner, key).unwrap_or("") }
-      if kept == "" { return Err(err) }
-      owner.notices.rest(key, kept, saved=false)
-    }
-  }
-  Ok(())
+// `key` is stopped, or its own try called off, with no turn of it under way to say so as it ends.
+fn notices_rest(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  let written = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { notices_rest_in_tx(t, key) })
+  owner.notices.rest(key, true, saved=written.is_ok())
 }
 
-// The turn `key` stands by ("" none), `at` where that is not read now.
-fn stands_by(db : sql_db::Db, key : String, at : String) -> String {
-  match standing_turn(db, key) { Ok(Some(last)) => text_column(last, "id"); Ok(None) => ""; Err(_) => at }
-}
-
-// Whether `note`, which waits for `key`, begins no turn there by itself: from before a person stopped the chat, which nothing
-// has begun in since.
-fn note_rests(db : sql_db::Db, key : String, note : InboxNotice) -> Result[Bool, sql_db::SqlError] {
-  if note.held_turn == "" { return Ok(false) }
-  match standing_turn(db, key)? {
-    // (one whose stop was refused goes on with it, as its wait says)
-    Some(last) if text_column(last, "id") == note.held_turn => Ok(!is_waiting_in_db(db, key)?)
-    Some(_) => Ok(false)
-    // (it was stopped on another station, and came here without its turns: move_zero_file.pion)
-    None => Ok(true)
-  }
-}
-
-// Whether all there is to give `key` is such notices.
-fn only_resting(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatch) -> Result[Bool, sql_db::SqlError] {
-  let waits = owner.notices.pending.get(key).unwrap_or([])
-  if waits.length() == 0 || !batch.only_notices() || batch.behind.length() > 0 || batch.has_deferred_human { return Ok(false) }
-  for n in waits { if n.held_turn != waits[0].held_turn { return Ok(false) } }
-  note_rests(db, key, waits[0])
+// Whether `owed`, as it is kept, rests, or does once the turn that has it is over with it unread: not where that turn had it
+// only since.
+fn owed_rests(owed : base_codec::Json) -> Bool {
+  let (held, by) = (field(owed, "held_turn"), owed_had_by(owed))
+  held != "" && (by == "" || by == held)
 }

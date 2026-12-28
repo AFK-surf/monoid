@@ -198,7 +198,7 @@ fn plugin_chat_said(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, n
     Wake(session, plugin, text) => {
       if !tools.bound.may_wake(session, plugin, text) { return false }
       // (one waiting already is that one)
-      if note_waits(db, owner, session, text) { return false }
+      if note_waits(owner, session, text) { return false }
       match owner.notices.push(db, session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
     }
   }
@@ -223,7 +223,7 @@ fn plugin_chat_bound(db : sql_db::Db, tools : host_plugins::PluginTools, b : hos
 fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Unit {
   match word {
     Wake(session, plugin, text) => match plugin_tools_of(owner) {
-      Some(t) if t.bound.may_wake(session, plugin, text) && !note_waits(db, owner, session, text) => owner.notices.keep(session, text, now_ms)
+      Some(t) if t.bound.may_wake(session, plugin, text) && !note_waits(owner, session, text) => owner.notices.keep(session, text, now_ms)
       _ => ()
     }
     _ => { let _ = plugin_chat_said(db, owner, word, now_ms) }
@@ -233,10 +233,10 @@ fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginCh
 // Whether `text` waits for `session`'s agent, given to no turn yet. One a running turn was written is none: its agent
 // may have read what it was woken for already, and would never hear of what came since. Nor is one from before a person
 // stopped the chat, which begins nothing there any more (notices_rest.pion): what rings since takes its place.
-fn note_waits(db : sql_db::Db, owner : TurnOwner, session : String, text : String) -> Bool {
+fn note_waits(owner : TurnOwner, session : String, text : String) -> Bool {
   for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) {
     if note.text != text { continue }
-    if note_rests(db, session, note) is Ok(false) { return true }
+    if note.held_turn == "" { return true }
     let _ = unwake(owner, session, fn(waits) { waits == text })
     return false
   }

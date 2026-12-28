@@ -59,12 +59,14 @@ fn OoStation::cut(self : OoStation, w : World, turn : String) -> OoStation {
   next
 }
 
-fn OoStation::looked(self : OoStation) -> Unit {
-  match self.owner.failover.held_runners.get("p") { Some(h) => h.due = self.owner.mono_ms(); None => () }
+fn OoStation::looked(self : OoStation) -> Unit { oo_looked(self.db, self.owner, "p") }
+
+fn oo_looked(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  match owner.failover.held_runners.get(key) { Some(h) => h.due = owner.mono_ms(); None => () }
   let asked : Array[HeldEndJob] = []
   let log = fn(why : String) -> Unit { panic(why) }
-  let _ = written_held_tick(self.db, self.owner, fn(j : HeldEndJob) -> Bool { asked.push(j); true }, log)
-  for j in asked { debug_assert(j.end() && written_held_ended(self.db, self.owner, j.key, j.id, true, match j.look { Some(l) => l.run(); None => Map::new() }, log)) }
+  let _ = written_held_tick(db, owner, fn(j : HeldEndJob) -> Bool { asked.push(j); true }, log)
+  for j in asked { debug_assert(j.end() && written_held_ended(db, owner, j.key, j.id, true, match j.look { Some(l) => l.run(); None => Map::new() }, log)) }
 }
 
 test "opener_owed: one read by a turn still under way is not said again as the station starts anew" (w : World) {

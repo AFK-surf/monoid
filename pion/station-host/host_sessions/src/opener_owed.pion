@@ -112,7 +112,7 @@ fn owed_count(owed : base_codec::Json, name : String) -> Int { match prop(owed,n
 fn owed_more(owed : base_codec::Json) -> Int { owed_count(owed,"more") }
 
 // What goes with one as another station is asked to take it over: how often it was handed to a turn, whether one may have
-// read it, how many stations had it, and the turn its leader stood by as it was stopped with this one told already.
+// read it, how many stations had it, and that it rests (notices_rest.pion).
 fn owed_carried(owed : base_codec::Json) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   for name in ["more","tries","over"] { if owed_count(owed,name) > 0 { out.push((name,base_codec::json_int(owed_count(owed,name)))) } }
@@ -179,15 +179,22 @@ fn owed_again_said(owed : base_codec::Json) -> Bool { prop(owed,"again") is Num(
 // `owed` as it is kept once it is not handed to a turn any more.
 fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
-  for name in ["id","parent","state","words","at","more","tries","over","held_turn"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
+  for name in ["id","parent","state","words","at","more","tries","over"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
+  if owed_rests(owed) { out.push(("held_turn",prop(owed,"held_turn"))) }
   if again || owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
   base_codec::json_obj(out)
+}
+
+// The turn that has it: handed to that, or written into it ("" none).
+fn owed_had_by(owed : base_codec::Json) -> String {
+  let unread = owed_written_in(owed)
+  if unread == "" { field(prop(owed,"given"),"turn") } else { unread }
 }
 
 fn owed_given_over(db : sql_db::Db, notices : InboxNotices, parent : String, owed : base_codec::Json) -> GivenOver {
   let given = prop(owed,"given")
   let unread = owed_written_in(owed)
-  let turn = if unread == "" { field(given,"turn") } else { unread }
+  let turn = owed_had_by(owed)
   if turn == "" { return GivenNone }
   if notices.looked_in.contains(parent) { return GivenWaits }
   match db.first("SELECT ended_at,COALESCE(detail,'') AS detail FROM turns WHERE id=?1",[base_codec::json_str(turn)]) {
@@ -242,8 +249,11 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
   Ok(())
 }
 
-// Whether leader `parent` here is owed anything still.
-fn leader_owed(db : sql_db::Db, parent : String) -> Result[Bool,sql_db::SqlError] { Ok(job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)?.length() > 0) }
+// Whether leader `parent` here is owed anything still that begins a turn there (`owed_rests`).
+fn leader_owed(db : sql_db::Db, parent : String) -> Result[Bool,sql_db::SqlError] {
+  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)? { if !owed_rests(r.1) { return Ok(true) } }
+  Ok(false)
+}
 
 fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, how : UnreadTurn) -> Unit {
   let gone = how is UnreadGone(_)

@@ -443,10 +443,9 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = No
       put_waiting_aside(t, owner, key, ended_at)?
       // (nor is it given back as its process ends)
       written_steers_let_go(t, key)?
-      if target_id != "" && held_stamp_columns_ready_in_tx(t, need_notices=true)? {
+      if target_id != "" && held_stamp_columns_ready_in_tx(t)? {
         stamp_turn_held_in_tx(t, key, target_id)?
         stamp_pending_letters_in_tx(t, key, target_id)?
-        stamp_pending_notices_in_tx(t, key, target_id, ended_at)?
       }
     }
     Ok(ended)
@@ -673,9 +672,10 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   owner.retries.mid_waits.min_delay_ms(now_mono_ms, best)
 }
 
-// Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`.
-fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Result[Bool, String] {
-  if notices is Some(n) && n.waits_for(key) { return Ok(true) }
+// Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`. `resting`: what
+// begins no turn there by itself too (notices_rest.pion), for a turn under way, or a person who asks.
+fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None, resting~ : Bool = false) -> Result[Bool, String] {
+  if notices is Some(n) && (n.rouses(key) || (resting && n.waits_for(key))) { return Ok(true) }
   match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
@@ -685,8 +685,8 @@ fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[
 
 // Whether `key` has input still to deliver: a message or letter in the store, or a notice told to it (`owner.notices`,
 // which the station alone keeps: actor.ts `notices`).
-fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Bool {
-  match has_pending_delivery_checked(db, key, notices) { Ok(b) => b; Err(_) => false }
+fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None, resting~ : Bool = false) -> Bool {
+  match has_pending_delivery_checked(db, key, notices, resting~) { Ok(b) => b; Err(_) => false }
 }
 
 // Evaluates a due `rate_limit:*` refill wait anchored on `last.ended_at` (falling back to `now_ms` only when missing).
@@ -861,7 +861,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     // (the end of the turn that waits is not written yet, owed_ends.pion, or what its agent was given not noted,
     // owed_given.pion: the same wait, right after it)
     if e.owed.by.contains(key) || e.owed.owes_given(key) { put_off(""); continue }
-    let waits = said || owner.notices.waits_for(key)
+    let waits = said || owner.notices.rouses(key)
     if waits && !held_unanswered(owner, key) && model_input(db, owner, key) { clear_failed_input(owner, key) }
     // (a turn cut off that has not gone on yet: tried again, what waits for its chat with it)
     match crash_wait_stands(db, key) {
@@ -922,7 +922,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     OwnTurn::Gone => { wait_let_go(owner, key); return }
   }
   // (it goes first, but for what is held for this very wait: not read now, neither goes)
-  if cap_takes_place(Some(intent), said) && gives_now(db, owner, key, said || owner.notices.waits_for(key)) && !held_for_retry_wait(db, owner, key) { return }
+  if cap_takes_place(Some(intent), said) && gives_now(db, owner, key, said || owner.notices.rouses(key)) && !held_for_retry_wait(db, owner, key) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }
