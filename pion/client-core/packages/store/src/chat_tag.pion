@@ -676,8 +676,23 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_tag_archive" => chat_index_covers(Some(ddl), ["archived_mark"])
     "chat_recent" => ddl.contains("WHERE archived = 0")
     "chat_marks" => ddl.contains("coalesce(led, 0) = 0")
+    "chat_client" => chat_client_index_ok(ddl)
     _ => true
   }
+}
+
+/// Whether `ddl` defines the `chat_client` partial covering index `(station, client_key) WHERE client_key IS NOT NULL`
+/// with no extra filter such as `archived`.
+pub fn chat_client_index_ok(ddl : String) -> Bool {
+  let raw = spaced(sqlite_kept_ddl(ddl))
+  let sb = StringBuilder::new()
+  let bytes = raw.to_bytes()
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int()
+    sb.write_byte(if c >= 65 && c <= 90 { (c + 32).to_byte() } else { bytes[i] })
+  }
+  let s = sb.to_string()
+  s.contains("(station, client_key)") && s.ends_with(" where client_key is not null") && !s.contains("archived")
 }
 
 /// The indexes of `names` (by `include`) missing or in `outdated`: made now (dropping any old version first) where

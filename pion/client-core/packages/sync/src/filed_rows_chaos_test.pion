@@ -81,7 +81,7 @@ enum FcCmd {
   Advance(Int)
 }
 
-let FC_SORTS : Array[String] = ["null", "\"created:asc\"", "\"created:desc\"", "\"active:asc\"", "\"active:desc\"", "\"status\""]
+let FC_SORTS : Array[String] = ["null", "\"created:asc\"", "\"created:desc\"", "\"updated:asc\"", "\"updated:desc\"", "\"status\""]
 
 let FC_FILTERS : Array[(String, base_codec::Json)] = [
   ("unread", base_codec::json_bool(true)), ("mine", base_codec::json_bool(true)), ("tag", base_codec::json_str("bug")),

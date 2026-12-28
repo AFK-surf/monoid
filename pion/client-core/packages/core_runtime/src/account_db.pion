@@ -296,7 +296,8 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
   }
   let recent = objects.get("chat_recent").unwrap_or("")
   let marks_sql = objects.get("chat_marks").unwrap_or("")
-  if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
+  let client_sql = objects.get("chat_client").unwrap_or("")
+  if recent.contains("WHERE archived = 0") && store::chat_client_index_ok(client_sql) &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
     acct.db.verified_tables.set("chat_marks", true)
     acct.db.verified_tables.set("chat_client", true)
@@ -333,7 +334,7 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
       // `ensure_chat_indexes_later` replaces them immediately on empty tables or defers them on populated tables)
       let known : Map[String, Bool] = Map::new()
       if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
-      if objects.get("chat_client").is_some() {
+      if store::chat_client_index_ok(client_sql) {
         known.set("chat_client", true)
         acct.db.verified_tables.set("chat_client", true)
       }
