@@ -412,7 +412,7 @@ pub fn share_entry(src : sfbase::Source, at : sfbase::DriveAt, e : core_bus::Typ
 ///|
 /// A file of the drive sent by AirDrop to a device nearby (a Mac whose app carries it): read whole through the core as
 /// 分享 reads it, then handed to the host, which looks for the devices to send to (sfbase's airdrop_send_bytes).
-pub fn airdrop_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEntry) -> Unit {
+pub fn airdrop_entry(src : sfbase::Source, at : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Unit {
   let root = at.root.unwrap_or("")
   let all = collections::bytes_buf_new_with_capacity(if e.size > 0.0 { e.size.to_int() } else { 0 })
   sfbase::drive_fetch(src, at.station, root, sfbase::dv_join(at.path, e.name), fn(b) {
