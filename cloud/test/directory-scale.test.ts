@@ -3,9 +3,11 @@
 // a Directory of its own that SQLite keeps no statistics of and on one it does (ANALYZE), as it may read them in another
 // way: what the call leaves is the same, and SQLite reads no more rows for it (its own count: test/worker.ts `readsOf`).
 // What a call has to go through one by one (the kicks due) costs as many rows for each, however many there are.
+// And what it leaves is the same on one still without the indexes it is given once it started (src/directory/indexes.ts).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test, { after, before, describe } from "node:test";
+import { LATE_INDEXES } from "../src/directory/indexes.ts";
 import { harness } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 
@@ -40,9 +42,10 @@ describe("a call reads no more as the rows of others grow", () => {
 
   async function flat(title: string, { others, own = [], call, left, answer }: Case): Promise<void> {
     const grown: string[] = [];
-    for (const statistics of ["no statistics", "ANALYZE"]) {
-      const directory = await h.object("DIRECTORY", `${title} (${statistics})`);
+    for (const store of ["no statistics", "ANALYZE", "no late index"]) {
+      const directory = await h.object("DIRECTORY", `${title} (${store})`);
       await directory.sqlBatch([
+        ...(store === "no late index" ? LATE_INDEXES.map(([name]): Statement => [`DROP INDEX ${name}`]) : []),
         ...["ann", "bob", "cat"].map((sub): Statement => ["INSERT INTO users (sub, email, email_lower, name, created_at) VALUES (?, ?, ?, ?, 1)", sub, `${sub}@example.test`, `${sub}@example.test`, sub]),
         ["INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w', 'W', 'ann', 1)"],
         ["INSERT INTO members (workspace, sub, role, added_at) VALUES ('w', 'ann', 'owner', 1)"],
@@ -57,17 +60,17 @@ describe("a call reads no more as the rows of others grow", () => {
           ...own,
         ]);
         from = n;
-        if (statistics === "ANALYZE") await directory.sqlRun("ANALYZE");
+        if (store === "ANALYZE") await directory.sqlRun("ANALYZE");
         const said = await directory.readsOf(...call(n));
         answer?.(said.answer, n);
-        for (const [query, rows] of left(n)) assert.deepEqual(await directory.sqlRows(query), rows, `${statistics}, ${n} of others: ${query}`);
+        for (const [query, rows] of left(n)) assert.deepEqual(await directory.sqlRows(query), rows, `${store}, ${n} of others: ${query}`);
         const of = new Map<string, number>();
         for (const { sql, rows } of said.reads) of.set(sql, (of.get(sql) ?? 0) + rows);
         reads.push(of);
       }
       const total = reads.map((of) => [...of.values()].reduce((a, b) => a + b, 0));
-      if (total.every((rows) => rows <= total[0]!)) continue;
-      grown.push(`${statistics}: ${total.join(", ")} rows read with ${SIZES.join(", ")} of others`);
+      if (store === "no late index" || total.every((rows) => rows <= total[0]!)) continue;
+      grown.push(`${store}: ${total.join(", ")} rows read with ${SIZES.join(", ")} of others`);
       for (const [sql, rows] of reads.at(-1)!) if (rows > (reads[0]!.get(sql) ?? 0)) grown.push(`  ${reads[0]!.get(sql) ?? 0} -> ${rows}: ${sql}`);
     }
     assert.ok(grown.length === 0, grown.join("\n"));

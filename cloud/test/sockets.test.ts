@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ulid } from "ulid";
 import { harness } from "./harness.ts";
+import { FROM_BEFORE_LATE, LATE_NAMES } from "./late-indexes-fixture.ts";
 import type { Tokens } from "../src/auth.ts";
 
 // Where devices' events sockets and stations' presence sockets are held (directory.ts `sockets`): on their own objects
@@ -112,6 +113,86 @@ test("sockets are held on their objects, which a change in the Directory reaches
     // A revocation reaches the station before the change answers: no barrier, a pong right after the answer.
     assert.equal((await alice("PATCH", `/v1/workspaces/${w}/members/${bob}`, { role: "admin" })).status, 200);
     assert.ok((await presence.now()).some((f) => f.type === "revoke" && f.id === bob));
+  } finally {
+    await h.close();
+  }
+});
+
+/** The Directory as from before its late indexes (src/directory/indexes.ts), started again by the release that brings them. */
+async function fromBeforeLate(h: Harness) {
+  await (await directory(h)).sqlBatch(FROM_BEFORE_LATE.map((sql) => [sql]));
+  await (await directory(h)).evict().catch(() => {});
+  const dir = await directory(h);
+  return {
+    dir,
+    /** Those there, in the order they were made. */
+    made: async () => ((await dir.sqlRows("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY rowid")) as { name: string }[]).map((r) => r.name).filter((name) => LATE_NAMES.includes(name)),
+    /** A minute on for them, each begun a minute earlier; and when the alarm for the next is due then. */
+    minuteOn: () => dir.sqlRun("UPDATE migrations SET at = at - 60 WHERE name LIKE 'index:%'"),
+    inAMinute: (h.now() + 60) * 1000,
+  };
+}
+
+test("a member removed while a Directory from before is given its late indexes is out before the removal answers, at each of them", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station, bob } = await setUp(h);
+    const presence = await connect(h, station);
+    await presence.take();
+    const { dir, made, minuteOn, inAMinute } = await fromBeforeLate(h);
+    assert.deepEqual([await made(), await dir.alarmAt()], [[], inAMinute], "none as it starts");
+    for (const n of LATE_NAMES.keys()) {
+      await minuteOn();
+      const [told, { failed, next }] = await Promise.all([
+        alice("DELETE", `/v1/workspaces/${w}/members/${bob}`).then(async (answer) => {
+          assert.equal(answer.status, 200);
+          return presence.now();
+        }),
+        dir.ring(),
+      ]);
+      assert.ok(told.some((f) => f.type === "revoke" && f.id === bob), `the ${n + 1}th`);
+      assert.deepEqual([await made(), failed, next], [LATE_NAMES.slice(0, n + 1), null, n + 1 < LATE_NAMES.length ? inAMinute : null]);
+      assert.equal((await alice("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("a revocation that waits to be sent again goes before the next late index", async () => {
+  const h = await harness();
+  try {
+    const { alice, w, station, bob } = await setUp(h);
+    const presence = await connect(h, station);
+    await presence.take();
+    const { dir, made, minuteOn } = await fromBeforeLate(h);
+    await dir.failTo(`station ${station.id}`);
+    assert.equal((await alice("DELETE", `/v1/workspaces/${w}/members/${bob}`)).status, 200);
+    await dir.failTo();
+    await dir.sqlRun("UPDATE outbox SET next_at = 0");
+    await minuteOn();
+    await dir.holdSend(`station ${station.id}`);
+    const ringing = dir.ring();
+    await dir.sendHeld();
+    assert.deepEqual(await made(), []);
+    await dir.letSend();
+    await ringing;
+    assert.deepEqual(await made(), LATE_NAMES.slice(0, 1));
+    assert.ok((await presence.now()).some((f) => f.type === "revoke" && f.id === bob));
+  } finally {
+    await h.close();
+  }
+});
+
+test("an alarm that fails at what it does for others makes the next late index all the same", async () => {
+  const h = await harness();
+  try {
+    const { dir, made, minuteOn, inAMinute } = await fromBeforeLate(h);
+    await minuteOn();
+    await dir.sqlRun("ALTER TABLE activity_push RENAME TO away");
+    const { failed, next } = await dir.ring();
+    assert.match(failed, /activity_push/);
+    assert.deepEqual([await made(), next], [LATE_NAMES.slice(0, 1), inAMinute]);
   } finally {
     await h.close();
   }

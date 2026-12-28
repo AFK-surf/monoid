@@ -32,6 +32,7 @@ import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } fr
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
+import { DirectoryIndexes } from "./directory/indexes";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
@@ -76,6 +77,7 @@ export class CoreDirectory extends DurableObject<Env> {
   #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
+  #indexes: DirectoryIndexes;
   protected readonly enterprise: DirectoryEnterprise;
 
   protected createEnterprise(db: DirectoryDb, host: DirectoryHost): DirectoryEnterprise {
@@ -198,7 +200,9 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#hub = new DirectoryHub(this.#db, host);
     this.enterprise = db.enterprise = this.createEnterprise(db, host);
 
-    initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() }, (db) => this.enterprise.initSchema(db));
+    const left = initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() }, (db) => this.enterprise.initSchema(db));
+    this.#indexes = new DirectoryIndexes(this.#db, host, left);
+    if (left.length > 0) void ctx.blockConcurrencyWhile(() => this.#indexes.arm());
     if (sockets.where(env) === "objects") this.handOff();
     // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
     const ends = this.enterprise.earliestExpiry(db);
@@ -303,8 +307,13 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#sockets.webSocketError(ws);
   }
 
-  alarm(): Promise<void> {
-    return this.#sockets.alarm((now) => this.sweep(now));
+  async alarm(): Promise<void> {
+    try {
+      await this.#sockets.alarm((now) => this.sweep(now));
+    } finally {
+      // (after what waits to be delivered: an index holds everything up while it is made)
+      await this.#indexes.alarm();
+    }
   }
 
   // ── accounts and workspaces ─────────────────────────────────────────────

@@ -686,6 +686,17 @@ export class Directory extends ProductionDirectory {
     new ProductionDirectory(this.ctx, this.env);
     await this.ctx.blockConcurrencyWhile(async () => {});
   }
+  /** This object ended, as by a deploy: the next call (by a new stub) starts another on what it keeps. */
+  evict(): void {
+    this.ctx.abort("test-evict");
+  }
+  /** The alarm gone off, as the platform has it go off (none is set until something sets one): what failed, and when the
+   * next is set for. */
+  async ring(): Promise<{ failed: string | null; next: number | null }> {
+    await this.ctx.storage.deleteAlarm();
+    const failed = await this.alarm().then(() => null, String);
+    return { failed, next: await this.ctx.storage.getAlarm() };
+  }
   /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
   stationViewsPlan(workspaces: string[]): string[] {
     const [sql, args] = stationViewsQuery(workspaces, this.enterprise.hasOrgSchema);

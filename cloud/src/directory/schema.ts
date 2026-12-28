@@ -3,10 +3,14 @@ import { nowSeconds } from "../auth";
 import { MESH_RELAY_TABLES } from "../mesh-relay-registry";
 import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
+import { indexesLeft, type LateIndex } from "./indexes";
 import { feedbackChatWorkspace } from "./types";
 
-/** Sets up Durable Object SQLite tables and forward-only column migrations. */
-export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): void {
+/**
+ * Sets up Durable Object SQLite tables and forward-only column migrations, as the object starts: every call waits for it.
+ * Answers the indexes left to make after it (indexes.ts), where a new one on a table that has rows goes too.
+ */
+export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): LateIndex[] {
   db.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -288,47 +292,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     CREATE INDEX IF NOT EXISTS stations_by_version ON stations (version, id) WHERE version IS NOT NULL;
     CREATE INDEX IF NOT EXISTS invitations_by_expires ON invitations (expires_at);
   `);
-  // Rows found by something other than their key, or dropped once old: each along an index, as without one a call walks
-  // the rows of every account and workspace there are, and everyone else's calls wait for it
-  // (test/directory-scale.test.ts). With each, the statement that goes by it and what keeping it writes.
-  db.ctx.storage.sql.exec(`
-    -- stations.ts revoke, those past REVOCATION_DAYS: an entry a revocation, moved as it is made again.
-    CREATE INDEX IF NOT EXISTS revocations_by_at ON revocations (at);
-    -- stations.ts rigsGone, a person's unused rig tokens; workspaces.ts remove, a workspace's all: an entry a token.
-    CREATE INDEX IF NOT EXISTS enrollments_by_creator ON enrollments (workspace, created_by, rig);
-    -- members.ts deleteAccount, what an account leaves. An entry a new device (seen again, it stays), a request to be
-    -- let into a lock, a report from an account, an admin key until it is revoked (admin.ts #activeAdminKeys counts those).
-    CREATE INDEX IF NOT EXISTS devices_by_user ON devices (sub);
-    CREATE INDEX IF NOT EXISTS lock_requests_by_user ON lock_requests (sub);
-    CREATE INDEX IF NOT EXISTS feedback_by_account ON feedback (account) WHERE account IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS admin_keys_by_creator ON admin_keys (created_by) WHERE revoked_at IS NULL;
-    -- stations.ts dropPush, a browser's subscription with every account: an entry each, none for an app's token.
-    CREATE INDEX IF NOT EXISTS push_by_endpoint_alone ON push (endpoint) WHERE endpoint IS NOT NULL;
-    -- workspaces.ts upsertUser, who an account invited: an entry an invitation.
-    CREATE INDEX IF NOT EXISTS invitations_by_creator ON invitations (created_by, expires_at);
-    -- referrals.ts claim, whether an account enrolled a whole station: an entry a station, none for a rig.
-    CREATE INDEX IF NOT EXISTS station_members_by_enroller ON station_members (enrolled_by) WHERE rig IS NULL;
-    -- workspaces.ts joinBySignIn and hub.ts, the workspaces with each turned on: an entry for those alone.
-    CREATE INDEX IF NOT EXISTS workspaces_sign_in_joins ON workspaces (sign_in_joins) WHERE sign_in_joins = 1;
-    CREATE INDEX IF NOT EXISTS workspaces_hub_enabled ON workspaces (hub_enabled) WHERE hub_enabled = 1;
-    -- admin.ts noteOperator, those not seen for a week, and #operators, the others: an entry an operator, moved hourly.
-    CREATE INDEX IF NOT EXISTS operators_by_seen ON operators (seen_at, sub);
-    -- l4es.ts sealLegacy and the start's look for one (directory.ts): an entry for a token not sealed yet, none once it is.
-    CREATE INDEX IF NOT EXISTS workspace_l4es_unsealed ON workspace_l4es (workspace) WHERE token NOT LIKE 'sealed1:%';
-    -- l4es.ts retired, the oldest first: an entry a token until L4ES took it back.
-    CREATE INDEX IF NOT EXISTS l4es_retired_by_at ON l4es_retired (at);
-    -- Authorizations begun and never finished, dropped as another begins (l4es.ts, garden.ts), an L4ES one with its
-    -- workspace too: an entry each, for the minutes it lasts.
-    CREATE INDEX IF NOT EXISTS l4es_grants_by_expires ON l4es_grants (expires_at);
-    CREATE INDEX IF NOT EXISTS l4es_grants_by_workspace ON l4es_grants (workspace);
-    CREATE INDEX IF NOT EXISTS garden_grants_by_expires ON garden_grants (expires_at);
-    -- hub.ts wakeTarget, the requests too old to come again: an entry a wake.
-    CREATE INDEX IF NOT EXISTS hub_wake_jtis_by_expires ON hub_wake_jtis (expires_at);
-    -- hub.ts #pruneHubKickState, before each page of kicks sent: an entry a kick waiting (put off, it stays), and one
-    -- a kick given up.
-    CREATE INDEX IF NOT EXISTS hub_kick_outbox_by_cutoff ON hub_kick_outbox (cutoff) WHERE state = 'pending';
-    CREATE INDEX IF NOT EXISTS hub_kick_outbox_failed ON hub_kick_outbox (updated_at) WHERE state = 'failed';
-  `);
+  const left = indexesLeft(db);
   // When a workspace's machine (a whole station or a rig) was last seen, kept on the workspace so its list by activity
   // is read along an index (admin-pages.ts workspacesByActive): NULL not known (worked out as next read:
   // workspaceLatestSeen), 0 none seen, else the latest. A machine seen later raises it in place; anything that may lower
@@ -365,6 +329,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   emailLowers(db);
   workspaceLatestSeen(db);
   initEnterprise?.(db);
+  return left;
 }
 
 /**

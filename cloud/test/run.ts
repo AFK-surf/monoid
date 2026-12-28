@@ -35,12 +35,12 @@ const FILE_WEIGHT_MS: Record<string, number> = {
   "test/provision-keys.test.ts": 6000,
   "test/rigs.test.ts": 6000,
   "test/admin-scale.test.ts": 6000,
+  "test/directory-scale.test.ts": 6000,
   "test/telemetry.test.ts": 5500,
   "test/key-revocation.test.ts": 5000,
   "test/org-hardening.test.ts": 5000,
   "test/hub-load.test.ts": 5000,
   "test/afk-login.test.ts": 4500,
-  "test/directory-scale.test.ts": 4000,
   "test/org-pbt.test.ts": 3000,
 };
 const DEFAULT_WEIGHT_MS = 1000;
