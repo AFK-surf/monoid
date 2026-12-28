@@ -23,11 +23,10 @@ pub let STATION_HEARD_GET : String = "SELECT id FROM station_heard WHERE ws = ? 
 /// What stands under a station's key in `workspace_pref` while its position is the table's: never a JSON string.
 pub let HEARD_MARK : String = "{\"table\":\"station_heard\"}"
 
-/// Added to a preload of a workspace's preferences (`?2`), and to one of several (`?1` an object by workspace): each
-/// workspace's positions as one more row, an object by station.
-let HEARD_OF_WS : String = " UNION ALL SELECT 'station_heard', (SELECT json_group_object(h.station, h.id) FROM station_heard AS h WHERE h.ws = ?2)"
+/// Added to a preload of a workspace's prefs (`?1` keys, `?2` ws) and several (`?1` by ws): requested `heard:` rows.
+let HEARD_OF_WS : String = " UNION ALL SELECT 'station_heard', (SELECT json_group_object(h.station, h.id) FROM json_each(?1) AS k CROSS JOIN station_heard AS h WHERE h.ws = ?2 AND substr(k.value, 1, 6) = 'heard:' AND h.station = substr(k.value, 7))"
 
-let HEARD_OF_WORKSPACES : String = " UNION ALL SELECT w.key, 'station_heard', (SELECT json_group_object(h.station, h.id) FROM station_heard AS h WHERE h.ws = w.key) FROM json_each(?1) AS w"
+let HEARD_OF_WORKSPACES : String = " UNION ALL SELECT w.key, 'station_heard', (SELECT json_group_object(h.station, h.id) FROM json_each(w.value) AS k CROSS JOIN station_heard AS h WHERE h.ws = w.key AND substr(k.value, 1, 6) = 'heard:' AND h.station = substr(k.value, 7)) FROM json_each(?1) AS w"
 
 pub let PREF_MANY_WITH_HEARD : String = PREF_MANY_NUMBERED + HEARD_OF_WS
 pub let PREF_MANY_WITH_INBOX_HEARD : String = PREF_MANY_WITH_INBOX + HEARD_OF_WS
@@ -145,7 +144,7 @@ fn heard_rows_run(b : sql::Burst, rows : Array[(String, String, String)], stmt :
   sql::SqlResult::Ok(())
 }
 
-// The positions a preload read beside the prefs, by workspace and station, while nothing wrote the table since.
+// The positions a preload read beside the prefs, by workspace and station, kept across `station_heard_write` by generation.
 let HEARD_PRELOADED : String = "station_heard_preloaded"
 
 /// Whether a preload of `keys` reads the positions too: where it asks a station's and the table is known to stand.

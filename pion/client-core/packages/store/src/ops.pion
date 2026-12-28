@@ -977,19 +977,6 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
   let budget = PREF_PRELOAD_CACHE_CEILING - row_cache_workspace_pref_len(db, gen)
   if budget <= 0 { return sql::SqlResult::Ok(()) }
   let wss = by_workspace.keys()
-  if wss.length() == 1 {
-    let ws = wss[0]
-    let group : Map[String, Option[String]] = Map::new()
-    let missing : Array[String] = []
-    for k in by_workspace.get(ws).unwrap_or([]) {
-      if !group.contains(k) && !pref_pending_has(db, ws, k) && row_cache_get_workspace_pref(db, ws, k).is_none() {
-        group.set(k, None)
-        missing.push(k)
-        if missing.length() == budget { break }
-      }
-    }
-    return preload_one_pref_group(db, gen, ws, group, missing)
-  }
   let entries : Map[String, Map[String, Option[String]]] = Map::new()
   let pairs : Array[(String, String)] = []
   wss.sort()
