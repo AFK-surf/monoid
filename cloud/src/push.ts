@@ -644,10 +644,11 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
 }
 
 /** The earliest schedule on a station went past its deadline. Use the station's registered workspace managers. */
-export async function pushStationMissedSchedule(env: Env, station: string, reportedAt: number, stillCurrent: () => boolean): Promise<void> {
+export async function pushStationMissedSchedule(env: Env, station: string, dueGen: number, stillCurrent: () => boolean): Promise<"sent" | "stale" | "skipped"> {
   const dir = env.DIRECTORY.getByName("primary");
-  const targets = await dir.pushTargets(station, [], null, true, reportedAt);
-  if (!targets || !stillCurrent()) return;
+  const targets = await dir.pushTargets(station, [], null, true, dueGen);
+  if (!targets) return "stale";
+  if (!stillCurrent()) return "skipped";
   const { workspace } = targets;
   const now = clock.now();
   const at = String(now);
@@ -666,4 +667,5 @@ export async function pushStationMissedSchedule(env: Env, station: string, repor
   }
   const delivery = await deliver(env, dir, sends);
   if (delivery.failed && !delivery.sent) throw new Error("Station schedule push delivery failed");
+  return delivery.sent ? "sent" : "skipped";
 }

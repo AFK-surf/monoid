@@ -11,8 +11,10 @@ import type { Env } from "../src/env.ts";
 
 function makeFixture() {
   const sqlite = new DatabaseSync(":memory:");
+  const kv = new Map();
   const ctx = {
     storage: {
+      kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value) },
       sql: {
         exec(query: string, ...args: unknown[]) {
           if (args.length === 0 && query.includes(";") && !/^\s*(?:SELECT|PRAGMA|WITH)\b/i.test(query)) {
@@ -441,12 +443,15 @@ test("pushTargets records sameToken peer IDs strictly by (token, kind, sandbox) 
   assert.equal(apps.get("u4"), null, "fcm row must not be updated by apns receipt");
 });
 
-test("pool detach queued for retry suppresses an old schedule push after reassignment", (t) => {
+test("the pool cutoff remains authoritative after reassignment", (t) => {
   const f = makeFixture();
   t.after(() => f.sqlite.close());
   f.addWorkspaceWithStation("ws_new", "st_1");
-  f.db.run("INSERT INTO outbox (kind,key,body,tries,next_at) VALUES ('station','st_1',?,1,300)",
-    JSON.stringify({ clearScheduleDueBefore: 200 }));
-  assert.equal(f.stations.pushTargets("st_1", [], null, true, 100), null);
-  assert.equal(f.stations.pushTargets("st_1", [], null, true, 300)?.workspace, "ws_new");
+  const old = f.db.nextSocketGeneration();
+  const cutoff = f.db.invalidateStationSchedules("st_1");
+  assert.equal(f.db.stationScheduleEpoch("st_1", old), null);
+  assert.equal(f.stations.pushTargets("st_1", [], null, true, old), null);
+  const fresh = f.db.nextSocketGeneration();
+  assert.equal(f.db.stationScheduleEpoch("st_1", fresh), cutoff);
+  assert.equal(f.stations.pushTargets("st_1", [], null, true, fresh)?.workspace, "ws_new");
 });

@@ -656,7 +656,7 @@ test("Station reconnect advances a distant schedule alarm to the heartbeat", asy
         DIRECTORY: { getByName: () => ({ stationConnected: async () => ({ frame: stateFrame, gen: 7 }) }) },
       }, now, storage);
       obj.signMembership = async () => JSON.stringify({ type: "membership", ws: ["w1"] });
-      await obj.stationScheduleDue(distantDue);
+      await obj.stationScheduleDue(distantDue, 6, 0);
       assert.equal(alarm, distantDue + 120_000, "offline alarm is far in the future");
       await withUpgradeGlobals(new FakeSocket(), async () => {
         const headers = { "x-stillfail-station": station, "x-stillfail-version": "1.0.0",
@@ -666,7 +666,7 @@ test("Station reconnect advances a distant schedule alarm to the heartbeat", asy
       assert.equal(alarm, now + 90_000, "all reconnects arm heartbeat");
       if (mode === "clear") {
         alarm = distantDue + 120_000;
-        await obj.stationScheduleDue(null);
+        await obj.stationScheduleDue(null, 7, 0);
         assert.equal(alarm, now + 90_000, "clearing a deadline keeps heartbeat armed");
       }
       assert.equal(kv.has("scheduleDue"), mode === "keep");

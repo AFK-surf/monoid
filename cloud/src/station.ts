@@ -25,7 +25,7 @@ import { isSocketOpen, sendIfOpen } from "./ws-send";
 import { pushStationMissedSchedule } from "./push";
 import { stationDueFrom, STATION_DUE_GRACE_MS } from "./station-due";
 
-type StationDue = { next_due_at: number; alerted: boolean; reportedAt?: number };
+type StationDue = { next_due_at: number; alerted: boolean; dueGen: number; epoch: number };
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
 const STATION_SEEN_WINDOW_SEC = 300;
@@ -94,6 +94,8 @@ export class Station extends DurableObject<Env> {
   #lastConnectedAt: number | null = null;
   #pendingRpcs = new Map<string, PendingRpc>();
   #revokeSchemaReady = false;
+  #scheduleReportGen = 0;
+  #scheduleReportSeq = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -280,7 +282,8 @@ export class Station extends DurableObject<Env> {
         abortResponse = Response.json({ error: "capabilities_changed" }, { status: 409 });
       } else {
         const relayToken = await this.relayToken(station);
-        while (before !== this.#letGo || (this.#releaseSeq !== openedReleaseSeq && said.gen <= this.#releasedGen)) {
+        while (before !== this.#letGo || (this.#releaseSeq !== openedReleaseSeq && said.gen <= this.#releasedGen) ||
+          (hasCap(caps, CAP_SCHEDULE_DUE) && said.gen <= this.#scheduleClearedGen())) {
           before = this.#letGo;
           openedReleaseSeq = this.#releaseSeq;
           said = await this.#opened(station, header(request, "version"), caps);
@@ -401,7 +404,10 @@ export class Station extends DurableObject<Env> {
         (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(frame));
       // The socket it replaces may have gone while that was read (its close took it out of the Directory's `live`).
       const still = this.#open()[0];
-      if (still && !refresh && this.#lastConnectedAt !== null && caps === this.#lastCaps) return { frame, gen: (still.deserializeAttachment() as Attachment).gen };
+      if (still && !refresh && this.#lastConnectedAt !== null && caps === this.#lastCaps) {
+        const { gen } = still.deserializeAttachment() as Attachment;
+        if (!hasCap(caps, CAP_SCHEDULE_DUE) || gen > this.#scheduleClearedGen()) return { frame, gen };
+      }
     }
     const said = await this.connected(station, version, caps);
     if (said.frame !== null) {
@@ -430,7 +436,15 @@ export class Station extends DurableObject<Env> {
   /** What the Directory tells it (directory.ts #deliver): sent on its socket; whether it holds one. */
   async deliver(station: string, body: Delivery): Promise<{ live: boolean }> {
     if (body.capsChanged) this.#lastConnectedAt = null;
-    if (body.clearScheduleDueBefore !== undefined) await this.#clearScheduleDue(body.clearScheduleDueBefore);
+    if (body.clearScheduleDueThrough !== undefined) {
+      const cleared = Math.max(this.#scheduleClearedGen(), body.clearScheduleDueThrough);
+      this.ctx.storage.kv.put("scheduleClearedGen", cleared);
+      for (const ws of this.#open()) {
+        const { gen, caps } = ws.deserializeAttachment() as Attachment;
+        if (gen <= cleared && hasCap(caps, CAP_SCHEDULE_DUE)) this.#drop(ws, 1012, "schedule ownership changed");
+      }
+      await this.#clearScheduleDue(cleared);
+    }
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
     if (this.#opening > 0) {
       if (body.state) this.#toldMeanwhile = true;
@@ -612,23 +626,37 @@ export class Station extends DurableObject<Env> {
   }
 
   // Called only by the authenticated presence socket, or by the Directory when it holds that socket.
-  async stationScheduleDue(next: number | null): Promise<void> {
-    if (next === null) return this.#clearScheduleDue();
+  #scheduleClearedGen(): number {
+    return this.ctx.storage.kv.get<number>("scheduleClearedGen") ?? 0;
+  }
+
+  async stationScheduleDue(next: number | null, gen: number, knownEpoch?: number): Promise<void> {
+    if (gen <= this.#scheduleClearedGen() || gen < this.#scheduleReportGen) return;
+    this.#scheduleReportGen = gen;
+    const seq = ++this.#scheduleReportSeq;
+    const station = this.ctx.id?.name;
+    const epoch = knownEpoch ?? (station ? await this.#directory().stationScheduleEpoch(station, gen) : null);
     const prior = this.ctx.storage.kv.get<StationDue>("scheduleDue");
-    const alerted = prior?.next_due_at === next && prior.alerted;
-    this.ctx.storage.kv.put("scheduleDue", { next_due_at: next, alerted, reportedAt: Date.now() } satisfies StationDue);
+    if (epoch === null || seq !== this.#scheduleReportSeq || gen <= this.#scheduleClearedGen() || gen < (prior?.dueGen ?? 0)) return;
+    if (next === null) return this.#clearScheduleDue(gen);
+    const alerted = prior?.epoch === epoch && prior.next_due_at === next && prior.alerted;
+    this.ctx.storage.kv.put("scheduleDue", { next_due_at: next, alerted, dueGen: gen, epoch } satisfies StationDue);
     if (!alerted) await this.#armPresenceAlarm(next + STATION_DUE_GRACE_MS);
   }
 
-  async #clearScheduleDue(before = Infinity): Promise<void> {
+  async #clearScheduleDue(through: number): Promise<void> {
     const due = this.ctx.storage.kv.get<StationDue>("scheduleDue");
-    if (due && (due.reportedAt ?? 0) <= before) this.ctx.storage.kv.delete("scheduleDue");
+    if (due && (due.dueGen ?? 0) <= through) this.ctx.storage.kv.delete("scheduleDue");
     if (this.#open().length) await this.#armPresenceAlarm(Date.now() + SILENT_MS);
   }
 
   #sameScheduleDue(due: StationDue): boolean {
     const latest = this.ctx.storage.kv.get<StationDue>("scheduleDue");
-    return latest?.next_due_at === due.next_due_at && latest.reportedAt === due.reportedAt;
+    return latest?.next_due_at === due.next_due_at && latest.dueGen === due.dueGen && latest.epoch === due.epoch;
+  }
+
+  protected pushMissedSchedule(station: string, dueGen: number, stillCurrent: () => boolean): Promise<"sent" | "stale" | "skipped"> {
+    return pushStationMissedSchedule(this.env, station, dueGen, stillCurrent);
   }
 
   async #armPresenceAlarm(at: number): Promise<void> {
@@ -642,7 +670,7 @@ export class Station extends DurableObject<Env> {
    * isolating individual Account failures). */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
-    const { station, origin, caps, dropped } = ws.deserializeAttachment() as Attachment;
+    const { station, origin, caps, dropped, gen } = ws.deserializeAttachment() as Attachment;
     let parsed: { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null = null;
     try {
       parsed = JSON.parse(message) as { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null;
@@ -651,7 +679,7 @@ export class Station extends DurableObject<Env> {
     }
     const due = stationDueFrom(parsed);
     if (due !== undefined) {
-      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due);
+      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due, gen);
       return;
     }
     if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {
@@ -742,9 +770,10 @@ export class Station extends DurableObject<Env> {
         } else {
           const station = this.ctx.id.name;
           if (station) {
-            await pushStationMissedSchedule(this.env, station, due.reportedAt ?? 0, () => this.#sameScheduleDue(due));
+            const result = await this.pushMissedSchedule(station, due.dueGen ?? 0, () => this.#sameScheduleDue(due));
             if (this.#sameScheduleDue(due)) {
-              this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
+              if (result === "stale") this.ctx.storage.kv.delete("scheduleDue");
+              if (result === "sent") this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
             }
           }
         }

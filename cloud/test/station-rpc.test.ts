@@ -14,8 +14,9 @@ async function loadStationBundle(): Promise<{
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
     alarm: () => Promise<void>;
-    stationScheduleDue: (next: number | null) => Promise<void>;
-    deliver: (station: string, body: { clearScheduleDueBefore?: number }) => Promise<{ live: boolean }>;
+    stationScheduleDue: (next: number | null, gen: number, epoch?: number) => Promise<void>;
+    pushMissedSchedule: (station: string, gen: number, current: () => boolean) => Promise<"sent" | "stale" | "skipped">;
+    deliver: (station: string, body: { clearScheduleDueThrough?: number }) => Promise<{ live: boolean }>;
   };
 }> {
   if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
@@ -160,15 +161,16 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   }, {
     DIRECTORY: { getByName: () => ({
       stationSaid: async () => [],
-      pushTargets: async (id: string, emails: string[], workspace: unknown, managers: boolean) => {
-        assert.deepEqual([id, emails, workspace, managers], [STATION_ID, [], null, true]);
-        if (failPush) throw new Error("temporary directory failure");
-        await replaceDuringPush?.();
-        pushes++;
-        return null;
-      },
+      stationScheduleEpoch: async () => 0,
     }) },
   });
+  station.pushMissedSchedule = async (id, gen) => {
+    assert.deepEqual([id, gen], [STATION_ID, 1]);
+    if (failPush) throw new Error("temporary directory failure");
+    await replaceDuringPush?.();
+    pushes++;
+    return "sent";
+  };
   const ws = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1 });
   const send = (frame: object) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(frame));
   const say = (next_due_at: number | null) => send({ type: "schedule_due", next_due_at });
@@ -214,7 +216,7 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   assert.equal((objects.get("scheduleDue") as { next_due_at: number; alerted: boolean }).next_due_at, future);
   assert.equal((objects.get("scheduleDue") as { alerted: boolean }).alerted, false);
   replaceDuringPush = undefined;
-  await station.deliver(STATION_ID, { clearScheduleDueBefore: Date.now() });
+  await station.stationScheduleDue(null, 1);
   assert.equal(objects.size, 0);
   await say(future);
   await say(null);
@@ -308,12 +310,14 @@ test("Station.rpc times out with 504 outcome_unknown", async () => {
 });
 
 
-test("a delayed pool detach clears an old workspace deadline and preserves a new report", async (t) => {
+test("pool ownership fences late reports and the same deadline starts fresh for the new owner", async () => {
   const { Station } = await loadStationBundle();
   const values = new Map<string, unknown>();
-  let now = 100;
-  t.mock.method(Date, "now", () => now);
+  let cleared = 0;
+  let attached = true;
+  let targets = false;
   const station = new Station({
+    id: { name: STATION_ID },
     setWebSocketAutoResponse() {},
     getWebSockets: () => [],
     storage: {
@@ -321,18 +325,38 @@ test("a delayed pool detach clears an old workspace deadline and preserves a new
       getAlarm: async () => null,
       setAlarm: async () => {},
     },
-  }, {});
-  const clear = { clearScheduleDueBefore: 200 };
-  const due = 9999;
-  await station.stationScheduleDue(due);
-  now = 300;
-  await station.deliver(STATION_ID, clear);
-  assert.equal(values.has("scheduleDue"), false, "reassigned station without a fresh report has no deadline");
+  }, {
+    DIRECTORY: { getByName: () => ({
+      stationScheduleEpoch: (_: string, gen: number) => attached && gen > cleared ? cleared : null,
+      pushTargets: (_: string, _emails: string[], _workspace: unknown, _managers: boolean, gen: number) =>
+        attached && gen > cleared && targets ? { workspace: "ws_new", managers: [] } : null,
+    }) },
+  });
+  const due = Date.now() - 600_000;
+  const old = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1 });
+  const report = (ws: FakeSocket, next_due_at: number) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "schedule_due", next_due_at }));
+  await report(old, due);
+  cleared = 2;
+  attached = false;
+  await report(old, due + 1);
+  attached = true;
+  targets = true;
+  await report(old, due + 2);
+  assert.equal((values.get("scheduleDue") as { next_due_at: number }).next_due_at, due);
+  await station.alarm();
+  assert.equal(values.has("scheduleDue"), false, "the old alarm is stale before detach delivery reaches the station");
 
-  now = 100;
-  await station.stationScheduleDue(due);
-  now = 300;
-  await station.stationScheduleDue(due);
-  await station.deliver(STATION_ID, clear);
-  assert.deepEqual(values.get("scheduleDue"), { next_due_at: due, alerted: false, reportedAt: 300 }, "a fresh report of the same timestamp survives");
+  await station.stationScheduleDue(due, 3);
+  await station.alarm();
+  assert.equal((values.get("scheduleDue") as { alerted: boolean }).alerted, false, "an empty target list never marks an alert sent");
+  let sent = 0;
+  station.pushMissedSchedule = async () => { sent++; return "sent"; };
+  await station.alarm();
+  assert.equal((values.get("scheduleDue") as { alerted: boolean }).alerted, true);
+  cleared = 4;
+  await station.stationScheduleDue(due, 5);
+  await station.deliver(STATION_ID, { clearScheduleDueThrough: 4 });
+  assert.deepEqual(values.get("scheduleDue"), { next_due_at: due, alerted: false, dueGen: 5, epoch: 4 });
+  await station.alarm();
+  assert.equal(sent, 2, "the new owner can receive the same deadline");
 });
