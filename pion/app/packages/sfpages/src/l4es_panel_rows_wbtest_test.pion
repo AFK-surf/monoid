@@ -27,6 +27,7 @@ test "L4ES 算力: a serverless station's row pressed deletes nothing, and the �
     t.run_for(ui::move_most_ms)
     if !sf::presenting() { panic("no panel: " + at) }
     if !(t.find("Serverless 0a1b") is Some(_)) { panic("the joined station not listed: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + at + ": " + t.audit().join("; ") + t.squeeze_faults().join("; ")) }
     // its row pressed: nothing asked, nothing deleted
     t.tap_text("Serverless 0a1b")
     t.run_for(ui::move_most_ms)
@@ -65,5 +66,6 @@ test "L4ES 算力: a failed serverless station's row no longer says to press it,
   if t.find("启动失败，点按删除") is Some(_) { panic("its row still says to press it") }
   if !(t.find("沙箱在加入工作区前停止了 — L4ES sandbox state stopped (rev 1); failure: no capacity") is Some(_)) { panic("why it failed not said") }
   if l4es_row_deletes(t).length() != 2 { panic("its managers' 删除 missing") }
+  if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + t.audit().join("; ") + t.squeeze_faults().join("; ")) }
   sf::presenters_reset()
 }
