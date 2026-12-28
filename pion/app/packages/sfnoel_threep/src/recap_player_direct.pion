@@ -434,3 +434,14 @@ pub fn recap_threep_direct_player() -> sfnoel::Recap3dDirectPlayer {
     },
   }
 }
+
+///| `recap_threep_direct_player` where the page draws with `backend` (`ui::gpu3d_backend_name()`) as the recap opens:
+///| with another one it cannot start, and `sfnoel` takes the registered `Recap3dPlayer`. A recap that is open already
+///| goes on when the page falls back to another backend.
+pub fn recap_threep_direct_player_on(backend : String) -> sfnoel::Recap3dDirectPlayer {
+  let player = recap_threep_direct_player()
+  sfnoel::Recap3dDirectPlayer::{
+    ..player,
+    create: fn(dark) { if ui::gpu3d_backend_name() == backend { (player.create)(dark) } else { 0 } },
+  }
+}

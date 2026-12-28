@@ -902,6 +902,22 @@ test "invar_backend: a session's scene is let go when it is disposed, half made 
   page.dispose()
 }
 
+test "direct player for one backend: it starts on that one alone, and on another leaves the recap to the other player" {
+  let fake = FakeGpu3d::new()
+  let page = setup_fake_page(fake)
+  recap_check(ui::gpu3d_backend_name() == "metal", "the fake page's backend")
+  recap_check((recap_threep_direct_player_on("webgpu").create)(true) == 0, "another backend: not started")
+  let player = recap_threep_direct_player_on("metal")
+  let handle = (player.create)(true)
+  recap_check(handle > 0, "its backend: started")
+  let target = ui::ShaderTarget::new(64, 40)
+  recap_check(!((player.step)(handle, target, 64, 40, 1.0, 12.0, test_frame(false, 0.0, 1.0)) is .Failed), "its session is the player's own")
+  (player.dispose)(handle)
+  recap_check((player.step)(handle, target, 64, 40, 1.0, 12.0, test_frame(false, 0.0, 1.0)) is .Failed, "disposed")
+  target.destroy()
+  page.dispose()
+}
+
 test "year view: a wide window shows the tree left of the middle, clear of the card on the right" {
   let fake = FakeGpu3d::new()
   let page = setup_fake_page(fake)

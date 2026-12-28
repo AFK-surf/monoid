@@ -7,7 +7,8 @@
 //      posted by `pion/app/web/pion_mbcore_bridge.mjs` on Invar's queue channel `asset:<name>` as it arrives and the
 //      page drawn again (Inter's WOFF2 through `sfbase::register_inter_face_raw`, given to the host's UI face).
 //   3. `sfnoel_threep` registers the Christmas recap's 3D player with `sfnoel` (ThreeP on the page's WebGL2 through
-//      `pion_gpu_webgl2.mjs`, the `pion_gpu_*` imports `stillfail_web.mjs` attaches).
+//      `pion_gpu_webgl2.mjs`, the `pion_gpu_*` imports `stillfail_web.mjs` attaches), and in Chrome on a Mac the one
+//      that draws into the page's own WebGPU.
 //   4. `stillfail::run_app()` starts the core through `core`'s wasm32 bridge (`globalThis.__mbcore`, whose answers
 //      come back on the channel "core") and runs the app, its frames driven by `host_web`'s `web_frame` export.
 
@@ -22,6 +23,9 @@ import "sfnoel"
 import "sfnoel_threep"
 import "stillfail"
 import "ui"
+
+/// Whether the browser is Google Chrome on a Mac (`pion/app/web/pion_mbcore_bridge.mjs` `macChrome`).
+extern "C" fn web_mac_chrome() -> Int = "mb_stillfail_web_mac_chrome"
 
 struct CarriedFaces {
   mut inter : Bytes
@@ -111,8 +115,11 @@ fn main() -> Unit {
   // (the Christmas recap's scene on ThreeP over the page's WebGL2, `pion_gpu_webgl2.mjs`: one thread, so made and
   // compiled a step a frame, never waited for)
   sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_web_player(), waits_unseen=true)
-  // (no `recap_register_3d_direct_player` here: drawing it straight into the page stays off until the recap is measured in
-  // the browser it is turned on for)
+  // (drawn straight into the page only in Chrome on a Mac with WebGPU, where the recap was measured; every other browser
+  // keeps the player above)
+  if unsafe { web_mac_chrome() } != 0 {
+    sfnoel::recap_register_3d_direct_player(sfnoel_threep::recap_threep_direct_player_on("webgpu"))
+  }
   stillfail::set_core_kind("pion")
   stillfail::run_app()
 }

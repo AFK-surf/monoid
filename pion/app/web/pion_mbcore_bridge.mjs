@@ -1,7 +1,7 @@
 // still.fail's core and carried files for the pure-Pion web app (`pion/app/packages/stillfail_web`), beside Invar's
 // `web/pion_host_bridge.mjs`: the `pion_rt.mb_core_web_*` imports of `packages/core/src/wasm.pion` and the
-// `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion` and
-// `packages/sfbase/src/words_fetched.pion`, each the same as
+// `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion`,
+// `packages/stillfail_web/src/main.pion` and `packages/sfbase/src/words_fetched.pion`, each the same as
 // `core/js.mbt` and `stillfail/link_js.mbt` do on the MoonBit web build.
 //
 // The core is the page's `globalThis.__mbcore` (`web/src/app/core.ts`: `start`, `send(json, bytes|null)`, `stop`,
@@ -13,6 +13,13 @@
 
 /// The carried files `stillfail_web` takes (`asset:<name>`), as `web/src/app/core.ts` fetches them.
 export const CARRIED = ["inter.woff2", "jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"];
+
+/// Whether the browser is Google Chrome on a Mac: by its client hints alone, which Edge, Brave and Opera answer with
+/// names of their own, a phone (or one played in the developer tools) with `mobile`, and Safari and Firefox not at all.
+export function macChrome(nav = globalThis.navigator) {
+  const said = nav?.userAgentData;
+  return said?.platform === "macOS" && said.mobile !== true && Array.isArray(said.brands) && said.brands.some((b) => b?.brand === "Google Chrome");
+}
 
 /// Where a tab keeps the workspace it shows (`sessionStorage`: this tab's alone, kept as it reloads, copied as it is
 /// duplicated), apart from the prefs the site's tabs share through the one core.
@@ -144,6 +151,9 @@ export function attachMbcoreBridge(rt, words) {
     },
     mb_stillfail_web_core_linked() {
       return core() ? 1 : 0;
+    },
+    mb_stillfail_web_mac_chrome() {
+      return macChrome() ? 1 : 0;
     },
     mb_stillfail_web_tab_workspace() {
       return rt.mkCStr(tabWorkspaceRead());
