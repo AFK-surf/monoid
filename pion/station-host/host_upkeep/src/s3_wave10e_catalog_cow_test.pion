@@ -1,0 +1,326 @@
+// Wave 10E deterministic tests: leaf-level copy-on-write for `Catalog.loaded`.
+// 1. `clone_readonly_snapshot` shares loaded leaves zero-copy with bidirectional CoW isolation
+//    (including no-op writes, `snap_base` immutability, dirty-before-snapshot `split_page`, and release).
+// 2. `seed_unchanged_leaves` shares both `prev.loaded` and `prev.snap_base` zero-copy with
+//    CoW isolation and survives `prev.release_caches()` through read, write, and commit.
+// 3. End-to-end `dcu_warm_compact` + `CloudArchive::compact` keeps clean leaves shared until
+//    commit, detaches only dirty leaves, recovers full state, and does 0 remote leaf GETs under lock.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn w10e_find_b_key(bucket : String, tag : String, start : Int) -> (String, Int) {
+  let mut i = start
+  while true {
+    let k = "f:" + crypto::sha256_hex((tag + "-" + i.to_string()).to_bytes())
+    i += 1
+    if catalog_route(k).starts_with(bucket) { return (k, i) }
+  }
+  ("", i)
+}
+
+fn w10e_seed_two_leaf_keys(cat : Catalog, bucket : String, tag : String) -> (String, String) {
+  let (k1, next_i) = w10e_find_b_key(bucket, tag, 0)
+  let (k2, _) = w10e_find_b_key(bucket, tag, next_i)
+  let _ = live_ok(cat.set(k1, Some("1")))
+  let _ = live_ok(cat.set(k2, Some("1")))
+  (k1, k2)
+}
+
+test "s3_wave10e: clone_readonly_snapshot shares leaves CoW with bidirectional isolation" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let plain_cloud = rig.cloud()
+  let orig = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  orig.loaded_limit = 64
+  let _ = live_ok(orig.page("B0"))
+  let _ = live_ok(orig.page("B1"))
+  let _ = live_ok(orig.page("B2"))
+  let (k0_old, k0_next) = w10e_find_b_key("B0", "w10e-snap-b0", 0)
+  let (k0_miss, _) = w10e_find_b_key("B0", "w10e-snap-b0", k0_next)
+  let (k1_a, k1_next) = w10e_find_b_key("B1", "w10e-snap-b1", 0)
+  let (k1_miss, _) = w10e_find_b_key("B1", "w10e-snap-b1", k1_next)
+  let (k2_a, _) = w10e_find_b_key("B2", "w10e-snap-b2", 0)
+  // Seed initial rows cleanly and reopen so all three leaves start clean and loaded.
+  let _ = live_ok(orig.set(k0_old, Some("v0")))
+  let _ = live_ok(orig.set(k1_a, Some("v1")))
+  let _ = live_ok(orig.set(k2_a, Some("v2")))
+  live_ok(orig.commit([], rig.now_ref[0]))
+
+  let writer = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  writer.loaded_limit = 64
+  for p in ["B0", "B1", "B2"] {
+    let _ = live_ok(writer.page(p))
+    ca_round_must(!writer.shared_leaves.contains(p), "freshly loaded leaf is unshared: " + p)
+  }
+
+  let snap = writer.clone_readonly_snapshot()
+  for p in ["B0", "B1", "B2"] {
+    ca_round_must(writer.shared_leaves.contains(p) && snap.shared_leaves.contains(p),
+      "clone_readonly_snapshot marks both sides shared: " + p)
+  }
+
+  // No-op set and no-op delete must never detach or create snap_base.
+  live_ok(snap.set(k0_old, Some("v0")))
+  live_ok(snap.set(k0_miss, None))
+  ca_round_must(snap.shared_leaves.contains("B0") && !snap.dirty.contains("B0") && !snap.snap_base.contains("B0"),
+    "no-op set on snapshot must not detach")
+  live_ok(writer.set(k0_old, Some("v0")))
+  live_ok(writer.set(k0_miss, None))
+  ca_round_must(writer.shared_leaves.contains("B0") && !writer.dirty.contains("B0"),
+    "no-op set on orig must not detach")
+
+  // Mutate snap first on B0: snap detaches & saves immutable snap_base; writer stays shared & clean.
+  live_ok(snap.set(k0_old, Some("snap-v0")))
+  live_ok(snap.set(k0_miss, Some("snap-new")))
+  ca_round_must(!snap.shared_leaves.contains("B0") && snap.dirty.contains("B0") && snap.snap_base.contains("B0"),
+    "snap detaches B0 and records snap_base")
+  ca_round_must(writer.shared_leaves.contains("B0") && !writer.dirty.contains("B0"),
+    "writer B0 remains shared and clean")
+  ca_round_must(live_ok(writer.get(k0_old)) == Some("v0") && live_ok(writer.get(k0_miss)).is_none(),
+    "snap write must not pollute writer")
+  ca_round_must(snap.snap_base["B0"].get(k0_old) == Some("v0") && !snap.snap_base["B0"].contains(k0_miss),
+    "snap write must not pollute snap_base")
+
+  // Clean leaf B2 stays shared on both sides.
+  ca_round_must(writer.shared_leaves.contains("B2") && snap.shared_leaves.contains("B2"),
+    "untouched leaf B2 stays shared")
+
+  // Now mutate writer on B0: writer detaches without polluting snap or snap.snap_base.
+  live_ok(writer.set(k0_old, Some("writer-v0")))
+  ca_round_must(!writer.shared_leaves.contains("B0"), "writer detaches B0 on write")
+  ca_round_must(live_ok(writer.get(k0_old)) == Some("writer-v0"), "writer sees its own update")
+  ca_round_must(live_ok(snap.get(k0_old)) == Some("snap-v0"), "writer write must not pollute snap")
+  ca_round_must(snap.snap_base["B0"].get(k0_old) == Some("v0"), "writer write must not pollute snap.snap_base")
+
+  // Reverse order on B1: mutate writer first, then mutate snap.
+  live_ok(writer.set(k1_a, Some("writer-v1")))
+  ca_round_must(!writer.shared_leaves.contains("B1") && snap.shared_leaves.contains("B1"),
+    "writer detaches B1 while snap remains shared")
+  ca_round_must(live_ok(snap.get(k1_a)) == Some("v1"), "writer-first write must not pollute snap B1")
+  live_ok(snap.set(k1_a, Some("snap-v1")))
+  live_ok(snap.set(k1_miss, Some("snap-b1-new")))
+  ca_round_must(!snap.shared_leaves.contains("B1") && snap.snap_base["B1"].get(k1_a) == Some("v1"),
+    "snap detaches B1 preserving clean snap_base")
+  ca_round_must(live_ok(writer.get(k1_a)) == Some("writer-v1") && live_ok(writer.get(k1_miss)).is_none(),
+    "snap write on B1 must not pollute writer")
+
+  // Dirty-before-snapshot commit: split_page must not clear a shared leaf map still held by snap2.
+  let split_writer = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  split_writer.loaded_limit = 64
+  let sb = StringBuilder::new()
+  for _ in 0..<44000 { sb.write_string("s") }
+  let pad = sb.to_string()
+  let mut split_k = ""
+  let mut si = 0
+  for n in 0..<40 {
+    let (sk, next_si) = w10e_find_b_key("B3", "w10e-split-b3", si)
+    si = next_si
+    if n == 0 { split_k = sk }
+    live_ok(split_writer.set(sk, Some(pad + n.to_string())))
+  }
+  let snap2 = split_writer.clone_readonly_snapshot()
+  ca_round_must(split_writer.shared_leaves.contains("B3") && snap2.shared_leaves.contains("B3"),
+    "dirty B3 shared with snap2")
+  live_ok(split_writer.commit([], rig.now_ref[0] + 1L))
+  ca_round_must(split_writer.shared_leaves.length() == 0, "commit release_caches clears shared_leaves")
+  ca_round_must(live_ok(snap2.get(split_k)) == Some(pad + "0"),
+    "split_page during commit must not clear snap2 shared leaf")
+
+  // Releasing writer clears its shared_leaves while snap keeps reading cleanly.
+  writer.release_caches()
+  ca_round_must(writer.shared_leaves.length() == 0, "writer release_caches clears shared_leaves")
+  ca_round_must(live_ok(snap.get(k2_a)) == Some("v2"), "snap reads clean B2 after writer release")
+  snap.release_caches()
+  snap2.release_caches()
+  ca_round_must(snap.shared_leaves.length() == 0 && snap2.shared_leaves.length() == 0,
+    "snap release_caches clears shared_leaves")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "s3_wave10e: seed_unchanged_leaves shares loaded and snap_base CoW and survives prev release" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let plain_cloud = rig.cloud()
+  let seed = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let (k_clean, k_clean2) = w10e_seed_two_leaf_keys(seed, "B4", "w10e-seed-b4")
+  let (k_base, k_base2) = w10e_seed_two_leaf_keys(seed, "B5", "w10e-seed-b5")
+  let (k_evict, _) = w10e_find_b_key("B6", "w10e-seed-b6", 0)
+  live_ok(seed.set(k_clean, Some("c1")))
+  live_ok(seed.set(k_clean2, Some("c2")))
+  live_ok(seed.set(k_base, Some("b1")))
+  live_ok(seed.set(k_base2, Some("b2")))
+  live_ok(seed.set(k_evict, Some("e1")))
+  live_ok(seed.commit([], rig.now_ref[0]))
+
+  // Source 1: clean loaded leaf B4 from prev.loaded; source 2: clean snap_base B5 from dirty prev_snap.
+  let prev = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  prev.loaded_limit = 64
+  let _ = live_ok(prev.page("B4"))
+  let _ = live_ok(prev.page("B5"))
+  let prev_snap = prev.clone_readonly_snapshot()
+  live_ok(prev_snap.set(k_base, Some("dirty-snap-val")))
+  ca_round_must(prev_snap.dirty.contains("B5") && prev_snap.snap_base.contains("B5"),
+    "prev_snap records clean B5 in snap_base")
+
+  // Reopen cur with GET counter to confirm zero remote leaf GETs after seeding.
+  let mut cur_leaf_gets = 0
+  let base_send = rig.bucket.send("kept")
+  let count_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if method == "GET" && url.contains("/idx/") { cur_leaf_gets += 1 }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let cur = live_ok(count_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  cur.loaded_limit = 64
+  cur.seed_unchanged_leaves(prev_snap)
+  ca_round_must(cur.loaded.contains("B4") && cur.shared_leaves.contains("B4") && prev_snap.shared_leaves.contains("B4"),
+    "B4 seeded from prev_snap.loaded and marked shared on both")
+  ca_round_must(cur.loaded.contains("B5") && cur.shared_leaves.contains("B5"),
+    "B5 seeded from prev_snap.snap_base and marked shared on cur")
+  ca_round_must(cur.loaded["B5"].get(k_base) == Some("b1"),
+    "B5 seeded from snap_base holds clean pre-mutation value")
+
+  // Release both prev and prev_snap BEFORE cur reads, writes, or commits.
+  prev.release_caches()
+  prev_snap.release_caches()
+  ca_round_must(prev.shared_leaves.length() == 0 && prev_snap.shared_leaves.length() == 0,
+    "prev release clears shared_leaves")
+
+  let gets_before = cur_leaf_gets
+  ca_round_must(live_ok(cur.get(k_clean)) == Some("c1") && live_ok(cur.get(k_base)) == Some("b1"),
+    "cur reads seeded leaves after prev release")
+  ca_round_must(cur_leaf_gets == gets_before, "0 leaf GETs for seeded leaves")
+
+  // No-op write leaves shared_leaves set; real write detaches only modified leaf.
+  live_ok(cur.set(k_clean, Some("c1")))
+  ca_round_must(cur.shared_leaves.contains("B4"), "no-op set keeps B4 shared")
+  live_ok(cur.set(k_clean, Some("c1-new")))
+  ca_round_must(!cur.shared_leaves.contains("B4") && cur.shared_leaves.contains("B5"),
+    "writing B4 detaches only B4")
+  live_ok(cur.set(k_base, Some("b1-new")))
+  ca_round_must(!cur.shared_leaves.contains("B5"), "writing B5 detaches B5")
+  live_ok(cur.commit([], rig.now_ref[0] + 1L))
+  ca_round_must(cur.shared_leaves.length() == 0, "commit clears shared_leaves")
+
+  // Verify isolation against a fresh prev_snap.snap_base that stays alive during cur.set.
+  let holder = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  holder.loaded_limit = 64
+  let _ = live_ok(holder.page("B5"))
+  let holder_snap = holder.clone_readonly_snapshot()
+  live_ok(holder_snap.set(k_base, Some("holder-dirty")))
+  let cur2 = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  cur2.loaded_limit = 64
+  cur2.seed_unchanged_leaves(holder_snap)
+  ca_round_must(cur2.shared_leaves.contains("B5"), "cur2 shares B5 from holder_snap.snap_base")
+  live_ok(cur2.set(k_base, Some("cur2-val")))
+  ca_round_must(!cur2.shared_leaves.contains("B5"), "cur2 detaches B5")
+  ca_round_must(holder_snap.snap_base["B5"].get(k_base) == Some("b1-new"),
+    "cur2 write must not pollute holder_snap.snap_base")
+  ca_round_must(holder_snap.loaded["B5"].get(k_base) == Some("holder-dirty"),
+    "cur2 write must not pollute holder_snap.loaded")
+
+  // Verify Catalog::page eviction clears shared_leaves for evicted leaf.
+  let ev = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  ev.loaded_limit = 1
+  let _ = live_ok(ev.page("B4"))
+  let ev_snap = ev.clone_readonly_snapshot()
+  ca_round_must(ev.shared_leaves.contains("B4"), "ev B4 shared")
+  let _ = live_ok(ev.page("B6"))
+  ca_round_must(!ev.loaded.contains("B4") && !ev.shared_leaves.contains("B4"),
+    "evicting B4 removes its shared_leaves mark")
+  ca_round_must(live_ok(ev_snap.get(k_clean)) == Some("c1-new"),
+    "ev_snap keeps reading evicted B4")
+  ev.release_caches()
+  ev_snap.release_caches()
+  holder.release_caches()
+  holder_snap.release_caches()
+
+  // Verify committed state from a fresh catalog.
+  let verify = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(verify.get(k_clean)) == Some("c1-new") && live_ok(verify.get(k_clean2)) == Some("c2"),
+    "B4 committed state matches")
+  ca_round_must(live_ok(verify.get(k_base)) == Some("b1-new"), "B5 exact committed value")
+  ca_round_must(live_ok(verify.get(k_evict)) == Some("e1"), "B6 untouched")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "s3_wave10e: dcu_warm_compact and archive_gc compact share clean leaves with 0 locked leaf GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, root_id, shared_sha, orphan_sha, old_pack_path, orphan_obj_path, _) = dcu_seed_split_fixture(rig, true, true)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  ca_round_must(rig.bucket.objects.contains(old_pack_path), "dirty bundle exists before compact")
+  ca_round_must(rig.bucket.objects.contains(orphan_obj_path), "aged sweep orphan exists before compact")
+
+  // Part A: inspect warm.cat and warm.snap directly after dcu_warm_compact.
+  let mod_seq0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm = live_ok(dcu_warm_compact(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod_seq0))
+  match (warm.cat, warm.snap) {
+    (Some(wc), Some(ws)) => {
+      let mut clean_shared = 0
+      let mut dirty_detached = 0
+      for p in ws.loaded.keys() {
+        if ws.dirty.contains(p) {
+          ca_round_must(!ws.shared_leaves.contains(p), "dirty leaf must be detached in warm.snap: " + p)
+          ca_round_must(!wc.dirty.contains(p), "warm.cat must remain clean for leaf: " + p)
+          if wc.loaded.contains(p) {
+            ca_round_must(wc.shared_leaves.contains(p), "warm.cat keeps shared mark for clean base leaf: " + p)
+            ca_round_must(ws.snap_base.contains(p), "warm.snap keeps snap_base for modified leaf: " + p)
+          }
+          dirty_detached += 1
+        } else if wc.loaded.contains(p) {
+          ca_round_must(ws.shared_leaves.contains(p) && wc.shared_leaves.contains(p),
+            "clean leaf must stay shared between warm.cat and warm.snap: " + p)
+          clean_shared += 1
+        }
+      }
+      ca_round_must(clean_shared > 0 && dirty_detached > 0,
+        "expected both clean shared and dirty detached leaves, got clean=" +
+        clean_shared.to_string() + " dirty=" + dirty_detached.to_string())
+      wc.release_caches()
+      ws.release_caches()
+    }
+    _ => ca_round_must(false, "expected both warm.cat and warm.snap")
+  }
+  dcu_delete_paths_best_effort(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, warm.cat, warm.all_uploaded)
+
+  // Part B: run full CloudArchive::compact verifying 0 locked remote leaf GETs and intact recovery.
+  let mut locked_leaf_gets = 0
+  let leaf_ids : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 && method == "GET" && !url.contains("list-type=2") {
+      let key = dcu_url_key("kept", url)
+      if key.contains("/idx/") {
+        let id = dcu_idx_id(key)
+        if id != root_id {
+          locked_leaf_gets += 1
+          leaf_ids.push(id)
+        }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  ca_round_must(locked_leaf_gets == 0,
+    "compact locked leaf GETs must be 0, got " + locked_leaf_gets.to_string() + ": " + leaf_ids.join(","))
+  ca_round_must(catalog_write_locks_held() == 0, "no write lock leaked")
+
+  let after = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(after.get("b:s:" + shared_sha)).is_some(), "shared live small item preserved")
+  ca_round_must(live_ok(after.get("b:s:" + orphan_sha)).is_none(), "orphan small item removed")
+  ca_round_must(live_ok(after.entries("d:")).length() == 0, "dirty bundle marker cleared")
+  ca_round_must(!rig.bucket.objects.contains(old_pack_path), "old dirty bundle deleted")
+  ca_round_must(!rig.bucket.objects.contains(orphan_obj_path), "aged sweep orphan deleted")
+  let r1 = ca_receipt(rig, "s1")
+  ca_round_must(live_ok(after.get(r1.manifest_key)).is_some(), "archived s1 manifest intact")
+  after.release_caches()
+  ca_round_must(after.shared_leaves.length() == 0, "after release_caches clears shared_leaves")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

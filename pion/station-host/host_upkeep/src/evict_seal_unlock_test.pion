@@ -5,7 +5,7 @@
 //    `compact_bundles`) stay fail-closed.
 // 3. Contended `seal_batch_taking` Phase 2 makes 0 redundant `/idx/` leaf GETs for unchanged
 //    `a:`/`m:`/`q:`/`c:`/`b:`/`z:`/`p:` leaves after an unrelated live head commit.
-// 4. `Catalog::seed_unchanged_leaves` deep-copies and skips dirty, changed, and `None` pages.
+// 4. `Catalog::seed_unchanged_leaves` shares CoW and skips dirty, changed, and `None` pages.
 // 5. P1-A: normal `live_publish` releasing an orphan CAS + shared-bundle small item stays
 //    archive-preserving and preserves the archive-shared CAS entry.
 // 6. P1-B: `CloudSource::verify` reopens across archive-preserving leaf rotations on 404,
@@ -418,7 +418,7 @@ test "wave6a: contended seal_batch Phase 2 makes 0 leaf /idx/ GETs for unchanged
   ca_cleanup(rig.root)
 }
 
-test "wave6a: seed_unchanged_leaves deep-copies and skips dirty or changed pages" (w : World) {
+test "wave6a: seed_unchanged_leaves shares CoW and skips dirty or changed pages" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
@@ -437,10 +437,20 @@ test "wave6a: seed_unchanged_leaves deep-copies and skips dirty or changed pages
   let dirty_id = crypto::sha256_hex("dirty-page".to_bytes())
   let old_id = crypto::sha256_hex("old-page".to_bytes())
   let new_id = crypto::sha256_hex("new-page".to_bytes())
+  let mut k1 = ""
+  let mut k2 = ""
+  let mut idx = 0
+  while k2 == "" {
+    let cand = "f:" + crypto::sha256_hex(("w6a-same-b0-" + idx.to_string()).to_bytes())
+    idx += 1
+    if catalog_route(cand).starts_with(same_p) {
+      if k1 == "" { k1 = cand } else { k2 = cand }
+    }
+  }
   prev.pages.set(same_p, same_id)
   cur.pages.set(same_p, same_id)
   let src_same : Map[String, String] = Map::new()
-  src_same.set("k1", "v1")
+  src_same.set(k1, "v1")
   prev.loaded.set(same_p, src_same)
   prev.pages.set(dirty_p, dirty_id)
   cur.pages.set(dirty_p, dirty_id)
@@ -462,13 +472,20 @@ test "wave6a: seed_unchanged_leaves deep-copies and skips dirty or changed pages
 
   cur.seed_unchanged_leaves(prev)
   ca_round_must(cur.loaded.contains(same_p), "unchanged clean leaf seeded")
+  ca_round_must(cur.shared_leaves.contains(same_p) && prev.shared_leaves.contains(same_p),
+    "seeded leaf marked shared on both prev and cur")
   ca_round_must(!cur.loaded.contains(dirty_p), "dirty leaf skipped")
   ca_round_must(!cur.loaded.contains(changed_p), "changed-hash leaf skipped")
   ca_round_must(!cur.loaded.contains(none_p), "phantom None leaf skipped")
-  cur.loaded[same_p].set("k1", "mutated")
-  cur.loaded[same_p].set("k2", "added")
-  ca_round_must(prev.loaded[same_p].get("k1") == Some("v1") && !prev.loaded[same_p].contains("k2"),
-    "mutating target loaded map must not pollute prev")
+  ca_round_must(cur.bucket(k1) == same_p && cur.bucket(k2) == same_p, "keys route to same_p")
+  live_ok(cur.set(k1, Some("mutated")))
+  live_ok(cur.set(k2, Some("added")))
+  ca_round_must(!cur.shared_leaves.contains(same_p), "cur detaches shared leaf on write")
+  ca_round_must(prev.shared_leaves.contains(same_p), "prev keeps shared mark until detached")
+  ca_round_must(cur.loaded[same_p].get(k1) == Some("mutated") && cur.loaded[same_p].get(k2) == Some("added"),
+    "cur write visible")
+  ca_round_must(prev.loaded[same_p].get(k1) == Some("v1") && !prev.loaded[same_p].contains(k2),
+    "mutating cur via Catalog::set must not pollute prev")
   rig.db.close()
   ca_cleanup(rig.root)
 }

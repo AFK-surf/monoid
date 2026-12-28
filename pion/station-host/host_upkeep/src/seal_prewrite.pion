@@ -205,6 +205,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let root_snap = snap.clone_readonly_snapshot()
     for p in dirty_prefixes {
       root_snap.dirty.set(p, true)
+      let _ = root_snap.shared_leaves.remove(p)
       root_snap.loaded.set(p, sim_pages[p])
     }
     for k in sim_retired.keys() { root_snap.retired.set(k, true) }

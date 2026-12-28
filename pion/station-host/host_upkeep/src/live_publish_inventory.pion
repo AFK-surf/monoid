@@ -157,7 +157,10 @@ fn live_inventory_verified(
       if excess <= 0 { break }
       if !snap.cat.dirty.contains(p) { drop.push(p); excess -= 1 }
     }
-    for p in drop { let _ = snap.cat.loaded.remove(p) }
+    for p in drop {
+      let _ = snap.cat.loaded.remove(p)
+      let _ = snap.cat.shared_leaves.remove(p)
+    }
   }
   let res = live_inventory_verified_inner(
     snap, wanted, verified_packs, init_sweep_seq, step_ms, has_newer_head, now_mono_ms,
