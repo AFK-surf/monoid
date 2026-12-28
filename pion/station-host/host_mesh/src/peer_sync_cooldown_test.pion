@@ -24,10 +24,10 @@ fn sc_time_out(h : PpHarness, rq : ReplyQueue, tok : Int64, now : Int64) -> Int6
 }
 
 test "D280: the background sync methods are the list peer.ts keeps, and nothing a person or task waits on" {
-  for m in ["wsRecords.digest", "wsRecords.get", "wsRecords.put", "stationMarks.get", "stationMarks.put", "ways.get", "ways.put", "meshRelays.exchange", "meshScopes.exchange", "memory.get", "memory.blobs", "memory.put", "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.put", "lock.bodies.kept", "lock.bodies.offer", "lock.bodies.get", "lock.person.kept", "lock.person.offer", "lock.person.get", "lock.person.heads", "lock.person.put"] {
+  for m in ["wsRecords.digest", "wsRecords.get", "wsRecords.put", "stationMarks.get", "stationMarks.put", "ways.get", "ways.put", "meshRelays.exchange", "meshScopes.exchange", "memory.get", "memory.blobs", "memory.put", "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.put", "lock.bodies.kept", "lock.bodies.offer", "lock.bodies.get", "lock.person.kept", "lock.person.offer", "lock.person.get", "lock.person.heads", "lock.person.put", "sched.policy", "share.changed", "share.version", "share.get", "share.autoChats", "share.slots", "share.slotRenew", "share.poolHosts", "share.list", "mcp.digest", "mcp.changed", "mcp.list", "plugin.registry.head", "plugin.registry.offer", "plugin.registry.get", "plugin.blob.get"] {
     debug_assert(is_background_sync_method(m), "a background sync: " + m)
   }
-  for m in ["task.start", "task.list", "session.message", "xshare.changed", "rig.proof", "vault.use", "describe", "replica.held", "hub.ask", "forward.open", "sched.policy", "meshRelays.revoke", "lock", "ways", ""] {
+  for m in ["task.start", "task.list", "session.message", "xshare.changed", "rig.proof", "vault.use", "describe", "replica.held", "hub.ask", "forward.open", "meshRelays.revoke", "share.lend", "share.borrow", "share.take", "share.slotClaim", "share.slotRelease", "share.status", "share.copilotLease", "share.quotaReset", "mcp.call", "lock", "ways", ""] {
     debug_assert(!is_background_sync_method(m), "not a background sync: " + m)
   }
 }
@@ -174,4 +174,72 @@ test "D280: consecutive dial timeouts back off exponentially up to 10 min and re
   p.pool_peer_arrived(PP_PEER, 955L)
   debug_assert(p.net.pool.sync_offline_until.get(PP_PEER).is_none(), "arrival clears cooldown")
   debug_assert(p.net.pool.sync_offline_strikes.get(PP_PEER).is_none(), "arrival resets strikes")
+}
+
+test "D280: offline non-mux peer caps probe dials to one, cools share/plugin/mcp syncs, and does not leak cancelled" (w : World) {
+  station_sys::set_world(w)
+  let root = spool_scratch("d280-nonmux-share")
+  let p = stream_test_plane(root, PP_PEER, true)
+  p.net.endpoint = 1L
+  let fl = match p.front { Some(f) => f; None => panic("missing front") }
+  let rq = ReplyQueue::new(32)
+  // Fill background slots with share.changed asks plus one queued waiter in slot_waiting.
+  for i in 0..<(MAX_BACKGROUND_PER_PEER + 1) {
+    p.ask(Some("w1"), PP_PEER, pp_req("share.changed"), None, None, Reply::{ queue: rq, token: (i + 1).to_int64(), wake: 0L }, 1000L, PP_SECS)
+  }
+  debug_assert(p.net.bus.slot_waiting.length() == 1, "overflow share.changed waits in background lane")
+  let first_call = pp_active_call_for_token(p, 1L)
+  // First dial times out at CONNECT_MS + 1: arms cooldown and marks dial_failed with NOT_CONNECTED_ERR.
+  let t1 = 1000L + CONNECT_MS + 1L
+  p.active_tick(t1)
+  debug_assert(p.net.pool.sync_offline_until.get(PP_PEER) == Some(t1 + SYNC_OFFLINE_COOLDOWN_MS), "cooldown armed on timeout")
+  // Late cancellation completion of the timed-out dial must not overwrite dial_failed with "cancelled".
+  let _ = p.peer_completed(zz_done(first_call, "cancelled", ""), t1 + 5L, PP_SECS)
+  debug_assert(p.net.bus.dial_failed.get(PP_PEER) == Some(NOT_CONNECTED_ERR), "dial_failed keeps NOT_CONNECTED_ERR, not cancelled")
+  p.slot_waits_tick(t1 + 5L, PP_SECS)
+  debug_assert(p.net.bus.slot_waiting.length() == 0, "queued share.changed failed on dial timeout")
+  let mut saw_cancelled = false
+  let mut saw_waiter_timeout = false
+  while true {
+    match rq.try_recv() {
+      Ok(Some(r)) => match r.result {
+        Err(e) => {
+          if e.contains("cancelled") { saw_cancelled = true }
+          if r.token == (MAX_BACKGROUND_PER_PEER + 1).to_int64() && e == NOT_CONNECTED_ERR { saw_waiter_timeout = true }
+        }
+        Ok(_) => ()
+      }
+      _ => break
+    }
+  }
+  debug_assert(!saw_cancelled && saw_waiter_timeout, "queued waiter gets NOT_CONNECTED_ERR, never cancelled")
+
+  // Clear remaining initial dials to simulate quiet period during cooldown.
+  for id in p.net.active.keys() {
+    match p.net.active.get(id) {
+      Some(q) if q.peer == PP_PEER => {
+        p.remove_active(q)
+        p.end_unreached(q, NOT_CONNECTED_ERR, t1 + 10L, stopped=false)
+      }
+      _ => ()
+    }
+  }
+  while rq.try_recv() is Ok(Some(_)) {}
+
+  // During cooldown, share/plugin/mcp syncs fail immediately with zero dials.
+  let dials_cooled = pp_count_op(fl, "connect")
+  for m in ["share.changed", "share.version", "share.get", "plugin.registry.head", "mcp.digest"] {
+    p.ask(Some("w1"), PP_PEER, pp_req(m), None, None, Reply::{ queue: rq, token: 50L, wake: 0L }, t1 + 100L, PP_SECS)
+    debug_assert(zz_replied(rq) == "err 50 " + NOT_CONNECTED_ERR, m + " cooled immediately")
+  }
+  debug_assert(pp_count_op(fl, "connect") == dials_cooled, "zero dials during cooldown")
+
+  // Once cooldown expires on an unrecovered offline non-mux peer (strikes > 0), concurrent syncs open only 1 probe dial.
+  let t2 = t1 + SYNC_OFFLINE_COOLDOWN_MS
+  p.ask(Some("w1"), PP_PEER, pp_req("share.changed"), None, None, Reply::{ queue: rq, token: 61L, wake: 0L }, t2, PP_SECS)
+  p.ask(Some("w1"), PP_PEER, pp_req("plugin.registry.head"), None, None, Reply::{ queue: rq, token: 62L, wake: 0L }, t2, PP_SECS)
+  p.ask(Some("w1"), PP_PEER, pp_req("memory.get"), None, None, Reply::{ queue: rq, token: 63L, wake: 0L }, t2, PP_SECS)
+  debug_assert(pp_count_op(fl, "connect") == dials_cooled + 1, "only one probe dial opened for unrecovered non-mux peer")
+  debug_assert(zz_replied(rq) == "err 62 " + NOT_CONNECTED_ERR, "second concurrent sync cooled while probe dial in flight")
+  debug_assert(zz_replied(rq) == "err 63 " + NOT_CONNECTED_ERR, "third concurrent sync cooled while probe dial in flight")
 }
