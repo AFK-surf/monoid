@@ -463,7 +463,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto=run.queue.read_seq)?
+      let left = match commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto=run.queue.read_seq) { Ok(n) => n; Err(e) => { read_not_taken(db, key, run); return Err(e) } }
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -523,9 +523,10 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         r.clear_direct_read()
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
-      if r.unread && !again && !r.queue.untold { r.queue.read_seq = None }
+      let asked = r.unread && turn_asks(db, key, turn) is Ok(true)
       if !r.opening && r.unread && r.has_steer_written() {
-        match acknowledge(db, owner, key, r, at_ms) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
+        if !again && !r.queue.untold { r.queue.read_seq = None }
+        acknowledge(db, owner, key, r, at_ms)?
         r.clear_steer_written()
         borrow_forget(owner, key)
         clear_failed_input(owner, key)
@@ -533,10 +534,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         background_told(owner, key, turn)
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
-      if r.unread {
-        r.clear_unread()
-        undeclare_read(db, owner, key, r)
-      }
+      if r.unread { r.clear_unread(); undeclare_read(db, owner, key, r, asked~) }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)

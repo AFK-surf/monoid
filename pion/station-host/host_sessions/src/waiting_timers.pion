@@ -1039,7 +1039,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let _ = owner.nudging.remove(key)
   let own = if refill || retrying { None } else { woken_with(owner, key, srow, last) }
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
-  let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || own.is_some() { "resume" } else { "nudge" } }
+  let turn_kind = match again { Some(k) => k.kind; None => match own { Some((kind, _)) => kind; None => if refill || retrying { "resume" } else { "nudge" } } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
     Err(err) => {
       owner.release_slot(key)
@@ -1052,7 +1052,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
-  let body = if own.is_some() { own.unwrap_or("") } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {

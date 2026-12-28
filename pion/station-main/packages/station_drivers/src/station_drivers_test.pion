@@ -909,17 +909,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10025, "out1 byte length must match TS 10025, got " + len1.to_string())
+  expect(len1 == 10126, "out1 byte length must match TS 10126, got " + len1.to_string())
   expect(
-    sha1 == "f59bf96083a7599c1c4961938b512772c9f67878fbb3474daeaf7d3ed022b977",
+    sha1 == "fc2d43c11ff7b15562d7a0f7cc05c854e9029c5d144a4e493a6efbde80eb10f7",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9561, "out2 byte length must match TS 9561, got " + len2.to_string())
+  expect(len2 == 9662, "out2 byte length must match TS 9662, got " + len2.to_string())
   expect(
-    sha2 == "375f1d7b31f88c40ba9acc89b805b91e59c5de206df38273df139c849dad6e2d",
+    sha2 == "b49be2efa15d7a3a743a54ede4a51b032d5543b68f6c45cb2a72799f3a452d1f",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -948,9 +948,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8623, "out_cm byte length must match TS 8623, got " + len_cm.to_string())
+  expect(len_cm == 8724, "out_cm byte length must match TS 8724, got " + len_cm.to_string())
   expect(
-    sha_cm == "7b6ab935b88a7e78112bdca7c502f21cf87360598b5bf26b0ba440d02243c6ae",
+    sha_cm == "b5d01a8dc69d01c95f0d709924c870a28354e80840a279b2e8ff280e3d0a3810",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -972,9 +972,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8573, "out_cm_empty byte length must match TS 8573, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8674, "out_cm_empty byte length must match TS 8674, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "7e5be09a526cc854baeca065b27becaf9b1e911e776d69f172770eba5918d036",
+    sha_cm_empty == "4b1df2b70f32a4063cf3df8ace087b3a3ebe609f8c86d83caa8e8e9893972aea",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -993,9 +993,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 9950, "out_norm byte length must match TS 9950, got " + len_norm.to_string())
+  expect(len_norm == 10051, "out_norm byte length must match TS 10051, got " + len_norm.to_string())
   expect(
-    sha_norm == "0d46f66437eab158fc8574955ccd1d0680060584d509d48917e6abf6cc35ced5",
+    sha_norm == "d8a1421e0f6acb82874dcfce94088fbb3412a97c616974d6aaed21ae2de72a4e",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -1999,10 +1999,10 @@ test "instructions: session_instructions injects extra_instructions for CMFT Rou
   expect(with_extra.contains("You are the CMFT Swarm Router for project alpha."), "extra injected")
 }
 
-test "isolated_session_instructions matches the Node station byte for byte" {
-  // (the same literals as `station/test/cmft-host-isolation.test.ts`)
-  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: check station_tool if available—use its listed names, or call it without a name if it lists none. Pass only name to inspect a tool; adding arguments runs it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
-  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: check station_tool if available—use its listed names, or call it without a name if it lists none. Pass only name to inspect a tool; adding arguments runs it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
+test "isolated_session_instructions says what the Node station said, and when a turn may end with kind afresh" {
+  // (else the literals of `station/test/cmft-host-isolation.test.ts`)
+  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: check station_tool if available—use its listed names, or call it without a name if it lists none. Pass only name to inspect a tool; adding arguments runs it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back, or afresh only when a station notice asks for it. It only records how the turn ended and reaches nobody.", "named station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: check station_tool if available—use its listed names, or call it without a name if it lists none. Pass only name to inspect a tool; adding arguments runs it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back, or afresh only when a station notice asks for it. It only records how the turn ended and reaches nobody.", "unnamed station")
 }
 
 test "claude profile claude_artifacts: false disables Artifacts in settings and env for -p and TUI, leaving terminal sessions untouched" {

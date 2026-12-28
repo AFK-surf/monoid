@@ -36,9 +36,9 @@ fn compacted_enough(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[
 }
 
 /// Tells the turn `run` of `key`, compacted just now, to ask for a new conversation, if it was compacted often enough: whether it was
-/// told. Not a turn that said its state, which ends by itself.
+/// told. Not a turn that said its state, which ends by itself, nor one of which that is not read.
 fn tell_to_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now_ms : Int64) -> Bool {
-  if turn_said_state(db, key, run.turn) { return false }
+  if turn_state_read(db, key, run.turn) != Some(false) { return false }
   match compacted_enough(db, owner, key) {
     Some((times, limit, _)) => steer_notice(owner, run, ask_note(times, limit), now_ms)
     None => false
@@ -49,7 +49,7 @@ fn ask_note(times : Int64, limit : Int64) -> String {
   "This conversation has been compacted " + times.to_string() + " times, and each time some of what you know is lost. The station is set to go on with you in a new one after " + limit.to_string() + ", as soon as you ask for it. Get your work ready for that now. What people ask meanwhile comes first.\n" +
   "- Finish the step you are on and start no new one. What only this conversation can reach (a background command, a terminal, a subagent) ends with it: let it finish first. Start what has to run longer as a job (job_start), which goes on.\n" +
   "- Then write a short work record here, as your own text and not in the chat: what is done, what comes next, what still runs (jobs, tasks, other chats), what you asked people that they have not answered, and what you found out. You read it back with session_history in the new conversation, and go on from it.\n" +
-  "- Then call chat_state with kind \"afresh\" as the last thing you do, and end the turn. The station goes on with you in the new conversation at once.\n" +
+  "- Then call chat_state with kind \"afresh\" as the last thing you do, and end the turn. Once it is over, the station goes on with you in the new conversation by itself.\n" +
   "- If a job or a task has to end first, a person has to give or decide something, or nothing is left, end the turn with that state as usual."
 }
 
@@ -107,8 +107,12 @@ fn asked_last(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_c
   Ok(match db.first(sql, [base_codec::json_str(key)])? { Some(last) if asks_for(last) != "" => Some(last); _ => None })
 }
 
+/// What the turn `row` asked for goes, and with it the state it said so with, in one write. One that is over keeps its wait: the chat goes
+/// on by it, in the conversation it is in.
 fn ask_let_go(t : sql_db::Db, key : String, row : Map[String, base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
-  if asks_for(row) != "" { let _ = t.run_outflow_session("UPDATE turns SET need=NULL WHERE id=?1", [sql_db::row_val(row, "id")], key)? }
+  if asks_for(row) == "" { return Ok(()) }
+  let said = if sql_db::row_val(row, "ended_at") is Null { "declared=NULL,wait_seconds=NULL," } else { "" }
+  let _ = t.run_outflow_session("UPDATE turns SET " + said + "need=NULL WHERE id=?1", [sql_db::row_val(row, "id")], key)?
   Ok(())
 }
 
@@ -160,8 +164,11 @@ fn said_wait(db : sql_db::Db, key : String, turn : String) -> Option[(Map[String
   }
 }
 
-/// What the turn goes on with that the wait `last` of `key` brings, where it is over for another reason than its time: the conversation
-/// asked for begins with it (`srow`, its chat's row: in none now), or what it waited on stopped with its process.
-fn woken_with(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json]) -> Option[String] {
-  if asks_for(last) != "" && text_column(srow, "runtime_session_id") == "" { Some(GO_ON_AS_ASKED) } else if waited_on_stopped(owner, key) { Some(station_drivers::BACKGROUND_STOPPED_WAITING) } else { None }
+/// The kind and the words of the turn that the wait `last` of `key` brings, where it is over for another reason than its time: the
+/// conversation asked for begins with it (`srow`, its chat's row: in none now), or what it waited on stopped with its process. A wait of a
+/// second for nothing, which no agent says itself, was such an ask: no new conversation is to begin any more, and it says how it stands.
+fn woken_with(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json]) -> Option[(String, String)] {
+  if asks_for(last) != "" && text_column(srow, "runtime_session_id") == "" { return Some(("resume", GO_ON_AS_ASKED)) }
+  if waited_on_stopped(owner, key) { return Some(("resume", station_drivers::BACKGROUND_STOPPED_WAITING)) }
+  if text_column(last, "wait_for") == "" && wait_seconds_of(last) == 1L { Some(("nudge", station_drivers::NUDGE)) } else { None }
 }
