@@ -919,7 +919,9 @@ static int stq_decode_file_stamp(
         return 1;
     }
     if (mode == 2) {
-        if (memcmp(shm, shm + 48, 48u) != 0) return 0;
+        for (size_t i = 0; i < 48u; i++) {
+            if (shm[i] != shm[48u + i]) return 0;
+        }
         uint32_t i_version = 0, i_change = 0, mx_frame = 0, n_page = 0;
         uint32_t f_cksum0 = 0, f_cksum1 = 0, salt0 = 0, salt1 = 0;
         uint16_t sz_page = 0;
