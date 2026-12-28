@@ -278,6 +278,59 @@ test "a busy turn is told to ask only once a command of its chat is done, and no
   }
 }
 
+test "a busy turn is told to ask by no look that left what waits for it unseen, but by the one that follows" (w : World) {
+  // (three chats, the busy one's last: a step as the station begins to serve has time for the first two, and another's write
+  // holds the store as the first one's turn is begun)
+  for how in ["a step", "held up"] { for said in ["go on", "-stop", ""] {
+    let at = how + ", " + (if said == "" { "nothing waits" } else { said }) + ": "
+    cu_run(w, "asks-" + how.replace(" ", "-") + "-" + said.replace(" ", "-"), 3, fn(s, r) {
+      let (db, owner, steps) = (r.db, r.owner, r.owner.failover.catch_up)
+      let kept = match station_sys::read_file_strict(owner.data + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("config.json") }
+      cac_config(owner.data, kept.replace("{\"language\"", "{\"afreshAfterCompactions\":8,\"language\""))
+      co_put(db, "UPDATE sessions SET runtime_session_id='rs-3',compactions=8,running=1 WHERE key='c3'", [])
+      co_put(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t3','c3','input',100)", [])
+      let run = Running::{ ..waiting_run("t3", host_runtime::CancelToken::new()), queue: steer_queue("claude") }
+      owner.active.set("c3", run)
+      let reads = fn(seq : Int) -> Bool { batch_receipt(db, owner, "c3", "t3", seq, BatchReceipt::Wrote, 1600L).is_ok() && batch_receipt(db, owner, "c3", "t3", seq, BatchReceipt::Through, 1700L) is Ok(true) }
+      cu_waits(r, 3, 1, "hi")
+      cac_check(pt_deliver(w, db, owner, "c3", [], [], 1500L).is_ok() && wm_taken(run).contains("hi"), at + "given")
+      for i in [1, 2] { cu_waits(r, i, 1, "hi") }
+      if said != "" { cu_waits(r, 3, 2, said) }
+      let _ = handle_compacted(db, owner, "c3", "t3", now_ms=1550L)
+      cac_check(wm_taken(run) == "" && reads(1), at + "read since it was compacted")
+      if how == "a step" {
+        steps.begin(owner.mono_ms())
+        cac_check(cu_deliver(w, s, r).is_ok() && steps.on == (said != ""), at + "the first step")
+        cu_is(cu_begun(r), "c1,c2", at + "in it")
+      } else {
+        co_put(db, "CREATE TRIGGER la_full BEFORE INSERT ON turns WHEN NEW.session_key='c1' BEGIN SELECT RAISE(ABORT,'database is locked'); END", [])
+        let mut now = 0L
+        db.enable_global_timing(true)
+        db.set_timing_clock(Some(fn() -> Int64 { now += LOOK_LOCKED_MS * 1000L; now }))
+        cac_check(cu_deliver(w, s, r) is Err(_), at + "held up")
+        db.set_timing_clock(None)
+        db.enable_global_timing(false)
+        la_turns_taken(db)
+        cu_is(cu_begun(r), "", at + "in it")
+      }
+      cac_check(wm_taken(run) == "" && !owner.rooms.thread_command_waits("c3"), at + "told nothing by that")
+      if how == "a step" { while steps.delay(owner.mono_ms()) == 0L { cac_check(cu_step(w, s, r).is_ok(), at + "the next step") } } else {
+        r.clock.advance(LOOK_AGAIN_FIRST_MS)
+        cac_check(cu_deliver(w, s, r).is_ok(), at + "made again")
+      }
+      if said == "-stop" { cac_check(owner.rooms.thread_command_waits("c3") && wm_taken(run) == "", at + "that is asked for, and nothing told") } else {
+        if said != "" {
+          let given = wm_taken(run)
+          cac_check(given.contains(said) && !given.contains("has been compacted") && wm_taken(run) == "", at + "the message alone: " + given)
+          cac_check(reads(2) && cu_deliver(w, s, r).is_ok(), at + "read too")
+        }
+        let told = wm_taken(run)
+        cac_check(co_says_ask(told, 8, 8) && wm_taken(run) == "", at + "told to ask: " + told)
+      }
+    })
+  } }
+}
+
 test "a turn compacted while anything else keeps it from taking words is told to ask once it takes some" (w : World) {
   for how in ["begins", "reminded", "reminded, read before written", "taken up", "full", "said its state", "read, not noted"] {
     let at = how + ": "

@@ -160,11 +160,17 @@ fn codex_start_refused(write : (String) -> Result[Unit,String], state : CodexSta
 
 // A steer Codex refused is left for the next turn; refused for its thread being gone, the turn it was for runs no more.
 fn codex_steer_refused(state : CodexState, turn : ThreadTurn, error : base_codec::Json, seq : Int) -> Unit {
-  if seq > 0 { let _ = turn.request.input.receipt(seq, BatchReceipt::Rejected) }
+  codex_steer_left(turn, seq)
   if codex_thread_gone(error) {
     let _ = state.loaded.remove(turn.request.input.key)
     codex_finish(state, turn, Some(CODEX_UNLOADED), fail_kind=TurnFailKind::Exited)
   }
+}
+
+// A steer Codex did not take, told by its number: a message waits for the next turn, the station's own line (0) is over with.
+fn codex_steer_left(turn : ThreadTurn, seq : Int) -> Unit {
+  let input = turn.request.input
+  let _ = input.report(Request::SteerReceipt(input.key, input.turn, seq, BatchReceipt::Rejected))
 }
 
 // What a new conversation is told first: begun for a Bad Request that stood after a reload, or for one Codex could not

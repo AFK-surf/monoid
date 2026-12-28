@@ -1,5 +1,6 @@
 // Regression tests verifying rejected or oversized (Skipped) steer replies in Grok, Codex, and Cursor/Copilot
-// emit BatchReceipt::Rejected so r.pending and unread clear and queued deliveries remain for the next turn.
+// emit BatchReceipt::Rejected so r.pending and unread clear and queued deliveries remain for the next turn. A reminder of the
+// station's own that Codex refuses is over with instead, and keeps nothing else from the turn.
 
 import "base_codec"
 import "host_runtime"
@@ -151,6 +152,60 @@ test "steer_rejected: Codex codex_oversized on numbered Answer::Steer emits Batc
     launches.close()
   })
   engine.close()
+}
+
+test "steer_rejected: a reminder that Codex refuses keeps neither the next one nor a message from its turn" (w : World) {
+  station_sys::set_world(w)
+  for how in ["refused", "taken, then refused", "oversized"] { for beside in [false, true] {
+    let at = how + (if beside { ", a message beside it: " } else { ": " })
+    let (dir, engine, db) = ctm_setup(w, "codex-reminder-" + how.replace(", ", "-").replace(" ", "-") + (if beside { "-beside" } else { "" }), 0L)
+    let owner = wt_test_owner(dir)
+    r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+    let run = Running::{ ..waiting_run("t-1", host_runtime::CancelToken::new()), thread_id: 2L, queue: steer_queue("codex") }
+    owner.active.set("print", run)
+    let sessions = warm_input("").sessions
+    let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 9, ready: true, waits: CodexWaits::new() }
+    let (t, _, _) = cx_make_turn(dir, "print", "t-1", "thr-1", "{}", "", false, sessions)
+    codex_follow(state, CodexRun::none(), t, "turn-1")
+    let turn = state.turns["print"]
+    // (whether its inbox is to be looked at)
+    let hears = fn(frame : String) -> Bool {
+      let io = frame_io([], [], [])
+      debug_assert((if frame.ends_with("{") { codex_oversized(io.write, state, frame) } else { match base_codec::json_parse(frame) { Ok(f) => codex_frame(io.write, state, f); Err(_) => panic(frame) } }).is_ok(), at + "heard " + frame)
+      let mut looks = false
+      for r in rdl_drain_requests(sessions) {
+        match r {
+          SteerReceipt(k, id, seq, receipt) => { looks = batch_receipt(db, owner, k, id, seq, receipt, 5L) is Ok(true) || looks }
+          Written(k, id) => debug_assert(handle_turn_written(db, owner, k, id, 5L).is_ok(), at + "written")
+          SteerRejected(_, _) | Read(_, _) => panic(at + "neither the turn's refusal nor read")
+          _ => ()
+        }
+      }
+      looks
+    }
+    let waits = fn() -> Int64 { int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='print' AND n=2 AND delivered_at IS NULL"), "n") }
+
+    let went = fn(words : String) -> Bool { run.steer_direct(user_line(words), 3L) && wm_taken(run).contains(words) }
+    debug_assert(went("a reminder") && run.direct_in_flight(), at + "a reminder on its way")
+    state.pending.set(7, Answer::Steer(turn, "a reminder", false, 0))
+    if beside {
+      debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','go on',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "seed delivery")
+      debug_assert(pt_deliver(w, db, owner, "print", [], [], 4L).is_ok() && wm_taken(run).contains("go on"), at + "a message on its way")
+      state.pending.set(8, Answer::Steer(turn, "go on", false, 1))
+    }
+    // (what it is to be told next waits for it)
+    run.queue.ask_due = true
+    if how == "taken, then refused" { debug_assert(!hears("{\"id\":7,\"result\":{}}") && run.direct_in_flight(), at + "yet to be read") }
+    let looks = hears(if how == "oversized" { "{\"id\":7,\"result\":{" } else { "{\"id\":7,\"error\":{\"code\":-32001,\"message\":\"Server overloaded; retry later.\"}}" })
+    debug_assert(!run.direct_in_flight() && run.steerable && looks == !beside, at + "over with, and the turn goes on taking words")
+    if beside {
+      debug_assert(run.pending.is_some() && run.unread && waits() == 1L, at + "the message is not taken for it")
+      let _ = hears("{\"id\":8,\"result\":{}}")
+      debug_assert(hears(cq_echo("turn-1", "8")) && !run.unread && waits() == 0L, at + "but read by itself")
+    }
+    debug_assert(went("the next one"), at + "the next reminder")
+    engine.close()
+  } }
 }
 
 test "steer_rejected: Cursor and Copilot oversized Skipped steer reply emits BatchReceipt::Rejected and clears pending" (w : World) {

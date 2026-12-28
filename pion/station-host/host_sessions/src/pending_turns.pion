@@ -1273,9 +1273,12 @@ fn deliver_pending_with(
       }
     }
   }
-  // (last, so that what people said goes first: a turn that was given some of it now is told once it read that)
-  for key in owner.active.keys() {
-    match only_keys { Some(ks) if !ks.contains(key) => (); _ => { let _ = tell_to_ask(db, owner, key, owner.active[key], now_ms) } }
+  // (last, so that what people said goes first: a turn that was given some of it now is told once it read that. Not by a look
+  // that may have left some of it unseen, a step or one held up: a whole one follows)
+  if step.is_none() && !owner.failover.look_again.held_up() {
+    for key in owner.active.keys() {
+      match only_keys { Some(ks) if !ks.contains(key) => (); _ => { let _ = tell_to_ask(db, owner, key, owner.active[key], now_ms) } }
+    }
   }
   if failed.length() > 0 { Err(failed[0]) } else { Ok(()) }
 }
