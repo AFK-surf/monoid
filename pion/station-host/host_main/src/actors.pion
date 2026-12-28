@@ -83,13 +83,14 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
             dev_handle = Some(devices)
             let mut served : Result[Unit,String] = Ok(())
             let node_lock : Mutex[Int] = Mutex::new(0)
-            let ensure_node_ch : Channel[Channel[Option[String]]] = Channel::new(4)
+            let ensure_node_ch : Channel[Unit] = Channel::new(1)
             spawn(s, fn() -> Unit {
               while true {
                 match ensure_node_ch.recv() {
                   None => break
-                  Some(reply) => {
-                    let _ = reply.send(browser_ensure_node(w, data, app, stop, node_lock))
+                  Some(_) => {
+                    if host_runtime::cancelled(stop) { break }
+                    let _ = browser_ensure_node(w, data, app, stop, node_lock)
                   }
                 }
               }

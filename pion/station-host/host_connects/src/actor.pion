@@ -129,16 +129,12 @@ pub struct BrowserWorker {
   views : ScreenViews
   vault : Option[host_vault::VaultDoor]
   handover : AtomicInt
-  ensure_node_ch : Option[Channel[Channel[Option[String]]]]
+  ensure_node_ch : Option[Channel[Unit]]
 }
 
 pub fn BrowserWorker::run(self : BrowserWorker, sink : Option[SignInCardSink]) -> Unit {
-  let ensure_node : Option[(World) -> Option[String]] = match self.ensure_node_ch {
-    Some(ch) => Some(fn(_w : World) -> Option[String] {
-      let reply : Channel[Option[String]] = Channel::new(1)
-      if !ch.send(reply) { return None }
-      reply.recv().unwrap_or(None)
-    })
+  let ensure_node : Option[() -> Unit] = match self.ensure_node_ch {
+    Some(ch) => Some(fn() -> Unit { let _ = ch.try_send(()) })
     None => None
   }
   run_browser_actor(self.w, self.data_dir, self.farview_bin, sink, self.browser, self.browser_archives, self.stop, self.browser_ready, self.users, self.running_browsers, self.views, self.vault, self.handover, app=self.app, ensure_node=ensure_node)
@@ -154,7 +150,7 @@ pub fn with_connects_with_sink(
   app : String = "",
   vault : Option[host_vault::VaultDoor] = None,
   handover : AtomicInt = AtomicInt::new(0),
-  ensure_node_ch : Option[Channel[Channel[Option[String]]]] = None,
+  ensure_node_ch : Option[Channel[Unit]] = None,
 ) -> Result[Unit, String] {
   let browser_open : Result[host_runtime::Mailbox[BrowserCmd],String] = host_runtime::Mailbox::new(64)
   let browser = browser_open?
@@ -231,7 +227,7 @@ pub fn with_connects(
   app : String = "",
   vault : Option[host_vault::VaultDoor] = None,
   handover : AtomicInt = AtomicInt::new(0),
-  ensure_node_ch : Option[Channel[Channel[Option[String]]]] = None,
+  ensure_node_ch : Option[Channel[Unit]] = None,
 ) -> Result[Unit, String] {
   with_connects_with_sink(w, data_dir, farview_bin, fn(s : Scope, worker : BrowserWorker) -> Unit { spawn(s, fn() -> Unit { (move worker).run(None) }) }, run,stop=stop,app=app,vault=vault,handover=handover,ensure_node_ch=ensure_node_ch)
 }

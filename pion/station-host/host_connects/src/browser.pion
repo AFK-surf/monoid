@@ -55,11 +55,11 @@ pub struct BrowserManager {
   sign_ins : Map[String, signin_proto::SignInCardState]
   vault_sign_ins : Map[String,InstalledBrowserGrant]
   vault : Option[host_vault::VaultDoor]
-  ensure_node : Option[(World) -> Option[String]]
+  ensure_node : Option[() -> Unit]
   mut next_card_seq : Int
 }
 
-pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new(), vault : Option[host_vault::VaultDoor] = None, app : String = "", ensure_node : Option[(World) -> Option[String]] = None) -> BrowserManager {
+pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), notices : Option[host_runtime::Mailbox[BrowserCmd]] = None, views : ScreenViews = ScreenViews::new(), vault : Option[host_vault::VaultDoor] = None, app : String = "", ensure_node : Option[() -> Unit] = None) -> BrowserManager {
   let book = match users { Some(book) => book; None => UserBrowserScreens::load(data_dir,false) }
   BrowserManager::{
     data_dir: data_dir,
