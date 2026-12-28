@@ -5,9 +5,10 @@
 
 import "base_codec"
 import "sql"
+import "store"
 
 pub let KEPT_WANTED_ALL : String = "SELECT id, kind, size FROM wanted"
-pub let KEPT_WANTED_PUT : String = "INSERT OR REPLACE INTO wanted (id, kind, size) VALUES (?, ?, ?)"
+pub let KEPT_WANTED_PUT : String = store::sql_guarded_upsert("wanted", ["id"], ["kind", "size"])
 pub let KEPT_WANTED_HAS : String = "SELECT 1 FROM wanted WHERE id = ?"
 /// The files of a kind read since a moment, or asked to load, and their parts (`unfinished`'s `those`). The files asked
 /// to load are walked from `wanted` (`CROSS JOIN` keeps it outside), each looked up in `kept` by its key: joined the

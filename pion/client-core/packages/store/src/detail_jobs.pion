@@ -174,10 +174,12 @@ fn meta_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_
   )
 }
 
+pub let SESSION_JOB_PUT : String = sql_guarded_upsert("session_job", ["station", "key", "ord"], ["jid", "json"])
+
 fn job_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_codec::Json, text : String, cols : (Int, String, Int64)) -> sql::SqlResult[(Bool, Int64)] {
   let id = match jobs_edit_id(job) { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null }
   let changed = match b.run_typed(
-    "INSERT OR REPLACE INTO session_job (station,key,ord,jid,json) VALUES (?,?,?,?,?)",
+    SESSION_JOB_PUT,
     [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(ord), id, sql::SqlParam::Text(text)],
   ) {
     sql::SqlResult::Ok(n) => n > 0

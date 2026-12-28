@@ -681,7 +681,7 @@ test "runtime: 8A R4 a message to a chat asked for here that cannot be written i
   let h = Harness::new()
   let (sess, _, _) = rgn_session(h)
   let _ = sess.core.local_outbox.create_pending_chat(sess.core.rt, "new:k1", "t", 1000L, station=Some(IT_WS1 + "/" + IT_ST1))
-  h.fail_sql.push("INSERT OR REPLACE INTO pending")
+  h.fail_sql.push(sync::sql_pending_put())
   let queued = sess.core.local_outbox.pending_queue("new:k1", base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("x"))]), 2L)
   rap_must(match queued { Err(e) => e.message.contains("disk full"); Ok(_) => false }, "its write's failure said")
   rap_must(match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 0; None => false }, "nothing held")
@@ -734,7 +734,7 @@ test "runtime: 8A R5 a write of a discard that fails changes nothing held" {
   let st = rap_st()
   let _ = sess.core.local_outbox.send_message(sess.core.rt, 7, "k-1", "alice", "hi", 1000L, station=Some(st))
   let _ = sess.core.local_outbox.send_message(sess.core.rt, 7, "k-2", "alice", "ho", 1001L, station=Some(st))
-  h.fail_sql.push("INSERT OR REPLACE INTO outbox")
+  h.fail_sql.push(sync::sql_outbox_put())
   unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":61,\"call\":\"chat.discard\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"id\":\"k-2\"}}")
   rgn_settle(h, sess)
@@ -775,14 +775,14 @@ test "runtime: 8A R6 a message to a chat asked for here whose asking failed asks
   let puts = fn() -> Int {
     let mut n = 0
     for s in h.ran {
-      if s.starts_with("INSERT OR REPLACE INTO pending") {
+      if s == sync::sql_pending_put() {
         n += 1
       }
     }
     n
   }
   // its write fails: neither the message nor the asking again held
-  h.fail_sql.push("INSERT OR REPLACE INTO pending")
+  h.fail_sql.push(sync::sql_pending_put())
   h.ran.clear()
   unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":71,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"session\":\"new:k1\",\"text\":\"hi\"}}")

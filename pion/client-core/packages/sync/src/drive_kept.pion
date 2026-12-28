@@ -18,6 +18,7 @@ import "base_codec"
 import "core_bus"
 import "json"
 import "sql"
+import "store"
 import "views"
 
 /// Files read whole or from their start: the least lately read go past this.
@@ -91,14 +92,14 @@ pub let KEPT_SAVED_ROW : String = "SELECT at, size, type, mtime FROM saved WHERE
 pub let KEPT_SAVED_GONE : String = "DELETE FROM saved WHERE id = ? AND at = ? AND size = ? AND mtime IS ?"
 pub let KEPT_SAVED_AT : String = "SELECT at FROM saved WHERE id = ?"
 pub let KEPT_SAVED_TYPE : String = "SELECT type FROM saved WHERE id = ?"
-pub let KEPT_SAVED_PUT : String = "INSERT OR REPLACE INTO saved (id, at, size, type, mtime) VALUES (?, ?, ?, ?, ?)"
+pub let KEPT_SAVED_PUT : String = store::sql_guarded_upsert("saved", ["id"], ["at", "size", "type", "mtime"])
 pub let KEPT_DOWNLOADS : String = "SELECT json FROM download ORDER BY rowid"
 pub let KEPT_DOWNLOAD_PUT : String = "INSERT OR REPLACE INTO download (id, json) VALUES (?, ?)"
 pub let KEPT_DOWNLOAD_DROP : String = "DELETE FROM download WHERE id = ?"
-pub let KEPT_UPLOAD_PUT : String = "INSERT OR REPLACE INTO upload (id, json, at) VALUES (?, ?, ?)"
+pub let KEPT_UPLOAD_PUT : String = store::sql_guarded_upsert("upload", ["id"], ["json", "at"])
 pub let KEPT_UPLOAD_OF : String = "SELECT json FROM upload WHERE id = ?"
 pub let KEPT_UPLOAD_DROP : String = "DELETE FROM upload WHERE id = ?"
-pub let KEPT_ORIGIN_PUT : String = "INSERT OR REPLACE INTO origin (id, json) VALUES (?, ?)"
+pub let KEPT_ORIGIN_PUT : String = store::sql_guarded_upsert("origin", ["id"], ["json"])
 pub let KEPT_ORIGIN_OF : String = "SELECT json FROM origin WHERE id = ?"
 pub let KEPT_IDS_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < ?"
 pub let KEPT_SAVED_DROP_BETWEEN : String = "DELETE FROM saved WHERE id > ? AND id < ?"
