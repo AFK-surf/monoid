@@ -123,18 +123,12 @@ let SDM_INLINE_JOBS : String = "SELECT ?1,?2," + SDM_ARRAY + " FROM (SELECT ?3 A
 // Finish reading before writing to the overlay table used by the query.
 fn sdm_restore_jobs(b : sql::Burst, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Unit] {
   let rows : Array[(String, String, String)] = []
-  match b.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+  if b.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
     match r.col_opt_text(2) { Some(j) => rows.push((r.col_text(0), r.col_text(1), j)); None => () }
     true
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   for row in rows {
-    match write_jobs(b, row.0, row.1, row.2, false) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if write_jobs(b, row.0, row.1, row.2, false) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(())
 }
@@ -217,7 +211,7 @@ fn ensure_session_detail_meta(db : sql::Sql, seen : Map[String, String]) -> sql:
   if !todo.is_empty() {
     match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for stmt in todo {
-        match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        if b.exec(stmt) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
       sql::SqlResult::Ok(())
     }) {
@@ -264,36 +258,25 @@ pub fn maint_session_detail_meta(db : sql::Sql, budget : Option[sql::Budget], n 
   let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
     let b = sql::Burst::in_step(d)
     let keys : Array[(String, String)] = []
-    match b.query_each(SDM_KEYS, [sql::SqlParam::Int(limit)], fn(r : sql::SqlRow) -> Bool {
+    if b.query_each(SDM_KEYS, [sql::SqlParam::Int(limit)], fn(r : sql::SqlRow) -> Bool {
       keys.push((r.col_text(0), r.col_text(1)))
       true
-    }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     if keys.length() > 0 {
       let (first_st, first_key) = keys[0]
       let (last_st, last_key) = keys[keys.length() - 1]
       let split = has_session_detail_jobs(d)
       let params = [sql::SqlParam::Text(first_st), sql::SqlParam::Text(first_key), sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key)]
-      match b.run_typed(if split { SDM_FILL_SPLIT } else { SDM_FILL }, params) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      if b.run_typed(if split { SDM_FILL_SPLIT } else { SDM_FILL }, params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       if split {
-        match sdm_restore_jobs(b, SDM_JOBS, params) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        if sdm_restore_jobs(b, SDM_JOBS, params) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
       if keys.length() >= limit {
-        match b.run_typed(SDM_CURSOR, [sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => return sql::SqlResult::Ok(true)
-        }
+        if b.run_typed(SDM_CURSOR, [sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        return sql::SqlResult::Ok(true)
       }
     }
-    match b.run_typed(SDM_CURSOR_DROP, []) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    if b.run_typed(SDM_CURSOR_DROP, []) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     match b.run_typed(SDM_DONE, []) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(false)
