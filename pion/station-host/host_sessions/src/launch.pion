@@ -569,15 +569,21 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     if h != "" { h } else { station_sys::homedir() }
   }
   let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),host_home,fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
-  let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
-  // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
-  // actor.ts `openOptions`)
+  // Reconcile preset and workspace skills before rendering instructions so preset prompts reflect
+  // the exact managed links for this runtime (none for a session opened in a folder of its own,
+  // actor.ts `openOptions`).
+  let allowed_preset_skills : Option[Array[String]] = if text_column(row, "cwd") == "" && !no_local {
+    Some(reconcile_preset_skills(cwd, runtime)?)
+  } else {
+    None
+  }
   let skills = if no_local { None } else { launch_workspace_skills(data, row, home)? }
   match skills {
-    Some(sdir) if text_column(row, "cwd") == "" => link_workspace_skills_into(w, cwd, sdir)
+    Some(sdir) if text_column(row, "cwd") == "" => link_workspace_skills_into(w, cwd, sdir, runtime=runtime)?
     _ => ()
   }
+  let instructions = launch_instructions(db, data, row, cwd, home, site, allowed_preset_skills=allowed_preset_skills)?
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -765,10 +771,13 @@ fn build_planned_launch_spec(
   Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env.to_array()).to_imm() } } else if kind is station_drivers::RuntimeKind::Vibe { station_drivers::DriverLaunchSpec::{ ..spec, env: vibe_env_abs(spec.env.to_array()).to_imm() } } else { spec })
 }
 
-fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {
-  match session_skills(cwd, skills_dir) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "workspace skills not linked: " + e)
+fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String, runtime~ : String = "") -> Result[Unit, String] {
+  match session_skills(cwd, skills_dir, runtime=runtime) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      io_eprintln(w, "workspace skills not linked: " + e)
+      Err(e)
+    }
   }
 }
 
@@ -780,7 +789,7 @@ fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], h
 
 // A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
 // When `for_continued` is true, builds the full station instructions wrapped in `continued_here(...)` on its first turn.
-fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String, for_continued~ : Bool = false) -> Result[String, String] {
+fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String, for_continued~ : Bool = false, allowed_preset_skills~ : Option[Array[String]] = None) -> Result[String, String] {
   let key = text_column(row, "key")
   let channel = if key.starts_with("channel:") {
     db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
@@ -821,7 +830,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
     let raw = match station_sys::read_file_strict(mp) { Ok(b) => b.to_string(); Err(_) => "" }
     let machine = launch_memory_entry(agent, "skills/machines", station_drivers::station_tag(own_name))
     let personal = launch_memory_entry(agent, "skills/people", station_drivers::person_tag(person))
-    let mem = station_drivers::read_memory(mp, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
+    let mem = station_drivers::read_memory(mp, raw, launch_skills_beside(agent, runtime=text_column(row, "runtime")), own_name, machine, person, personal, "/")
     (mp, mem)
   }
   let garden_hint : Option[String] = if is_external_plugin_session(db, key) {
@@ -841,7 +850,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   }
   let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, auto_project=session_auto_project(db, key), comma_memory=comma, garden_hint=garden_hint)
   let preset = if project.is_none() {
-    match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => "" }
+    match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string(), allowed_skills=allowed_preset_skills); Err(_) => "" }
   } else { "" }
   // (its folder's prompt after the station's instructions and memory, before its preset's: projects_folder.pion)
   let folder = if comma.is_none() { folder_block(launch_folder_text(db, data, key, row, home)) } else { "" }
@@ -905,7 +914,7 @@ fn launch_site_instructions(get_env : (String) -> Option[String]) -> String {
   }
 }
 
-fn launch_skills_beside(agent : String) -> Array[(String, String)] {
+fn launch_skills_beside(agent : String, runtime~ : String = "") -> Array[(String, String)] {
   let skills : Array[(String, String)] = []
   let names = station_sys::read_dir(agent + "/skills").unwrap_or([])
   names.sort()
@@ -914,7 +923,11 @@ fn launch_skills_beside(agent : String) -> Array[(String, String)] {
     if !station_sys::lstat_raw(dir).unwrap_or("").starts_with("dir|") { continue }
     let rel = "skills/" + name + "/SKILL.md"
     match station_sys::read_file_strict(agent + "/" + rel) {
-      Ok(bytes) => skills.push((rel, bytes.to_string()))
+      Ok(bytes) => {
+        let text = bytes.to_string()
+        if runtime != "" && station_sessions::skill_text_excludes_runtime(text, runtime) { continue }
+        skills.push((rel, text))
+      }
       Err(_) => ()
     }
   }

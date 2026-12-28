@@ -3,7 +3,7 @@ import "nodepath"
 import "station_common"
 
 // The saved preset as Node reads and renders it (presets.ts presetCopyOf / presetInstructions).
-fn preset_copy_instructions(raw : String) -> String {
+fn preset_copy_instructions(raw : String, allowed_skills~ : Option[Array[String]] = None) -> String {
   let copy = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return "" }
   if station_common::json_str_field(copy, "id").is_none() { return "" }
   let name = match station_common::json_str_field(copy, "name") { Some(n) => n; None => return "" }
@@ -25,7 +25,17 @@ fn preset_copy_instructions(raw : String) -> String {
       path + " on station " + elsewhere + ": read it there with the station tools (station_task, station_file), not copied here"
     }
     paths.push("  - " + named)
-    for skill in string_items(prop(dir, "skills")) { skills.push(skill) }
+    for skill in string_items(prop(dir, "skills")) {
+      let keep = if elsewhere != "" {
+        true
+      } else {
+        match allowed_skills {
+          None => true
+          Some(allowed) => allowed.contains(skill)
+        }
+      }
+      if keep { skills.push(skill) }
+    }
     let items = match prop(dir, "guides") { Arr(items) => items; _ => [] }
     for guide in items {
       match (station_common::json_str_field(guide, "file"), station_common::json_str_field(guide, "text")) {
