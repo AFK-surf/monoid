@@ -210,28 +210,66 @@ test "inline agy: SSE before 200 renders words with no download and settles clea
   let att_json = "{\"name\":\"" + iname + "\",\"path\":\"" + path + "\",\"size\":15}"
 
   // Real SSE arrives without `clientKey` before HTTP 200 returns.
+  ag_must(core.local_outbox.inline_text_for_name(ch_st("st1"), iname) == Some("sse first words"), "O(1) pending index populated while in flight")
   ia_put_sse_message(core, sim_db, ch_st("st1"), 4, 51, att_json)
   let before_ack = ag_chat(core, 2)
   let _ = rt.run_ready()
-  ag_must(before_ack.contains("\"text\":\"sse first words\"") && !before_ack.contains("pasted-text-"), "SSE before 200 renders pending text: " + before_ack)
+  ia_assert_single_bubble(before_ack, "sse first words", "SSE before 200")
+  ia_assert_empty_outbox(core, ch_st("st1"), 4, "SSE before 200")
   ag_must(st.count("GET", "/sessions/s-1/files") == 0, "no extra file download when pending inline matches basename")
-  ag_must(core.agy_text_of(ch_st("st1"), path) == Some("sse first words"), "agy_text_of falls back to pending inline text")
+  ag_must(core.local_outbox.inline_text_for_name(ch_st("st1"), iname).is_none(), "O(1) pending index cleared on SSE settle")
+  ag_must(core.agy_text_of(ch_st("st1"), path) == Some("sse first words"), "SSE settle caches words under formal server path")
 
-  // HTTP 200 with {"n": 51} only (no inlineFile field) must still clear uploads and settle.
+  // Late HTTP 200 with bare {"n": 51} is ignored cleanly with no duplicate bubble.
   st.answer("POST", "/threads/4/messages", 200, "{\"n\":51}")
   let _ = rt.run_ready()
-  let acked_item = ia_outbox_item(core, ch_st("st1"), 4)
-  ag_must(ia_arr_len(acked_item, "uploads") == 0, "bare {n} reply clears inlineUpload from uploads")
-
   let after_ack = ag_chat(core, 3)
-  ia_assert_single_bubble(after_ack, "sse first words", "SSE-first bare {n}")
-  ia_assert_empty_outbox(core, ch_st("st1"), 4, "SSE-first bare {n}")
+  ia_assert_single_bubble(after_ack, "sse first words", "SSE-first late bare {n}")
+  ia_assert_empty_outbox(core, ch_st("st1"), 4, "SSE-first late bare {n}")
 
   let again = ia_core(rt, sim_db, InlineStation::new(cap_hdrs))
   let after_restart = ag_chat(again, 4)
   ia_assert_single_bubble(after_restart, "sse first words", "SSE-first restart")
   ia_assert_empty_outbox(again, ch_st("st1"), 4, "SSE-first restart")
-  ag_must(again.agy_text_of(ch_st("st1"), path) == Some("sse first words"), "bare {n} ACK persisted text by filename")
+  ag_must(again.agy_text_of(ch_st("st1"), path) == Some("sse first words"), "SSE-first cached text survives restart")
+}
+
+test "inline agy: SSE before HTTP disconnect leaves outbox empty and unblocks next send" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let cap_hdrs = [(BUILD_HEADER, "0.1.20000"), (INLINE_AGY_HEADER, "1")]
+  let st = InlineStation::new(cap_hdrs)
+  let core = ia_core(rt, sim_db, st)
+  note_inline_agy_headers(core.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+
+  ag_send(core, 1, "first words")
+  let _ = rt.run_ready()
+  let (_, _, sent) = st.waiting("POST", "/threads/4/messages")
+  let iname = match base_codec::json_get(shape_parse(sent), "inlineFile") { Some(v) => j_str(v, "name"); None => panic("missing inlineFile") }
+  let path = "/srv/w/.stillfail/uploads/" + iname
+  let att_json = "{\"name\":\"" + iname + "\",\"path\":\"" + path + "\",\"size\":11}"
+
+  ia_put_sse_message(core, sim_db, ch_st("st1"), 4, 61, att_json)
+  let before_drop = ag_chat(core, 2)
+  ia_assert_single_bubble(before_drop, "first words", "SSE before disconnect")
+  ia_assert_empty_outbox(core, ch_st("st1"), 4, "SSE before disconnect")
+
+  // Network drops the POST reply after SSE already settled the message.
+  st.fail_next("POST", "/threads/4/messages")
+  let _ = rt.run_ready()
+  ia_assert_empty_outbox(core, ch_st("st1"), 4, "after HTTP disconnect")
+  ag_must(core.local_outbox.failed_message_count == 0, "must not mark settled message failed")
+
+  // Next message in the same thread dispatches immediately without being blocked.
+  ag_send(core, 3, "second words")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/threads/4/messages") == 2, "next send unblocked after disconnect")
+  let (_, _, sent2) = st.waiting("POST", "/threads/4/messages")
+  let iname2 = match base_codec::json_get(shape_parse(sent2), "inlineFile") { Some(v) => j_str(v, "name"); None => panic("missing second inlineFile") }
+  let path2 = "/srv/w/.stillfail/uploads/" + iname2
+  st.answer("POST", "/threads/4/messages", 200, "{\"n\":62,\"inlineFile\":{\"name\":\"" + iname2 + "\",\"path\":\"" + path2 + "\",\"size\":12}}")
+  let _ = rt.run_ready()
+  ag_must(ia_arr_len(ia_outbox_item(core, ch_st("st1"), 4), "uploads") == 0, "second inline ACK cleared uploads")
 }
 
 test "inline agy: fallback 400 persists independent key across restart and settles" {
@@ -337,6 +375,7 @@ test "inline agy: 65536 bytes inlines, 65537 uploads, and missing header clears 
   ag_must(st.count("POST", "/uploads") == 0 && st.count("POST", "/threads/4/messages") == 1, "64 KiB inlined")
   st.answer("POST", "/threads/4/messages", 200, "{\"n\":10}")
   let _ = rt.run_ready()
+  ag_must(ia_arr_len(ia_outbox_item(core, ch_st("st1"), 4), "uploads") == 0, "bare {n} ACK clears uploads")
   ia_put_sse_message(core, sim_db, ch_st("st1"), 4, 10, AG_FILE)
   let _ = ag_chat(core, 2)
   ia_assert_empty_outbox(core, ch_st("st1"), 4, "64 KiB settled")
@@ -425,12 +464,15 @@ test "inline agy: moved ACK settles inlineUpload and clear_station/switch_db cle
   let moved_path = "/srv/w2/.stillfail/uploads/" + iname
   let att_json = "{\"name\":\"" + iname + "\",\"path\":\"" + moved_path + "\",\"size\":12}"
   let dest = store::ChatLocation::{ station: ch_st("st2"), session: "s-1", thread: Some(9) }
+  ag_must(core.local_outbox.inline_text_for_name(ch_st("st1"), iname) == Some("moved inline"), "O(1) pending index on source before move")
   ag_must(core.local_outbox.move_chat_work(rt, ch_st("st1"), "s-1", Some(4), dest), "moved in-flight send to st2")
+  ag_must(core.local_outbox.inline_text_for_name(ch_st("st1"), iname).is_none() && core.local_outbox.inline_text_for_name(ch_st("st2"), iname) == Some("moved inline"), "O(1) pending index moved to st2")
   st.answer("POST", "/threads/4/messages", 200, "{\"n\":77,\"inlineFile\":" + att_json + "}")
   let _ = rt.run_ready()
 
   let moved_item = ia_outbox_item(core, ch_st("st2"), 9)
   ag_must(ia_arr_len(moved_item, "uploads") == 0 && ia_arr_len(moved_item, "attachments") == 1, "moved ACK clears uploads and appends inlineFile")
+  ag_must(core.local_outbox.inline_text_for_name(ch_st("st2"), iname).is_none(), "O(1) pending index cleared on moved ACK")
   ag_must(core.agy_text_of(ch_st("st2"), moved_path) == Some("moved inline"), "moved ACK caches words on dest station")
 
   core.local_outbox.clear_station(ch_st("st1"))
@@ -489,4 +531,104 @@ test "inline agy: non-empty attachments or quotes stay on two-step upload for ro
     ]),
   }
   ag_must(inline_send_spec(core.local_outbox, with_att).is_none(), "message with existing attachment must not inline")
+}
+
+test "inline agy: 400 fallback sets queued true for offline discard and 5xx preserves fallback key" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let cap_hdrs = [(BUILD_HEADER, "0.1.20000"), (INLINE_AGY_HEADER, "1")]
+  let st = InlineStation::new(cap_hdrs)
+  let core = ia_core(rt, sim_db, st)
+  note_inline_agy_headers(core.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+
+  // 1) Offline failure during fallback upload must stay discardable (`queued: true`).
+  ag_send(core, 1, "discard me")
+  let _ = rt.run_ready()
+  let (_, _, body1) = st.waiting("POST", "/threads/4/messages")
+  let ck1 = j_str(shape_parse(body1), "clientKey")
+  st.answer("POST", "/threads/4/messages", 400, "{\"error\":\"Message is empty\",\"errorCode\":{\"key\":\"station.admin.emptyMessage\"}}", headers=Some([(BUILD_HEADER, "0.1.19999")]))
+  let _ = rt.run_ready()
+  ag_must(j_bool(ia_outbox_item(core, ch_st("st1"), 4), "queued"), "fallback sets queued: true")
+  st.fail_next("POST", "/uploads/parts?id=")
+  let _ = rt.run_ready()
+  ag_must(match core.local_outbox.discard_message(rt, ch_st("st1"), 4, ck1) { Ok(_) => true; Err(e) => panic("expected discard ok, got: " + e) }, "offline fallback upload discardable")
+  ia_assert_empty_outbox(core, ch_st("st1"), 4, "discarded fallback")
+
+  // 2) 5xx after fallback upload preserves `inlineFallbackKey` across manual retry.
+  note_inline_agy_headers(core.local_outbox.inline_agy_stations, ch_st("st1"), cap_hdrs)
+  ag_send(core, 2, "retry after 503")
+  let _ = rt.run_ready()
+  let (_, _, body2) = st.waiting("POST", "/threads/4/messages")
+  let ck2 = j_str(shape_parse(body2), "clientKey")
+  st.answer("POST", "/threads/4/messages", 400, "{\"error\":\"Message is empty\",\"errorCode\":{\"key\":\"station.admin.emptyMessage\"}}", headers=Some([(BUILD_HEADER, "0.1.19999")]))
+  let _ = rt.run_ready()
+  let fb2 = j_str(ia_outbox_item(core, ch_st("st1"), 4), "inlineFallbackKey")
+  st.answer("POST", "/uploads/parts?id=", 200, "{\"have\":15,\"file\":" + AG_FILE + "}", headers=Some([(BUILD_HEADER, "0.1.19999")]))
+  let _ = rt.run_ready()
+  let (_, h_first, _) = st.waiting("POST", "/threads/4/messages")
+  ag_must(ia_hdr(h_first, "idempotency-key") == fb2, "post-upload retry uses fallback key")
+  st.answer("POST", "/threads/4/messages", 503, "{\"error\":\"unavailable\"}", headers=Some([(BUILD_HEADER, "0.1.19999")]))
+  let _ = rt.run_ready()
+  ag_must(j_str(ia_outbox_item(core, ch_st("st1"), 4), "inlineFallbackKey") == fb2, "5xx keeps inlineFallbackKey")
+  ag_must(match core.local_outbox.retry_message(rt, ch_st("st1"), 4, ck2) { Ok(_) => true; Err(e) => panic("retry_message failed: " + e) }, "retry queued")
+  let _ = rt.run_ready()
+  let (_, h_retry, _) = st.waiting("POST", "/threads/4/messages")
+  ag_must(ia_hdr(h_retry, "idempotency-key") == fb2, "manual retry after 5xx reuses inlineFallbackKey")
+  st.answer("POST", "/threads/4/messages", 200, "{\"n\":60}", headers=Some([(BUILD_HEADER, "0.1.19999")]))
+  let _ = rt.run_ready()
+  ag_must(base_codec::json_get(ia_outbox_item(core, ch_st("st1"), 4), "inlineFallbackKey").is_none(), "2xx clears fallback key after 5xx retry")
+}
+
+test "inline agy: formal inlineFile path replaces staged path and stale contact callback skips write" {
+  // 1) Formal inlineFile path replaces a same-name staged path instead of skipping it.
+  let name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
+  let staged_raw = base_codec::json_obj([
+    ("inlineUpload", base_codec::json_str("u-stage")),
+    ("uploads", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-stage")), ("name", base_codec::json_str(name))])])),
+    ("attachments", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str("/staging/" + name))])])),
+  ])
+  let formal = base_codec::json_obj([
+    ("name", base_codec::json_str(name)),
+    ("path", base_codec::json_str("/srv/w/.stillfail/uploads/" + name)),
+    ("size", base_codec::json_int(12)),
+  ])
+  let merged = apply_inline_upload_json(staged_raw, Some("u-stage"), Some(formal))
+  let atts = match base_codec::json_get(merged, "attachments") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  ag_must(atts.length() == 1 && j_str(atts[0], "path") == "/srv/w/.stillfail/uploads/" + name, "formal path replaced staged path: " + base_codec::json_stringify(merged))
+
+  // 2) Stale contact callback returning after clear_station, drop_station_contact, or switch_db must not repopulate capability.
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let cap_hdrs = [(BUILD_HEADER, "0.1.20000"), (INLINE_AGY_HEADER, "1")]
+  let st = InlineStation::new(cap_hdrs)
+  let core = ia_core(rt, sim_db, st)
+  let tr_old = match core.local_outbox.transport_for(ch_st("st1")) { Some(t) => t; None => panic("missing transport") }
+  let fire_get = fn(tr : StationTransport) -> Unit {
+    let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.request_k)("GET", "/overview", [], Bytes::new(0), fn(_ : effect::Exit[HttpReply]) -> Unit { k(effect::Exit::Succeeded(())) })
+    })
+    let _ = rt.run_ready()
+  }
+
+  fire_get(tr_old)
+  core.local_outbox.clear_station(ch_st("st1"))
+  st.answer("GET", "/overview", 200, "{}")
+  let _ = rt.run_ready()
+  ag_must(core.local_outbox.inline_agy_stations.get(ch_st("st1")).is_none(), "stale reply after clear_station must not write capability")
+
+  fire_get(tr_old)
+  core.drop_station_contact(ch_st("st1"))
+  st.answer("GET", "/overview", 200, "{}")
+  let _ = rt.run_ready()
+  ag_must(core.local_outbox.inline_agy_stations.get(ch_st("st1")).is_none(), "stale reply after drop_station_contact must not write capability")
+
+  let st2 = InlineStation::new(cap_hdrs)
+  core.attach_station_transport(ch_st("st1"), st2.transport())
+  let tr_new = match core.local_outbox.transport_for(ch_st("st1")) { Some(t) => t; None => panic("missing transport 2") }
+  fire_get(tr_new)
+  let db2 = match sql::Sql::open(sim_db.sh, "acct-agy-stale") { sql::SqlResult::Ok(d) => d; _ => panic("sql open 2") }
+  core.local_outbox.switch_db(db2)
+  st2.answer("GET", "/overview", 200, "{}")
+  let _ = rt.run_ready()
+  ag_must(core.local_outbox.inline_agy_stations.get(ch_st("st1")).is_none(), "stale reply after switch_db must not write capability")
 }

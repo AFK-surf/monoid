@@ -129,6 +129,9 @@ pub struct LocalOutbox {
   station_transports : Map[String, (StationTransport, Bool)]
   /// Whether each station advertised `stillfail-inline-agy: 1`.
   inline_agy_stations : Map[String, Bool]
+  mut inline_agy_epoch : Int64
+  /// Pending `inlineUpload` texts indexed O(1) by `(station, filename)` for SSE-before-ACK reads.
+  inline_texts_pending : OutboxByStation[String]
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
@@ -263,6 +266,8 @@ pub fn LocalOutbox::new(
     transport: transport,
     station_transports: Map::new(),
     inline_agy_stations: Map::new(),
+    inline_agy_epoch: 1L,
+    inline_texts_pending: OutboxByStation::new(),
     online: false,
     next_msg_seq: 1,
     next_change_id: 1,
@@ -380,6 +385,8 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.awaiting.clear()
   self.first_stations_read.clear()
   self.inline_agy_stations.clear()
+  self.inline_agy_epoch += 1L
+  self.inline_texts_pending.clear()
   self.db = new_db
   self.unlisted_made_pending.clear()
   self.made_here.clear()
@@ -462,6 +469,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
   self.station_transports.remove(station)
   self.inline_agy_stations.remove(station)
+  self.inline_texts_pending.forget(station)
   self.clear_staged_pending_station(station)
   self.made_here.remove(station)
   self.forget_first_sends(station)

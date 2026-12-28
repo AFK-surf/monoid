@@ -167,18 +167,24 @@ fn parse_inline_file_reply(body : Option[Bytes]) -> Option[base_codec::Json] {
   }
 }
 
-fn inline_att_present(atts : Array[base_codec::Json], file : base_codec::Json) -> Bool {
+fn upsert_inline_att(atts : Array[base_codec::Json], file : base_codec::Json) -> Unit {
   let want_path = match base_codec::json_get(file, "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   let want_name = match base_codec::json_get(file, "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   for i in 0..<atts.length() {
     let p = match base_codec::json_get(atts[i], "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
     let n = match base_codec::json_get(atts[i], "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    if (want_path != "" && p == want_path) || (want_name != "" && n == want_name) { return true }
+    if want_path != "" && p == want_path { return }
+    if want_name != "" && n == want_name {
+      if want_path != "" && p != want_path && (views::is_agy_file_input_name(want_name) || p == "") {
+        atts[i] = file
+      }
+      return
+    }
   }
-  false
+  atts.push(file)
 }
 
-/// Remove the completed `inlineUpload` entry from `uploads`, append `file_opt` to `attachments`
+/// Remove the completed `inlineUpload` entry from `uploads`, append or replace `file_opt` in `attachments`
 /// when present, and optionally clear `inlineFallbackKey`.
 /// Keeps `inlineUpload` so `sent_words` continues returning `""`.
 fn apply_inline_upload_json(
@@ -194,7 +200,7 @@ fn apply_inline_upload_json(
         Some(base_codec::Json::Arr(xs)) => xs.copy()
         _ => []
       }
-      if !inline_att_present(atts, file) { atts.push(file) }
+      upsert_inline_att(atts, file)
       next = ol_with(next, "attachments", base_codec::json_arr(atts))
     }
     None => ()
@@ -298,19 +304,25 @@ fn LocalOutbox::settle_inline_ack_slot(
   }
 }
 
-/// Return the pending text for an active `inlineUpload` matching `name` on `station`,
+fn LocalOutbox::attach_inline_text(self : LocalOutbox, slot : OutboxSlot[OutboxMessage]) -> Unit {
+  match inline_upload_due(slot.value) {
+    Some((_, name)) if name != "" => self.inline_texts_pending.set(station_item_key(slot.value.station, name), slot.value.text)
+    _ => ()
+  }
+}
+
+fn LocalOutbox::detach_inline_text(self : LocalOutbox, slot : OutboxSlot[OutboxMessage]) -> Unit {
+  match inline_upload_due(slot.value) {
+    Some((_, name)) if name != "" => self.inline_texts_pending.remove(station_item_key(slot.value.station, name))
+    _ => ()
+  }
+}
+
+/// Return the pending text for an active `inlineUpload` matching `name` on `station` in O(1),
 /// so an SSE echo arriving before the POST reply renders words instead of the filename.
 fn LocalOutbox::inline_text_for_name(self : LocalOutbox, station : String, name : String) -> Option[String] {
   if name == "" { return None }
-  let mut found : Option[String] = None
-  self.messages_at.each(station, fn(m : OutboxMessage) -> Unit {
-    if found.is_some() { return }
-    match inline_upload_due(m) {
-      Some((_, up_name)) if up_name == name => { found = Some(m.text) }
-      _ => ()
-    }
-  })
-  found
+  self.inline_texts_pending.get(station_item_key(station, name))
 }
 
 fn is_empty_message_refusal(body : Bytes) -> Bool {
@@ -351,7 +363,7 @@ fn LocalOutbox::retry_inline_as_upload(
       let fk_key = self.new_inline_fallback_key(cur)
       let next = OutboxMessage::{
         ..cur,
-        raw_json: ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)),
+        raw_json: ol_with(ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)), "queued", base_codec::json_bool(true)),
       }
       if !self.replace_queued_message(next) { return false }
       match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
