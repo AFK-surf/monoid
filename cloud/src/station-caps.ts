@@ -1,8 +1,10 @@
 export const CAP_ORG_ONEWAY = "org-oneway";
 export const CAP_ORG_RPC = "org-rpc";
 export const CAP_ORG_ONEWAY_CTRL = "org-oneway-ctrl";
+/** Advertises org-only `agent_limits` guardrail support; optional `agent_limits` is emitted only by enterprise `stationFrameData` (`NO_ENTERPRISE` never emits it). */
+export const CAP_ORG_AGENT_LIMITS = "org-agent-limits";
 export const CAP_SCHEDULE_DUE = "schedule-due";
-const KNOWN_CAPS = new Set([CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_ONEWAY_CTRL, CAP_SCHEDULE_DUE]);
+const KNOWN_CAPS = new Set([CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_ONEWAY_CTRL, CAP_ORG_AGENT_LIMITS, CAP_SCHEDULE_DUE]);
 
 /** Capabilities describe the current station binary. They never grant a workspace access. */
 export function stationCaps(input: unknown): string {

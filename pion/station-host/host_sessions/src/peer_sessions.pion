@@ -447,7 +447,7 @@ fn number_arg(args : base_codec::Json, name : String, low : Int, high : Int, fal
   if n != n { 0 } else if n < low.to_double() { low } else if n > high.to_double() { high } else { n.to_int() }
 }
 
-fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[base_codec::Json,String] {
+fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args : base_codec::Json, caller : String = "") -> Result[base_codec::Json,String] {
   let compact = prop(args,"compact") is Bool(true)
   let limit = number_arg(args,"limit",1,if compact { 500 } else { 100 },if compact { 200 } else { 20 })
   let offset = number_arg(args,"offset",0,2147483647,0)
@@ -456,20 +456,48 @@ fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args :
   let creator = field(args,"created_by").trim()
   let archived = prop(args,"archived")
   let filter = model != "" || (creator != "" && station_common::ascii_lower(creator) != "me") || archived is Bool(_)
+  let own_chats = caller != "" && ws_own_chats_enabled(cloud, ws)
+  let fetch_offset = if own_chats { 0 } else { offset }
+  let fetch_limit = if own_chats { 500 } else { limit }
   let routed = base_codec::json_obj([
     ("ws",base_codec::json_str(ws)),
     ("home",base_codec::json_str(field(cloud,"workspace"))),
     ("query",base_codec::json_str(jscase::lower(query))),
     ("model",base_codec::json_str(model)),
     ("createdBy",base_codec::json_str(if station_common::ascii_lower(creator) == "me" { "" } else { creator })),
-    ("archived",archived),("offset",base_codec::json_int(offset)),("limit",base_codec::json_int(limit)),
+    ("archived",archived),("offset",base_codec::json_int(fetch_offset)),("limit",base_codec::json_int(fetch_limit)),
   ])
   let found = match readops_chats::search_chat_list(db,routed) { Ok(v) => v; Err(e) => return Err(readops_core::read_error_message(e)) }
   let sessions : Map[String,base_codec::Json] = Map::new()
   for row in values(prop(found,"sessions")) { sessions.set(field(row,"key"),row) }
   let lines : Array[String] = []
-  for row in values(prop(found,"threads")) { lines.push(format_peer_list_row(row,sessions,cloud,ws,compact)) }
-  let more = number_arg(found,"total",0,2147483647,0)-offset-lines.length()
+  let mut matched_total = 0
+  if own_chats {
+    for row in values(prop(found,"threads")) {
+      let mut allowed = false
+      let thread_home = field(prop(row, "thread"), "home")
+      if thread_home != "" && own_chats_session_allowed(db, caller, thread_home) {
+        allowed = true
+      } else {
+        for member in values(prop(row, "sessions")) {
+          let key = field(member, "session")
+          if key != "" && own_chats_session_allowed(db, caller, key) {
+            allowed = true
+            break
+          }
+        }
+      }
+      if !allowed { continue }
+      if matched_total >= offset && lines.length() < limit {
+        lines.push(format_peer_list_row(row,sessions,cloud,ws,compact))
+      }
+      matched_total = matched_total + 1
+    }
+  } else {
+    for row in values(prop(found,"threads")) { lines.push(format_peer_list_row(row,sessions,cloud,ws,compact)) }
+  }
+  let total_rows = if own_chats { matched_total } else { number_arg(found,"total",0,2147483647,0) }
+  let more = total_rows-offset-lines.length()
   let filtered = filter || offset > 0
   let mut text = lines.join("\n")
   if lines.length() == 0 {

@@ -173,6 +173,7 @@ fn resolve_api_connect(
   want_ws : String,
   home_ws : String,
 ) -> Result[ApiConnect, String] {
+  let own_feishu = !is_slack && ws_own_feishu_from_data(data, want_ws)
   let explicit_id = field(args, "connect").trim()
   let bot_arg = field(args, "bot").trim()
   let to_arg = field(args, "to").trim()
@@ -187,9 +188,15 @@ fn resolve_api_connect(
   }
   let named = explicit_id != "" || to_connect != ""
   let selected = if to_connect != "" { to_connect } else if explicit_id != "" { explicit_id } else { own }
+  if own_feishu && explicit_id != "" && !feishu_connect_allowed_for_own_feishu(db, data, session, session_connect, explicit_id, want_ws, home_ws) {
+    return Err(OWN_FEISHU_REFUSAL)
+  }
   if named || bot_arg == "" {
     match remote_api_station(data, selected, named, want_ws, is_slack)? {
       Some(station) => {
+        if own_feishu && !feishu_connect_allowed_for_own_feishu(db, data, session, session_connect, selected, want_ws, home_ws) {
+          return Err(OWN_FEISHU_REFUSAL)
+        }
         if is_slack {
           let bots = workspace_slack_bots(data, want_ws, home_ws)
           if !host_connects::has_active_slack_id(bots, selected) && host_connects::has_past_slack_id(bots, selected) {
@@ -225,14 +232,29 @@ fn resolve_api_connect(
     return Ok(ApiConnect::{id:bot.id,station:bot.station,plane})
   }
   let wanted = if named_id != "" { named_id } else if own != "chat" { own } else { "" }
+  if own_feishu && wanted == "" {
+    let owned = starter_owned_feishu_connects(db, data, session, want_ws, home_ws)
+    if owned.length() > 0 {
+      return Ok(ApiConnect::{id:owned[0].id,station:"",plane:None})
+    }
+    return Err(OWN_FEISHU_REFUSAL)
+  }
   match host_connects::find_connect_cfg_in_data(data, if is_slack { "slack" } else { "feishu" }, wanted, want_ws, home_ws) {
-    Ok(c) => Ok(ApiConnect::{id:c.id,station:"",plane:None})
+    Ok(c) => {
+      if own_feishu && !feishu_connect_allowed_for_own_feishu(db, data, session, session_connect, c.id, want_ws, home_ws) {
+        return Err(OWN_FEISHU_REFUSAL)
+      }
+      Ok(ApiConnect::{id:c.id,station:"",plane:None})
+    }
     Err(e) => {
       // Off-actor Hub fallback: if a named/session connect was removed or disabled locally and this
       // workspace has Hub connectors, defer resolution to `connect_pool` (`run_connect_api_job`) so
       // the sessions actor never blocks on `connect.list`.
       let fallback_id = if selected != "" && selected != "chat" && selected != "ember" { selected } else { "" }
       if fallback_id != "" && want_ws != "" && !e.contains("belongs to another workspace") && !is_active_local_connect_in_ws(data, fallback_id, want_ws, home_ws) {
+        if own_feishu && !feishu_connect_allowed_for_own_feishu(db, data, session, session_connect, fallback_id, want_ws, home_ws) {
+          return Err(OWN_FEISHU_REFUSAL)
+        }
         match plane {
           Some(p) if p.has_hub_connectors() => return Ok(ApiConnect::{id:fallback_id,station:"",plane})
           _ => ()

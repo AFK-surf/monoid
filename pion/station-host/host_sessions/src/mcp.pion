@@ -764,7 +764,34 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
   let req_stop = mcp_request_stop(owner.stop, done)
   let coerced = if call_name == "chat_create" { with_preset_station(coerced, fn(name) { find_preset_by_name_or_id(w, owner.data, name, ws=workspace) }) } else { coerced }
   let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:isolated}
-  let tool_out = match station_tools::check_call_guard(ctx,call_name,false,coerced) {
+  let own_chats = if ["chat_read", "session_history", "session_send", "chat_list", "search"].contains(call_name) {
+    let c = remoting.cloud_state()
+    ws_own_chats_enabled(c, workspace.unwrap_or(field(c, "workspace")))
+  } else { false }
+  let own_chats_refusal : Option[String] = if !own_chats {
+    None
+  } else {
+    let c = remoting.cloud_state()
+    let home = field(c, "workspace")
+    let own_st = field(c, "station")
+    let own_name = field(c, "name")
+    let ws = workspace.unwrap_or(home)
+    match call_name {
+      "chat_read" => own_chats_check_target(db, session, field(coerced, "chat"), own_st, ws, home)
+      "session_history" => own_chats_check_target(db, session, field(coerced, "chat"), own_st, ws, home, allow_empty=true)
+      "session_send" => own_chats_check_target(db, session, field(coerced, "to"), own_st, ws, home)
+      "chat_list" => {
+        let named = field(coerced, "station").trim()
+        if named != "" && named != own_st && (own_name == "" || named != own_name) {
+          Some(OWN_CHATS_REFUSAL)
+        } else { None }
+      }
+      _ => None
+    }
+  }
+  let tool_out = match own_chats_refusal {
+    Some(why) => text_result(why,true)
+    None => match station_tools::check_call_guard(ctx,call_name,false,coerced) {
     Some(why) => text_result(why,true)
     None => match call_name {
       "chat_list" if field(coerced,"station").trim() != "" || prop(coerced,"compact") is Bool(true) || base_codec::json_get(coerced,"offset").is_some() => match validate_chat_list_args(coerced) {
@@ -882,8 +909,8 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"),isolated)
           "chat_leave" => leave_chat(w,db,session,coerced,on_rows=owner_rows_sink(owner))
           // (and the chats other workspaces share with this one: xshare.pion)
-          "chat_list" => match chat_query(db,session,call_name,coerced,home_ws=field(remoting.cloud_state(),"workspace")) {
-            Ok(listed) => Ok(listed + shared_listing(remoting.xshare,workspace.unwrap_or(field(remoting.cloud_state(),"workspace")),coerced))
+          "chat_list" => match chat_query(db,session,call_name,coerced,home_ws=field(remoting.cloud_state(),"workspace"),own_chats=own_chats) {
+            Ok(listed) => Ok(if own_chats { listed } else { listed + shared_listing(remoting.xshare,workspace.unwrap_or(field(remoting.cloud_state(),"workspace")),coerced) })
             Err(e) => Err(e)
           }
           _ => {
@@ -901,9 +928,18 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match parse_search_mcp_params(coerced) {
           Err(e) => text_result(e,true)
           Ok(norm) => {
-            let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(norm),done:done,box:Some(owner.box)}
-            if waits.submit(Tool(call)) { return None }
-            text_result("the station is busy searching; ask again shortly",true)
+            let norm_res = if own_chats {
+              let c = remoting.cloud_state()
+              own_chats_filter_search_args(norm, field(c, "station"), field(c, "name"))
+            } else { Ok(norm) }
+            match norm_res {
+              Err(why) => text_result(why,true)
+              Ok(final_norm) => {
+                let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(final_norm),done:done,box:Some(owner.box)}
+                if waits.submit(Tool(call)) { return None }
+                text_result("the station is busy searching; ask again shortly",true)
+              }
+            }
           }
         }
       }
@@ -1177,6 +1213,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         None => return Some(failure(id, -32602, "unknown tool: " + call_name))
       }
     }
+  }
   }
   Some(reply(200, RpcResult::{jsonrpc: "2.0", id: id, result: tool_out}.to_json()))
 }

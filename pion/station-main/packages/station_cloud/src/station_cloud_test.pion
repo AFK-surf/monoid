@@ -216,6 +216,7 @@ fn sample_cloud_state(ws : String) -> CloudState {
     home_move: None,
     controlled_workspaces: [],
     inbound_controllers: [],
+    agent_limits: None,
   }
 }
 
@@ -567,7 +568,7 @@ test "presence state machine: heartbeat, Replaced conflict, backoff, state/revok
     Ok((url, hdrs, _)) => {
       assert_true(url == "wss://app.still.fail/v1/stations/connect")
       assert_true(hdrs.length() == 5)
-      assert_true(hdrs[4].0 == "x-stillfail-caps" && hdrs[4].1 == "org-oneway,org-rpc,org-oneway-ctrl,schedule-due")
+      assert_true(hdrs[4].0 == "x-stillfail-caps" && hdrs[4].1 == "org-oneway,org-rpc,org-oneway-ctrl,schedule-due,org-agent-limits")
     }
     Err(_) => assert_true(false)
   }
@@ -879,6 +880,7 @@ test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" 
         ways: None,
         rig: Some(RigSelf::{ owner: "u2", owner_email: "b@e", owner_name: "B", person: test_owner_pub }),
         garden: None,
+        agent_limits: None,
       })
     }
     None => assert_true(false)
@@ -2422,7 +2424,7 @@ test "organization policy and directional access survive restart" {
   st.rigs = [Rig::{ managed: Some("org"), pool_id: Some("p1"), pool_name: Some("GPU"), isolation_mode: Some("sandboxed"), vault_allow: true,
     id: test_station3_pub, name: "remote", owner: "org:org", owner_email: "", owner_name: "Team", version: None }]
   st.joined.push(Joined::{ workspace: "client", workspace_name: "Client", workspace_emoji: None, workspace_icon: None,
-    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, garden: None, access: "oneway", vault_allow: true })
+    name: "target", peers: [], revocations: [], locked: false, rigs: None, ways: None, rig: None, garden: None, agent_limits: None, access: "oneway", vault_allow: true })
   let text = serialize_cloud_state(st)
   assert_true(!text.contains("\"caps\""))
   let saved = match parse_cloud_state(text) { Ok(s) => s; Err(e) => panic(e) }
@@ -2540,9 +2542,9 @@ test "rig_in and rigs_named say nothing of a workspace an organization's mode do
   let me = RigSelf::{ owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: pl_repeat("aa", 32) }
   st.rigs = [rig]
   st.joined = [Joined::{ workspace: "w2", workspace_name: "w2", workspace_emoji: None, workspace_icon: None, name: "here", peers: [],
-    revocations: [], locked: false, rigs: Some([rig]), ways: None, access: "full", vault_allow: false, rig: None, garden: None },
+    revocations: [], locked: false, rigs: Some([rig]), ways: None, access: "full", vault_allow: false, rig: None, garden: None, agent_limits: None },
   Joined::{ workspace: "w3", workspace_name: "w3", workspace_emoji: None, workspace_icon: None, name: "here", peers: [],
-    revocations: [], locked: false, rigs: None, ways: None, access: "full", vault_allow: false, rig: Some(me), garden: None }]
+    revocations: [], locked: false, rigs: None, ways: None, access: "full", vault_allow: false, rig: Some(me), garden: None, agent_limits: None }]
   let org = match st.org { Some(o) => o; None => panic("org") }
   assert_true(store.rigs_named().length() == 1 && store.rigs_named(ws=Some("w2")).length() == 1 && store.rig_in("w3").is_some())
   st.org = Some(OrgPolicy::{ ..org, mode: "agent" })
