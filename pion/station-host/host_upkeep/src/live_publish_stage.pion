@@ -502,12 +502,15 @@ fn live_commit_pass(
     cat.last_stats.head_gets = 0
     cat.last_stats.head_bytes_calls = 0
     cat.last_stats.refs_calls = 0
-    let has_legacy_reuse = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
-    if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || plan.step_present.length() > 0 || stager.verified_logs.length() > 0 || has_legacy_reuse) {
+    if round_swept && live_sweep_retry_needed(plan, stager, legacy_reuse_check) {
       return Ok(Retry(true))
     }
     let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
+      if allow_contended_retry {
+        seg_kind = -1
+        return Ok(if round_swept { Retry(true) } else { RetryKeepPacks })
+      }
       seg_kind = 0
       let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1

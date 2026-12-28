@@ -260,12 +260,14 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
   carry_c.cas.set(cas_stored, sc_c)
   let plan_c = LivePlan::{ ..coa_empty_plan(cat_c, view_c, rig.target), mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN) - 1 }
   let pw_c = live_empty_prewrite()
+  let mut open_c = 0
   let out_c = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
-      fn() { Ok(lpu_open(level.client)) }, plan_c, stager_c, carry_c, Map::new(), fn(f) { f() },
+      fn() { open_c += 1; Ok(lpu_open(level.client)) }, plan_c, stager_c, carry_c, Map::new(), fn(f) { f() },
       prewrite=Some(pw_c), allow_contended_retry=true)
   }, op="zlio_cnt_cas"))
-  match out_c { Retry(false) => (); _ => panic("contended uncached CAS prior must defer with Retry(false)") }
+  match out_c { RetryKeepPacks => (); _ => panic("contended uncached CAS prior must bail with RetryKeepPacks") }
+  debug_assert(open_c == 0, "contended CAS prior must skip locked open_catalog, got " + open_c.to_string())
   debug_assert(carry_c.cas.contains(cas_stored), "deferred contended CAS retained in carry")
 
   let stager_b = live_ok(LiveStagedPass::new(view_c))
@@ -290,12 +292,14 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
   stager_b.bundles.push(sb_b)
   carry_b.bundles.set(b_key, sb_b)
   let pw_b = live_empty_prewrite()
+  let mut open_b = 0
   let out_b = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
-      fn() { Ok(lpu_open(level.client)) }, plan_c, stager_b, carry_b, Map::new(), fn(f) { f() },
+      fn() { open_b += 1; Ok(lpu_open(level.client)) }, plan_c, stager_b, carry_b, Map::new(), fn(f) { f() },
       prewrite=Some(pw_b), allow_contended_retry=true)
   }, op="zlio_cnt_bs"))
-  match out_b { Retry(false) => (); _ => panic("contended uncached b:s: prior must defer with Retry(false)") }
+  match out_b { RetryKeepPacks => (); _ => panic("contended uncached b:s: prior must bail with RetryKeepPacks") }
+  debug_assert(open_b == 0, "contended b:s: prior must skip locked open_catalog, got " + open_b.to_string())
   debug_assert(carry_b.bundles.contains(b_key), "deferred contended bundle retained in carry")
   debug_assert(locked_head == 0 && locked_range_get == 0 && locked_delete == 0,
     "expected 0 locked S3 I/O across contended/rollback paths, got head=" + locked_head.to_string() +
@@ -517,9 +521,29 @@ test "zero locked io: contended uncached prior defers with Retry(false), retries
   }
   let level = lpu_level(target, send)
   let head = lps_head(2L, files, Map::new())
-  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "contended publish retries unlocked and converges")
+  let open_cat = fn() -> Result[Catalog, String] { Ok(lpu_open(level.client)) }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    })
+  }
+  let res = live_publish(level, rig.root, head, open_cat,
+    fn(hs) {
+      let found : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+      Ok(found)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, open_plan=Some(open_plan))
+  debug_assert(live_ok(res) == 0, "contended publish retries unlocked and converges")
   debug_assert(committed_side && side_ok, "concurrent commit ran during Phase 1B")
-  debug_assert(saw_contended_reopen >= 1, "expected contended reopen before unlocked retry, got " + saw_contended_reopen.to_string())
+  debug_assert(saw_contended_reopen == 0, "expected 0 locked contended fence GETs before unlocked retry, got " + saw_contended_reopen.to_string())
   debug_assert(unlocked_head >= 2, "expected unlocked HEAD on both initial and retry passes, got " + unlocked_head.to_string())
   debug_assert(locked_head == 0 && locked_range_get == 0,
     "expected 0 locked HEADs/Range GETs across contended retry, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string())
@@ -654,16 +678,19 @@ test "zero locked io: contended leaf page rotation defers cold adopt lookup with
   carry.cas.set(stored, sc)
   let plan = LivePlan::{ ..coa_empty_plan(plan_cat, view, target), mod_seq: catalog_mod_seq(target, "w1", ORIGIN) - 1 }
   let pw = live_empty_prewrite()
+  let mut open_cold = 0
   let out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
       fn() {
+        open_cold += 1
         let fresh = lpu_open(level.client)
         let _ = fresh.loaded.remove(c_bucket)
         Ok(fresh)
       }, plan, stager, carry, Map::new(), fn(f) { f() },
       prewrite=Some(pw), allow_contended_retry=true)
   }, op="zlio_cnt_cold_leaf"))
-  match out { Retry(false) => (); _ => panic("contended cold c-leaf must defer with Retry(false)") }
+  match out { RetryKeepPacks => (); _ => panic("contended cold c-leaf must bail with RetryKeepPacks") }
+  debug_assert(open_cold == 0, "contended cold c-leaf must skip locked open_catalog, got " + open_cold.to_string())
   debug_assert(locked_new_c_get == 0 && locked_head == 0,
     "expected 0 locked GETs on rotated c-leaf and 0 locked HEADs, got idx=" + locked_new_c_get.to_string() + " head=" + locked_head.to_string())
   debug_assert(carry.cas.contains(stored), "deferred CAS retained in carry")

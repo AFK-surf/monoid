@@ -220,6 +220,17 @@ fn live_precheck_adopt_small_priors(
   Ok(checked_broken)
 }
 
+fn live_sweep_retry_needed(
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  legacy_reuse_check : Option[LegacyReuseCheck],
+) -> Bool {
+  let has_lr = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
+  plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 ||
+  plan.existing.length() > 0 || plan.step_present.length() > 0 ||
+  stager.verified_logs.length() > 0 || has_lr
+}
+
 fn live_prewrite_pass(
   level : S3Level,
   head : station_replica::Head,
@@ -229,6 +240,7 @@ fn live_prewrite_pass(
   stager : LiveStagedPass,
   archive_releases : Option[ArchiveReleaseCheck],
   step_stats : Option[S3StepStats] = None,
+  allow_contended_retry : Bool = false,
 ) -> Result[LivePrewrite, String] {
   if stager.logs_left || (plan.hot && stager.missing > 0) { return Ok(live_empty_prewrite()) }
   match plan.current {
@@ -515,7 +527,13 @@ fn live_prewrite_pass(
           }
         }
       }
-      if !pw.aborted && (catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq || catalog_is_write_locked(level.client.target, head.workspace, head.origin)) {
+      let cur_mod_seq = catalog_mod_seq(level.client.target, head.workspace, head.origin)
+      let warm_z = if allow_contended_retry {
+        cur_mod_seq == plan.mod_seq && catalog_is_write_locked(level.client.target, head.workspace, head.origin)
+      } else {
+        cur_mod_seq != plan.mod_seq || catalog_is_write_locked(level.client.target, head.workspace, head.origin)
+      }
+      if !pw.aborted && warm_z {
         let z_leaf_gets0 = snap.last_stats.leaf_gets
         let seen_z : Map[String, Bool] = Map::new()
         let z_keys : Array[String] = []

@@ -403,10 +403,9 @@ test "wave6a: contended seal_batch Phase 2 makes 0 leaf /idx/ GETs for unchanged
   }
   ca_round_must(committed_side && side_ok, "unrelated live head committed during Phase 1B (err=" + side_err + ")")
   ca_round_must(receipts.length() == 1 && took == 1, "s1 sealed")
-  ca_round_must(root_gets == 1, "expected 1 root /idx/ GET for contended reopen, got " + root_gets.to_string())
-  ca_round_must(leaf_gets == 0,
-    "expected 0 leaf /idx/ GETs in Phase 2 for unchanged pages (root_gets=" + root_gets.to_string() +
-    "), got " + leaf_gets.to_string() + ": " + leaf_ids_seen.join(","))
+  ca_round_must(root_gets == 0 && leaf_gets == 0,
+    "expected 0 locked /idx/ GETs on contended seal_batch retry, got root=" + root_gets.to_string() +
+    " leaf=" + leaf_gets.to_string() + ": " + leaf_ids_seen.join(","))
   ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
   sbu_verify_restore(rig, "s1", [
     (tr1, unique_tr),

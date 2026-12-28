@@ -104,6 +104,7 @@ fn live_verify_staged_unlocked(
   stager : LiveStagedPass,
   carry : LiveCarry,
   now_ms : Int64,
+  check_z : Bool = false,
 ) -> Result[Bool, String] {
   let cat = plan.cat
   let check_start_ms = cat.client.catalog_time()
@@ -139,6 +140,44 @@ fn live_verify_staged_unlocked(
   if retired_paths.length() > 0 {
     carry.drop_paths(retired_paths)
     return Ok(false)
+  }
+  if check_z {
+    let is_z_marked = fn(path : String) -> Result[Bool, String] {
+      match cat.get("z:" + path) {
+        Ok(Some(_)) => Ok(true)
+        Ok(None) => Ok(false)
+        Err(e) if live_is_stale_read_error(e) => Err(LIVE_PRECHECK_RETRY)
+        Err(e) => Err(e)
+      }
+    }
+    for c in stager.cas_order {
+      if need_check(c.path, c.uploaded_at_ms) { continue }
+      match is_z_marked(c.path) {
+        Ok(true) => { cas_need.push(c); cas_paths.push(c.path) }
+        Ok(false) => ()
+        Err(e) if e == LIVE_PRECHECK_RETRY => return Ok(false)
+        Err(e) => return Err(e)
+      }
+    }
+    for b in stager.bundles {
+      if need_check(b.path, b.uploaded_at_ms) { continue }
+      match is_z_marked(b.path) {
+        Ok(true) => { b_need.push(b); b_paths.push(b.path) }
+        Ok(false) => ()
+        Err(e) if e == LIVE_PRECHECK_RETRY => return Ok(false)
+        Err(e) => return Err(e)
+      }
+    }
+    for batch in stager.logs_by_batch.keys() {
+      let l = stager.logs_by_batch[batch]
+      if need_check(l.path, l.uploaded_at_ms) { continue }
+      match is_z_marked(l.path) {
+        Ok(true) => { log_need.push(l); log_paths.push(l.path) }
+        Ok(false) => ()
+        Err(e) if e == LIVE_PRECHECK_RETRY => return Ok(false)
+        Err(e) => return Err(e)
+      }
+    }
   }
   if cas_paths.length() == 0 && b_paths.length() == 0 && log_paths.length() == 0 {
     return Ok(true)

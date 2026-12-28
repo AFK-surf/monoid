@@ -651,7 +651,6 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   let reasked : Array[String] = []
   let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
-    if r1_entered_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
     if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
     if injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") && !in_round2 {
       r1_entered_lock = true
@@ -679,12 +678,13 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   }
   let level = lpu_level(rig.target, send)
   let open_hook = fn() -> Result[Catalog, String] {
-    if injected && !r1_contended_opened {
+    if injected && !in_round2 {
+      in_round2 = true
       r1_contended_opened = true
       if vp.packs.contains("combo-warm-loc") { vp_alive_at_contended_open = true }
+      if vp.packs.contains("combo-warm-loc") && vp.sweep_seq != -1 && vp.step.pin == "" { vp_kept_on_retry = true }
     } else if injected && r1_contended_opened && !r2_open_checked {
       r2_open_checked = true
-      if vp.packs.contains("combo-warm-loc") && vp.sweep_seq != -1 && vp.step.pin == "" { vp_kept_on_retry = true }
     }
     let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
     Catalog::open(level.client, "w1", ORIGIN, Some(access))

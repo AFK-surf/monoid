@@ -308,13 +308,34 @@ test "live_publish reuses archive-only attachment under continuous unrelated com
   for h in new_big.keys() { head_files.set(h, new_big[h]) }
   let head = lps_head(2L, head_files, Map::new())
 
-  // Inject an unrelated `x:` commit on EVERY Phase 1B `sources` call (not just once).
+  // Inject an unrelated `x:` commit on every Phase 1B `sources` call (12 max > LIVE_MAX_COMMIT_RETRIES).
+  // Rounds 1..LIVE_MAX_COMMIT_RETRIES skip the write lock with 0 locked `open_catalog` calls, and the
+  // anti-starvation fallback commits while still reusing the archive-only attachment.
   let mut injected_commits = 0
+  let mut locked_open_before_cap = 0
+  let open_cat = fn() -> Result[Catalog, String] {
+    if injected_commits <= LIVE_MAX_COMMIT_RETRIES && catalog_write_locks_held() > 0 {
+      locked_open_before_cap += 1
+    }
+    Ok(lpu_open(plain_level.client))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(plain_level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    })
+  }
   let got = live_publish(
     plain_level,
     rig.root,
     head,
-    fn() { Ok(lpu_open(plain_level.client)) },
+    open_cat,
     fn(hashes) {
       if injected_commits < 12 {
         injected_commits += 1
@@ -335,9 +356,11 @@ test "live_publish reuses archive-only attachment under continuous unrelated com
     None,
     "",
     fn(_) { () },
+    open_plan=Some(open_plan),
   )
-  debug_assert(live_ok(got) == 0, "publish must succeed on first pass under unrelated commits")
-  debug_assert(injected_commits == 1, "expected 1 pass (zero retries), got " + injected_commits.to_string())
+  debug_assert(live_ok(got) == 0, "publish must converge via anti-starvation fallback under continuous unrelated commits")
+  debug_assert(injected_commits == LIVE_MAX_COMMIT_RETRIES + 1, "expected " + (LIVE_MAX_COMMIT_RETRIES + 1).to_string() + " passes (cap fallback), got " + injected_commits.to_string())
+  debug_assert(locked_open_before_cap == 0, "expected 0 locked open_catalog calls before cap, got " + locked_open_before_cap.to_string())
   lpu_verify_all(plain_level.client, head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)

@@ -449,6 +449,11 @@ fn seal_commit_pass(
   let swept = round_swept || carry.swept
   if round_swept { carry.swept = true }
   if let Some(flag) = contended_out { flag[0] = contended }
+  if contended && allow_contended_retry {
+    stager.cat_snapshot.release_caches()
+    plan.cat.release_caches()
+    return Ok(SealCommitOutcome::SealRetry)
+  }
   let cat = if contended {
     let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
     if plan.cat.drained_previous_pin != "" { fresh.drained_previous_pin = plan.cat.drained_previous_pin }
@@ -460,13 +465,6 @@ fn seal_commit_pass(
   cat.last_stats.head_gets = 0
   cat.last_stats.write_puts = 0
   if let Some(slot) = stats_cat { slot[0] = Some(cat) }
-  if contended && allow_contended_retry &&
-  (stager.prewrite_aborted || catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
-    stager.cat_snapshot.release_caches()
-    plan.cat.release_caches()
-    cat.release_caches()
-    return Ok(SealCommitOutcome::SealRetry)
-  }
   cat.seed_unchanged_leaves(stager.cat_snapshot)
   if contended {
     stager.cat_snapshot.release_caches()
@@ -618,6 +616,31 @@ fn seal_delete_paths_best_effort(
   }
 }
 
+fn seal_verify_carried_z_unlocked(stager : SealStagedPass, carry : SealCarry, now_ms : Int64) -> Result[Bool, String] {
+  let mut need = false
+  let check_path = fn(path : String) -> Result[Bool, String] {
+    if stager.verified_sweep_paths.contains(path) { return Ok(false) }
+    if carry.verify_paths.contains(path) { return Ok(true) }
+    match stager.cat_snapshot.get("z:" + path) {
+      Ok(Some(_)) => { carry.verify_paths.set(path, true); Ok(true) }
+      Ok(None) => Ok(false)
+      Err(e) if live_is_stale_read_error(e) => Err(SEAL_RETRY_SENTINEL)
+      Err(e) => Err(e)
+    }
+  }
+  for c in stager.cas_order {
+    match check_path(c.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(false); Err(e) => return Err(e) }
+  }
+  for b in stager.bundles {
+    match check_path(b.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(false); Err(e) => return Err(e) }
+  }
+  for ch in stager.chats {
+    match check_path(ch.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(false); Err(e) => return Err(e) }
+  }
+  if !need { return Ok(true) }
+  seal_verify_staged_unlocked(stager, carry, false, now_ms)
+}
+
 /// A seal waits its turn for the catalog: one that gave up while another wrote never came to run beside a live copy
 /// always under way. `wait_ms` bounds each short lock wait (`catalog_busy`), while all S3 object uploads run unlocked
 /// between Phase 1A and Phase 2.
@@ -680,18 +703,44 @@ fn CloudArchive::seal_batch_taking(
       out = Ok(([], stager.took, carry.all_paths))
       break
     }
+    if retries > 0 && !self.is_stopping() {
+      match seal_verify_carried_z_unlocked(stager, carry, stager.client.catalog_time()) {
+        Ok(true) => ()
+        Ok(false) => {
+          seal_cleanup_stale_prewritten(self, db, t, ws, last_cat[0], stager, carry)
+          stager.cat_snapshot.release_caches()
+          plan.cat.release_caches()
+          retries += 1
+          if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
+          continue
+        }
+        Err(e) => { out = Err(e); break }
+      }
+    }
     // Phase 2: short lock with an independent wait_ms budget to verify/merge and commit.
-    let until_2 = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
-    let waited_2 = fn() { match until_2 { Some(at) => clock_monotonic_us() >= at; None => false } }
     let seal_stats_cat : Array[Option[Catalog]] = [None]
     let seal_contended : Array[Bool] = [false]
-    let commit_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_2() }, fn() {
-      seal_commit_pass(self, db, t, ws, plan, stager, carry, stats_cat=Some(seal_stats_cat),
-        allow_contended_retry=retries < SEAL_MAX_COMMIT_RETRIES, contended_out=Some(seal_contended))
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit", slow_detail=fn() -> String {
-      let tail = match seal_stats_cat[0] { Some(c) => " " + c.commit_detail(); None => "" }
-      "contended=" + seal_contended[0].to_string() + tail
-    })
+    let allow_retry = retries < SEAL_MAX_COMMIT_RETRIES
+    let pre_contended = catalog_mod_seq(t, ws, self.cfg.origin) != plan.mod_seq
+    let commit_res = if self.is_stopping() {
+      Err("Archive cancelled")
+    } else if allow_retry && pre_contended {
+      seal_contended[0] = true
+      if catalog_sweep_seq(t, ws, self.cfg.origin) != plan.sweep_seq { carry.swept = true }
+      stager.cat_snapshot.release_caches()
+      plan.cat.release_caches()
+      Ok(SealCommitOutcome::SealRetry)
+    } else {
+      let until_2 = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+      let waited_2 = fn() { match until_2 { Some(at) => clock_monotonic_us() >= at; None => false } }
+      with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_2() }, fn() {
+        seal_commit_pass(self, db, t, ws, plan, stager, carry, stats_cat=Some(seal_stats_cat),
+          allow_contended_retry=allow_retry, contended_out=Some(seal_contended))
+      }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit", slow_detail=fn() -> String {
+        let tail = match seal_stats_cat[0] { Some(c) => " " + c.commit_detail(); None => "" }
+        "contended=" + seal_contended[0].to_string() + tail
+      })
+    }
     if let Some(c) = seal_stats_cat[0] {
       last_cat[0] = Some(c)
       if let Err(e) = c.flush_deferred_delete() {

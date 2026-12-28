@@ -1,0 +1,613 @@
+// Wave 10J-6 deterministic regression tests (zero sleep):
+// 1. Concurrent write during `live_publish` prewrite skips locked `open_catalog()` and all
+//    locked S3 HTTP calls, cleans prewritten orphan leaves, keeps `verified_packs`, and converges.
+// 2. Direct `live_commit_pass` with stale `mod_seq` and `allow_contended_retry=true` returns
+//    `RetryKeepPacks` (or `Retry(true)` when `round_swept`) with 0 `open_catalog` and 0 locked HTTP.
+// 3. `live_commit_pass` anti-starvation fallback (`allow_contended_retry=false`) under contention
+//    still reopens via `live_reopen_contended` and commits cleanly.
+// 4. `seal_commit_pass` and `seal_batch_taking` skip locked `arch.catalog()` and S3 HTTP on
+//    contended retry (`allow_contended_retry=true`), while `allow_contended_retry=false` commits.
+// 5. `live_prewrite_pass` skips `z:` leaf prewarm when `allow_contended_retry=true` and `mod_seq`
+//    already changed, even while another writer holds the lock.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+test "s3_wave10j6: live_publish concurrent write skips locked reopen and HTTP, keeps verified_packs" (w : World) {
+  station_sys::set_world(w)
+  let fx = w10j4_seed_fixture("w10j6-live")
+  let rig = fx.rig
+  let (new_files, _) = w8b_bucket_chunks(rig, "w10j6-new", 1)
+  let next_files = fx.all_files.copy()
+  for h in new_files.keys() { next_files.set(h, new_files[h]) }
+  let next_head = w8b_make_head(10L, next_files, [S3_BATCH])
+  let mut injected = false
+  let mut in_retry = false
+  let mut locked_open_calls = 0
+  let mut locked_contended_http = 0
+  let mut retry_pack_gets = 0
+  let mut saw_step_armed = false
+  let mut saw_vp_kept = false
+  let mut saw_step_cleared = false
+  let mut markers : Array[(String, String)] = []
+  let pw_puts : Array[String] = []
+  let tracked_keys = fx.bundle_keys
+  let tracked_locs = fx.pack_locs
+  let base_send = fx.base_send
+  let plain_client = fx.plain_client
+  let pin_ref = fx.pin_ref
+  let vp = fx.vp
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      pw_puts.push(key)
+      let resp = base_send(method, url, h, body)
+      if !injected {
+        injected = true
+        saw_step_armed = vp.step.pin != ""
+        let other = w10j4_open(plain_client, pin_ref)
+        markers = w8d_mutate_buckets(other, ["B0"], "w10j6-stale", 1700000001000L)
+      }
+      return resp
+    }
+    if injected && !in_retry && catalog_write_locks_held() > 0 {
+      locked_contended_http += 1
+    }
+    if in_retry && method == "GET" && w10j4_is_tracked_pack(key, tracked_keys) {
+      retry_pack_gets += 1
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let ss = S3StepStats::new()
+  let open_cat = fn() -> Result[Catalog, String] {
+    if catalog_write_locks_held() > 0 { locked_open_calls += 1 }
+    Ok(w10j4_open(level.client, pin_ref))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    if injected && !in_retry {
+      in_retry = true
+      saw_vp_kept = true
+      for loc in tracked_locs { if !vp.packs.contains(loc) { saw_vp_kept = false } }
+      saw_step_cleared = vp.step.pin == ""
+    }
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN),
+    })
+  }
+  let got = live_publish(
+    level, rig.root, next_head, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
+    open_plan=Some(open_plan),
+  )
+  debug_assert(got == Ok(0), "contended live_publish must succeed Ok(0)")
+  debug_assert(injected && in_retry, "expected contended retry cycle")
+  debug_assert(locked_open_calls == 0, "expected 0 locked open_catalog calls, got " + locked_open_calls.to_string())
+  debug_assert(locked_contended_http == 0, "expected 0 locked S3 HTTP calls on contended attempt, got " + locked_contended_http.to_string())
+  debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1, got " + ss.commit_retries.to_string())
+  debug_assert(ss.vp_clear_reason == "", "expected empty vp_clear_reason, got " + ss.vp_clear_reason)
+  debug_assert(saw_vp_kept, "verified_packs entries must survive contended retry")
+  debug_assert(saw_step_armed && saw_step_cleared, "vp.step must clear on contended retry")
+  debug_assert(retry_pack_gets == 0, "retry must not re-GET verified packs, got " + retry_pack_gets.to_string())
+  let vcat = lpu_open(plain_client)
+  for pair in markers { debug_assert(live_ok(vcat.get(pair.0)) == Some(pair.1), "concurrent marker preserved") }
+  w8d_assert_no_orphan_idx(vcat, rig.bucket.objects_in(rig.target.bucket), pw_puts, "w10j6-live")
+  lpu_verify_all(level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6: live_commit_pass stale mod_seq returns early with 0 open_catalog and 0 HTTP" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6-direct")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (seed_files, _) = w8b_bucket_chunks(rig, "w10j6-seed", 1)
+  debug_assert(live_ok(lpu_publish(plain, rig, w8b_make_head(1L, seed_files, [S3_BATCH]))) == 0, "seed h1")
+
+  let mut locked_http = 0
+  let mut open_calls = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if catalog_write_locks_held() > 0 { locked_http += 1 }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let open_cat = fn() -> Result[Catalog, String] { open_calls += 1; Ok(lpu_open(level.client)) }
+
+  // Subcase A: non-sweep stale mod_seq -> RetryKeepPacks, 0 open_catalog, 0 HTTP.
+  let vp_a = LiveVerifiedPacks::new()
+  vp_a.step.pin = "pin-a"
+  let plan_a = LivePlan::{ ..coa_empty_plan(cat, view, rig.target), mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN) - 1 }
+  let out_a = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      open_cat, plan_a, stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      prewrite=Some(live_empty_prewrite()), allow_contended_retry=true, verified_packs=Some(vp_a))
+  }, op="w10j6_stale_nosweep"))
+  match out_a {
+    RetryKeepPacks => ()
+    Retry(c) => panic("expected RetryKeepPacks, got Retry(" + c.to_string() + ")")
+    _ => panic("expected RetryKeepPacks")
+  }
+  debug_assert(open_calls == 0, "expected 0 open_catalog calls, got " + open_calls.to_string())
+  debug_assert(locked_http == 0, "expected 0 locked HTTP calls, got " + locked_http.to_string())
+  debug_assert(vp_a.step.pin == "", "RetryKeepPacks must clear vp.step")
+
+  // Subcase B: stale mod_seq + round_swept (without cached plan sets) -> Retry(true), 0 open_catalog, 0 HTTP.
+  let vp_b = LiveVerifiedPacks::new()
+  vp_b.step.pin = "pin-b"
+  let plan_b = LivePlan::{
+    ..coa_empty_plan(cat, view, rig.target),
+    mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN) - 1,
+    sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN) - 1,
+  }
+  let out_b = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      open_cat, plan_b, stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      prewrite=Some(live_empty_prewrite()), allow_contended_retry=true, verified_packs=Some(vp_b))
+  }, op="w10j6_stale_sweep"))
+  match out_b {
+    Retry(true) => ()
+    Retry(false) => panic("expected Retry(true) on round_swept, got Retry(false)")
+    RetryKeepPacks => panic("expected Retry(true) on round_swept, got RetryKeepPacks")
+    _ => panic("expected Retry(true) on round_swept")
+  }
+  debug_assert(open_calls == 0, "expected 0 open_catalog calls on sweep, got " + open_calls.to_string())
+  debug_assert(locked_http == 0, "expected 0 locked HTTP calls on sweep, got " + locked_http.to_string())
+  debug_assert(vp_b.step.pin == "", "Retry(true) must clear vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6: live_commit_pass anti-starvation fallback reopens and commits under contention" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6-fb")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let (seed_files, _) = w8b_bucket_chunks(rig, "w10j6-fb-s", 1)
+  debug_assert(live_ok(lpu_publish(level, rig, w8b_make_head(1L, seed_files, [S3_BATCH]))) == 0, "seed h1")
+
+  let plan_cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, plan_cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let plan = coa_empty_plan(plan_cat, view, rig.target)
+  let side = lpu_open(level.client)
+  let marker_k = "x:10601060106010601060106010601060"
+  let marker_v = crypto::sha256_hex("w10j6-fb-marker".to_bytes())
+  live_ok(side.set(marker_k, Some(marker_v)))
+  live_ok(side.commit([], 1700000000500L))
+  let fb_head = w8b_make_head(2L, Map::new(), [])
+  let mut open_calls = 0
+  let out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, fb_head, false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { open_calls += 1; Ok(lpu_open(level.client)) },
+      plan, stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      prewrite=Some(live_empty_prewrite()), allow_contended_retry=false)
+  }, op="w10j6_fb"))
+  match out { Committed(_) => (); _ => panic("anti-starvation fallback must commit") }
+  debug_assert(open_calls >= 1, "anti-starvation fallback must reopen catalog, got " + open_calls.to_string())
+  let after = lpu_open(level.client)
+  debug_assert(live_ok(after.get(marker_k)) == Some(marker_v), "concurrent marker preserved")
+  lpu_verify_all(level.client, fb_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6: seal_commit_pass and seal_batch_taking skip locked catalog on contended retry" (w : World) {
+  station_sys::set_world(w)
+  // Direct seal_commit_pass: contended + allow_contended_retry=true => 0 locked HTTP, SealRetry.
+  let rig = CaRig::new()
+  let _ = rig.add_archived("j6-s0", 1L, 1000L, "rt-0")
+  let _ = rig.add_archived("j6-s1", 2L, 1000L, "rt-1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let base_send = rig.bucket.send("kept")
+  let mut locked_http = 0
+  let cloud = sbu_custom_cloud(rig, fn(method, url, h, body) {
+    if catalog_write_locks_held() > 0 { locked_http += 1 }
+    base_send(method, url, h, body)
+  })
+  let t = cloud.targets(true)[0]
+  let plan_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: plan_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["j6-s0"], carry, None, [Some(plan_cat)]))
+  let side = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let marker_k = "x:66666666666666666666666666666666"
+  let marker_v = crypto::sha256_hex("w10j6-seal-marker".to_bytes())
+  live_ok(side.set(marker_k, Some(marker_v)))
+  live_ok(side.commit([], rig.now_ref[0]))
+  locked_http = 0
+  let out_retry = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", plan, stager, carry, allow_contended_retry=true)
+  }, op="w10j6_seal_retry"))
+  match out_retry {
+    SealCommitOutcome::SealRetry => ()
+    SealCommitOutcome::SealCommitted(_, _, _) => panic("contended seal_commit_pass must return SealRetry")
+  }
+  debug_assert(locked_http == 0, "contended seal_commit_pass must issue 0 locked S3 HTTP calls, got " + locked_http.to_string())
+
+  // Anti-starvation fallback: contended + allow_contended_retry=false => commits cleanly.
+  let plan2_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan2 = SealPlan::{ cat: plan2_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry2 = SealCarry::new()
+  let stager2 = live_ok(seal_run_stage(cloud, plan2, rig.db, t, "ws", ["j6-s1"], carry2, None, [Some(plan2_cat)]))
+  let side2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let marker2_k = "x:77777777777777777777777777777777"
+  let marker2_v = crypto::sha256_hex("w10j6-seal-fb".to_bytes())
+  live_ok(side2.set(marker2_k, Some(marker2_v)))
+  live_ok(side2.commit([], rig.now_ref[0]))
+  let out_fb = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", plan2, stager2, carry2, allow_contended_retry=false)
+  }, op="w10j6_seal_fb"))
+  match out_fb {
+    SealCommitOutcome::SealCommitted(rs, _, _) => debug_assert(rs.length() == 1, "seal fallback must commit 1 receipt")
+    SealCommitOutcome::SealRetry => panic("seal fallback with allow_contended_retry=false must commit")
+  }
+  let after_fb = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after_fb.get(marker2_k)) == Some(marker2_v), "seal fallback preserves concurrent marker")
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // End-to-end seal_batch_taking: concurrent 1-bucket write during prewrite => 0 locked HTTP on contended round.
+  let rig_e = CaRig::new()
+  let t_e = rig_e.cloud().targets(true)[0]
+  let (anchors_e, _, _) = w7a_seed_multi_leaf(rig_e, t_e)
+  let base_e = rig_e.bucket.send("kept")
+  let mut injected = false
+  let mut in_retry = false
+  let mut in_side = false
+  let mut locked_cnt_http = 0
+  let pw_puts : Array[String] = []
+  let mut e_markers : Array[(String, String)] = []
+  let cloud_e = sbu_custom_cloud(rig_e, fn(method, url, h, body) {
+    let key = sbu_key_from_url("kept", url)
+    if injected && !in_retry && !in_side && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
+      in_retry = true
+    }
+    if injected && !in_retry && !in_side && catalog_write_locks_held() > 0 {
+      locked_cnt_http += 1
+    }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      pw_puts.push(key)
+      let resp = base_e(method, url, h, body)
+      if !injected {
+        injected = true
+        in_side = true
+        let r = with_catalog_write_lock(t_e, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let sc = rig_e.cloud().catalog(rig_e.db, t_e, "ws", CA_ORIGIN)?
+          e_markers = w8d_mutate_buckets(sc, ["B0"], "w10j6-e2e-seal", rig_e.now_ref[0])
+          Ok(())
+        }, try_only=true, op="w10j6_seal_side")
+        in_side = false
+        debug_assert(r.is_ok(), "e2e seal concurrent commit ok")
+      }
+      return resp
+    }
+    base_e(method, url, h, body)
+  })
+  let (rs_e, _) = match cloud_e.seal_batch_taking(rig_e.db, t_e, "ws", anchors_e) {
+    Ok(v) => v
+    Err(e) => panic("w10j6 seal_batch_taking failed: " + e)
+  }
+  debug_assert(rs_e.length() == 12 && injected && in_retry, "seal_batch_taking completed contended retry")
+  debug_assert(locked_cnt_http == 0, "expected 0 locked S3 HTTP calls on contended seal_batch_taking round, got " + locked_cnt_http.to_string())
+  let after_e = live_ok(rig_e.cloud().catalog(rig_e.db, t_e, "ws", CA_ORIGIN))
+  for pair in e_markers { debug_assert(live_ok(after_e.get(pair.0)) == Some(pair.1), "e2e seal marker preserved") }
+  w8d_assert_no_orphan_idx(after_e, rig_e.bucket.objects, pw_puts, "w10j6-seal-e2e")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_e.db.close()
+  ca_cleanup(rig_e.root)
+}
+
+test "s3_wave10j6: live_prewrite_pass skips z: prewarm when allow_contended_retry and mod_seq changed" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6-zskip")
+  let base = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain = lpu_level(target, base)
+  let open = fn() { lpu_open(plain.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain, open, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let added = rig.parts("w10j6-zskip-new-", 1, small=false)
+  let mut new_h = ""
+  for h in added.keys() { new_h = h; break }
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = lps_head(10L, next_cas, Map::new())
+  let cat0 = open()
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let view0 = live_ok(LiveView::new(plain.client, "w1", ORIGIN, cat0))
+  let init0 = LiveInit::{
+    cat: cat0, view: view0,
+    mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+    sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+  }
+  let plan0 = match live_ok(live_build_plan(
+    plain, head, true, Map::new(), Map::new(), false, fn(_) {}, fn() { Ok(open()) },
+    None, "", Map::new(), 0, init0, LiveCarry::new(), None, 60000L, fn() { false }, fn() { 0L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  let stager = live_ok(LiveStagedPass::new(view0))
+  let mut cas_key = stager.allocate("cas")
+  let c_bucket = cat0.bucket("c:" + new_h)
+  let f_bucket = cat0.bucket("f:" + new_h)
+  let mut p_bucket = cat0.bucket("p:" + cas_key)
+  let mut z_bucket = cat0.bucket("z:" + cas_key)
+  for _ in 0..<256 {
+    if z_bucket != c_bucket && z_bucket != f_bucket && z_bucket != p_bucket && cat0.pages.get(z_bucket).unwrap_or("") != "" { break }
+    cas_key = stager.allocate("cas")
+    p_bucket = cat0.bucket("p:" + cas_key)
+    z_bucket = cat0.bucket("z:" + cas_key)
+  }
+  let dummy_w = w9k_put_dummy_obj(plain, cas_key, "j6-z".to_bytes())
+  stager.cas_order.push(LiveStagedCas::{ stored: new_h, path: cas_key, proof: dummy_w, uploaded_at_ms: plain.client.catalog_time() })
+  let z_pid = cat0.pages.get(z_bucket).unwrap_or("")
+  debug_assert(z_pid != "" && z_bucket != c_bucket && z_bucket != f_bucket && z_bucket != p_bucket, "cold z: bucket is distinct")
+  let mut z_pid_gets = 0
+  let obs_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && named.contains("/idx/") && dcu_idx_id(named) == z_pid { z_pid_gets += 1 }
+    base(method, url, headers, body)
+  })
+  let fk = catalog_fence_key(target, "w1", ORIGIN)
+  // A) allow_contended_retry=true + stale mod_seq + write lock held => skip z: prewarm (0 GETs).
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fk, []) })
+  let obs_a = lpu_open(obs_level.client)
+  obs_a.loaded.clear()
+  let pw_a = live_ok(live_prewrite_pass(obs_level, head, Map::new(), false,
+    LivePlan::{ ..plan0, cat: obs_a, view: live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, obs_a)), mod_seq: plan0.mod_seq - 1 },
+    stager, None, allow_contended_retry=true))
+  live_finish_prewrite(obs_level, pw_a, false, None)
+  debug_assert(z_pid_gets == 0, "stale mod_seq with allow_contended_retry=true must skip z: prewarm, got " + z_pid_gets.to_string())
+
+  // B) allow_contended_retry=true + matching mod_seq + write lock held => still prewarms z:.
+  let obs_b = lpu_open(obs_level.client)
+  obs_b.loaded.clear()
+  let pw_b = live_ok(live_prewrite_pass(obs_level, head, Map::new(), false,
+    LivePlan::{ ..plan0, cat: obs_b, view: live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, obs_b)) },
+    stager, None, allow_contended_retry=true))
+  CATALOG_WRITERS.with_lock(fn(m) { let _ = m.remove(fk) })
+  live_finish_prewrite(obs_level, pw_b, false, None)
+  debug_assert(z_pid_gets >= 1, "matching mod_seq with lock held must still prewarm z:")
+
+  // C) allow_contended_retry=false + stale mod_seq (unlocked anti-starvation) => still prewarms z:.
+  z_pid_gets = 0
+  let obs_c = lpu_open(obs_level.client)
+  obs_c.loaded.clear()
+  let pw_c = live_ok(live_prewrite_pass(obs_level, head, Map::new(), false,
+    LivePlan::{ ..plan0, cat: obs_c, view: live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, obs_c)), mod_seq: plan0.mod_seq - 1 },
+    stager, None, allow_contended_retry=false))
+  live_finish_prewrite(obs_level, pw_c, false, None)
+  debug_assert(z_pid_gets >= 1, "anti-starvation allow_contended_retry=false must still prewarm z:")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6: live_publish detects z:-marked deleted carried CAS on uncontended round 2 without sweep_seq bump" (w : World) {
+  station_sys::set_world(w)
+  let fx = w10j4_seed_fixture("w10j6-zmiss-live")
+  let rig = fx.rig
+  let new_files = rig.parts("w10j6-zmiss-new-", 1, small=false)
+  let next_files = fx.all_files.copy()
+  for h in new_files.keys() { next_files.set(h, new_files[h]) }
+  let next_head = w8b_make_head(10L, next_files, [S3_BATCH])
+  let base_send = fx.base_send
+  let plain_client = fx.plain_client
+  let pin_ref = fx.pin_ref
+  let sweep_before = catalog_sweep_seq(rig.target, "w1", ORIGIN)
+  let mut injected = false
+  let mut in_retry = false
+  let mut in_round3 = false
+  let mut r1_cas_key = ""
+  let mut cas_puts = 0
+  let mut locked_open_calls = 0
+  let mut locked_heads = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if catalog_write_locks_held() > 0 && method == "HEAD" { locked_heads += 1 }
+    if catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/cas/") {
+      cas_puts += 1
+      if !injected { r1_cas_key = key }
+    }
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(method, url, h, body)
+      if !injected {
+        debug_assert(r1_cas_key != "", "round 1 uploaded a CAS object before prewrite idx PUT")
+        injected = true
+        let other = w10j4_open(plain_client, pin_ref)
+        live_ok(other.set("z:" + r1_cas_key, Some("1700000000000")))
+        live_ok(other.commit([], 1700000001000L))
+        let _ = rig.bucket.objects_in(rig.target.bucket).remove(r1_cas_key)
+      }
+      return resp
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let ss = S3StepStats::new()
+  let open_cat = fn() -> Result[Catalog, String] {
+    if catalog_write_locks_held() > 0 { locked_open_calls += 1 }
+    Ok(w10j4_open(level.client, pin_ref))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    if injected && !in_retry { in_retry = true } else if injected && in_retry && !in_round3 { in_round3 = true }
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN),
+    })
+  }
+  let got = live_publish(
+    level, rig.root, next_head, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss), allow_inv_yield=false, open_plan=Some(open_plan),
+  )
+  debug_assert(got == Ok(0), "z:-marked missing carried CAS must recover cleanly")
+  debug_assert(injected && in_retry, "expected contended skip then uncontended round 2")
+  debug_assert(catalog_sweep_seq(rig.target, "w1", ORIGIN) == sweep_before, "sweep_seq must remain unchanged")
+  debug_assert(cas_puts >= 2, "must detect deleted z:-marked CAS and re-upload, got cas_puts=" + cas_puts.to_string())
+  debug_assert(in_round3 && ss.commit_retries >= 1, "expected round 1 skip + round 2 z: miss -> round 3, got r3=" + in_round3.to_string() + " commit_retries=" + ss.commit_retries.to_string())
+  debug_assert(locked_open_calls == 0, "expected 0 locked open_catalog calls, got " + locked_open_calls.to_string())
+  debug_assert(locked_heads == 0, "expected 0 locked HEADs, got " + locked_heads.to_string())
+  lpu_verify_all(plain_client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6: seal_batch_taking detects z:-marked deleted carried CAS on uncontended round 2 without sweep_seq bump" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+  let base = rig.bucket.send("kept")
+  let sweep_before = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+  let mut injected = false
+  let mut deleted_in_r2 = false
+  let mut target_cas = ""
+  let mut in_side = false
+  let mut in_round2 = false
+  let mut in_round3 = false
+  let mut locked_cnt_http = 0
+  let mut locked_heads = 0
+  let r1_cas_paths : Array[String] = []
+  let mut total_cas_puts = 0
+  let pw_puts : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, h, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && injected && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
+      if !in_round2 { in_round2 = true } else if !in_round3 { in_round3 = true }
+    }
+    if !in_side && catalog_write_locks_held() > 0 {
+      if method == "HEAD" { locked_heads += 1 }
+      if injected && !in_round2 { locked_cnt_http += 1 }
+    }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/cas/") {
+        total_cas_puts += 1
+        if !in_round2 { r1_cas_paths.push(key) }
+      }
+      if w8b_is_idx_enc(key) {
+        pw_puts.push(key)
+        let resp = base(method, url, h, body)
+        if !injected {
+          debug_assert(r1_cas_paths.length() >= 1, "round 1 uploaded CAS before prewrite idx PUT")
+          injected = true
+          in_side = true
+          target_cas = r1_cas_paths[0]
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let sc = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            sc.set("z:" + target_cas, Some(rig.now_ref[0].to_string()))?
+            sc.commit([], rig.now_ref[0])
+          }, try_only=true, op="w10j6_seal_zmiss")
+          in_side = false
+          debug_assert(r.is_ok(), "z: mark commit ok")
+        } else if in_round2 && !deleted_in_r2 {
+          // Delete after round 2's `seal_try_carry_cas` so `seal_verify_carried_z_unlocked` detects it.
+          deleted_in_r2 = true
+          let _ = rig.bucket.objects.remove(target_cas)
+        }
+        return resp
+      }
+    }
+    base(method, url, h, body)
+  })
+  let (rs, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("w10j6 seal zmiss failed: " + e)
+  }
+  debug_assert(rs.length() == 12 && took == 12, "all 12 sessions sealed")
+  debug_assert(injected && in_round2 && deleted_in_r2 && in_round3, "expected skip -> round 2 z: check -> round 3 re-upload")
+  debug_assert(catalog_sweep_seq(t, "ws", CA_ORIGIN) == sweep_before, "sweep_seq must remain unchanged")
+  debug_assert(total_cas_puts >= r1_cas_paths.length() + 1,
+    "must re-upload deleted z:-marked CAS, r1=" + r1_cas_paths.length().to_string() + " total=" + total_cas_puts.to_string())
+  debug_assert(locked_cnt_http == 0, "expected 0 locked HTTP calls on contended round 1, got " + locked_cnt_http.to_string())
+  debug_assert(locked_heads == 0, "expected 0 locked HEADs, got " + locked_heads.to_string())
+  w8d_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, pw_puts, "w10j6-seal-zmiss")
+  sbu_verify_restore(rig, restores[0].0, restores[0].1, 2)
+  sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn hf6_verify_fallback_2048() -> Unit {
+  let fb = coc_seed_full_with_pack_p("hf6-2048-fb")
+  let fb_base = fb.rig.bucket.send(fb.rig.target.bucket)
+  let mut fb_u_p = 0
+  let mut fb_l_r = 0
+  let fb_lvl = lpu_level(fb.rig.target, fn(m, u, h, b) {
+    let k = dcu_url_key(fb.rig.target.bucket, u)
+    if k.contains("/objects/bundle/") && m == "GET" && coc_is_range_get(m, h) {
+      if catalog_write_locks_held() > 0 { fb_l_r += 1 } else if k == fb.pack_p_path { fb_u_p += 1 }
+    }
+    fb_base(m, u, h, b)
+  })
+  let fb_cat = lpu_open(fb_lvl.client)
+  fb_cat.loaded_limit = LIVE_LOADED_LIMIT
+  fb_cat.ensure_warm_loaded_capacity()
+  fb_cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  let fb_v = live_ok(LiveView::new(fb_lvl.client, "w1", ORIGIN, fb_cat))
+  let fb_init = LiveInit::{
+    cat: fb_cat, view: fb_v,
+    mod_seq: catalog_mod_seq(fb.rig.target, "w1", ORIGIN),
+    sweep_seq: catalog_sweep_seq(fb.rig.target, "w1", ORIGIN),
+  }
+  let fb_plan = match live_ok(live_build_plan(
+    fb_lvl, fb.h2, true, Map::new(), Map::new(), false, fn(_) {},
+    fn() { Ok(lpu_open(fb_lvl.client)) }, None, "", Map::new(), 0, fb_init,
+    LiveCarry::new(), None, 60000L, fn() { false }, fn() { 0L }, allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected hf6 fb PlanRetry")
+  }
+  let _ = coc_fill_synthetic(fb_plan.cat, 71000, CATALOG_WARM_OPENED_MAX - fb_plan.cat.opened.length())
+  fb_plan.cat.opened_limit = CATALOG_WARM_OPENED_MAX
+  let fb_stager = live_ok(live_run_stage(fb_lvl, fb.rig.root, fb.h2, Map::new(), fb_plan, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if fb.rig.paths.contains(h) { found.set(h, fb.rig.paths[h]) } }
+    Ok(found)
+  }, LiveCarry::new(), 60000L, LIVE_STEP_STAGED))
+  let fb_pw = live_ok(live_prewrite_pass(fb_lvl, fb.h2, Map::new(), false, fb_plan, fb_stager, None, allow_contended_retry=false))
+  let fb_s = lpu_open(fb.plain_level.client)
+  live_ok(fb_s.set("x:" + crypto::sha256_hex("hf6-fb-mut".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("hf6-fb-val".to_bytes()))))
+  live_ok(fb_s.commit([], 1700000000002L))
+  let mut fb_reopen = 0
+  let _ = live_ok(with_catalog_write_lock(fb.rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(fb_lvl, fb.h2, true, Map::new(), Map::new(), false, fn(_) {},
+      fn() { fb_reopen += 1; Ok(lpu_open(fb_lvl.client)) }, fb_plan, fb_stager,
+      LiveCarry::new(), Map::new(), fn(f) { f() }, prewrite=Some(fb_pw), allow_contended_retry=false)
+  }, op="hf6_2048_fb"))
+  live_finish_prewrite(fb_lvl, fb_pw, false, None)
+  debug_assert(fb_reopen == 1 && fb_u_p == 1 && fb_l_r == 0,
+    "hf6 fb reopen=" + fb_reopen.to_string() + " u_p=" + fb_u_p.to_string() + " l_r=" + fb_l_r.to_string())
+  brd_rm_rf(fb.rig.root)
+}

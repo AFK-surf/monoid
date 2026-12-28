@@ -570,6 +570,7 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   let (_, _) = w8b_seed_split_live_16(rig_ms)
   let (ms_files, _) = w8b_bucket_chunks(rig_ms, "ms", 1)
   let base_ms = rig_ms.bucket.send(rig_ms.target.bucket)
+  let mut ms_r1_unlocked_idx = 0
   let mut ms_unlocked_idx = 0
   let mut ms_locked_idx = 0
   let mut ms_noted = false
@@ -577,6 +578,7 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
     let key = dcu_url_key(rig_ms.target.bucket, url)
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       ms_unlocked_idx += 1
+      if !ms_noted { ms_r1_unlocked_idx += 1 }
       let resp = base_ms(method, url, h, body)
       if !ms_noted && ms_unlocked_idx == 16 {
         ms_noted = true
@@ -598,8 +600,9 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   }, rhp_sources(rig_ms), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
   debug_assert(ms_res == Ok(0) && ms_noted, "mod_seq live_publish ok")
   let cm = match cat_ms { Some(c) => c; None => panic("no ms cat") }
-  debug_assert(ms_unlocked_idx == 16 && ms_locked_idx == 1 && cm.last_stats.pw_root == "none",
-    "expected skip prewrite_root: unlocked=" + ms_unlocked_idx.to_string() + " locked=" + ms_locked_idx.to_string() +
+  debug_assert(ms_r1_unlocked_idx == 16 && ms_unlocked_idx == 33 && ms_locked_idx == 0 && cm.last_stats.pw_root == "hit",
+    "expected skip prewrite_root then unlocked retry commit: r1=" + ms_r1_unlocked_idx.to_string() +
+    " unlocked=" + ms_unlocked_idx.to_string() + " locked=" + ms_locked_idx.to_string() +
     " detail=" + cm.commit_detail())
   brd_rm_rf(rig_ms.root)
 

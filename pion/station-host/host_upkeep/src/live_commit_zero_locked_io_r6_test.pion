@@ -145,9 +145,11 @@ test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 d
   let carry = LiveCarry::new()
   carry.cas.set(stored, sc)
   let plan = LivePlan::{ ..coa_empty_plan(plan_cat, view, target), heads: live_ok(view.all_heads()), mod_seq: catalog_mod_seq(target, "w1", ORIGIN) - 1 }
+  let mut det_open_calls = 0
   let det_out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(det_level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
       fn() {
+        det_open_calls += 1
         in_det_open = true
         let fresh = lpu_open(det_level.client)
         // Warm c: and z:<cas_new_key> so only cat.uploaded's p: write hits a cold leaf.
@@ -159,7 +161,8 @@ test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 d
       }, plan, stager, carry, Map::new(), fn(f) { f() },
       prewrite=Some(live_empty_prewrite()), allow_contended_retry=true)
   }, op="zlio_r6_det_rot_p"))
-  match det_out { Retry(false) => (); _ => panic("cold p: leaf in cat.uploaded must defer with Retry(false)") }
+  match det_out { RetryKeepPacks => (); _ => panic("contended cold p: leaf must bail with RetryKeepPacks") }
+  debug_assert(det_open_calls == 0, "contended cold p: leaf must skip locked open_catalog, got " + det_open_calls.to_string())
   debug_assert(!carry.verify_paths.contains(cas_new_key), "defer must come from cold p: leaf, not z: check")
   debug_assert(new_p_page != "" && det_locked_p1 == 0 && det_locked_head == 0 && det_locked_obj == 0,
     "expected 0 locked remote reads on cold p: leaf, got p1=" + det_locked_p1.to_string() +

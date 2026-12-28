@@ -37,7 +37,6 @@ test "wave8d: seal_batch repacks missing carried bundle on bulk-stale retry with
   let base_send = rig.bucket.send("kept")
   let mut injected = false
   let mut in_side = false
-  let mut r1_lock = false
   let mut in_round2 = false
   let mut r1_cas_puts = 0
   let mut r1_chat_puts = 0
@@ -49,7 +48,7 @@ test "wave8d: seal_batch repacks missing carried bundle on bulk-stale retry with
   let all_pw_puts : Array[String] = []
   let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
     let key = sbu_key_from_url("kept", url)
-    if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if !in_side && injected && !in_round2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { in_round2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
       if key.contains("/objects/chat/") { if in_round2 { r2_chat_puts += 1 } else { r1_chat_puts += 1 } }
@@ -76,9 +75,7 @@ test "wave8d: seal_batch repacks missing carried bundle on bulk-stale retry with
       }
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
-      if !in_round2 {
-        r1_lock = true
-      } else if method == "PUT" && w8b_is_idx_enc(key) {
+      if in_round2 && method == "PUT" && w8b_is_idx_enc(key) {
         r2_locked_idx_puts += 1
       }
     }
@@ -244,7 +241,6 @@ test "wave8d: seal_batch re-uploads missing swept carried streamed chat on bulk-
   let base_send = rig.bucket.send("kept")
   let mut injected = false
   let mut in_side = false
-  let mut r1_lock = false
   let mut in_round2 = false
   let mut r1_cas_puts = 0
   let mut r1_bundle_puts = 0
@@ -256,7 +252,7 @@ test "wave8d: seal_batch re-uploads missing swept carried streamed chat on bulk-
   let all_pw_puts : Array[String] = []
   let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
     let key = sbu_key_from_url("kept", url)
-    if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if !in_side && injected && !in_round2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { in_round2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
       if key.contains("/objects/bundle/") { if in_round2 { r2_bundle_puts += 1 } else { r1_bundle_puts += 1 } }
@@ -283,9 +279,7 @@ test "wave8d: seal_batch re-uploads missing swept carried streamed chat on bulk-
       }
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
-      if !in_round2 {
-        r1_lock = true
-      } else if method == "PUT" && w8b_is_idx_enc(key) {
+      if in_round2 && method == "PUT" && w8b_is_idx_enc(key) {
         r2_locked_idx_puts += 1
       }
     }
@@ -318,7 +312,6 @@ test "wave8d: seal_batch re-uploads missing swept carried CAS on bulk-stale retr
   let base_send = rig.bucket.send("kept")
   let mut injected = false
   let mut in_side = false
-  let mut r1_lock = false
   let mut in_round2 = false
   let r1_cas_paths : Array[String] = []
   let mut r1_bundle_puts = 0
@@ -330,7 +323,7 @@ test "wave8d: seal_batch re-uploads missing swept carried CAS on bulk-stale retr
   let all_pw_puts : Array[String] = []
   let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
     let key = sbu_key_from_url("kept", url)
-    if !in_side && r1_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if !in_side && injected && !in_round2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { in_round2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if key.contains("/objects/cas/") {
         if in_round2 { r2_cas_puts += 1 } else { r1_cas_paths.push(key) }
@@ -358,9 +351,7 @@ test "wave8d: seal_batch re-uploads missing swept carried CAS on bulk-stale retr
       }
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
-      if !in_round2 {
-        r1_lock = true
-      } else if method == "PUT" && w8b_is_idx_enc(key) {
+      if in_round2 && method == "PUT" && w8b_is_idx_enc(key) {
         r2_locked_idx_puts += 1
       }
     }

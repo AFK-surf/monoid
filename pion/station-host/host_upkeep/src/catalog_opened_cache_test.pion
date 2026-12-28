@@ -764,11 +764,14 @@ test "hotfix6: 2048 full real live_reopen_contended preserves pack P and release
     Ok(found)
   }, fn(_) { () }, true, fn(_) { () }, None, "", fn(_) { () })
   debug_assert(got == Ok(0) && injected && filled_plan, "6b contended 2048-full live_publish succeeded")
-  debug_assert(open_calls >= 2, "6b must trigger real live_reopen_contended, got open_calls=" + open_calls.to_string())
-  debug_assert(unlocked_p_gets == 1, "6b unlocked pack P must be fetched once, got " + unlocked_p_gets.to_string())
+  debug_assert(open_calls == 2, "6b contended live_publish must skip locked reopen and reopen once unlocked, got open_calls=" + open_calls.to_string())
+  debug_assert(unlocked_p_gets <= 2, "6b unlocked pack P must be fetched at most twice across unlocked retry, got " + unlocked_p_gets.to_string())
   debug_assert(locked_bundle_range_gets == 0,
     "6b contended reopen must keep 0 locked bundle Range GETs, got " + locked_bundle_range_gets.to_string())
   lpu_verify_all(fx.plain_level.client, fx.h2)
+
+  // Anti-starvation fallback (`allow_contended_retry=false`) still keeps 2048-full pack P at 1 unlocked GET, 0 locked GETs.
+  hf6_verify_fallback_2048()
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }

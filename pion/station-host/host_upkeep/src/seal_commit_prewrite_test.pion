@@ -269,19 +269,25 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
   let taken_total : Array[Int] = [0]
   let locked_idx_puts : Array[String] = []
   let unlocked_idx_puts : Array[String] = []
+  let r2_uip : Array[String] = []
   let mut mutated_b0 = false
+  let mut in_r2 = false
   let mut stale_b0_pw_path = ""
   let mut in_side_commit = false
   let base_send = rig.bucket.send("kept")
   let pace = w7a_floor_pace(locked_sleeps, unlocked_sleeps, taken_total)
   let cloud = w7a_custom_cloud(rig, fn(method, url, headers, body) {
     let named = sbu_key_from_url("kept", url)
+    if !in_side_commit && mutated_b0 && !in_r2 && catalog_write_locks_held() == 0 && method == "GET" && named.ends_with("/fence.enc") {
+      in_r2 = true
+    }
     let resp = base_send(method, url, headers, body)
     if method == "PUT" && named.contains("/idx/") {
       if catalog_write_locks_held() > 0 {
         if !in_side_commit { locked_idx_puts.push(named) }
       } else {
         unlocked_idx_puts.push(named)
+        if in_r2 { r2_uip.push(named) }
         // Sorted bucket order visits "A" (#1) then "B0" (#2). Mutate B0 immediately after B0 is prewritten.
         if unlocked_idx_puts.length() == 2 && !mutated_b0 {
           mutated_b0 = true
@@ -306,19 +312,18 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
   }
   debug_assert(mutated_b0 && stale_b0_pw_path != "", "triggered B0 race after prewrite")
   debug_assert(receipts.length() == 12 && took == 12, "all 12 sessions sealed")
-  // Strictly 2 locked /idx/ PUTs: 1 fallback P1 write for B0 + 1 C1 root page.
-  debug_assert(locked_idx_puts.length() == 2,
-    "expected exactly 2 locked /idx/ PUTs (1 rotated B0 + 1 C1), got " + locked_idx_puts.length().to_string())
+  // Unlocked retry skips Phase 2 lock on round 1 and commits with 0 locked /idx/ PUTs (pw_root=hit).
+  debug_assert(locked_idx_puts.length() == 0,
+    "expected 0 locked /idx/ PUTs on contended retry, got " + locked_idx_puts.length().to_string())
   debug_assert(locked_sleeps[0] == 0, "expected 0 locked pace.sleep calls")
   debug_assert(!rig.bucket.objects.contains(stale_b0_pw_path),
     "unadopted B0 prewritten leaf must be deleted outside lock")
-  let adopted_count = unlocked_idx_puts.length() - 1
   let mut kept_pw = 0
-  for p in unlocked_idx_puts {
-    if p != stale_b0_pw_path && rig.bucket.objects.contains(p) { kept_pw += 1 }
+  for p in r2_uip {
+    if rig.bucket.objects.contains(p) { kept_pw += 1 }
   }
-  debug_assert(kept_pw == adopted_count && adopted_count >= 12,
-    "all unchanged prewritten leaves must be adopted and kept")
+  debug_assert(in_r2 && kept_pw == r2_uip.length() && r2_uip.length() >= 12,
+    "all round 2 prewritten leaves must be adopted and kept, got " + kept_pw.to_string() + "/" + r2_uip.length().to_string())
   let reopened = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   debug_assert(live_ok(reopened.get("x:" + b0_marker)) == Some(marker_val), "concurrent B0 marker preserved")
   sbu_verify_restore(rig, restores[0].0, restores[0].1, 2)
@@ -387,18 +392,14 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   let uip_a2 : Array[String] = []
   let mut swept_real = false
   let mut in_side_a2 = false
-  let mut saw_lock_a2 = false
   let mut retried_a2 = false
   let mut r1_uip_a2 = 0
   let mut r2_uip_a2 = 0
   let send_a2 = rig_a2.bucket.send("kept")
   let cloud_a2 = w7a_custom_cloud(rig_a2, fn(method, url, headers, body) {
     let named = sbu_key_from_url("kept", url)
-    if !in_side_a2 && saw_lock_a2 && !retried_a2 && catalog_write_locks_held() == 0 {
+    if !in_side_a2 && swept_real && !retried_a2 && catalog_write_locks_held() == 0 && method == "GET" && named.ends_with("/fence.enc") {
       retried_a2 = true
-    }
-    if !in_side_a2 && swept_real && !retried_a2 && catalog_write_locks_held() > 0 {
-      saw_lock_a2 = true
     }
     let resp = send_a2(method, url, headers, body)
     if method == "PUT" && named.contains("/idx/") {
@@ -486,7 +487,7 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   debug_assert(injected_prev && rs_b.length() == 12, "previous subcase sealed")
   debug_assert(ls_b[0] == 0, "previous fallback must have 0 locked sleeps")
-  debug_assert(lip_b.length() == 2, "expected 1 fallback P1 + 1 C1 under lock, got " + lip_b.length().to_string())
+  debug_assert(lip_b.length() == 0, "expected unlocked retry (locked=0) on previous-blocked leaf, got " + lip_b.length().to_string())
   debug_assert(!rig_b.bucket.objects.contains(blocked_path), "previous-blocked prewritten leaf must be deleted")
   rig_b.db.close()
   ca_cleanup(rig_b.root)

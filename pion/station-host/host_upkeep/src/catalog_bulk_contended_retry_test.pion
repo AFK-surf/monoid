@@ -564,7 +564,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   let l_pw_puts : Array[String] = []
   let level_l = lpu_level(rig_l.target, fn(method, url, h, body) {
     let key = dcu_url_key(rig_l.target.bucket, url)
-    if catalog_write_locks_held() > 0 && l_saw_pw {
+    if l_saw_pw && method == "GET" && key.ends_with("/fence.enc") {
       l_saw_pw = false
       l_armed = true
     }
@@ -600,7 +600,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   let s_pw_puts : Array[String] = []
   let cloud_s = sbu_custom_cloud(rig_s, fn(method, url, h, body) {
     let key = sbu_key_from_url("kept", url)
-    if !s_side && catalog_write_locks_held() > 0 && s_saw_pw {
+    if !s_side && s_saw_pw && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
       s_saw_pw = false
       s_armed = true
     }
