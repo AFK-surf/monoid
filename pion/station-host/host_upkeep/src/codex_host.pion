@@ -79,42 +79,57 @@ fn codex_host_is_usable(path : String, os : String) -> Bool {
 }
 
 // ChatGPT's bundled Codex keeps its main executable in CodexCLI.app, while the code mode host lives in the
-// sibling bin directory of codex-cli. The codex-package.json marker prevents this fallback from changing the
-// companion layout of ordinary native and npm installations.
-fn codex_bundled_host(binary : String, os : String) -> Option[String] {
-  let mut dir = parent_of(binary)
-  while true {
-    let host = dir + "/bin/" + codex_host_name(os)
-    match station_sys::stat_raw_err(dir + "/codex-package.json") {
-      Ok(raw) if raw.starts_with("file|") => return Some(host)
-      _ => ()
-    }
-    let parent = parent_of(dir)
-    if parent == dir || parent == "" { return None }
-    dir = parent
+// sibling bin directory of codex-cli. Derive that root from the executable layout so an unrelated parent package
+// cannot supply a host for this Codex.
+fn codex_bundled_root(binary : String) -> Option[String] {
+  let normalized = binary.replace("\\", "/")
+  let root = if normalized.ends_with("/CodexCLI.app/Contents/MacOS/codex") || normalized.ends_with("/CodexCLI.app/Contents/MacOS/codex.exe") {
+    parent_of(parent_of(parent_of(parent_of(binary))))
+  } else if normalized.ends_with("/bin/codex") || normalized.ends_with("/bin/codex.exe") || normalized.ends_with("/codex-resources/codex") || normalized.ends_with("/codex-resources/codex.exe") {
+    parent_of(parent_of(binary))
+  } else {
+    return None
   }
-  None
+  match station_sys::stat_raw_err(root + "/codex-package.json") {
+    Ok(raw) if raw.starts_with("file|") => ()
+    _ => return None
+  }
+  match station_sys::stat_raw_err(root + "/bin") {
+    Ok(raw) if raw.starts_with("dir|") => Some(root)
+    _ => None
+  }
+}
+
+// Codex chooses the first existing regular file. A non-executable first candidate must not fall through to the next.
+fn codex_host_candidate(binary : String, os : String) -> String {
+  let sibling = parent_of(binary) + "/" + codex_host_name(os)
+  match codex_bundled_root(binary) {
+    Some(root) => {
+      for relative in ["codex-resources", "bin"] {
+        let candidate = root + "/" + relative + "/" + codex_host_name(os)
+        match station_sys::stat_raw_err(candidate) {
+          Ok(raw) if raw.starts_with("file|") => return candidate
+          _ => ()
+        }
+      }
+      sibling
+    }
+    None => sibling
+  }
 }
 
 /// The executable used by Codex code mode, where the bundled ChatGPT layout puts it beside the app bundle.
 pub fn codex_host_path(binary : String, os : String) -> Option[String] {
-  let sibling = parent_of(binary) + "/" + codex_host_name(os)
-  if codex_host_is_usable(sibling, os) { return Some(sibling) }
-  match codex_bundled_host(binary, os) {
-    Some(host) if codex_host_is_usable(host, os) => Some(host)
-    _ => None
-  }
+  let candidate = codex_host_candidate(binary, os)
+  if codex_host_is_usable(candidate, os) { Some(candidate) } else { None }
 }
 
 /// Where Codex at `real` misses its code mode host; None where it has it, does not use it, or cannot be told
 /// (`features`: what its `features list` says, asked only where the program is not there).
 pub fn codex_missing_host_with(real : String, os : String, features : () -> Result[String, String]) -> Option[String] {
   let binary = match codex_binary_path(real) { Some(b) => b; None => return None }
-  if codex_host_path(binary, os) is Some(_) { return None }
-  let helper = match codex_bundled_host(binary, os) {
-    Some(host) => host
-    None => parent_of(binary) + "/" + codex_host_name(os)
-  }
+  let helper = codex_host_candidate(binary, os)
+  if codex_host_is_usable(helper, os) { return None }
   match features() {
     Ok(out) if codex_features_wants_host(out) => Some(helper)
     _ => None
