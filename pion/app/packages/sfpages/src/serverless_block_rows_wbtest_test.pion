@@ -1,0 +1,74 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "ui"
+import "view"
+
+// The stations' list's serverless block (workspace_l4es.pion serverless_block_node): a row says how a station that has
+// not joined yet stands and is pressed for nothing; its managers delete one by the 删除 at its row's end, asked first,
+// naming the station.
+
+///|
+/// The 删除 buttons the list shows, in the order of its rows.
+fn serverless_block_deletes(t : ui::Tester) -> Array[ui::SemNode] {
+  collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "删除" })
+}
+
+///|
+/// The deletes asked of the core in `calls`.
+fn serverless_block_deleted(calls : Array[(String, codec::Json)]) -> Array[(String, codec::Json)] {
+  collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
+}
+
+///|
+test "the stations' list: a starting serverless station's row pressed deletes nothing, and the 删除 at its end asks first" {
+  let asked = "它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。"
+  for case in page_cases {
+    let (width, platform) = case
+    let at = "\{dmath::format_double_shortest(width)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Stations, width, platform=platform, mode="settings-stations-serverless", over=fn(src) { ws_changing(src, calls) })
+    t.run_for(ui::move_most_ms)
+    if !(t.find("大 · 启动中") is Some(_)) { panic("the starting station not listed: " + at) }
+    // its row pressed: nothing asked, nothing deleted
+    t.tap_text("Serverless 9f8e")
+    t.run_for(ui::move_most_ms)
+    if t.find(asked) is Some(_) { panic("a row's press asked to delete its station: " + at) }
+    if serverless_block_deleted(calls).length() != 0 { panic("a row's press deleted: " + at) }
+    // the 删除 at its end, the one station's that has not joined: asked first
+    let deletes = serverless_block_deletes(t)
+    if deletes.length() != 1 { panic("expected one 删除, got \{deletes.length()}: " + at) }
+    let (x, y, w, h) = deletes[0].rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.find(asked) is Some(_)) { panic("删除 did not ask first: " + at) }
+    if serverless_block_deleted(calls).length() != 0 { panic("deleted before it was confirmed: " + at) }
+    ws_press(t, .Button, "删除无服务器 Station")
+    t.run_for(ui::move_most_ms)
+    let deleted = serverless_block_deleted(calls)
+    if deleted.length() != 1 { panic("confirmed, the delete must be asked once: " + at) }
+    if settings::text(Some(deleted[0].1), "id") != "9f8e7d6c5b" { panic("another station deleted: " + at) }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "the stations' list: a member sees a starting serverless station with no 删除 at its row's end" {
+  let as_member = fn(v : Option[codec::Json]) -> Option[codec::Json] {
+    match v {
+      Some(codec::Json::Object(fields)) => {
+        let next = fields.copy()
+        let _ = next.set("role", settings::str("member"))
+        Some(codec::Json::Object(next))
+      }
+      _ => v
+    }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Stations, 390.0, platform=2, mode="settings-stations-serverless", over=fn(src) { ws_changing(src, calls, workspace=as_member) })
+  t.run_for(ui::move_most_ms)
+  if !(t.find("大 · 启动中") is Some(_)) { panic("the starting station not listed") }
+  if serverless_block_deletes(t).length() != 0 { panic("a member is offered to delete it") }
+}
