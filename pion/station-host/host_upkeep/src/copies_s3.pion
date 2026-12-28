@@ -746,7 +746,7 @@ fn S3Backup::sync(
       s3_step("record", fn() { self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms()) })
       replica_level_s3_ok(on_trace, start_ms, now_ms(), missing)
     }
-    Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_ms() - start_ms, step_stats, on_yield, now_mono_ms=now_mono_ms())
+    Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_mono_ms() - start_mono_ms, step_stats, on_yield, now_mono_ms=now_mono_ms())
     Err(e) if e.reason == "refresh" => {
       s3_reset_step_state(state, reset_window=window_expired)
       s3_log_refresh(log_err, self.refresh_log_state, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms, now_mono_ms())

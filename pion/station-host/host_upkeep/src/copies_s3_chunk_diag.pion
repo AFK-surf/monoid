@@ -619,6 +619,8 @@ fn s3_error_clears_verified_packs(why : String) -> Bool {
   why == "S3 already holds a newer generation" ||
   why == "The former Live catalog changed" ||
   why == "The former Live head changed" ||
+  why == "Missing S3 copy head" ||
+  why == "Invalid S3 copy head" ||
   why == "S3 catalog changed repeatedly during upload" ||
   why == "Missing backup fence or deletion log"
 }

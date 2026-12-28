@@ -274,6 +274,7 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
       }
       logs_sent = 0
       log_bytes = 0L
+      self.uploaded_paths.clear()
       step_at = clock_monotonic_us() + step_ms * 1000L
     }
     let batch = head.batches[i]
