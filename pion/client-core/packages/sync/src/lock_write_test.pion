@@ -901,6 +901,205 @@ test "addStation reads back its signed entry when the approving station loses th
   lw_readback_after_lost_reply(false, false)
 }
 
+fn lw_err_msg(f : Option[base_codec::Json]) -> String {
+  match f {
+    Some(j) => match base_codec::json_get(j, "error") {
+      Some(e) => match base_codec::json_get(e, "message") {
+        Some(base_codec::Json::Str(m)) => m
+        _ => ""
+      }
+      None => ""
+    }
+    None => ""
+  }
+}
+
+fn lw_waiting_err() -> effect::EffectError {
+  effect::EffectError::Custom("lock_station:waiting\n{\"code\":\"lock_station\",\"why\":\"waiting\"}")
+}
+
+fn LwStation::fail_post(self : LwStation, err : effect::EffectError) -> Unit {
+  let mut at = -1
+  for i in self.next..<self.seen.length() {
+    if at < 0 && self.seen[i].starts_with("POST /lock ") {
+      at = i
+    }
+  }
+  if at < 0 {
+    panic("no POST /lock to fail")
+  }
+  let k = self.held[at]
+  self.next = at + 1
+  k(effect::Exit::Failed(err))
+  let _ = self.rt.run_ready()
+}
+
+test "addStation retries POST /lock with backoff while target station reports lock_station waiting" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let first = LwStation::new(rt)
+  let target = LwStation::new(rt)
+  let core = lw_core(rt, "lw-addstation-wait-ok", k, Some(k.a1_sign), first)
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let t0 = rt.now()
+  let _ = lw_call(core, 101, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+  let added = lw_posted_entries(cloud.asked[0].3)[0]
+  cloud.reply(200, base_codec::json_obj([]))
+  lw_must(target.posts() == 1 && first.posts() == 0, "first POST /lock sent to target only")
+  target.fail_post(lw_waiting_err())
+  lw_must(lw_frame(lw_frames(core), 101).is_none() && target.posts() == 1, "waiting refusal schedules backoff instead of failing immediately")
+  rt.advance(149)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 1, "no retry before 150ms backoff elapses")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 2, "second attempt sent after 150ms")
+  target.fail_post(effect::EffectError::Custom("lock_station:waiting\n{\"why\":\"waiting\"}"))
+  rt.advance(299)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 2, "second backoff doubles to 300ms")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 3, "third attempt sent after 300ms")
+  target.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(added) + "\"}}")
+  let elapsed = rt.now() - t0
+  lw_must(elapsed == 450L && elapsed < LOCK_ASKED_MS.to_int64(), "succeeded after backoff within LOCK_ASKED_MS")
+  lw_must(lw_ok(lw_frame(lw_frames(core), 101)), "addStation succeeds once target accepts retry")
+  lw_must(first.posts() == 1, "other station receives committed entry afterwards")
+  core.stop()
+}
+
+test "addStation fails closed with waiting refusal wording after LOCK_ASKED_MS when readback does not confirm" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let target = LwStation::new(rt)
+  let core = lw_core(rt, "lw-addstation-wait-timeout", k, Some(k.a1_sign), LwStation::new(rt))
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 102, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  // 5 attempts at t = 0, 150, 450, 1050, 2050ms; shared 3000ms deadline fires before the 3050ms retry
+  let steps = [150, 300, 600, 1000, 950]
+  for i in 0..<steps.length() {
+    target.fail_post(lw_waiting_err())
+    rt.advance(steps[i])
+    let _ = rt.run_ready()
+  }
+  lw_must(target.posts() == 5, "retried with 150/300/600/1000ms backoff within shared LOCK_ASKED_MS")
+  let mut read = -1
+  for i in 0..<target.seen.length() {
+    if target.seen[i].starts_with("GET /lock?after=0 ") { read = i }
+  }
+  lw_must(read >= 0, "deadline triggers readback GET /lock")
+  let root = lw_hash(lw_genesis(k, LW_WS))
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("head", lock_head_json(0, root, root)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  target.held[read](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  let _ = rt.run_ready()
+  let fr = lw_frame(lw_frames(core), 102)
+  let expected_msg = lock_bring_refusal_message(lw_waiting_err(), core.lang, core.cloud_origin)
+  lw_must(lw_err(fr) == "lock_station_refused", "fails closed with lock_station_refused")
+  lw_must(lw_err_msg(fr) == expected_msg && lw_err_msg(fr) != "offline", "preserves real waiting refusal wording")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 5, "no dangling backoff retry fires after deadline")
+  core.stop()
+}
+
+test "addStation succeeds when readback confirms the entry after waiting retries hit LOCK_ASKED_MS" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let first = LwStation::new(rt)
+  let target = LwStation::new(rt)
+  let core = lw_core(rt, "lw-addstation-wait-readback", k, Some(k.a1_sign), first)
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 103, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+  let added = lw_posted_entries(cloud.asked[0].3)[0]
+  cloud.reply(200, base_codec::json_obj([]))
+  let steps = [150, 300, 600, 1000, 950]
+  for i in 0..<steps.length() {
+    target.fail_post(lw_waiting_err())
+    rt.advance(steps[i])
+    let _ = rt.run_ready()
+  }
+  let mut read = -1
+  for i in 0..<target.seen.length() {
+    if target.seen[i].starts_with("GET /lock?after=0 ") { read = i }
+  }
+  lw_must(read >= 0, "readback issued when deadline expires")
+  let root = lw_hash(lw_genesis(k, LW_WS))
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("head", lock_head_json(1, lw_hash(added), root)),
+    ("entries", base_codec::json_arr([form_to_codec(added)])),
+  ]))
+  target.held[read](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+  let _ = rt.run_ready()
+  lw_must(lw_ok(lw_frame(lw_frames(core), 103)), "addStation succeeds via readback confirmation")
+  lw_must(first.posts() == 1, "existing station receives committed entry afterwards")
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 5, "no extra POST /lock after readback confirms")
+  core.stop()
+}
+
+test "addStation fails immediately without retry on non-waiting lock refusals" {
+  let cases = [
+    effect::EffectError::Custom("lock_unconfirmed:not trusted\n{\"code\":\"lock_unconfirmed\",\"why\":\"waiting\"}"),
+    effect::EffectError::Custom("lock_station:update\n{\"code\":\"lock_station\",\"why\":\"update\"}"),
+  ]
+  for i in 0..<cases.length() {
+    let rt = effect::Runtime::new()
+    let k = lw_keys()
+    let target = LwStation::new(rt)
+    let core = lw_core(rt, "lw-addstation-no-retry-" + i.to_string(), k, Some(k.a1_sign), LwStation::new(rt))
+    core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    let id = 104 + i
+    let _ = lw_call(core, id, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+    cloud.reply(200, base_codec::json_obj([]))
+    lw_must(target.posts() == 1, "single initial POST /lock")
+    target.fail_post(cases[i])
+    lw_must(lw_err(lw_frame(lw_frames(core), id)) == "lock_station_refused", "non-waiting refusal fails immediately")
+    rt.advance(LOCK_ASKED_MS)
+    let _ = rt.run_ready()
+    lw_must(target.posts() == 1, "no retry POST /lock sent for non-waiting refusal")
+    core.stop()
+  }
+}
+
+test "addStation stops waiting backoff retries when fence breaks during backoff" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let target = LwStation::new(rt)
+  let core = lw_core(rt, "lw-addstation-fence-break", k, Some(k.a1_sign), LwStation::new(rt))
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, target.transport(), workspace=LW_WS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 106, "lock.addStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\",\"code\":\"" + lock_short_code(LW_ST2) + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  lw_must(target.posts() == 1, "initial POST /lock sent")
+  target.fail_post(lw_waiting_err())
+  // break fence during the 150ms backoff sleep
+  core.account_epoch += 1L
+  rt.advance(LOCK_ASKED_MS)
+  let _ = rt.run_ready()
+  lw_must(target.posts() == 1, "no retry POST /lock sent after fence broke")
+  let mut reads = 0
+  for i in 0..<target.seen.length() {
+    if target.seen[i].starts_with("GET /lock") { reads += 1 }
+  }
+  lw_must(reads == 0, "no readback issued after fence broke")
+  core.stop()
+}
+
 test "lock calls: another workspace's lock, a workspace not readable, or a moved one sign nothing" {
   let rt = effect::Runtime::new()
   let k = lw_keys()
