@@ -113,6 +113,8 @@ export interface MemberClaims {
   device: string;
   /** The sign-in session it was asked for with: signing that session out revokes it. */
   sid: string;
+  /** When true (enterprise policy), stations deny file downloads for this credential. */
+  no_dl?: true;
 }
 
 function privateJwk(env: Env): JWK & { kid: string } {
@@ -210,10 +212,11 @@ export async function signCredential(
   const now = nowSeconds();
   const expires = maxExpiresAt !== undefined ? Math.min(now + MEMBER_TTL_SEC, maxExpiresAt) : now + MEMBER_TTL_SEC;
   if (expires <= now) fail(403, "forbidden");
-  const { sub, ...rest } = claims;
+  const { sub, no_dl, ...rest } = claims;
+  const payload = no_dl === true ? { ...rest, no_dl: true as const } : rest;
   if (alg === GRANT_MLDSA87_ALG) {
     const credential = signMldsa87Jwt(env, "stillfail-member+jwt", {
-      ...rest,
+      ...payload,
       iss: CREDENTIAL_ISSUER,
       sub,
       iat: now,
@@ -223,7 +226,7 @@ export async function signCredential(
   }
   const jwk = privateJwk(env);
   const key = await importJWK(jwk, "EdDSA");
-  const credential = await new SignJWT(rest)
+  const credential = await new SignJWT(payload)
     .setProtectedHeader({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: jwk.kid })
     .setIssuer(CREDENTIAL_ISSUER)
     .setSubject(sub)

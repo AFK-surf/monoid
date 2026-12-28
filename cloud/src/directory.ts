@@ -533,11 +533,18 @@ export class CoreDirectory extends DurableObject<Env> {
    * is not a member before anything is kept, then the device kept as recordDevice keeps it and the relays it is told.
    * `account`: the asker's email and name as they are now, which the credential names (its access token may be from
    * before they changed). */
-  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role; account?: { email: string; name: string }; credential_expires_at?: number } & ReturnType<typeof relays> {
+  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }, ip?: string): { role: Role; account?: { email: string; name: string }; credential_expires_at?: number; no_download?: true } & ReturnType<typeof relays> {
     const role = this.#stations.memberRole(sub, workspace);
-    const limit = this.enterprise.checkCredentialAllowed(sub, workspace);
+    const kind = said.kind === "app" || said.kind === "web" ? said.kind : undefined;
+    const limit = this.enterprise.checkCredentialAllowed(sub, workspace, { device, base: said.base, kind, label: said.label, ip });
     const user = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
-    return { role: limit?.role ?? role, ...(user ? { account: { email: String(user.email), name: String(user.name) } } : {}), ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}), ...this.#locks.recordDevice(sub, workspace, device, said) };
+    return {
+      role: limit?.role ?? role,
+      ...(user ? { account: { email: String(user.email), name: String(user.name) } } : {}),
+      ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}),
+      ...(limit?.noDownload === true ? { no_download: true as const } : {}),
+      ...this.#locks.recordDevice(sub, workspace, device, said),
+    };
   }
 
   devices(sub: string, workspace: string): { devices: DeviceView[] } {

@@ -226,7 +226,7 @@ fn runtime_comma_credential_k(sess : RuntimeSession, comma : CommaProvider, ws :
       _ => None
     }
     match kept {
-      Some(c) if now - c.issued_at < sync::CREDENTIAL_FOR_S => { k(effect::Exit::Succeeded(c)); return }
+      Some(c) if now - c.issued_at < sync::credential_renew_after_s(c.issued_at, c.expires_at) => { k(effect::Exit::Succeeded(c)); return }
       _ => ()
     }
     let flight = base_codec::json_stringify(base_codec::json_arr([

@@ -9,6 +9,14 @@ import type { AdminRouteScope } from "./admin";
 type Enrollment = { into: "workspace"; by: string; org: string; workspace: string; name: string; actor: string };
 type Teams<T> = { paths: T; byId: Map<string, string> };
 
+export type CredentialDeviceContext = {
+  device: string;
+  base?: string;
+  kind?: "app" | "web";
+  label?: string;
+  ip?: string;
+};
+
 export interface DirectoryEnterprise {
   readonly hasOrgSchema: boolean;
   initSchema(db: DirectoryDb): void;
@@ -24,7 +32,7 @@ export interface DirectoryEnterprise {
   checkWorkspaceWritable(workspace: string): void;
   checkWorkspaceNotOrgManaged(workspace: string): void;
   checkWorkspaceNoLock(workspace: string): void;
-  checkCredentialAllowed(sub: string, workspace: string): { role: Role; expiresAt?: number } | undefined;
+  checkCredentialAllowed(sub: string, workspace: string, ctx?: CredentialDeviceContext): { role: Role; expiresAt?: number; noDownload?: boolean } | undefined;
   checkAdmits(workspace: string, emails: string[], subs: string[], role?: Role): void;
   checkMemberRoleChange(workspace: string, sub: string, role: Role): void;
   checkMemberRemoval(workspace: string, sub: string): { orgId: string | null };
