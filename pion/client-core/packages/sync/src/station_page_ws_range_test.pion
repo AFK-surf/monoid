@@ -1,5 +1,5 @@
 // Real-SQLite (4 KiB WAL) EQP, differential parity, cache isolation, rollback,
-// 64-workspace bound, and 5-vs-200 station O(1) scale tests for workspace-scoped
+// 256-workspace bound, and 5-vs-200 station O(1) scale tests for workspace-scoped
 // `store::station_page_documents` and `station_overview_flag`.
 
 import "base_codec"
@@ -173,11 +173,15 @@ test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped
       if ws != "" {
         let lr = plan.split(" | ")
         let mut idx_hits = 0
-        let needle = if page == "profiles" { "USING INDEX station_kind_address" } else { "USING COVERING INDEX station_kind_addr_confirmed" }
+        let needle = if page == "profiles" {
+          "USING INDEX station_kind_address (kind=? AND address>? AND address<?)"
+        } else {
+          "USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"
+        }
         for seg in lr {
           if seg.contains(needle) { idx_hits += 1 }
         }
-        spwr_must(idx_hits == 2, page + " ws=" + ws + " expected both UNION ALL branches on index, got " + idx_hits.to_string() + ": " + plan)
+        spwr_must(idx_hits == 2, page + " ws=" + ws + " expected both UNION ALL branches on '" + needle + "', got " + idx_hits.to_string() + ": " + plan)
       }
       cw_say("WPR_EQP|page=" + page + "|ws=" + ws + "|plan=" + plan)
     }
@@ -199,10 +203,11 @@ test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped
       let plan = spwr_assert_eqp(db, stmt, params, ["SEARCH s USING COVERING INDEX station_kind_addr_confirmed " + pred], forbids, flag + " target=" + target.1)
       if target.0 != "" {
         let mut idx_hits = 0
+        let needle = "USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"
         for seg in plan.split(" | ") {
-          if seg.contains("USING COVERING INDEX station_kind_addr_confirmed") { idx_hits += 1 }
+          if seg.contains(needle) { idx_hits += 1 }
         }
-        spwr_must(idx_hits == 2, flag + " target=" + target.1 + " expected both UNION ALL branches on covering index, got " + idx_hits.to_string() + ": " + plan)
+        spwr_must(idx_hits == 2, flag + " target=" + target.1 + " expected both UNION ALL branches on '" + needle + "', got " + idx_hits.to_string() + ": " + plan)
       }
       cw_say("WPR_EQP|flag=" + flag + "|ws=" + target.0 + "|target=" + target.1 + "|plan=" + plan)
     }
@@ -224,7 +229,7 @@ test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped
   sto_cleanup_disk_db(path)
 }
 
-test "station_page_ws_range: prefix matrix, empty ws, cross-ws committed isolation, upgrade to all, DROP INDEX, read-only, rollbacks, and 64-ws cap" {
+test "station_page_ws_range: prefix matrix, empty ws, cross-ws committed isolation, upgrade to all, DROP INDEX, read-only, rollbacks, and 256-ws cap" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/wpr-mat-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
@@ -471,6 +476,55 @@ test "station_page_ws_range: multi-slash ws/ and exact ws/st cache coverage with
   spwr_must(store::station_scheduling_enforced(db, "ws-null/s1"), "NULL brief with rev=7 falls back to true")
   spwr_must(store::station_accepts_auto(db, "ws-null/s1"), "NULL row with rev=7 falls back to true")
   sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws-null", "brief")), spwr_baseline_rows(cold, "ws-null", "brief"), "NULL brief brief-page parity")
+
+  // Round 3 P1: brief refresh must overwrite stale enforcing cache after single-table station_part typed writes (no invalidate_caches).
+  spwr_seed_one(db, "other/s1", spwr_overview_json("ot1", "Other", true, false, "p"), 50L)
+  for case in [("w", "w/s"), ("ws/", "ws//deep-r3"), ("leg", "leg")] {
+    let ws = case.0
+    let addr = case.1
+    spwr_seed_one(db, addr, spwr_overview_json("r3-" + ws, "R3 " + ws, true, false, "p"), 60L)
+    let _ = sto_ok(db.run_typed(
+      "UPDATE station_part SET brief = ?, brief_rev = 7 WHERE address = ?",
+      params=[sql::SqlParam::Text("{\"id\":\"r3\",\"name\":\"R3\",\"online\":true,\"schedulingEnforced\":false}"), sql::SqlParam::Text(addr)],
+    ))
+    db.row_caches.remove("station_brief")
+    db.row_caches.remove("station_enforcing")
+    spwr_must(!store::station_scheduling_enforced(db, addr), "r3 warm false " + addr)
+    spwr_must(store::station_scheduling_enforced(db, "other/s1"), "r3 warm bystander " + addr)
+    let _ = sto_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text(addr)]))
+    let _ = sto_ok(store::station_page_documents(db, ws, "brief"))
+    spwr_must(store::station_scheduling_enforced(db, addr), "r3 brief refresh false->true " + addr)
+    let by_from = sh.ran.length()
+    spwr_must(store::station_scheduling_enforced(db, "other/s1"), "r3 bystander still true " + addr)
+    spwr_must(spwr_ws_station_reads(sh, by_from) == 0, "r3 bystander stayed warm 0 SQL " + addr)
+  }
+  // Reverse direction: true -> false via single-table UPDATE on station_part.
+  spwr_seed_one(db, "w/rev", spwr_overview_json("r3-rev", "R3 rev", true, false, "p"), 61L)
+  db.row_caches.remove("station_brief")
+  db.row_caches.remove("station_enforcing")
+  spwr_must(store::station_scheduling_enforced(db, "w/rev"), "r3 rev warm true w/rev")
+  spwr_must(store::station_scheduling_enforced(db, "other/s1"), "r3 rev warm bystander")
+  let _ = sto_ok(db.run_typed(
+    "UPDATE station_part SET brief = ?, brief_rev = 9 WHERE address = ?",
+    params=[sql::SqlParam::Text("{\"id\":\"r3-rev\",\"name\":\"R3 rev\",\"online\":true,\"running\":1,\"updating\":null,\"emoji\":null,\"icon\":null,\"offlineText\":null,\"reconnectingText\":null,\"schedulingEnforced\":false}"), sql::SqlParam::Text("w/rev")],
+  ))
+  let _ = sto_ok(store::station_page_documents(db, "w", "brief"))
+  spwr_must(!store::station_scheduling_enforced(db, "w/rev"), "r3 brief refresh true->false w/rev")
+  let by2_from = sh.ran.length()
+  spwr_must(store::station_scheduling_enforced(db, "other/s1") && spwr_ws_station_reads(sh, by2_from) == 0, "r3 bystander warm after reverse update")
+
+  // Round 3 P2-1: row-key namespace prevents raw SQL address "\u{1}all" from colliding with sentinel keys.
+  db.invalidate_caches()
+  spwr_seed_one(db, "\u{1}all", spwr_overview_json("ctrl", "CtrlAll", false, false, "p"), 70L)
+  spwr_seed_one(db, "sw/a", spwr_overview_json("swa", "SwA", true, false, "p"), 71L)
+  spwr_seed_one(db, "sw/b", spwr_overview_json("swb", "SwB", false, true, "p"), 72L)
+  let _ = sto_ok(store::station_page_documents(db, "\u{1}all", "brief"))
+  spwr_must(!store::station_scheduling_enforced(db, "\u{1}all"), "raw \\u{1}all row enforcing false")
+  let sw_rows = sto_ok(store::station_page_documents(db, "sw", "brief"))
+  sto_assert_rows_equal(sw_rows, spwr_baseline_rows(cold, "sw", "brief"), "sw after reading \\u{1}all returns 2 rows")
+  let all_with_ctrl = sto_ok(store::station_page_documents(db, "", "brief"))
+  sto_assert_rows_equal(all_with_ctrl, spwr_baseline_rows(cold, "", "brief"), "all includes \\u{1}all without collision")
+  spwr_must(!store::station_scheduling_enforced(db, "\u{1}all"), "all cache \\u{1}all enforcing false")
 
   cold.close()
   db.close()

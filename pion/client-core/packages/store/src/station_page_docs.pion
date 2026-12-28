@@ -5,7 +5,20 @@ import "sql"
 let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_enforcing", "station_accepts_auto"]
 let PAGE_ALL_KEY : String = "\u{1}all"
 let PAGE_WS_PREFIX : String = "\u{1}ws:"
+let PAGE_ROW_PREFIX : String = "r:"
 let PAGE_WS_CAP : Int = 256
+
+fn page_cache_row_key(address : String) -> String {
+  PAGE_ROW_PREFIX + address
+}
+
+fn page_cache_row_address(k : String) -> Option[String] {
+  if k.starts_with(PAGE_ROW_PREFIX) {
+    Some(k.slice(PAGE_ROW_PREFIX.length(), k.length()))
+  } else {
+    None
+  }
+}
 
 fn station_workspace_of(address : String) -> String {
   let slash = address.index_of("/")
@@ -61,7 +74,7 @@ fn page_cache_put_ws(
 ) -> Map[String, (Option[Int64], String)] {
   if workspace == "" {
     let map : Map[String, (Option[Int64], String)] = Map::new()
-    for e in entries { map.set(e.0, e.1) }
+    for e in entries { map.set(page_cache_row_key(e.0), e.1) }
     map.set(PAGE_ALL_KEY, (None, ""))
     db.row_caches.set(key, (after_gen, map))
     return map
@@ -69,20 +82,18 @@ fn page_cache_put_ws(
   if after_gen == gen {
     match db.row_caches.get(key) {
       Some((cached_gen, prev)) if cached_gen == gen => {
-        if page_cache_covers(prev, workspace) { return prev }
-        if page_cache_loaded_ws_count(prev) < PAGE_WS_CAP {
-          let sentinel = PAGE_WS_PREFIX + workspace
-          if prev.contains(sentinel) {
-            let stale : Array[String] = []
-            for addr in prev.keys() {
-              if !addr.starts_with("\u{1}") && station_brief_matches_workspace(addr, workspace) {
-                stale.push(addr)
-              }
+        let covered = page_cache_covers(prev, workspace)
+        if covered || page_cache_loaded_ws_count(prev) < PAGE_WS_CAP {
+          let stale : Array[String] = []
+          for k in prev.keys() {
+            match page_cache_row_address(k) {
+              Some(addr) if station_brief_matches_workspace(addr, workspace) => stale.push(k)
+              _ => ()
             }
-            for addr in stale { prev.remove(addr) }
           }
-          for e in entries { prev.set(e.0, e.1) }
-          prev.set(sentinel, (None, ""))
+          for k in stale { prev.remove(k) }
+          for e in entries { prev.set(page_cache_row_key(e.0), e.1) }
+          if !covered { prev.set(PAGE_WS_PREFIX + workspace, (None, "")) }
           db.row_caches.set(key, (after_gen, prev))
           return prev
         }
@@ -91,7 +102,7 @@ fn page_cache_put_ws(
     }
   }
   let fresh : Map[String, (Option[Int64], String)] = Map::new()
-  for e in entries { fresh.set(e.0, e.1) }
+  for e in entries { fresh.set(page_cache_row_key(e.0), e.1) }
   fresh.set(PAGE_WS_PREFIX + workspace, (None, ""))
   db.row_caches.set(key, (after_gen, fresh))
   fresh
@@ -109,15 +120,16 @@ fn station_brief_rows_for(
   workspace : String,
 ) -> Array[StationDocRow] {
   let addrs : Array[String] = []
-  for addr in map.keys() {
-    if !addr.starts_with("\u{1}") && station_brief_matches_workspace(addr, workspace) {
-      addrs.push(addr)
+  for k in map.keys() {
+    match page_cache_row_address(k) {
+      Some(addr) if station_brief_matches_workspace(addr, workspace) => addrs.push(addr)
+      _ => ()
     }
   }
   addrs.sort()
   let rows : Array[StationDocRow] = []
   for addr in addrs {
-    match map.get(addr) {
+    match map.get(page_cache_row_key(addr)) {
       Some((confirmed, json)) => rows.push(StationDocRow::{ address: addr, kind: "overview", json, confirmed })
       None => ()
     }
@@ -238,11 +250,12 @@ pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
 fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, ready : String, flag : String, full : String, fallback : (base_codec::Json) -> Bool) -> Bool {
   // Each flag covers the queried workspace alone (or all workspaces when ws == "").
   // Use a cached absence only after both the projection scan and any reads of missing overviews succeeded.
-  if address != "" && !address.starts_with("\u{1}") && !db.is_read_only() && db.verified_tables.contains("station_part") {
+  if address != "" && !db.is_read_only() && db.verified_tables.contains("station_part") {
     let ws = station_workspace_of(address)
     let gen = station_page_cache_gen(db)
+    let row_key = page_cache_row_key(address)
     match db.row_caches.get(cache_key) {
-      Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, address) => return map.contains(address)
+      Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, address) => return map.contains(row_key)
       _ => ()
     }
     let entries : Array[(String, (Option[Int64], String))] = []
@@ -259,7 +272,7 @@ fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, re
     }) {
       let after_gen = station_page_cache_gen(db)
       let map = page_cache_put_ws(db, cache_key, ws, gen, after_gen, entries)
-      return map.contains(address)
+      return map.contains(row_key)
     }
   }
   // An older or read-only database, an empty address, or a failed scan cannot establish a complete cache.
@@ -312,23 +325,24 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
           }
         }
         if page_cache_covers(map, address) {
+          let row_key = page_cache_row_key(address)
           if key == "station_accepts_auto" {
-            if accepts_auto(value) { map.set(address, (None, "")) } else { map.remove(address) }
+            if accepts_auto(value) { map.set(row_key, (None, "")) } else { map.remove(row_key) }
           } else if key == "station_enforcing" {
             if base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true)) {
-              map.set(address, (None, ""))
+              map.set(row_key, (None, ""))
             } else {
-              map.remove(address)
+              map.remove(row_key)
             }
           } else {
             let was = match confirmed {
               Some(_) => confirmed
-              None => match map.get(address) {
+              None => match map.get(row_key) {
                 Some((c, _)) => c
                 None => None
               }
             }
-            map.set(address, (was, station_page_json_of(value, key)))
+            map.set(row_key, (was, station_page_json_of(value, key)))
           }
         }
         db.row_caches.set(key, (next_gen, map))
