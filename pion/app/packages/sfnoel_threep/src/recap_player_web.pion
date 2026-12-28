@@ -184,7 +184,7 @@ fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
       let (bw, bh) = s.drawing_buffer_size()
       Ok(.Ready(bw, bh, px))
     },
-    dispose: fn() { renderer.dispose() },
+    dispose: fn() { build.dispose(if whole.length() > 0 { Some(whole[0]) } else { None }) },
   })
 }
 

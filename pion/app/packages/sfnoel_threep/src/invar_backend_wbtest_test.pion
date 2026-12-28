@@ -867,3 +867,37 @@ test "invar_backend: intermediate pass draining old frame A never masquerades as
   target.destroy()
   page.dispose()
 }
+
+test "invar_backend: a session's scene is let go when it is disposed, half made or whole, and at each GPU reset" {
+  let fake = FakeGpu3d::new()
+  let page = setup_fake_page(fake)
+  let target = ui::ShaderTarget::new(64, 40)
+  let f = test_frame(false, 0.0, 1.0)
+  let half = DirectRecap::new_session(true)
+  for _ in 0..<3 {
+    recap_check(half.build.step() is .Ok(.None), "half made")
+  }
+  let nodes = recap_nodes([half.build.scene])
+  half.dispose()
+  recap_check_let_go(nodes, "half made")
+  let r = DirectRecap::new_session(true)
+  let whole = fn(what : String) -> Array[threep::Object3D] {
+    recap_check(drive_direct_ready(page, r, target, 64, 40, 1.0, 12.0, f) is .DirectDrawn(64, 40), "\{what}: drawn")
+    match r.scene {
+      Some(s) => recap_nodes([s.scene, s.post.scene])
+      None => panic("\{what}: no scene")
+    }
+  }
+  let nodes = whole("first")
+  r.enter_waiting_reset()
+  recap_check_let_go(nodes, "waiting for a new GPU")
+  r.reset_for_epoch(r.epoch)
+  let nodes = whole("second")
+  r.reset_for_epoch(r.epoch)
+  recap_check_let_go(nodes, "a new GPU")
+  let nodes = whole("third")
+  r.dispose()
+  recap_check_let_go(nodes, "closed")
+  target.destroy()
+  page.dispose()
+}

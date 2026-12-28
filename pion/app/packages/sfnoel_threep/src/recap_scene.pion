@@ -246,17 +246,17 @@ fn b64_decode(s : String) -> Bytes {
 pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
   let n = threep_gpu::new_renderer(width.max(1), height.max(1))?
   // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
-  match recap_scene_whole(n, width, height, dpr, dark) {
+  let build = RecapBuild::new(n, dark)
+  match recap_scene_whole(build, width, height, dpr) {
     Ok(scene) => Ok(scene)
     Err(e) => {
-      n.dispose()
+      build.dispose(None)
       Err(e)
     }
   }
 }
 
-fn recap_scene_whole(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
-  let build = RecapBuild::new(n, dark)
+fn recap_scene_whole(build : RecapBuild, width : Int, height : Int, dpr : Double) -> Result[RecapScene, String] {
   let mut made : Option[RecapScene] = None
   while made is None {
     made = build.step()?
@@ -624,6 +624,28 @@ pub fn RecapScene::read_rgba(self : RecapScene) -> Result[Bytes, String] {
 
 pub fn RecapScene::dispose(self : RecapScene) -> Unit {
   self.renderer.dispose()
+  let_go(self.scene)
+  let_go(self.post.scene)
+}
+
+///| Takes the nodes under `node` apart. A node and its parent hold each other, so a scene that is only dropped stays in
+///| memory with all of its geometry.
+fn let_go(node : threep::Object3D) -> Unit {
+  for c in node.children {
+    let_go(c)
+  }
+  node.clear()
+}
+
+///| Lets go of the parts made so far, `whole` too where they became a scene.
+fn RecapBuild::dispose(self : RecapBuild, whole : Option[RecapScene]) -> Unit {
+  match whole {
+    Some(s) => s.dispose()
+    None => {
+      self.renderer.dispose()
+      let_go(self.scene)
+    }
+  }
 }
 
 ///| Writes the drawing buffer as PNG (offscreen evidence and tools).
