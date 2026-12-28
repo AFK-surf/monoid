@@ -184,16 +184,16 @@ test "input_node in a layer that gives it the focus as it opens: opened, its; cl
   })
   t.act(.Button, .Focus, label="别处")
   let got = []
-  for _ in 0..<2 {
+  for word in ["甲", "乙"] {
     open.set(true)
     t.draw()
     let inside = collections::opt_map(t.focused(), fn(s) { s.label })
-    t.type_text("字")
+    t.type_text(word)
     open.set(false)
     t.draw()
     got.push((inside, collections::opt_map(t.focused(), fn(s) { s.label })))
   }
-  if !((got, f.text()) == ([(Some("名字"), Some("别处")), (Some("名字"), Some("别处"))], "字")) { panic("assert_eq failed at field_node_wbtest.mbt:133") }
+  if !((got, f.text()) == ([(Some("名字"), Some("别处")), (Some("名字"), Some("别处"))], "乙")) { panic("assert_eq failed at field_node_wbtest.mbt:133") }
 }
 
 ///|

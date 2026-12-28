@@ -70,6 +70,7 @@ on:
       - "web/vendor/invar-wasm-delta.mjs"
       - "web/src/core/**"
       - "web/src/app/boot-fetch.ts"
+      - "web/src/app/page-history.ts"
       - "package.json"
       - "pnpm-lock.yaml"
       - ".node-version"
@@ -2474,6 +2475,7 @@ jobs:
             /web/vendor/**
             /web/src/core/**
             /web/src/app/boot-fetch.ts
+            /web/src/app/page-history.ts
           INPUT_REF: ${{ github.sha }}
           INPUT_TOKEN: ${{ github.token }}
           SEED_DIR: .git-pack-seed

@@ -441,6 +441,12 @@ test "Garden's cards fit the narrowest phone, larger words and every language" {
         let yes = sf::t(case.2)
         let bar = t.get(.Tab, label=sf::t("android-misc.bar.place.chats")).rect.1
         let under = fn() { let r = t.get(.Button, label=yes).rect; r.1 + r.3 - bar }
+        // (as it opens too, nothing moved: where its answers lie under the glass bar, the bar's own words over them alone
+        // let be, brought up next)
+        let first = collections::arr_filter(new_faults(t, known), fn(f) {
+          !(under() > 0.0 && f.starts_with("words ") && f.contains("sfapp/bar_node.pion): ") && f.ends_with(":1, under 4.5"))
+        })
+        if !(first.is_empty()) { panic("no new fault as it opens: " + at + ": " + first.join(" | ")) }
         if under() > 0.0 {
           t.drag(160.0, 400.0, 160.0, 400.0 - under() - 40.0)
           t.run_for(ui::move_most_ms)

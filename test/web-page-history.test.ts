@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { PageHistory, placeOf, type HistoryPort, type Went } from "../web/src/app/page-history.ts";
+import { keepHistory, PageHistory, placeOf, type HistoryPort, type Went } from "../web/src/app/page-history.ts";
 
 /// A tab's session history as a browser keeps it: entries of a state and an address, `go` landing later (`land`), as
 /// a browser's does, and telling it (popstate) only then.
@@ -232,4 +233,18 @@ test("a traversal that produces no popstate releases later address changes", (t)
 
   tab.person(-1);
   assert.deepEqual(went, [{ go: -1, link: "https://app.example/o/ws/st/a" }]);
+});
+
+test("the app's host is told to leave the tab's history alone before it loads, what else is said to it kept", () => {
+  const page: { __invarBootConfig?: object } = { __invarBootConfig: { webgpu: true, history: true } };
+  keepHistory(page);
+  assert.deepEqual(page.__invarBootConfig, { webgpu: true, history: false });
+  const bare: { __invarBootConfig?: object } = {};
+  keepHistory(bare);
+  assert.deepEqual(bare.__invarBootConfig, { history: false });
+  const core = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
+  const said = core.indexOf("\nkeepHistory(globalThis");
+  const loaded = core.indexOf('load(appFile("host.js"))');
+  assert.ok(said > 0 && loaded > said, "said before host.js loads");
+  assert.ok(!core.includes("__invarBootConfig ="), "said by keepHistory alone, never over what it said");
 });

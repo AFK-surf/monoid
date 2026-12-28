@@ -1271,10 +1271,16 @@ fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : (
 }
 
 ///|
+/// How high a line of words said `w` is at the system's size of words.
+fn pm_line_h(w : view::WordsLook) -> Double {
+  ui::sp_line_at(ui::font_scale(), w.size, if w.line > 0.0 { w.line } else { -w.line * w.size })
+}
+
+///|
 fn pm_first_line_top(v : view::View, pad : Double) -> Double {
   v.words_redone() |> ignore
   let w = ui::style_words(sf::theme().rows.title)
-  let lh = (if w.line > 0.0 { w.line } else { -w.line * w.size }) * ui::font_scale()
+  let lh = pm_line_h(w)
   let off = (lh - pl_logo) / 2.0
   if off > 0.0 { pad + off } else { pad }
 }
@@ -1283,7 +1289,7 @@ fn pm_first_line_top(v : view::View, pad : Double) -> Double {
 fn pm_first_line_btn_top(v : view::View, pad : Double) -> Double {
   v.words_redone() |> ignore
   let w = ui::style_words(sf::theme().rows.title)
-  let lh = (if w.line > 0.0 { w.line } else { -w.line * w.size }) * ui::font_scale()
+  let lh = pm_line_h(w)
   let off = pad + (lh - sf::button_height()) / 2.0
   if off > 0.0 { off } else { 0.0 }
 }
@@ -1297,7 +1303,7 @@ fn pm_first_line_btn_top(v : view::View, pad : Double) -> Double {
 fn pm_narrow_check_top(v : view::View, pad : Double) -> Double {
   v.words_redone() |> ignore
   let w = ui::style_words(pm_narrow_name_words)
-  let lh = (if w.line > 0.0 { w.line } else { -w.line * w.size }) * ui::font_scale()
+  let lh = pm_line_h(w)
   let head_h = sf::dmax(sf::button_height(), lh)
   let off = (head_h - pm_check_side) / 2.0
   if off > 0.0 { pad + off } else { pad }

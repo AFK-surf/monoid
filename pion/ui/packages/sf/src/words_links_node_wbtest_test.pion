@@ -129,6 +129,46 @@ test "a link come into words with none (updated in place): pressed, its card sho
 }
 
 ///|
+test "words with several links: Tab goes through them one by one and Shift+Tab back, Enter follows the one it is on; that one taken away, Tab still finds the others" {
+  let link = fn(words : String, to : String) { text::Run::{ ..text::plain(words), link: to, color: link_ink() } }
+  let runs = signals::signal([text::plain("先看"), link("甲的链接", "a"), text::plain("，再看"), link("乙的链接", "b"), text::plain("和"), link("丙的链接", "c"), text::plain("。")])
+  let tapped : Array[String] = []
+  let t = wl_rig(runs, true, tapped, signals::ref_new(Option::None))
+  let on = fn() {
+    match t.focused() {
+      Some(s) => s.label
+      Option::None => ""
+    }
+  }
+  let went : Array[String] = []
+  for back in [false, false, false, true] {
+    t.tab(back=back)
+    t.run_for(ui::move_most_ms)
+    went.push(on())
+  }
+  if !(went == ["甲的链接", "乙的链接", "丙的链接", "乙的链接"]) { panic("Tab went \{went.join(" ")}") }
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  if !(tapped == ["b"]) { panic("Enter followed \{tapped.join(" ")}") }
+  runs.set([text::plain("先看"), link("甲的链接", "a"), text::plain("，再看"), link("丙的链接", "c"), text::plain("。")])
+  t.run_for(ui::move_most_ms)
+  if !(on() == "") { panic("\{on()} has the focus once the link it was on is gone") }
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  if !(tapped == ["b"]) { panic("Enter on no link followed \{tapped.join(" ")}") }
+  // (on from where it was: the link after the one taken away first)
+  let left : Array[String] = []
+  for _ in 0..<2 {
+    t.tab()
+    t.run_for(ui::move_most_ms)
+    left.push(on())
+  }
+  if !(left == ["丙的链接", "甲的链接"]) { panic("Tab after it went \{left.join(" ")}") }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+}
+
+///|
 fn wl_markdown_tree(linked : Bool, heading : Bool) -> codec::Json {
   let s = fn(x : String) { codec::Json::String(x) }
   let p = fn(xs : Array[codec::Json]) { codec::Json::Array([s("p"), codec::Json::Array(xs)]) }

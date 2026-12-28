@@ -743,7 +743,7 @@ fn ex_marker_node(row : view::View, b : ExcerptBlock, set : ExSet, alpha : Doubl
         let depth = if b.list_depth > 0 { b.list_depth } else { 1 }
         let side = dmath::round_half_up(set.size / 3.0 * 2.0) / 2.0
         m
-        .height(.Is(Some(set.line)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+        .height(.By(fn() { Some(sf::node_sp_line(m, set.size, set.line)) }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         .lines_up(.Is(Some(view::Along::Start)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         |> ignore
@@ -772,7 +772,7 @@ fn ex_marker_node(row : view::View, b : ExcerptBlock, set : ExSet, alpha : Doubl
         t
         .row(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
-        .height(.Is(Some(set.line)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+        .height(.By(fn() { Some(sf::node_sp_line(t, set.size, set.line)) }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         .padding(.Is((4.0 * k, 0.0, 8.0 * k, 0.0)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/share_excerpt_card.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
