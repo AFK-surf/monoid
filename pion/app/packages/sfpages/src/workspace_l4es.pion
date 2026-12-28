@@ -154,7 +154,7 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
   sf::dialog_group_node(body, fn(rows) {
     rows.each_of(fn() { managed_of(core, here) }, fn(row, m) {
       let deleting = fn() { serverless_deleting(core, here, m) }
-      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m, pressed=false) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
+      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
         c.show(fn() { l4es_manager(core, here) }, fn(btn) {
           sf::row_end_button_node(btn, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, here, m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
         }) |> ignore
@@ -169,11 +169,10 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
 ///|
 /// What a serverless station's row says at its end: its size (after macOS for a macOS one), and 启动中 until it joins
 /// (启动失败 where its create went wrong and what it may have made at L4ES is not deleted yet, or its sandbox ended
-/// before it joined: why is under it, serverless_why). `pressed`: deleting it is its row's press (the stations' list's
-/// block), which 启动失败 then says; not where its row has a 删除 of its own (L4ES 算力's).
-fn serverless_state(m : codec::Json, pressed~ : Bool = true) -> String {
+/// before it joined: why is under it, serverless_why).
+fn serverless_state(m : codec::Json) -> String {
   if settings::flag(Some(m), "failed") {
-    return sf::t(if pressed { "web-pages.settings.serverless.failed" } else { "web-pages.settings.serverless.failedTitle" })
+    return sf::t("web-pages.settings.serverless.failedTitle")
   }
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
   let size = if settings::text(Some(m), "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
@@ -291,14 +290,17 @@ pub fn serverless_listed(core : settings::Core, here : settings::Here) -> Bool {
 
 ///|
 /// The stations' list's serverless block in node `b`: those still starting (joined, a station is a row of the list
-/// above, marked), then 新建 serverless station while L4ES is connected.
+/// above, marked), a row that says how it stands and is pressed for nothing, its managers' 删除 at its end, asked first;
+/// then 新建 serverless station while L4ES is connected.
 fn serverless_block_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   sf::group_node(b, fn(g) {
     g.each_of(fn() { collections::arr_filter(managed_of(core, here()), fn(m) { settings::text(Some(m), "station") == "" }) }, fn(row, m) {
-      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() {
-        let h = signals::untracked(here)
-        if l4es_manager(core, h) { serverless_delete_ask(core, h, m) }
-      }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, chevron=false, busy=fn() { serverless_deleting(core, here(), m) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      let deleting = fn() { serverless_deleting(core, here(), m) }
+      sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
+        c.show(fn() { l4es_manager(core, here()) }, fn(btn) {
+          sf::row_end_button_node(btn, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
+        }) |> ignore
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }) |> ignore
     g.show(fn() { l4es_manager(core, here()) && settings::text(settings::field(settings::workspace_view(core, here()).value, "l4es"), "org_name") != "" }, fn(r) {
       sf::link_row_node(r, fn() { sf::t("web-pages.settings.serverless.add") }, fn() { open_new_serverless(core, signals::untracked(here), .Node(r)) }, adds=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
