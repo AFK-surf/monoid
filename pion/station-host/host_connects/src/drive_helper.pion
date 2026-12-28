@@ -332,7 +332,9 @@ fn helper_drive_rename(
   let roots : Array[String] = [src.root_scope]
   if !roots.contains(dst.root_scope) { roots.push(dst.root_scope) }
   let _ = hf.fs_stat(backend, src.entry, false, roots, prot, words)?
-  if hf.fs_stat(backend, dst.entry, false, roots, prot, words).is_ok() && http::ascii_lower(src.entry) != http::ascii_lower(dst.entry) {
+  // Two names that differ only in case can be separate files on the same volume.
+  let same_ci_entry = src.found == dst.found && http::ascii_lower(src.entry) == http::ascii_lower(dst.entry)
+  if hf.fs_stat(backend, dst.entry, false, roots, prot, words).is_ok() && !same_ci_entry {
     return Err(d_err(409, "exists", "there is already one by that name"))
   }
   let _ = hf.fs_mkdir(backend, drive_parent_dir(dst.entry), true, roots, prot, words)?
