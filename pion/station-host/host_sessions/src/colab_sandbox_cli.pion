@@ -53,6 +53,7 @@ fn colab_sig_exit_code(name : String) -> Int {
 }
 
 fn colab_drain_sig(pending : Array[String]) -> Option[String] {
+  if pending.length() > 0 { return Some(pending[0]) }
   while true {
     match host_shim::wait(0L) {
       None => break
@@ -62,6 +63,10 @@ fn colab_drain_sig(pending : Array[String]) -> Option[String] {
       }
       _ => ()
     }
+  }
+  if pending.length() == 0 {
+    let atom = station_sys::signal_last_term_name()
+    if atom != "" { pending.push(atom) }
   }
   if pending.length() > 0 { Some(pending[0]) } else { None }
 }
@@ -103,6 +108,15 @@ fn colab_real_run(
     stdout: stdio,
     stderr: stdio,
     new_process_group: new_pg,
+  }
+  match sig_pending {
+    Some(_) => {
+      let pre_sig = colab_sig_name(sig_pending)
+      if pre_sig != "" {
+        return ColabProcResult::{ status: None, stdout: "", stderr: "", error: "killed by signal " + pre_sig, timed_out: false }
+      }
+    }
+    None => ()
   }
   let child = match proc::start(w, argv, popts) {
     Ok(c) => c
@@ -636,7 +650,9 @@ fn colab_run_acquired(
 ) -> Result[Int, String] {
   match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
   let _ = colab_sync_keyring(pool, ColabAccount::{ id: got.account, auth_file: got.auth_file }, io)?
+  match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
   let sock = colab_ensure_control_master(pool, got.vm, got.account, io)?
+  match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
   let ssh = colab_ssh_to(pool, got.vm, got.account, sock, io.platform)
   let bridge = colab_json_str_of(base_codec::json_get(o, "bridge").unwrap_or(base_codec::json_null()))
   if !got.node_ready {
