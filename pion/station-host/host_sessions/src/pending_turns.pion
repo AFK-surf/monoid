@@ -568,8 +568,6 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 // `after`: the notices through that one were not handed in with it. `read` false: its process has yet to read them, so
 // what is owed of them stays owed (opener_owed.pion). `name`: what it was written under, "" not known.
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
-  // (first what the store has yet to take of them: that they rest is said by the turn that had them till now)
-  notices.save_kept()
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
