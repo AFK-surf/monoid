@@ -39,7 +39,7 @@ test "job checks alert once for silence and recover only on a report" (w : World
       job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")
     }).unwrap_or("")
     js_must(run != "", "command run installed")
-    schedule_finish_command(db, jobs, notices, "schedule", code, run, "", false)
+    let _ = schedule_finish_command(db, jobs, notices, "schedule", code, run, "", false)
   }
   command(0, 29L)
   command(1, 30L)

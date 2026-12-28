@@ -191,6 +191,8 @@ struct FailoverState {
   mut handoff_recover_running : Bool
   mut handoff_recover_next_mono : Int64
   mut handoff_recover_backoff_ms : Int64
+  mut handoff_recover_gen : Int64
+  mut handoff_recover_started_gen : Int64
   mut handoff_sweep_next_mono : Int64
   mut handoff_sweep_backoff_ms : Int64
   // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
@@ -337,6 +339,8 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_recover_running: false,
     handoff_recover_next_mono: 0L,
     handoff_recover_backoff_ms: 0L,
+    handoff_recover_gen: 0L,
+    handoff_recover_started_gen: 0L,
     handoff_sweep_next_mono: 0L,
     handoff_sweep_backoff_ms: 0L,
     account_leases: AccountLeases::new(),

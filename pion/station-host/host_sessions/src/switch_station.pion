@@ -139,7 +139,7 @@ fn handle_member_handoff(
   if !(sql_db::row_val(row, "archived_at") is Null) {
     return unmoved_refused("archived sessions cannot be handed off")
   }
-  if !handoff_session_is_native_chat(db, key) {
+  if !handoff_session_is_native_chat(db, key).unwrap_or(false) {
     return unmoved_refused("only native client chats can be switched with this action")
   }
   if owner.active.contains(key) || int_column(row, "running") != 0L {
@@ -439,7 +439,7 @@ fn handle_member_handoff_batch(
       skip(k, "session is currently running a turn")
       continue
     }
-    if !handoff_session_is_native_chat(db, k) {
+    if !handoff_session_is_native_chat(db, k).unwrap_or(false) {
       skip(k, "session is not a native client chat")
       continue
     }

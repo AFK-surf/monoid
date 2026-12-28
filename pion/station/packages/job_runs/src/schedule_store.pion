@@ -320,7 +320,7 @@ pub fn schedule_run_exited_in_tx(t : sql_db::Db, run_id : String, exit_code : In
 /// turn it wakes, its code kept so a restart before that tells it again (`schedule_wakes_untold`); a once's job over
 /// with it in the same write. False where the run was already settled before the command finished.
 pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
-  let n = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running'", [base_codec::json_str(run_id)])?
+  let n = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL", [base_codec::json_str(run_id)])?
   once_settle_in_tx(t, run_id, 0L, now_ms)?
   Ok(n > 0)
 }
@@ -492,9 +492,9 @@ pub struct SchedulesFired {
 
 pub let SCHEDULE_WAKES_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
 
-pub let SCHEDULE_WAKES_UNBOUND_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r INDEXED BY job_runs_unbound CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
+pub let SCHEDULE_WAKES_UNBOUND_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r INDEXED BY job_runs_unbound CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND CASE WHEN j.kind = 'schedule' THEN (COALESCE(j.command, '') = '' OR r.exit_code = 0) ELSE 0 END ORDER BY r.rowid LIMIT ?2"
 
-pub let SCHEDULE_WAKES_BY_SESSION_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON r.job_id = j.id WHERE j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid"
+pub let SCHEDULE_WAKES_BY_SESSION_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON r.job_id = j.id WHERE j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0 ORDER BY r.rowid"
 
 /// Picks the fastest wake-recovery query supported by verified indexes on the database.
 pub fn schedule_wakes_sql(db : sql_db::Db) -> String {

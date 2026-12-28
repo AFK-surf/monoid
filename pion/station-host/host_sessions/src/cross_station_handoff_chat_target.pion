@@ -590,7 +590,7 @@ fn handoff_chat_activate_db(
     for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
     for r in delta_letter_deliveries { handoff_chat_insert_row_in_tx(t, "letter_deliveries", tid, session_key, r)? }
     let ws_updated = match t.run_opened_view_session(
-      "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
+      "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3 AND archived_at IS NULL",
       [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
       session_key,
       false,
@@ -598,32 +598,41 @@ fn handoff_chat_activate_db(
       Ok(n) => n
       Err(e) => return Err(e.message)
     }
-    if ws_updated == 0 {
-      match t.first("SELECT ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
+    if ws_updated > 0 {
+      match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
+        Ok(n) => { if n > 0 { cleared_moved = true } }
+        Err(e) => return Err(e.message)
+      }
+      let world_opt = match w_opt { Some(w) => Some(w); None => host_shim::world() }
+      match world_opt {
+        Some(w) => match job_runs::resume_suspended_schedules_in_tx(w, t, session_key, eff_now) {
+          Ok(ids) => { changed_jobs = ids }
+          Err(e) => return Err(e.message)
+        }
+        None => ()
+      }
+    } else {
+      match t.first(
+        "SELECT COALESCE(ws, '') AS ws, archived_at FROM sessions WHERE key=?1",
+        [base_codec::json_str(session_key)],
+      ) {
         Ok(Some(sr)) => {
           if !(sql_db::row_val(sr, "archived_at") is Null) {
             return Err("session is archived on target")
           }
           let cur_ws = text_column(sr, "ws")
-          if cur_ws.starts_with("coming:") || cur_ws.starts_with("handed:") || cur_ws.starts_with("retired:") {
-            return Err("session is not live on target: " + cur_ws)
+          if cur_ws != ws {
+            return Err("session workspace mismatch on target: " + cur_ws)
           }
         }
         Ok(None) => return Err("session missing on target")
         Err(e) => return Err(e.message)
       }
-    }
-    match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
-      Ok(n) => { if n > 0 { cleared_moved = true } }
-      Err(e) => return Err(e.message)
-    }
-    let world_opt = match w_opt { Some(w) => Some(w); None => host_shim::world() }
-    match world_opt {
-      Some(w) => match job_runs::resume_suspended_schedules_in_tx(w, t, session_key, eff_now) {
-        Ok(ids) => { changed_jobs = ids }
+      match t.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(session_key)]) {
+        Ok(Some(_)) => return Err("session is already handed over on target")
+        Ok(None) => ()
         Err(e) => return Err(e.message)
       }
-      None => ()
     }
     match station_store::opened_chats_here(t, session_key) {
       Ok(_) => ()

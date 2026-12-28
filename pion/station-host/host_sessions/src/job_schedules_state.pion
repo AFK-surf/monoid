@@ -112,8 +112,8 @@ fn settle_stale_schedule_runs(
           _ => continue
         }
         let n = t.run(
-          "UPDATE job_runs SET outcome = 'noop', summary = ?3, ended_at = ?2 WHERE id = ?1 AND outcome = 'running' AND turn_id IS NULL",
-          [base_codec::json_str(run_id), sql_db::int64_to_json(now), base_codec::json_str(job_runs::SCHEDULE_STALE_SUMMARY)],
+          "UPDATE job_runs SET outcome = 'noop', summary = ?3, ended_at = ?2 WHERE id = ?1 AND job_id = ?4 AND outcome = 'running' AND turn_id IS NULL",
+          [base_codec::json_str(run_id), sql_db::int64_to_json(now), base_codec::json_str(job_runs::SCHEDULE_STALE_SUMMARY), base_codec::json_str(job_id)],
         )?
         if n > 0 { touched_runs.set(job_id, true) }
         if !seen_jobs.contains(job_id) { seen_jobs.set(job_id, (st, text_column(jr, "state") == "running")) }
@@ -173,8 +173,8 @@ fn settle_unheld_schedule_run(
 }
 
 /// Redelivers still-unbound schedule wake runs for a session that just became `Live` here (native or full-move return).
-/// Deduplicated by `InboxNotices::waits_already` on `run_id`. Extends an expired check deadline by one grace period
-/// only when `notices` actually kept the redelivered wake.
+/// Deduplicated by `InboxNotices::waits_already` on `run_id`. Grace deadline extension happens atomically inside
+/// `job_runs::resume_suspended_schedules_in_tx`, never here.
 fn schedule_wakes_retold_for_session(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -183,6 +183,7 @@ fn schedule_wakes_retold_for_session(
   now_ms~ : Int64 = -1L,
   log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Unit {
+  let _ = now_ms
   if session == "" { return }
   match schedule_session_state(db, session) {
     Ok(job_runs::ScheduleSessionState::Live) => ()
@@ -192,16 +193,8 @@ fn schedule_wakes_retold_for_session(
       return
     }
   }
-  let eff_now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
-  let grace_until = eff_now + job_runs::CHECK_GRACE_MS
   for f in job_runs::schedule_wakes_untold_for_session(db, session, log_err~) {
     schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
-    if f.run_id != "" && notices.holds_run(f.session, f.run_id) {
-      let _ = db.run(
-        "UPDATE job_checks SET deadline = ?2 WHERE job_id = ?1 AND deadline IS NOT NULL AND deadline < ?2",
-        [base_codec::json_str(f.job_id), sql_db::int64_to_json(grace_until)],
-      )
-    }
   }
 }
 

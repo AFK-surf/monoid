@@ -221,15 +221,24 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    let _ = t.run(
-      HANDOFF_CHAT_MARK_MESSAGES,
-      [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
-    )
-    let _ = t.run(
-      HANDOFF_CHAT_MARK_LETTERS,
-      [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
-    )
-    let _ = t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)])
+    let has_del = match t.has_schema("table", "deliveries") { Ok(b) => b; Err(e) => return Err(e.message) }
+    if has_del {
+      match t.run(HANDOFF_CHAT_MARK_MESSAGES, [sql_db::int64_to_json(now_ms), base_codec::json_str(key)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    let has_ldel = match t.has_schema("table", "letter_deliveries") { Ok(b) => b; Err(e) => return Err(e.message) }
+    if has_ldel {
+      match t.run(HANDOFF_CHAT_MARK_LETTERS, [sql_db::int64_to_json(now_ms), base_codec::json_str(key)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
     match job_runs::suspend_handed_schedules_in_tx(t, key, now_ms) {
       Ok(_) => ()
       Err(e) => return Err(e.message)

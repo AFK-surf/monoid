@@ -83,7 +83,7 @@ test "feishu_handoff_deadlock: external feishu session with auxiliary chat threa
     ).is_ok(),
     "seed feishu + aux chat threads",
   )
-  debug_assert(!handoff_session_is_native_chat(db, "feishu-1:oc_1:om_1"), "feishu session with aux chat threads must NOT be classified as native chat")
+  debug_assert(handoff_session_is_native_chat(db, "feishu-1:oc_1:om_1") is Ok(false), "feishu session with aux chat threads must NOT be classified as native chat")
   let elig = match handoff_check_eligibility(db, dir, "feishu-1:oc_1:om_1", "ws-1", here="st-a") {
     Ok(v) => v
     Err(e) => panic("feishu session with aux chat threads must pass Phase 1 eligibility: " + e)
@@ -101,7 +101,7 @@ test "feishu_handoff_deadlock: external feishu session with auxiliary chat threa
     ).is_ok(),
     "seed feishu with no active external thread",
   )
-  debug_assert(!handoff_session_is_native_chat(db, "feishu-1:oc_2:om_2"), "feishu session with only aux chat thread is still not native")
+  debug_assert(handoff_session_is_native_chat(db, "feishu-1:oc_2:om_2") is Ok(false), "feishu session with only aux chat thread is still not native")
   match handoff_check_eligibility(db, dir, "feishu-1:oc_2:om_2", "ws-1", here="st-a") {
     Err(e) => debug_assert(e.contains("no active external threads"), "expected no active external threads, got: " + e)
     Ok(_) => panic("feishu session without active external thread must be rejected")
@@ -119,8 +119,8 @@ test "feishu_handoff_deadlock: external feishu session with auxiliary chat threa
     ).is_ok(),
     "seed native and legacy native chats",
   )
-  debug_assert(handoff_session_is_native_chat(db, "chat:n1"), "true native chat must return true")
-  debug_assert(handoff_session_is_native_chat(db, "legacy:n2"), "legacy empty-connect native chat must return true")
+  debug_assert(handoff_session_is_native_chat(db, "chat:n1") is Ok(true), "true native chat must return true")
+  debug_assert(handoff_session_is_native_chat(db, "legacy:n2") is Ok(true), "legacy empty-connect native chat must return true")
   debug_assert(handoff_check_eligibility(db, dir, "chat:n1", "ws-1", here="st-a").is_err(), "native chat must fail Phase 1")
   debug_assert(handoff_check_eligibility(db, dir, "legacy:n2", "ws-1", here="st-a").is_err(), "legacy native chat must fail Phase 1")
 

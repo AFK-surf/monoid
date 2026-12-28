@@ -79,7 +79,7 @@ fn plugin_chat_no(status : Int, code : String, words : String) -> host_http::Rep
 /// Whether chat `key` is member `v`'s own: one they opened here, live, in a still.fail chat of their workspace, no
 /// external user in it.
 fn plugin_chat_own(db : sql_db::Db, v : host_mesh::Viewer, key : String) -> Bool {
-  if !session_seen(db, v, key, here=true) || link_session_gone(db, key).is_some() || !handoff_session_is_native_chat(db, key) || is_external_plugin_session(db, key) { return false }
+  if !session_seen(db, v, key, here=true) || link_session_gone(db, key).is_some() || !handoff_session_is_native_chat(db, key).unwrap_or(false) || is_external_plugin_session(db, key) { return false }
   match db.first("SELECT COALESCE(sub,'') AS sub, COALESCE(email_lower,'') AS email FROM session_creators WHERE session_key=?1", [base_codec::json_str(key)]) {
     Ok(Some(row)) => {
       let sub = text_column(row, "sub")
