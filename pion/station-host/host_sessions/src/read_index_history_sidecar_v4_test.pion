@@ -353,10 +353,15 @@ test "read_index_history_sidecar_v4: missing index rejected on full verify and z
   debug_assert(sql_db::file_stat_of(v1_p + "-wal").is_none() && sql_db::file_stat_of(v1_p + "-shm").is_none(), "wal/shm gone after truncate close")
   debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ut, v1_p, pre_st3.2.to_string()], 15000).is_ok(), "restore v1 main mtime")
   debug_assert(sql_db::file_stat_of(v1_p) == Some(pre_st3), "main db same fid/size/mtime")
-  debug_assert(builders_search::history_file_ctime_of(v1_p) != Ok(pre_ct3), "main db ctime changed")
+  let post_ct3 = match builders_search::history_file_ctime_of(v1_p) { Ok(c) => c; Err(e) => panic(e) }
+  // HFS+ RAM disks have 1-second ctime granularity (nsec == 0); offset baseline by 1s only when coarse FS ctime did not tick.
+  let coarse_ct3 = post_ct3 == pre_ct3 && pre_ct3.1 == 0 && post_ct3.1 == 0
+  debug_assert(post_ct3 != pre_ct3 || coarse_ct3, "main db ctime changed")
+  let eff_pre_ct3 = if coarse_ct3 { (pre_ct3.0 - 1000L, 0) } else { pre_ct3 }
+  let eff_snap3 = if coarse_ct3 { rhsv4_snap_with_db_ctime(snap3, eff_pre_ct3.0, 0) } else { snap3 }
   let pre_state3 = HistoryPreProbeState::{ wal_missing: true, shm_missing: true, wal_stat: None }
   let atts3 : Array[(String, String)] = []
-  let out3 = history_verify_post_close_state(v1_p, pre_st3.0, pre_st3, pre_ct3, v1_p + ".seal", pre_state3, snap3, atts3, fn() { true })
+  let out3 = history_verify_post_close_state(v1_p, pre_st3.0, pre_st3, eff_pre_ct3, v1_p + ".seal", pre_state3, eff_snap3, atts3, fn() { true })
   debug_assert(out3 is Some(RemoveGenOutcome::RetryableError), "post-close check rejects main DB ctime change")
   debug_assert(sql_db::file_id_of(v1_p) == Some(pre_st3.0), "v1 db preserved")
   main_db3.close()
@@ -433,7 +438,8 @@ test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold wri
   let py_ch = "import os,sys; os.chmod(sys.argv[1], 0o640); os.chmod(sys.argv[1], 0o600)"
   debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ch, wal_p2], 15000).is_ok(), "bump wal ctime")
   debug_assert(sql_db::file_stat_of(wal_p2) == Some(wal_st0), "wal fid/size/mtime unchanged after chmod")
-  debug_assert(builders_search::history_file_ctime_of(wal_p2) != Ok(wal_ct0), "wal ctime bumped before probe")
+  let wal_ct1 = match builders_search::history_file_ctime_of(wal_p2) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(wal_ct1 != wal_ct0 || (wal_ct0.1 == 0 && wal_ct1.1 == 0), "wal ctime bumped before probe")
   let (all_rm2, had_retry2) = cleanup_legacy_history_v1_detailed(d2)
   debug_assert(all_rm2 && !had_retry2, "legacy v1 cleaned despite pre-probe wal ctime bump")
   debug_assert(sql_db::file_stat_of(v1_p2).is_none() && sql_db::file_stat_of(wal_p2).is_none(), "v1 and wal removed")
@@ -472,4 +478,48 @@ test "read_index_history_sidecar_v4: recoverable_drop keeps unpublished cold wri
   let (rc4, log4, ckpt4) = db4.wal_checkpoint_truncate()
   debug_assert(rc4 == 0 && log4 == -1 && ckpt4 == -1, "DELETE mode wal_checkpoint_truncate returns (0, -1, -1)")
   db4.close(); host_native::release_shell(); rhs_cleanup(d4)
+}
+
+fn rhsv4_snap_with_db_ctime(
+  s : builders_search::HistoryProbeSnapshot,
+  ms : Int64,
+  ns : Int,
+) -> builders_search::HistoryProbeSnapshot {
+  builders_search::HistoryProbeSnapshot::{
+    owned: s.owned,
+    wal_present: s.wal_present,
+    wal_fid: s.wal_fid,
+    wal_size: s.wal_size,
+    wal_mtime_ns: s.wal_mtime_ns,
+    wal_ctime_ms: s.wal_ctime_ms,
+    wal_ctime_nsec: s.wal_ctime_nsec,
+    shm_fid: s.shm_fid,
+    db_size: s.db_size,
+    db_mtime_ns: s.db_mtime_ns,
+    db_ctime_ms: ms,
+    db_ctime_nsec: ns,
+    db_stamp: s.db_stamp,
+  }
+}
+
+fn rhsv4_snap_with_wal_ctime(
+  s : builders_search::HistoryProbeSnapshot,
+  ms : Int64,
+  ns : Int,
+) -> builders_search::HistoryProbeSnapshot {
+  builders_search::HistoryProbeSnapshot::{
+    owned: s.owned,
+    wal_present: s.wal_present,
+    wal_fid: s.wal_fid,
+    wal_size: s.wal_size,
+    wal_mtime_ns: s.wal_mtime_ns,
+    wal_ctime_ms: ms,
+    wal_ctime_nsec: ns,
+    shm_fid: s.shm_fid,
+    db_size: s.db_size,
+    db_mtime_ns: s.db_mtime_ns,
+    db_ctime_ms: s.db_ctime_ms,
+    db_ctime_nsec: s.db_ctime_nsec,
+    db_stamp: s.db_stamp,
+  }
 }

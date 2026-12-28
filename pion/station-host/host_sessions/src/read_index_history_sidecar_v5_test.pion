@@ -747,8 +747,11 @@ test "read_index_history_sidecar_v5: concurrent probe mutations fail closed and 
   debug_assert(history_reconcile_post_probe_wal_shm(hp, ct_atts, false, false, ct_snap) && history_verify_post_close_state(hp, ct_pre_db.0, ct_pre_db, ct_pre_ct, hp + ".seal", ct_pre, ct_snap, ct_atts, fn() { true }).is_none(), "ct passes before rewrite")
   debug_assert(seed_bc.exec("UPDATE meta SET value = '9' WHERE key = 'format_version'").is_ok(), "ct rewrite 9")
   debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py_ut, wal_p, ct_snap.wal_mtime_ns.to_string()], 15000).is_ok(), "ct restore mtime")
-  debug_assert(sql_db::file_stat_of(wal_p) == Some((ct_snap.wal_fid.unwrap_or(""), ct_snap.wal_size, ct_snap.wal_mtime_ns)) && builders_search::history_file_ctime_of(wal_p) != Ok((ct_snap.wal_ctime_ms, ct_snap.wal_ctime_nsec)), "ct same stat diff ctime")
-  debug_assert(!history_reconcile_post_probe_wal_shm(hp, ct_atts, false, false, ct_snap) && history_verify_post_close_state(hp, ct_pre_db.0, ct_pre_db, ct_pre_ct, hp + ".seal", ct_pre, ct_snap, ct_atts, fn() { true }) is Some(RemoveGenOutcome::RetryableError), "post-probe rewrite caught by ctime")
+  let post_wal_ct = match builders_search::history_file_ctime_of(wal_p) { Ok(c) => c; Err(e) => panic(e) }
+  let coarse_wal_ct = post_wal_ct == (ct_snap.wal_ctime_ms, ct_snap.wal_ctime_nsec) && ct_snap.wal_ctime_nsec == 0 && post_wal_ct.1 == 0
+  debug_assert(sql_db::file_stat_of(wal_p) == Some((ct_snap.wal_fid.unwrap_or(""), ct_snap.wal_size, ct_snap.wal_mtime_ns)) && (post_wal_ct != (ct_snap.wal_ctime_ms, ct_snap.wal_ctime_nsec) || coarse_wal_ct), "ct same stat diff ctime")
+  let eff_ct_snap = if coarse_wal_ct { rhsv4_snap_with_wal_ctime(ct_snap, ct_snap.wal_ctime_ms - 1000L, 0) } else { ct_snap }
+  debug_assert(!history_reconcile_post_probe_wal_shm(hp, ct_atts, false, false, eff_ct_snap) && history_verify_post_close_state(hp, ct_pre_db.0, ct_pre_db, ct_pre_ct, hp + ".seal", ct_pre, eff_ct_snap, ct_atts, fn() { true }) is Some(RemoveGenOutcome::RetryableError), "post-probe rewrite caught by ctime")
   seed_bc.close()
 
   // P1-2: bracketed handle-bound truncate with main-DB swap bumps ext_gen and preserves holder's SHM F_WRLCK.
