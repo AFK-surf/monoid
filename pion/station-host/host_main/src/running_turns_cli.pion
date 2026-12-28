@@ -1,0 +1,59 @@
+// Internal read-only CLI subcommand (`--internal-running-turns <db_path>`) used by the Windows
+// installer to count running non-archived turns without requiring a bundled Node runtime.
+
+import "sqlite_ffi"
+import "station_sys"
+
+fn count_running_turns(db_path : String) -> Result[Int64, String] {
+  match station_sys::stat_raw_err(db_path) {
+    Err(-2) => return Ok(0L)
+    Err(code) => return Err("internal-running-turns: stat failed (" + code.to_string() + ")")
+    Ok(raw) => {
+      if !raw.starts_with("file|") {
+        return Err("internal-running-turns: database path is not a regular file")
+      }
+    }
+  }
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READONLY | sqlite_ffi::OPEN_NO_MUTEX, busy_timeout_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("internal-running-turns: open failed (" + e.code.to_string() + "): " + e.message)
+  }
+  let stmt = match db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND archived_at IS NULL") {
+    Ok(s) => s
+    Err(e) => {
+      let _ = db.close()
+      return Err("internal-running-turns: prepare failed (" + e.code.to_string() + "): " + e.message)
+    }
+  }
+  let rc = stmt.step()
+  if rc != sqlite_ffi::SQLITE_ROW {
+    let msg = db.errmsg()
+    let _ = stmt.finalize()
+    let _ = db.close()
+    return Err("internal-running-turns: query failed (" + rc.to_string() + "): " + msg)
+  }
+  let count = stmt.column_int64(0)
+  let _ = stmt.finalize()
+  let _ = db.close()
+  if count < 0L {
+    return Err("internal-running-turns: negative count")
+  }
+  Ok(count)
+}
+
+fn run_internal_running_turns(w : World, argv : Array[String]) -> Int {
+  if argv.length() != 3 || argv[2] == "" {
+    io_eprintln(w, "usage: stillfail-station-pion --internal-running-turns <db_path>")
+    return 2
+  }
+  match count_running_turns(argv[2]) {
+    Ok(n) => {
+      io_println(w, n.to_string())
+      0
+    }
+    Err(msg) => {
+      io_eprintln(w, msg)
+      1
+    }
+  }
+}

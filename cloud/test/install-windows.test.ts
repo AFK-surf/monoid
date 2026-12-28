@@ -1318,6 +1318,202 @@ $app = $new; $data = Join-Path '${dir}' 'busy'; TurnsRun
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("TurnsRun prefers stillfail-station-pion.exe in zero-Node installs, avoids TurnsHeld drain and keeps runnersBefore, and falls back to node.exe", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "turns-run-zero-node-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const turnsFn = script.match(/^function TurnsRun \{.*?^\}/ms)?.[0];
+    const runnersFn = script.match(/^function OneWay\(.*?^function AgentRunners \{.*?^\}/ms)?.[0];
+    const heldFn = script.match(/^function TurnsHeld \{.*$/m)?.[0];
+    const waitBlock = script.match(/^if \(\$station -and -not \$anew[^\n]*\(TurnsHeld\)\) \{.*?^\}\n.*?^\$runnersBefore = [^\n]*\n[^\n]*/ms)?.[0];
+    const saidBlock = script.match(/^\$runnersNow = .*?^if \(\$handed -eq 'yes'\)[^\n]*/ms)?.[0];
+    assert.ok(turnsFn && runnersFn && heldFn && waitBlock && saidBlock);
+
+    mkdirSync(join(dir, "new", "station"), { recursive: true });
+    mkdirSync(join(dir, "app", "station"), { recursive: true });
+    mkdirSync(join(dir, "data"), { recursive: true });
+    const dbPath = join(dir, "data", "stillfail.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER)");
+    db.prepare("INSERT INTO sessions VALUES (1, NULL), (1, NULL), (0, NULL), (1, 5)").run();
+    db.close();
+
+    // Stub native binary: reads exit code (line 1) and output (line 2) from <exe>.spec,
+    // and records invocation args in <exe>.args.
+    const makeStub = (exePath: string): string => {
+      if (process.platform === "win32") {
+        const cs = [
+          "using System;",
+          "using System.IO;",
+          "public class Stub {",
+          "  public static int Main(string[] args) {",
+          "    string exe = typeof(Stub).Assembly.Location;",
+          '    File.WriteAllText(exe + ".args", string.Join("\\n", args));',
+          '    string[] lines = File.ReadAllLines(exe + ".spec");',
+          "    int code = int.Parse(lines[0]);",
+          '    string text = lines.Length > 1 ? lines[1] : "";',
+          "    if (code == 0) Console.WriteLine(text);",
+          "    else Console.Error.WriteLine(text);",
+          "    return code;",
+          "  }",
+          "}",
+        ].join("\n");
+        return `
+$__cs = @'
+${cs}
+'@
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  Add-Type -OutputAssembly '${q(exePath)}' -OutputType ConsoleApplication -TypeDefinition $__cs
+} else {
+  $__src = '${q(exePath)}.cs'
+  [IO.File]::WriteAllText($__src, $__cs, [Text.UTF8Encoding]::new($false))
+  $__csc = @(
+    (Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'),
+    (Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe')
+  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if (-not $__csc) { throw 'csc.exe not found' }
+  & $__csc /nologo /target:exe /out:'${q(exePath)}' $__src
+  if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
+}`;
+      }
+      const sh = [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > "$0.args"',
+        'code=$(sed -n "1p" "$0.spec")',
+        'text=$(sed -n "2p" "$0.spec")',
+        'if [ "$code" = "0" ]; then printf "%s\\n" "$text"; else printf "%s\\n" "$text" >&2; fi',
+        'exit "$code"',
+        "",
+      ].join("\n");
+      writeFileSync(exePath, sh, { mode: 0o755 });
+      return "";
+    };
+
+    const newPion = join(dir, "new", "station", "stillfail-station-pion.exe");
+    const appPion = join(dir, "app", "station", "stillfail-station-pion.exe");
+    const buildNew = makeStub(newPion);
+    const buildApp = process.platform === "win32"
+      ? `Copy-Item -LiteralPath '${q(newPion)}' -Destination '${q(appPion)}' -Force`
+      : makeStub(appPion);
+
+    // Prepare legacy node.exe fallback only in a separate directory so zero-Node cases truly have no node.exe.
+    const nodeApp = join(dir, "legacy-app");
+    mkdirSync(join(nodeApp, "node"), { recursive: true });
+    if (process.platform === "win32") cpSync(process.execPath, join(nodeApp, "node", "node.exe"));
+    else symlinkSync(process.execPath, join(nodeApp, "node", "node.exe"));
+
+    const file = join(dir, "turns-zero-node.ps1");
+    writeFileSync(file, `\ufeff$ErrorActionPreference = 'Stop'
+${buildNew}
+${buildApp}
+function SetSpec($p, $code, $text) {
+  Remove-Item -LiteralPath "$p.args" -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText("$p.spec", "$code\`n$text\`n", [Text.UTF8Encoding]::new($false))
+}
+${turnsFn}
+${runnersFn}
+${heldFn}
+$data = '${q(join(dir, "data"))}'
+$new = '${q(join(dir, "new"))}'
+$app = '${q(join(dir, "app"))}'
+$newPion = '${q(newPion)}'
+$appPion = '${q(appPion)}'
+
+# 1. Zero-Node $new pion returns 0 and 3 (never -1).
+SetSpec $newPion 0 '0'
+SetSpec $appPion 0 '9'
+'zero-new-0=' + (TurnsRun)
+'zero-new-0-args=' + ((Get-Content -Raw -LiteralPath "$newPion.args").Trim() -replace "\\r?\\n", '|')
+'zero-new-0-app-called=' + (Test-Path -LiteralPath "$appPion.args")
+SetSpec $newPion 0 '3'
+'zero-new-3=' + (TurnsRun)
+
+# 2. Zero-Node $new missing -> $app pion returns 2.
+$new = '${q(join(dir, "absent"))}'
+SetSpec $appPion 0 '2'
+'zero-app-2=' + (TurnsRun)
+
+# 3. Zero-Node corrupt DB (exit 1 with stderr) -> -1.
+$new = '${q(join(dir, "new"))}'
+SetSpec $newPion 1 'file is not a database'
+SetSpec $appPion 1 'file is not a database'
+'zero-corrupt=' + (TurnsRun)
+
+# 4. Priority over legacy node.exe: $new pion returning 0 wins over DB with 2 running rows.
+$app = '${q(nodeApp)}'
+SetSpec $newPion 0 '0'
+'prefer-pion-over-node=' + (TurnsRun)
+
+# 5. Fallback to legacy node.exe when native binary lacks the subcommand (exit 2) or prints non-digits.
+SetSpec $newPion 2 'unknown station command: --internal-running-turns'
+'fallback-exit2=' + (TurnsRun)
+SetSpec $newPion 0 'not-a-number'
+'fallback-bad-out=' + (TurnsRun)
+
+# 6. Missing stillfail.db returns 0 without invoking pion.
+$data = '${q(join(dir, "missing-data"))}'
+SetSpec $newPion 1 'should-not-run'
+'missing-db=' + (TurnsRun)
+'missing-db-called=' + (Test-Path -LiteralPath "$newPion.args")
+
+# 7. Zero-Node TurnsHeld + $runnersBefore: 0 avoids 600s drain; 2 preserves $runnersBefore.
+$data = '${q(join(dir, "data"))}'
+$app = '${q(join(dir, "app"))}'
+$cloudName = 'monoid'; $run = '/home/lin/.monoid/run'; $station = [pscustomobject]@{ ProcessId = 7 }; $anew = $false; $handed = 'yes'
+function P($id, $parent, $at, $name, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = [datetime]"2026-01-01" + [timespan]::FromSeconds($at); Name = $name; CommandLine = $line } }
+function Runner($id, $parent, $at) { P $id $parent $at 'stillfail-runner-1a.exe' "runner.exe --dir $run/runners --id claude-$id -- claude" }
+function Agent($id, $parent, $at) { P $id $parent $at 'claude.exe' 'claude' }
+$script:all = @()
+function Get-CimInstance { $script:all }
+function Get-Process { 1 }
+function Say($s) { "say $s" }
+function Step($s) { "step $s" }
+function StandDown {}
+$script:now = [datetime]"2026-01-01"
+function Get-Date { $script:now }
+function Start-Sleep($s) { $script:now = $script:now.AddSeconds($s) }
+$pionProc = P 20 7 5 'stillfail-station-pion.exe' 'station'
+$heldGroup = @($pionProc, (Runner 30 20 9), (Agent 40 30 9))
+$unheldGroup = @($pionProc, (Runner 30 99 9), (Agent 40 30 9))
+
+SetSpec $newPion 0 '0'
+$script:all = $heldGroup; $from = $script:now
+${waitBlock}
+'held-zero-waited=' + (($script:now - $from).TotalSeconds)
+
+SetSpec $newPion 0 '2'
+$script:all = $unheldGroup; $from = $script:now
+${waitBlock}
+'unheld-active-waited=' + (($script:now - $from).TotalSeconds)
+'unheld-active-kept-count=' + $runnersBefore.Count
+${saidBlock}
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const dbNorm = dbPath.replace(/\\/g, "/");
+    const lines = ran.stdout.trim().split(/\r?\n/).map((line) => line.replace(/\\/g, "/"));
+    assert.deepEqual(lines, [
+      "zero-new-0=0",
+      `zero-new-0-args=--internal-running-turns|${dbNorm}`,
+      "zero-new-0-app-called=False",
+      "zero-new-3=3",
+      "zero-app-2=2",
+      "zero-corrupt=-1",
+      "prefer-pion-over-node=0",
+      "fallback-exit2=2",
+      "fallback-bad-out=2",
+      "missing-db=0",
+      "missing-db-called=False",
+      "held-zero-waited=0",
+      "unheld-active-waited=0",
+      "unheld-active-kept-count=1",
+      "say monoid station updated; running agents weren't interrupted",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a Windows station updating itself installs only the release its signed words name, by that release's own installer", { skip: !powershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-signed-"));
   const { createHash } = await import("node:crypto");
@@ -1704,6 +1900,73 @@ test("the Windows installer's Node step, run on a release with no NODE_VERSION, 
     assert.ok(!existsSync(asked), "nothing downloaded");
     assert.ok(!existsSync(join(dir, "new", "node")), "no node.exe in the release");
     assert.ok(!existsSync(join(dir, "data", "node")), "no Node kept for it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("zero-Node Windows upgrades preserve legacy node.exe with zero downloads on the first upgrade and stay zero-Node on the second", { skip: !powershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-zero-node-upgrade-"));
+  try {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const from = script.indexOf("$nodeDir = $null\n");
+    const block = script.slice(from, script.indexOf("\n}\n", from) + 3);
+    const file = join(dir, "node-upgrade.ps1");
+    writeFileSync(file, `\ufeff$ErrorActionPreference = 'Stop'
+function Fail([string]$t) { throw $t }
+function Say([string]$t) { }
+function Download { Add-Content -LiteralPath $script:asked -Value ($args -join ' ') }
+function PeMachine([string]$p) { return 0x8664 }
+$wantMachine = 0x8664
+$origin = 'https://ember.test'
+
+function RunStep([string]$caseDir) {
+  $script:asked = Join-Path $caseDir 'asked'
+  $new = Join-Path $caseDir 'new'
+  $app = Join-Path $caseDir 'app'
+  $data = Join-Path $caseDir 'data'
+  $tmp = Join-Path $caseDir 'tmp'
+  New-Item -ItemType Directory -Force $new, $app, $data, $tmp | Out-Null
+  ${block}
+  [pscustomobject]@{
+    nodeDir = if ($nodeDir) { $nodeDir } else { '' }
+    hasNewNode = Test-Path -LiteralPath (Join-Path $new 'node\\node.exe')
+    downloaded = Test-Path -LiteralPath $script:asked
+  }
+}
+
+# 1. First upgrade from a legacy Node release (with NODE_VERSION + cached data\\node\\v24.0.0).
+$c1 = Join-Path '${q(dir)}' 'first'
+New-Item -ItemType Directory -Force (Join-Path $c1 'app\\node'), (Join-Path $c1 'data\\node\\v24.0.0') | Out-Null
+[IO.File]::WriteAllText((Join-Path $c1 'app\\node\\node.exe'), 'legacy-node-bin', [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $c1 'app\\NODE_VERSION'), '24.0.0', [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $c1 'data\\node\\v24.0.0\\node.exe'), 'legacy-node-bin', [Text.UTF8Encoding]::new($false))
+$r1 = RunStep $c1
+'first-has=' + $r1.hasNewNode
+'first-dl=' + $r1.downloaded
+'first-kept-dir=' + ($r1.nodeDir -eq (Join-Path $c1 'data\\node\\v24.0.0'))
+'first-content=' + (Get-Content -Raw -LiteralPath (Join-Path $c1 'new\\node\\node.exe'))
+
+# 2. Second upgrade from a zero-Node release (no <app>\\node\\node.exe).
+$c2 = Join-Path '${q(dir)}' 'second'
+$r2 = RunStep $c2
+'second-has=' + $r2.hasNewNode
+'second-dl=' + $r2.downloaded
+'second-dir-empty=' + ($r2.nodeDir -eq '')
+'second-data-node=' + (Test-Path -LiteralPath (Join-Path $c2 'data\\node'))
+`);
+    const ran = await runSharedPs(powershell!, { file });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
+      "first-has=True",
+      "first-dl=False",
+      "first-kept-dir=True",
+      "first-content=legacy-node-bin",
+      "second-has=False",
+      "second-dl=False",
+      "second-dir-empty=True",
+      "second-data-node=False",
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

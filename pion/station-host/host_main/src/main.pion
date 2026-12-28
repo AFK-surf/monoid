@@ -205,6 +205,10 @@ fn run_main(w : World) -> Int {
     io_println(w, "stillfail-station-pion " + version(w, args) + " roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree")
     return 0
   }
+  if reader_args.length() >= 2 && reader_args[1] == "--internal-running-turns" {
+    let _ = unsafe { host_local_mode() }
+    return run_internal_running_turns(w, reader_args)
+  }
   if args.length() >= 2 && args[1] == "--internal-replica-restore" {
     let _ = unsafe { host_local_mode() }
     return run_internal_replica_restore(w, args)

@@ -1395,11 +1395,19 @@ function AgentRunners {
     }
   }
 }
-# How many turns run on the station now, its store read by the release's own Node. -1: that cannot be told.
+# How many turns run on the station now, read by stillfail-station-pion.exe without requiring bundled Node.
+# Falls back to an existing release node.exe only when the native binary is missing or fails (for older releases).
+# -1: that cannot be told.
 function TurnsRun {
   $ErrorActionPreference = 'Continue'
   $db = Join-Path $data 'stillfail.db'
   if (-not (Test-Path -LiteralPath $db)) { return 0 }
+  foreach ($dir in $new, $app) {
+    $pion = Join-Path (Join-Path $dir 'station') 'stillfail-station-pion.exe'
+    if (-not (Test-Path -LiteralPath $pion)) { continue }
+    try { $n = (@(& $pion --internal-running-turns $db 2>$null) -join '').Trim() } catch { $n = '' }
+    if ($LASTEXITCODE -eq 0 -and $n -match '^\\d+$') { return [int]$n }
+  }
   $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND archived_at IS NULL').get().n)"
   foreach ($dir in $new, $app) {
     $node = Join-Path (Join-Path $dir 'node') 'node.exe'
