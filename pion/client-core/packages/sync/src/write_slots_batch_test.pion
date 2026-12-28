@@ -37,11 +37,24 @@ fn wsb_job(id : Option[String], state : String, cmd : String, ended_at : Int64) 
   base_codec::json_obj(fs)
 }
 
-fn wsb_seed_open_job(db : sql::Sql, st : String, key : String, id : String, raw : String) -> Unit {
+fn wsb_count_no_json_each_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if (q.contains("INSERT INTO session_job ") || q.contains("INSERT INTO session_job_meta ")) && q.contains("json_each") { n += 1 }
+  }
+  n
+}
+
+fn wsb_seed_job(db : sql::Sql, st : String, key : String, id : String, open : Int, raw : String) -> Unit {
   let _ = wsb_ok(db.run_typed(
-    "INSERT OR REPLACE INTO job(station, id, session, open, ord, chat, json) VALUES (?, ?, ?, 1, 0, NULL, ?)",
-    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Text(key), sql::SqlParam::Text(raw)],
+    "INSERT OR REPLACE INTO job(station, id, session, open, ord, chat, json) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Text(key), sql::SqlParam::Int(open), sql::SqlParam::Text(raw)],
   ))
+}
+
+fn wsb_seed_open_job(db : sql::Sql, st : String, key : String, id : String, raw : String) -> Unit {
+  wsb_seed_job(db, st, key, id, 1, raw)
 }
 
 fn wsb_jobs_str(db : sql::Sql, st : String, key : String) -> String {
@@ -50,10 +63,12 @@ fn wsb_jobs_str(db : sql::Sql, st : String, key : String) -> String {
 
 let WSB_OPEN_ONE : String = "SELECT 1 FROM job WHERE station=? AND id=? AND open=1 AND session=? AND json=?"
 let WSB_OPEN_MANY : String = "SELECT j.id, j.json FROM json_each(?2) AS k CROSS JOIN job AS j"
-let WSB_SJ_ONE : String = "INSERT INTO session_job (station, key, ord, jid, json) VALUES (?, ?, ?, ?, ?)"
-let WSB_SJ_MANY : String = "INSERT INTO session_job (station, key, ord, jid, json) SELECT"
-let WSB_META_ONE : String = "INSERT INTO session_job_meta (station,key,ord,jid,is_service,tone,ended_at) VALUES (?,?,?,?,?,?,?)"
-let WSB_META_MANY : String = "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) SELECT"
+let WSB_SJ_ANY : String = "INSERT INTO session_job (station, key, ord, jid, json) VALUES "
+let WSB_SJ_ONE : String = "INSERT INTO session_job (station, key, ord, jid, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT"
+let WSB_SJ_MANY : String = "INSERT INTO session_job (station, key, ord, jid, json) VALUES (?, ?, ?, ?, ?), "
+let WSB_META_ANY : String = "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) VALUES "
+let WSB_META_ONE : String = "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT"
+let WSB_META_MANY : String = "INSERT INTO session_job_meta (station, key, ord, jid, is_service, tone, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?), "
 
 test "write_slots batches 50 jobs and preserves other session projections" {
   let rt = effect::Runtime::new()
@@ -117,10 +132,14 @@ test "write_slots batches 50 jobs and preserves other session projections" {
 
   wsb_must(wsb_count_sql(sh, start, WSB_OPEN_ONE) == 0, "expected 0 single job_open_row_says")
   wsb_must(wsb_count_sql(sh, start, WSB_OPEN_MANY) == 1, "expected 1 batched open-row lookup")
-  wsb_must(wsb_count_sql(sh, start, WSB_SJ_ONE) == 0, "expected 0 single SESSION_JOB_PUT")
-  wsb_must(wsb_count_sql(sh, start, WSB_SJ_MANY) == 1, "expected 1 batched session_job upsert")
-  wsb_must(wsb_count_sql(sh, start, WSB_META_ONE) == 0, "expected 0 single meta_slot")
-  wsb_must(wsb_count_sql(sh, start, WSB_META_MANY) == 1, "expected 1 batched session_job_meta upsert")
+  // 50 rows = 16 + 16 + 16 + 1 + 1 = 5 statements (3 multi-row + 2 single-row).
+  wsb_must(wsb_count_sql(sh, start, WSB_SJ_ANY) == 5, "expected 5 session_job statements for 50 rows")
+  wsb_must(wsb_count_sql(sh, start, WSB_SJ_MANY) == 3, "expected 3 multi-row session_job statements for 50 rows")
+  wsb_must(wsb_count_sql(sh, start, WSB_SJ_ONE) == 2, "expected 2 single-row session_job statements for 50 rows")
+  wsb_must(wsb_count_sql(sh, start, WSB_META_ANY) == 5, "expected 5 meta statements for 50 rows")
+  wsb_must(wsb_count_sql(sh, start, WSB_META_MANY) == 3, "expected 3 multi-row meta statements for 50 rows")
+  wsb_must(wsb_count_sql(sh, start, WSB_META_ONE) == 2, "expected 2 single-row meta statements for 50 rows")
+  wsb_must(wsb_count_no_json_each_writes(sh, start) == 0, "expected 0 json_each write statements")
 
   // Cache hit check for "other" session (0 SQL).
   let at_other_after = sh.ran.length()
@@ -184,8 +203,10 @@ test "write_slots batches 50 jobs and preserves other session projections" {
   wsb_must(wsb_jobs_str(db, st, "other") == other_want && sh.ran.length() == at_other_inc_warm, "other cached before keep=true")
   let inc_start = sh.ran.length()
   wsb_must(store::session_detail_put(db, st, "k", doc), "incremental keep=true write")
-  wsb_must(wsb_count_sql(sh, inc_start, WSB_SJ_MANY) == 1, "incremental batch session_job")
-  wsb_must(wsb_count_sql(sh, inc_start, WSB_META_MANY) == 1, "incremental batch session_job_meta (with self-heal)")
+  wsb_must(wsb_count_sql(sh, inc_start, WSB_SJ_ANY) == 2, "incremental session_job 2 rows = 1+1")
+  // slot 0 (ord=-5 reset to -1 by trigger) + slot 5 (deleted meta) + slot 1 + slot 4 = 4 rows = 1x4.
+  wsb_must(wsb_count_sql(sh, inc_start, WSB_META_ANY) == 1 && wsb_count_sql(sh, inc_start, WSB_META_MANY) == 1, "incremental meta 4 rows = 1x4 (with self-heal)")
+  wsb_must(wsb_count_no_json_each_writes(sh, inc_start) == 0, "incremental 0 json_each writes")
   let at_other_inc_after = sh.ran.length()
   wsb_must(wsb_jobs_str(db, st, "other") == other_want && sh.ran.length() == at_other_inc_after, "other stays hot after keep=true")
 
@@ -222,7 +243,7 @@ test "write_slots boundary: single job uses single-row path, 140 jobs split into
   wsb_must(wsb_count_sql(sh, s1, WSB_META_ONE) == 1, "1 job uses single meta_slot")
   wsb_must(wsb_count_sql(sh, s1, WSB_META_MANY) == 0, "1 job skips batch meta")
 
-  // 140 jobs -> 2 batch writes (128 + 12) for both session_job and session_job_meta.
+  // 140 jobs -> 64 + 64 + 4 + 4 + 4 = 5 multi-row statements for both session_job and session_job_meta.
   let many : Array[base_codec::Json] = []
   for i in 0..<140 {
     let j = wsb_job(Some("m" + i.to_string()), "running", "c" + i.to_string(), 200L + i.to_int64())
@@ -235,8 +256,13 @@ test "write_slots boundary: single job uses single-row path, 140 jobs split into
   let s140 = sh.ran.length()
   wsb_must(store::session_detail_put(db, st, "k140", base_codec::json_obj([("jobs", base_codec::json_arr(many))])), "write 140 jobs")
   wsb_must(wsb_count_sql(sh, s140, WSB_OPEN_MANY) == 1, "140 jobs uses 1 batch open-row lookup")
-  wsb_must(wsb_count_sql(sh, s140, WSB_SJ_MANY) == 2, "140 jobs splits session_job into 2 batches")
-  wsb_must(wsb_count_sql(sh, s140, WSB_META_MANY) == 2, "140 jobs splits session_job_meta into 2 batches")
+  wsb_must(wsb_count_sql(sh, s140, WSB_SJ_ANY) == 5, "140 jobs writes 5 session_job statements")
+  wsb_must(wsb_count_sql(sh, s140, WSB_SJ_MANY) == 5, "140 jobs uses 5 multi-row session_job statements")
+  wsb_must(wsb_count_sql(sh, s140, WSB_SJ_ONE) == 0, "140 jobs uses 0 single-row session_job statements")
+  wsb_must(wsb_count_sql(sh, s140, WSB_META_ANY) == 5, "140 jobs writes 5 meta statements")
+  wsb_must(wsb_count_sql(sh, s140, WSB_META_MANY) == 5, "140 jobs uses 5 multi-row meta statements")
+  wsb_must(wsb_count_sql(sh, s140, WSB_META_ONE) == 0, "140 jobs uses 0 single-row meta statements")
+  wsb_must(wsb_count_no_json_each_writes(sh, s140) == 0, "140 jobs uses 0 json_each write statements")
   let at_other_140 = sh.ran.length()
   wsb_must(wsb_jobs_str(db, st, "other") == other_want && sh.ran.length() == at_other_140, "other hot after 140 jobs")
 
@@ -261,6 +287,97 @@ test "write_slots boundary: single job uses single-row path, 140 jobs split into
   wsb_must(store::session_jobs(db, st, "k10").unwrap_or([]).length() == 10, "10 jobs after truncate")
   let at_other_del = sh.ran.length()
   wsb_must(wsb_jobs_str(db, st, "other") == other_want && sh.ran.length() == at_other_del, "other hot after truncate")
+
+  sh.dispose()
+}
+
+test "write_slots guardrails: session/open scoping, int64 ord > 2^53, >256 open chunking" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "wsb-guard").db
+  let st = "st1"
+
+  // 1) j.session = ?3 guard & 2) j.open = 1 guard (with >=2 open candidates so OPEN_ROWS_MANY runs).
+  let j_sess = wsb_job(Some("g-sess"), "running", "same-id-other-session", 500L)
+  let j_sess_raw = base_codec::json_stringify(j_sess)
+  wsb_seed_open_job(db, st, "other-sess", "g-sess", j_sess_raw)
+
+  let j_closed = wsb_job(Some("g-closed"), "running", "same-sess-closed", 501L)
+  let j_closed_raw = base_codec::json_stringify(j_closed)
+  wsb_seed_job(db, st, "kg", "g-closed", 0, j_closed_raw)
+
+  let j_ok = wsb_job(Some("g-ok"), "running", "matching-open", 502L)
+  let j_ok_raw = base_codec::json_stringify(j_ok)
+  wsb_seed_open_job(db, st, "kg", "g-ok", j_ok_raw)
+
+  let j_extra = wsb_job(Some("g-extra"), "running", "extra", 503L)
+  let g_doc = base_codec::json_obj([("jobs", base_codec::json_arr([j_sess, j_closed, j_ok, j_extra]))])
+  let sg = sh.ran.length()
+  wsb_must(store::session_detail_put(db, st, "kg", g_doc), "write guard jobs")
+  wsb_must(wsb_count_sql(sh, sg, WSB_OPEN_MANY) == 1, "guard uses OPEN_ROWS_MANY")
+  wsb_must(wsb_count_no_json_each_writes(sh, sg) == 0, "guard uses 0 json_each writes")
+
+  let grows = wsb_ok(db.all(
+    "SELECT ord, jid, json, substr(json, -1)=' ' FROM session_job WHERE station=? AND key=? ORDER BY ord",
+    params=[base_codec::json_str(st), base_codec::json_str("kg")],
+  ))
+  wsb_must(grows.length() == 4, "4 guard rows")
+  wsb_must(sql::col_int(grows[0], 3) == 0 && sql::col_text(grows[0], 2) == j_sess_raw, "other-session open row must NOT leave SJ_LEFT")
+  wsb_must(sql::col_int(grows[1], 3) == 0 && sql::col_text(grows[1], 2) == j_closed_raw, "closed job row must NOT leave SJ_LEFT")
+  wsb_must(sql::col_int(grows[2], 3) == 1 && sql::col_text(grows[2], 2) == j_ok_raw + " ", "matching open row leaves SJ_LEFT")
+
+  // 3) 64-bit ord > 2^53 round-trips exactly through multi-row bound INSERT (keep=true incremental path).
+  let big_ord = 9007199254740993L
+  let big_jobs : Array[base_codec::Json] = []
+  for i in 0..<4 {
+    big_jobs.push(wsb_job(Some("b" + i.to_string()), "running", "big-" + i.to_string(), 600L + i.to_int64()))
+  }
+  let big_doc = base_codec::json_obj([("jobs", base_codec::json_arr(big_jobs))])
+  wsb_must(store::session_detail_put(db, st, "kbig", big_doc), "seed kbig")
+  let _ = wsb_ok(db.run_typed("UPDATE session_job SET ord = ord + ?, json = ? WHERE station=? AND key=?", params=[
+    sql::SqlParam::Int64(big_ord),
+    sql::SqlParam::Text(base_codec::json_stringify(wsb_job(Some("stale"), "stopped", "old", 1L))),
+    sql::SqlParam::Text(st), sql::SqlParam::Text("kbig"),
+  ]))
+  let sbig = sh.ran.length()
+  wsb_must(store::session_detail_put(db, st, "kbig", big_doc), "write 4 jobs with ord > 2^53")
+  wsb_must(wsb_count_sql(sh, sbig, WSB_SJ_MANY) == 1, "big ord uses 4-row bound INSERT")
+  let brows = wsb_ok(db.all(
+    "SELECT ord FROM session_job WHERE station=? AND key=? ORDER BY ord",
+    params=[base_codec::json_str(st), base_codec::json_str("kbig")],
+  ))
+  wsb_must(brows.length() == 4, "4 big ord rows")
+  for i in 0..<4 {
+    wsb_must(sql::col_int64(brows[i], 0) == big_ord + i.to_int64(), "exact int64 ord preserved at " + i.to_string())
+  }
+  let bmrows = wsb_ok(db.all(
+    "SELECT ord FROM session_job_meta WHERE station=? AND key=? ORDER BY ord",
+    params=[base_codec::json_str(st), base_codec::json_str("kbig")],
+  ))
+  wsb_must(bmrows.length() == 4 && sql::col_int64(bmrows[0], 0) == big_ord, "meta exact int64 ord preserved")
+
+  // 4) > 256 candidate open jobs -> 2 OPEN_ROWS_MANY lookups and 2nd chunk job (index 258) gets SJ_LEFT.
+  let c_jobs : Array[base_codec::Json] = []
+  let mut want_258 = ""
+  for i in 0..<260 {
+    let cid = "c" + i.to_string()
+    let cj = wsb_job(Some(cid), "running", "chunk-" + i.to_string(), 900L + i.to_int64())
+    let craw = base_codec::json_stringify(cj)
+    if i == 258 {
+      wsb_seed_open_job(db, st, "k260", cid, craw)
+      want_258 = craw
+    }
+    c_jobs.push(cj)
+  }
+  let s260 = sh.ran.length()
+  wsb_must(store::session_detail_put(db, st, "k260", base_codec::json_obj([("jobs", base_codec::json_arr(c_jobs))])), "write 260 jobs")
+  wsb_must(wsb_count_sql(sh, s260, WSB_OPEN_MANY) == 2, "260 jobs runs 2 OPEN_ROWS_MANY chunks")
+  wsb_must(wsb_count_no_json_each_writes(sh, s260) == 0, "260 jobs uses 0 json_each writes")
+  let row258 = wsb_ok(db.all(
+    "SELECT json, substr(json, -1)=' ' FROM session_job WHERE station=? AND key=? AND ord=258",
+    params=[base_codec::json_str(st), base_codec::json_str("k260")],
+  ))
+  wsb_must(row258.length() == 1 && sql::col_int(row258[0], 1) == 1 && sql::col_text(row258[0], 0) == want_258 + " ", "2nd-chunk job 258 leaves SJ_LEFT")
 
   sh.dispose()
 }
