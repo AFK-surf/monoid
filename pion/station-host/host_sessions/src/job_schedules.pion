@@ -184,7 +184,11 @@ fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notice
 }
 
 fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, job_id : String, code : Int, run : String, prompt : String, manual : Bool, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Bool {
-  let row = match station_store::get_job(db, job_id) { Ok(Some(r)) => r; _ => return false }
+  let row = match station_store::get_job(db, job_id) {
+    Ok(Some(r)) => r
+    Ok(None) => return false
+    Err(e) => { log_err("jobs: schedule finish job read failed: " + e.message); return true }
+  }
   let now = host_shim::wall_ms()
   // (a run stopped wakes nobody, whatever its command said as it ended)
   let stopped = row.state == "stopped"
@@ -206,15 +210,14 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
   }
   let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
   let words = if code != 0 && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
-  let exited_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
     if implicit && !stopped { job_check_note_in_tx(t, job_id, if code == 0 { Success } else { CheckFailed }, now, jobs.data_dir)? }
     if words == "" { Ok(()) } else { notices.ahead_in_tx(t, row.session_key, words, "", now) }
-  }).is_ok()
-  if !exited_ok { notices.ahead = None }
-  if exited_ok { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
-  if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }
-  false
+  }) {
+    Ok(_) => { note_job_committed(jobs, job_id, prev_running=Some(was_running)); if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }; false }
+    Err(e) => { notices.ahead = None; log_err("jobs: schedule exit record failed: " + e.message); true }
+  }
 }
 
 // `job_start` with `schedule` (jobs.ts `startSchedule`): a job of `session` on its own schedule, its command run at each

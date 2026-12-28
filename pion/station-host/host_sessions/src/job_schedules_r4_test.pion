@@ -1,0 +1,166 @@
+// Round 4 regression tests: stale-ANALYZE PK index hints for job_checks queries and wake_grace_sql,
+// rowid > 0 gating in wake_grace_sql, and normal/error OnceRun exit retry in schedules_wait.
+import "base_codec"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+test "r4 p1: expire_job_checks and job_check_note_in_tx avoid full scans under stale ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-r4-p1-checks")
+  let db = notices_store()
+  let t0 = 1797500000000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  // Seed 1 ordinary job + 1 run + empty job_checks, run ANALYZE, then insert 4,000 ordinary rows.
+  occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('ord0','s-ord','ord0','','/tmp','tok-ord0','exited',1,0,'/tmp/o.log',0)")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('or0','ord0','notify',1,'ok')")
+  occ_run(db, "ANALYZE")
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n")
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n")
+
+  for i in 0..<64 {
+    let id = "exp_" + i.to_string()
+    jsz_seed_sched(db, id, "live", spec, Some(t0 + 3600000L))
+    jsz_arm_check(db, id, t0 + 100L + i.to_int64())
+  }
+
+  let observed : Array[(String, Array[base_codec::Json], Int)] = []
+  let total_vm = [0]
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    total_vm[0] = total_vm[0] + vm
+    if sql.contains("sqlite_autoindex_jobs_1") {
+      observed.push((sql, params, vm))
+    }
+  }))
+  da_ok(expire_job_checks(db, t0 + 200L, dir), "expire 64 checks")
+  db.set_query_observer(None)
+
+  let mut saw_due = false
+  let mut saw_reread = false
+  let mut saw_note = false
+  for item in observed {
+    let (sql, params, vm) = item
+    let plan : Array[String] = []
+    for row in da_ok(db.all("EXPLAIN QUERY PLAN " + sql, params), "eqp " + sql) {
+      let detail = jp_str(row, "detail")
+      plan.push(detail)
+      js_must(!detail.contains("SCAN jobs") && !detail.contains("SCAN j ") && !detail.contains("SCAN job_checks"), "stale ANALYZE check query scanned table: " + detail + " sql=" + sql)
+    }
+    let joined = plan.join(" | ")
+    if sql.contains("job_checks_due") {
+      saw_due = true
+      js_must(joined.contains("SEARCH ") && vm < 10000, "due plan=" + joined + " vm=" + vm.to_string())
+    } else if sql.contains("c.deadline FROM job_checks") {
+      saw_reread = true
+      js_must(joined.contains("sqlite_autoindex_job_checks_1") && joined.contains("sqlite_autoindex_jobs_1") && vm < 500, "reread plan=" + joined + " vm=" + vm.to_string())
+    } else if sql.contains("COALESCE(c.failures, 0)") {
+      saw_note = true
+      js_must(joined.contains("sqlite_autoindex_jobs_1") && joined.contains("sqlite_autoindex_job_checks_1") && vm < 500, "note plan=" + joined + " vm=" + vm.to_string())
+    }
+  }
+  js_must(saw_due && saw_reread && saw_note, "observed due, reread, and note PK-indexed SQL")
+  js_must(total_vm[0] > 0 && total_vm[0] < 100000, "64-check expire total vm_steps=" + total_vm[0].to_string())
+  js_must(entries_count(db) == 64, "all 64 missed checks alerted once")
+  db.close()
+  occ_rm(dir)
+}
+
+test "r4 p2-1: wake_grace_sql uses job_checks PK under stale ANALYZE and ignores rowid <= 0" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-r4-p2-1-grace")
+  let db = notices_store()
+  let t0 = 1797500000000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('gc0','s-gc','gc0','','/tmp','tok-gc0','exited',1,0,'/tmp/g.log',0)")
+  occ_run(db, "INSERT INTO job_checks(job_id,failures,deadline) VALUES('gc0',0,NULL)")
+  occ_run(db, "ANALYZE")
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'gc'||i,'s-gc','gc'||i,'','/tmp','tok-gc'||i,'exited',1,0,'/tmp/g.log',0 FROM n")
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_checks(job_id,failures,deadline) SELECT 'gc'||i,0,NULL FROM n")
+
+  jsz_seed_session(db, "s-grace-r4", Some("ws-1"))
+  jsz_seed_sched(db, "j_gr_ok", "s-grace-r4", spec, None)
+  jsz_seed_sched(db, "j_gr_neg", "s-grace-r4", spec, None)
+  jsz_seed_sched(db, "j_gr_zero", "s-grace-r4", spec, None)
+  jsz_arm_check(db, "j_gr_ok", t0 + 300L)
+  jsz_arm_check(db, "j_gr_neg", t0 + 300L)
+  jsz_arm_check(db, "j_gr_zero", t0 + 300L)
+  occ_run(db, "INSERT INTO job_runs(rowid,id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES(10,'zc_ok','j_gr_ok','schedule',1,'running','ping'),(-1,'zc_neg','j_gr_neg','schedule',1,'running','ping'),(0,'zc_zero','j_gr_zero','schedule',1,'running','ping')")
+
+  let grace_sql = [""]
+  let grace_params : Array[base_codec::Json] = []
+  let grace_vm = [0]
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("UPDATE job_checks") && sql.contains("SET deadline = ?2") {
+      grace_sql[0] = sql
+      for p in params { grace_params.push(p) }
+      grace_vm[0] = vm
+    }
+  }))
+  let _ = da_ok(db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+    job_runs::resume_suspended_schedules_in_tx(w, t, "s-grace-r4", t0 + 400L)
+  }), "resume grace r4")
+  db.set_query_observer(None)
+
+  js_must(grace_sql[0].contains("INDEXED BY sqlite_autoindex_job_checks_1"), "uses job_checks PK hint: " + grace_sql[0])
+  js_must(grace_sql[0].contains("AND r.rowid > 0"), "filters r.rowid > 0: " + grace_sql[0])
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + grace_sql[0], grace_params), "grace eqp") {
+    let detail = jp_str(row, "detail")
+    js_must(!detail.contains("SCAN job_checks") && !detail.contains("SCAN jobs") && !detail.contains("SCAN j "), "grace plan scanned table: " + detail)
+  }
+  js_must(grace_vm[0] > 0 && grace_vm[0] < 1000, "grace vm_steps=" + grace_vm[0].to_string())
+  js_must(jsz_check_row(db, "j_gr_ok") == (0L, Some(t0 + 400L + job_runs::CHECK_GRACE_MS)), "positive rowid granted grace")
+  js_must(jsz_check_row(db, "j_gr_neg") == (0L, Some(t0 + 300L)), "rowid -1 ignored")
+  js_must(jsz_check_row(db, "j_gr_zero") == (0L, Some(t0 + 300L)), "rowid 0 ignored")
+  db.close()
+  occ_rm(dir)
+}
+
+test "r4 p2-2: schedules_wait retains and retries code=0 quiet and code=1 alert exits on write error" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-r4-p2-2-retry")
+  let db = notices_store()
+  let notified = [0]
+  let spy_jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit { notified[0] = notified[0] + 1 },
+    fn(_r : station_jobs::JobRecord) -> Unit {},
+  )
+  let notices = InboxNotices::new()
+  let t0 = 1797500000000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  jsz_seed_sched(db, "j_q", "live", spec, Some(t0 + 3600000L), command="true", prompt="")
+  jsz_seed_sched(db, "j_f", "live", spec, Some(t0 + 3600000L), command="false", prompt="alert")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('r_q','j_q','schedule',1,'running',''),('r_f','j_f','schedule',1,'running','alert')")
+  occ_run(db, "CREATE TRIGGER trig_abort_exit BEFORE UPDATE OF exit_code ON job_runs BEGIN SELECT RAISE(ABORT, 'forced'); END")
+
+  let fake_child = station_sys::ChildProcess::{ handle: 0L, pid: 1 }
+  spy_jobs.once_exited.push(station_jobs::OnceRun::{ job_id: "j_q", child: fake_child, pgid: 1, run_id: "r_q", prompt: "", manual: false, code: 0 })
+  spy_jobs.once_exited.push(station_jobs::OnceRun::{ job_id: "j_f", child: fake_child, pgid: 1, run_id: "r_f", prompt: "alert", manual: false, code: 1 })
+
+  let errs : Array[String] = []
+  let wait1 = schedules_wait(db, spy_jobs, notices, t0 + 100L, log_err=fn(m : String) -> Unit { errs.push(m) })
+  js_must(wait1 == 1000L, "retry waits SCHEDULE_RETRY_MS, got " + wait1.to_string())
+  js_must(spy_jobs.once_exited.length() == 2, "both failed OnceRuns retained")
+  js_must(notified[0] == 0 && errs.length() == 2, "zero notifications and two errors logged")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id IN ('r_q','r_f') AND exit_code IS NULL AND outcome='running'") == 2L, "runs stay exit_code NULL")
+
+  occ_run(db, "DROP TRIGGER trig_abort_exit")
+  let _ = schedules_wait(db, spy_jobs, notices, t0 + 1100L, log_err=fn(m : String) -> Unit { errs.push(m) })
+  js_must(spy_jobs.once_exited.length() == 0, "both OnceRuns drained on retry")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='r_q' AND exit_code=0 AND outcome='ok'") == 1L, "r_q settled ok/0")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='r_f' AND exit_code=1 AND outcome='failed'") == 1L, "r_f settled failed/1")
+  js_must(notified[0] == 1, "code=1 alerted exactly once and code=0 quiet")
+  db.close()
+  occ_rm(dir)
+}

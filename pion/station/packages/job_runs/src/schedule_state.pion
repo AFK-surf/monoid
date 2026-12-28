@@ -6,7 +6,7 @@ import "sql_db"
 
 pub let SCHEDULE_STALE_SUMMARY : String = "session moved or archived"
 
-fn is_indexed_by_err(msg : String) -> Bool {
+pub fn is_indexed_by_err(msg : String) -> Bool {
   msg.contains("no such index:") || msg.contains("cannot use index:")
 }
 
@@ -170,9 +170,15 @@ fn index_is_job_runs_by_job(db : sql_db::Db) -> Bool {
 }
 
 // Confirms `jobs` has its single-column primary-key autoindex on `id` before forcing `INDEXED BY sqlite_autoindex_jobs_1`.
-fn index_is_jobs_pk(db : sql_db::Db) -> Bool {
+pub fn index_is_jobs_pk(db : sql_db::Db) -> Bool {
   if !(db.has_schema("index", "sqlite_autoindex_jobs_1").unwrap_or(false)) { return false }
   index_xinfo_matches(db, "sqlite_autoindex_jobs_1", "id", true)
+}
+
+// Confirms `job_checks` has its single-column primary-key autoindex on `job_id` before forcing `INDEXED BY sqlite_autoindex_job_checks_1`.
+pub fn index_is_job_checks_pk(db : sql_db::Db) -> Bool {
+  if !(db.has_schema("index", "sqlite_autoindex_job_checks_1").unwrap_or(false)) { return false }
+  index_xinfo_matches(db, "sqlite_autoindex_job_checks_1", "job_id", true)
 }
 
 fn jobs_session_hint(db : sql_db::Db) -> String {
@@ -207,8 +213,8 @@ fn schedule_wakes_for_session_sql(j_hint : String, r_hint : String) -> String {
   "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j" + j_hint + "CROSS JOIN job_runs r" + r_hint + "ON r.job_id = j.id WHERE j.session_key = ?1 AND j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0 ORDER BY r.rowid"
 }
 
-fn wake_grace_sql(j_hint : String, r_hint : String) -> String {
-  "UPDATE job_checks SET deadline = ?2 WHERE deadline IS NOT NULL AND deadline < ?2 AND job_id IN (SELECT j.id FROM jobs j" + j_hint + "WHERE j.session_key = ?1 AND j.kind = 'schedule' AND EXISTS (SELECT 1 FROM job_runs r" + r_hint + "WHERE r.job_id = j.id AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0)))"
+fn wake_grace_sql(c_hint : String, j_hint : String, r_hint : String) -> String {
+  "UPDATE job_checks" + c_hint + "SET deadline = ?2 WHERE deadline IS NOT NULL AND deadline < ?2 AND job_id IN (SELECT j.id FROM jobs j" + j_hint + "WHERE j.session_key = ?1 AND j.kind = 'schedule' AND EXISTS (SELECT 1 FROM job_runs r" + r_hint + "WHERE r.job_id = j.id AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0))"
 }
 
 /// Unbound schedule wake runs belonging to `session`, sorted by `job_runs.rowid`.
@@ -360,12 +366,13 @@ pub fn resume_suspended_schedules_in_tx(w : World, t : sql_db::Db, key : String,
     }
   }
   if has_all_columns(t, "job_checks", ["job_id", "deadline"])? && has_all_columns(t, "jobs", ["id", "session_key", "kind", "command"])? && has_all_columns(t, "job_runs", ["job_id", "outcome", "turn_id", "trigger_kind", "trigger_text", "exit_code"])? {
+    let c_hint = if index_is_job_checks_pk(t) { " INDEXED BY sqlite_autoindex_job_checks_1 " } else { " " }
     let r_hint = job_runs_by_job_hint(t)
     let grace_params = [base_codec::json_str(key), sql_db::int64_to_json(now_ms + CHECK_GRACE_MS)]
-    let _ = match t.run(wake_grace_sql(j_hint, r_hint), grace_params) {
+    let _ = match t.run(wake_grace_sql(c_hint, j_hint, r_hint), grace_params) {
       Ok(n) => n
-      Err(e) if (j_hint != " " || r_hint != " ") && is_indexed_by_err(e.message) =>
-      t.run(wake_grace_sql(" ", " "), grace_params)?
+      Err(e) if (c_hint != " " || j_hint != " " || r_hint != " ") && is_indexed_by_err(e.message) =>
+      t.run(wake_grace_sql(" ", " ", " "), grace_params)?
       Err(e) => return Err(e)
     }
   }
