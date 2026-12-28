@@ -4,6 +4,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_search"
+import "fs"
 import "host_native"
 import "host_runtime"
 import "host_shim"
@@ -215,7 +216,7 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   let wall = host_shim::wall_ms() + 10000L
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
 
-  // First append a clean ASCII tail (no escapes/conflicts) so sidecar is Stale (>4 MiB) and `.hbf` absent.
+  // First append a clean ASCII tail (no escapes/conflicts) so >4 MiB file uses streaming prefix_crc Appended path (hsFallback==0) and enqueues urgent rebuild.
   rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "plain dirty tail marker PLAIN_TAIL_OK"))
   builders_search::clear_history_sidecar_urgent_queue()
 
@@ -224,10 +225,10 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   let (got_miss, st_miss, hs_miss) = rhs_run_search(db, dir, "NEVER_EXISTS_DIRTY_TAIL_999", Some(rc), wall, w)
   rhs_assert_parity("lsdirty_miss", got_miss, base_miss)
   debug_assert(st_miss == "ok" && rhs_extract_history_hits(got_miss).length() == 0, "dirty tail miss returns empty")
-  debug_assert(rhs_hs_num(hs_miss, "hsHandled") >= 1L && rhs_hs_num(hs_miss, "hsFallback") >= 1L, "single-file stale uses 0-FN fb_file")
-  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "single-file stale enqueues urgent rebuild")
+  debug_assert(rhs_hs_num(hs_miss, "hsHandled") >= 1L && rhs_hs_num(hs_miss, "hsFallback") == 0L, ">4MiB intact append uses Appended path without fallback")
+  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, ">4MiB append enqueues urgent rebuild even for <64 KiB tail")
 
-  // Verify escaped-only (`\u0054`, no literal) and >1024 B spanning tokens recall 1 hit via fb_file while stale (0-FN).
+  // Verify escaped-only (`\u0054`, no literal) and >1024 B spanning tokens recall 1 hit via Appended tail scan (0-FN, hsFallback==0).
   let esc_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:05:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"escaped ESC_DUAL_\\u0054OKEN_XY\"}]}}\n"
   let long_sb = StringBuilder::new()
   long_sb.write_string("q")
@@ -238,10 +239,10 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   rhs_append_inplace(client, fpath, esc_line + long_line)
   builders_search::clear_history_sidecar_urgent_queue()
   let (got_esc, st_esc, hs_esc) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
-  debug_assert(st_esc == "ok" && rhs_hs_num(hs_esc, "hsFallback") >= 1L, "escaped dirty tail served by 0-FN fb_file")
-  debug_assert(rhs_extract_history_hits(got_esc).length() == 1, "escaped-only dirty tail recalls 1 hit while stale (0-FN)")
+  debug_assert(st_esc == "ok" && rhs_hs_num(hs_esc, "hsFallback") == 0L, "escaped dirty tail served by Appended path")
+  debug_assert(rhs_extract_history_hits(got_esc).length() == 1, "escaped-only dirty tail recalls 1 hit via Appended path (0-FN)")
   let (got_long, st_long, _) = rhs_run_search(db, dir, long_tok, Some(rc), wall, w)
-  debug_assert(st_long == "ok" && rhs_extract_history_hits(got_long).length() == 1, ">1024 B token dirty tail recalls 1 hit while stale (0-FN)")
+  debug_assert(st_long == "ok" && rhs_extract_history_hits(got_long).length() == 1, ">1024 B token dirty tail recalls 1 hit via Appended path (0-FN)")
 
   // Run delta-append catch-up and verify sidecar serves subsequent miss & escaped-only hit directly (0 fallback, 0 B miss).
   let st_cu = HistorySidecarWorkerState::new()
@@ -316,10 +317,12 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
 
-  // 1. Corrupt existing `.seal` on disk -> fresh worker detects invalid seal and rewrites it.
+  // 1. Corrupt same-owner `.seal` on disk -> fresh worker detects invalid seal and rewrites it.
   let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
   let seal1_path = builders_search::history_sidecar_seal_path(dir, 1L)
-  rhs_write(seal1_path, "0 0 0\n")
+  let gen1_fid = sql_db::file_id_of(gen1_path).unwrap_or("")
+  debug_assert(gen1_fid != "", "gen1 fid")
+  rhs_write(seal1_path, "v=1\nfile_id=" + gen1_fid + "\nfile_size=0\nmtime_ns=0\nmeta_crc=0\n")
   let wr_check = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
     Ok(x) => x
     Err(e) => panic("open wr_check: " + e)
@@ -332,6 +335,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   builders_search::enqueue_history_sidecar_path(keep, runtime="claude")
   rhs_run_builder_to_idle(b, db, st_seal, w, wall, seal_logs)
   debug_assert(st_seal.seal_count >= 1, "corrupt .seal must be rewritten on close")
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "same-owner corrupt .seal rewritten in place on gen 1")
   match builders_search::HistorySidecarReader::open_fast(gen1_path, wall_ms=wall) {
     Ok(r) => r.close()
     Err(e) => panic("open_fast after corrupt .seal rewrite failed: " + e)
@@ -421,7 +425,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   }
   st_rev_s.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
 
-  // 4. Permanent content error enters 60s cooldown, logs real reason code, and does NOT increment cnt_skipped_racy.
+  // 4. Permanent content error persists in perm-error cache, logs real reason code, and does NOT increment cnt_skipped_racy.
   debug_assert(!is_permanent_history_file_error("source_shadowed_by_plain"), "source_shadowed_by_plain is transient")
   debug_assert(!is_permanent_history_file_error("short_read"), "short_read is transient")
   debug_assert(!is_permanent_history_file_error("read_error"), "read_error is transient")
@@ -435,7 +439,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   debug_assert(is_permanent_history_file_error("Invalid time value"), "Invalid time value is permanent")
   debug_assert(is_permanent_history_file_error("line_exceeds_parse_limit"), "line_exceeds_parse_limit is permanent")
   debug_assert(is_permanent_history_file_error("invalid_file_stamp"), "invalid_file_stamp is permanent")
-  // Deterministic content error (`Invalid time value`) enters 60s cooldown instead of 3s retry loop.
+  // Deterministic content error (`Invalid time value`) persists in perm-error cache instead of 3s retry loop.
   let bad_time_path = prof + "/projects/-w-s/bad_time.jsonl"
   rhs_write(bad_time_path, "{\"type\":\"user/message\",\"time\":1e20,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":\"bad\"}}\n")
   let st_bt = HistorySidecarWorkerState::new()
@@ -447,7 +451,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
     Ok(false) => ()
     _ => panic("expected invalid time file to skip cleanly")
   }
-  debug_assert(st_bt.is_in_failed_cooldown(bad_time_path, bt_now + 1000L), "Invalid time value must enter 60s cooldown")
+  debug_assert(st_bt.should_skip_perm_error(dir, bad_time_path), "Invalid time value must persist in perm errors")
   debug_assert(st_bt.racy_retry.length() == 0 && st_bt.cnt_skipped_racy == 0, "Invalid time value must not enter racy_retry")
   let mut saw_time_reason = false
   for msg in bt_logs {
@@ -464,7 +468,7 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
     Ok(false) => ()
     _ => panic("expected corrupt zst step to skip cleanly")
   }
-  debug_assert(st_cd.is_in_failed_cooldown(bad_base, now0 + 1000L), "failed file must enter cooldown")
+  debug_assert(st_cd.should_skip_perm_error(dir, bad_base), "failed file must persist in perm errors")
   debug_assert(st_cd.cnt_skipped_racy == 0, "permanent error must not increment cnt_skipped_racy")
   let mut saw_zst_reason = false
   for msg in cd_logs {
@@ -476,8 +480,8 @@ test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, 
   let cd_logs_before = cd_logs.length()
   builders_search::enqueue_history_sidecar_path(bad_base, runtime="claude")
   let _ = b.step_history_sidecar(Some(db), st_cd, now_ms=fn() -> Int64 { now0 + 5000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { cd_logs.push(m) }))
-  debug_assert(cd_logs.length() == cd_logs_before, "cooldown must skip re-reading failing file")
-  debug_assert(!st_cd.is_in_failed_cooldown(bad_base, now0 + 60001L), "cooldown expires after 60s")
+  debug_assert(cd_logs.length() == cd_logs_before, "perm error cache must skip re-reading failing file")
+  debug_assert(st_cd.should_skip_perm_error(dir, bad_base), "unchanged bad file stays cached past 60s")
   st_cd.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
 
   // 5. Compaction rotation triggers when dead > live and next_bid > 8192.
@@ -599,37 +603,51 @@ test "history_sidecar_lifecycle: racy_retry auto-wakes worker loop without new s
 
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
-  // Deterministic check: right after write, the file genuinely triggers SkippedRacy into racy_retry.
-  let st_probe = HistorySidecarWorkerState::new()
-  st_probe.scan_done = true
-  builders_search::enqueue_history_sidecar_path(racy_path, runtime="claude")
-  let _ = b.step_history_sidecar(Some(db), st_probe, w_opt=Some(w))
-  debug_assert(st_probe.cnt_skipped_racy == 1 && st_probe.racy_retry.length() == 1, "racy_auto must enter racy_retry initially")
-  st_probe.flush_and_close(db_path, wall_ms=host_shim::wall_ms() + 10000L, w_opt=Some(w))
-  builders_search::clear_history_sidecar_urgent_queue()
+  // Force `racy_path` mtime into the future (+60s) so the real worker deterministically hits SkippedRacy.
+  let wall_now = host_shim::wall_ms()
+  debug_assert(fs::set_times(w, racy_path, wall_now + 60000L, wall_now + 60000L).is_ok(), "set future mtime")
   let done_ch : Channel[Bool] = Channel::new(1)
   let ticker : Channel[Bool] = Channel::new(1)
-  let mut published = false
+  let mut published_gen : Option[Int64] = None
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       b.run_worker_loop(Some(w), None)
       let _ = done_ch.send(true)
     })
-    b.enqueue_keys([KEY_HISTORY_SIDECAR])
-    for _ in 0..<50 {
-      if builders_search::read_history_sidecar_current(dir) == Some(1L) {
-        published = true
+    let deadline = host_shim::now_ms() + 10000L
+    let wch = b.register_waiter(KEY_HISTORY_SIDECAR, host_runtime::CancelToken::new())
+    let first_wait = deadline - host_shim::now_ms()
+    match wch.recv_timeout(if first_wait > 0L { first_wait } else { 0L }) {
+      Ok(Some(Ok(()))) => ()
+      _ => panic("first waiter round for racy_auto must settle")
+    }
+    match builders_search::read_history_sidecar_current_status(dir) {
+      builders_search::HistoryCurrentRead::Missing => ()
+      builders_search::HistoryCurrentRead::UnknownOrError(e) => panic("history-current read error after first round: " + e)
+      _ => panic("future mtime must leave history-current missing after first round")
+    }
+    // Move mtime into the past (-10s); zero second enqueue, sharing the same 10s deadline.
+    debug_assert(fs::set_times(w, racy_path, wall_now - 10000L, wall_now - 10000L).is_ok(), "set past mtime")
+    while host_shim::now_ms() < deadline {
+      match builders_search::read_history_sidecar_current_status(dir) {
+        builders_search::HistoryCurrentRead::V2(g) => { published_gen = Some(g); break }
+        builders_search::HistoryCurrentRead::Missing => ()
+        builders_search::HistoryCurrentRead::UnknownOrError(e) => panic("history-current read error while waiting: " + e)
+        builders_search::HistoryCurrentRead::LegacyV1(_) => panic("unexpected legacy v1 history-current while waiting")
+      }
+      let rem = deadline - host_shim::now_ms()
+      if rem <= 0L {
         break
       }
-      let _ = ticker.recv_timeout(200L)
+      let _ = ticker.recv_timeout(if rem < 200L { rem } else { 200L })
     }
     b.stop()
     let _ = done_ch.recv_timeout(3000L)
   })
-  debug_assert(published, "racy_retry must auto-wake worker loop and publish gen 1 without a second enqueue")
+  debug_assert(published_gen is Some(_), "racy_retry must auto-wake worker loop and publish without a second enqueue")
   let rc = host_upkeep::SearchReadConn::new()
   let (got, st_s, _) = rhs_run_search(db, dir, "RACY_AUTOWAKE_TOKEN_77", Some(rc), host_shim::wall_ms() + 10000L, w)
-  debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen 1 must serve search hit")
+  debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen must serve search hit")
   rc.close()
   db.close()
   host_native::release_shell()
@@ -684,7 +702,7 @@ test "history_sidecar_lifecycle: fg_writes preempts mid-index, preserves force_r
         Err(e) if is_step_busy(e) => got_busy.store(1)
         _ => ()
       }
-      if st2.is_in_failed_cooldown(fpath, host_shim::now_ms()) {
+      if st2.should_skip_perm_error(dir, fpath) {
         cooled_down.store(1)
       }
       skipped_racy.store(st2.cnt_skipped_racy)
@@ -700,9 +718,9 @@ test "history_sidecar_lifecycle: fg_writes preempts mid-index, preserves force_r
     }
     let _ = done_ch.recv_timeout(15000L)
   })
-  // Preemption must fire deterministically, restore urgent item with force_rebuild=true, and never cool down.
+  // Preemption must fire deterministically, restore urgent item with force_rebuild=true, and never enter perm-error cache.
   debug_assert(got_busy.load() == 1, "fg_writes must deterministically preempt mid-index")
-  debug_assert(cooled_down.load() == 0, "preempted file must never enter failed_cooldown")
+  debug_assert(cooled_down.load() == 0, "preempted file must never enter perm-error cache")
   debug_assert(skipped_racy.load() == 0, "preemption must not count as skipped_racy")
   debug_assert(builders_search::history_sidecar_urgent_pending() == 1, "preempted urgent item must be requeued")
   match builders_search::pop_history_sidecar_urgent_item() {

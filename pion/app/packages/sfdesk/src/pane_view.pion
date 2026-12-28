@@ -688,6 +688,9 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   let first = signals::ref_new(true)
   let peek_waits_page = signals::ref_new(false)
   let peek_old_page : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let peek_gen = signals::ref_new(0)
+  let peek_move_owed = signals::ref_new(false)
+  let peek_due = signals::ref_new(false)
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
@@ -747,23 +750,61 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       peek_waits_page.v = false
       peek_old_page.v = Option::None
       (true, true)
+    } else if peek_due.v {
+      // (one set off and not done yet, what it was worked out by changed meanwhile: worked out anew)
+      (true, true)
     } else {
       (false, false)
     }
-    let peek_look = fn() {
-      if measure_now && was is Some(_) {
-        let (prev, mid_flight) = match (fold_goes.from, fold_goes.to) {
-          (Some(a), Some(b)) =>
-          if fold_goes.way.goes_at(at) {
-            (fold_mix(a, b, fold_goes.way.value_at(at)), true)
-          } else {
-            (b, false)
-          }
-          _ => (base_look, false)
+    let commit_peek = fn(should_move : Bool, my_gen : Int) {
+      let (prev, mid_flight) = match (fold_goes.from, fold_goes.to) {
+        (Some(a), Some(b)) =>
+        if fold_goes.way.goes_at(at) {
+          (fold_mix(a, b, fold_goes.way.value_at(at)), true)
+        } else {
+          (b, false)
         }
-        let shift = fold_peek_shift(src, at, prev, mid_flight, r.s)
-        fold_look_of(r, shift)
-      } else if r.peek {
+        _ => (base_look, false)
+      }
+      let shift = fold_peek_shift(src, at, prev, mid_flight, r.s)
+      let look = fold_look_of(r, shift)
+      guard v.alive() && peek_gen.v == my_gen && fold_goes.was == Some(cause) else { return }
+      signals::batch(fn() {
+        if should_move && !signals::untracked(fn() { wide.edge_held.get() }) {
+          fold_moves_from(at, look, r)
+        } else {
+          fold_put(look, r, at)
+        }
+      })
+    }
+    if measure_now && was is Some(w) {
+      let should_move = (w != cause || deferred_measure || peek_move_owed.v) && w.native == cause.native && !wide.edge_held.get()
+      peek_gen.v = peek_gen.v + 1
+      let my_gen = peek_gen.v
+      peek_move_owed.v = should_move
+      peek_due.v = true
+      // Defer `shown_across()` until after the outer signal flush: calling `laid_now()` inside `v.reacts` cannot run
+      // structural effects (such as `scrolls_window` mounting initial visible rows on a newly pushed chat page), which
+      // would measure an incomplete page unless an earlier unrelated layout had already mounted them.
+      // (in this shell's context: a flush's end runs in the shell in place, the first window's as a core's message comes,
+      // where fold_goes and wide are another's)
+      let owner = signals::capture_reactive_context()
+      signals::after_flush(fn() {
+        let leave = match owner { Some(enter) => enter(), None => signals::reactive_context_noop_leave }
+        if v.alive() && peek_gen.v == my_gen && fold_goes.was == Some(cause) {
+          peek_move_owed.v = false
+          peek_due.v = false
+          signals::untracked(fn() { commit_peek(should_move, my_gen) })
+        }
+        leave()
+      })
+      return
+    }
+    peek_gen.v = peek_gen.v + 1
+    peek_move_owed.v = false
+    peek_due.v = false
+    let peek_look = fn() {
+      if r.peek {
         fold_look_of(r, fold_committed_shift())
       } else {
         base_look

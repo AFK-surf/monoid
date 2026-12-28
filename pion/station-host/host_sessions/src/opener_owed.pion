@@ -16,6 +16,7 @@ import "host_runtime"
 import "host_shim"
 import "job_runs"
 import "sql_db"
+import "station_common"
 import "station_store"
 
 // Not taken by the leader's station in this long, nor in this many tries on end (a station off for a week tries again
@@ -319,14 +320,225 @@ fn owed_row_text(row : Map[String,base_codec::Json], child : String, title : Str
   opener_notice_text(name,at,field(owed,"state"),field(owed,"words"),sql_db::row_val(row,"led") is Num(n,_) && n == 1.0)
 }
 
+let TELL_FROM_AFAR_INDEX_LIST_SQL : String =
+"SELECT name, origin, \"unique\", partial FROM main.pragma_index_list('opened_chats', 'main') WHERE name = 'sqlite_autoindex_opened_chats_1'"
+
+let TELL_FROM_AFAR_INDEX_XINFO_SQL : String =
+"SELECT seqno, cid, name, \"desc\", coll FROM main.pragma_index_xinfo('sqlite_autoindex_opened_chats_1', 'main') WHERE key = 1 ORDER BY seqno ASC"
+
+let TELL_FROM_AFAR_TABLE_INFO_SQL : String =
+"SELECT name, \"notnull\" FROM main.pragma_table_info('opened_chats', 'main') WHERE name = 'child_station'"
+
+let TELL_FROM_AFAR_INDEXED_SQL : String =
+"WITH RECURSIVE " +
+"cs(s) AS (" +
+"SELECT MIN(child_station) FROM main.opened_chats INDEXED BY sqlite_autoindex_opened_chats_1 " +
+"UNION ALL " +
+"SELECT (SELECT MIN(child_station) FROM main.opened_chats INDEXED BY sqlite_autoindex_opened_chats_1 WHERE child_station > cs.s) " +
+"FROM cs WHERE cs.s IS NOT NULL" +
+"), " +
+"hit AS (" +
+"SELECT 1 AS hit_flag, o.parent_station, o.title, o.link, o.led " +
+"FROM cs CROSS JOIN main.opened_chats o INDEXED BY sqlite_autoindex_opened_chats_1 " +
+"WHERE cs.s IS NOT NULL AND o.child_station = cs.s AND o.child = ?2 AND o.parent = ?1 " +
+"ORDER BY " + job_runs::OPENED_LED_FIRST + ", o.parent_station = '' DESC, o.child_station COLLATE BINARY ASC " +
+"LIMIT 1" +
+") " +
+"SELECT h.hit_flag IS NOT NULL AS known, h.parent_station, h.title, h.link, h.led, " +
+"COALESCE((SELECT ho.ws FROM main.handed_over ho WHERE ho.session = ?1), (SELECT ho.ws FROM main.handed_over ho WHERE ho.session = ?2), ?3) AS ws " +
+"FROM (SELECT 1) LEFT JOIN hit h ON 1"
+
+let TELL_FROM_AFAR_FALLBACK_SQL : String =
+"WITH hit AS (" +
+"SELECT 1 AS hit_flag, o.parent_station, o.title, o.link, o.led " +
+"FROM main.opened_chats o " +
+"WHERE o.parent = ?1 AND o.child = ?2 " +
+"ORDER BY " + job_runs::OPENED_LED_FIRST + ", o.parent_station = '' DESC, o.child_station COLLATE BINARY ASC " +
+"LIMIT 1" +
+") " +
+"SELECT h.hit_flag IS NOT NULL AS known, h.parent_station, h.title, h.link, h.led, " +
+"COALESCE((SELECT ho.ws FROM main.handed_over ho WHERE ho.session = ?1), (SELECT ho.ws FROM main.handed_over ho WHERE ho.session = ?2), ?3) AS ws " +
+"FROM (SELECT 1) LEFT JOIN hit h ON 1"
+
+fn opener_exact_int(r : Map[String, base_codec::Json], name : String) -> Option[Int64] {
+  match sql_db::row_val(r, name) {
+    Num(d, _) => {
+      let v = d.to_int64()
+      if v.to_double() == d { Some(v) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn opener_exact_text(r : Map[String, base_codec::Json], name : String) -> Option[String] {
+  match sql_db::row_val(r, name) {
+    Str(s) => Some(s)
+    _ => None
+  }
+}
+
+fn opener_is_ws(c : Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 12 }
+
+fn opener_is_ident_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || c >= 128
+}
+
+// Reads a SQLite identifier or single-quoted string starting at `start`; returns `(unquoted, next_idx)`.
+fn opener_read_quoted(sql : String, start : Int) -> Option[(String, Int)] {
+  let n = sql.length()
+  let q = sql.code_unit_at(start)
+  let close = if q == 91 { 93 } else { q }
+  let mut i = start + 1
+  let mut out = ""
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if c == close {
+      if close != 93 && i + 1 < n && sql.code_unit_at(i + 1) == close {
+        out = out + sql.slice(i, i + 1)
+        i = i + 2
+        continue
+      }
+      return Some((out, i + 1))
+    }
+    out = out + sql.slice(i, i + 1)
+    i = i + 1
+  }
+  None
+}
+
+// Allows DDL without `COLLATE`, or where every unquoted `COLLATE` clause specifies `BINARY` (case-insensitive).
+// Rejects SQL comments outside string literals and `U+FEFF` (BOM, treated as whitespace by SQLite).
+fn opened_chats_sql_collations_ok(sql : String) -> Bool {
+  if sql.contains("\u{feff}") { return false }
+  let n = sql.length()
+  let mut i = 0
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if opener_is_ws(c) { i = i + 1; continue }
+    if c == 45 && i + 1 < n && sql.code_unit_at(i + 1) == 45 { return false }
+    if c == 47 && i + 1 < n && sql.code_unit_at(i + 1) == 42 { return false }
+    if c == 39 || c == 34 || c == 96 || c == 91 {
+      match opener_read_quoted(sql, i) {
+        Some((_, next)) => { i = next; continue }
+        None => return false
+      }
+    }
+    if opener_is_ident_char(c) {
+      let start = i
+      while i < n && opener_is_ident_char(sql.code_unit_at(i)) { i = i + 1 }
+      if station_common::ascii_lower(sql.slice(start, i)) == "collate" {
+        while i < n && opener_is_ws(sql.code_unit_at(i)) { i = i + 1 }
+        if i >= n { return false }
+        let nc = sql.code_unit_at(i)
+        let (name, next) = if nc == 34 || nc == 39 || nc == 96 || nc == 91 {
+          match opener_read_quoted(sql, i) {
+            Some(pair) => pair
+            None => return false
+          }
+        } else if opener_is_ident_char(nc) {
+          let s2 = i
+          let mut j = i
+          while j < n && opener_is_ident_char(sql.code_unit_at(j)) { j = j + 1 }
+          (sql.slice(s2, j), j)
+        } else {
+          return false
+        }
+        if station_common::ascii_lower(name) != "binary" { return false }
+        i = next
+      }
+      continue
+    }
+    i = i + 1
+  }
+  true
+}
+
+fn opener_index_col_ok(r : Map[String, base_codec::Json], seqno : Int64, col_name : String) -> Bool {
+  if opener_exact_int(r, "seqno") != Some(seqno) { return false }
+  match opener_exact_int(r, "cid") { Some(c) if c >= 0L => (); _ => return false }
+  if opener_exact_text(r, "name") != Some(col_name) { return false }
+  if opener_exact_int(r, "desc") != Some(0L) { return false }
+  match opener_exact_text(r, "coll") {
+    Some(c) => station_common::ascii_lower(c) == "binary"
+    None => false
+  }
+}
+
+/// Verifies `main.opened_chats` has a non-partial `PRIMARY KEY (child_station, child)` autoindex
+/// (`sqlite_autoindex_opened_chats_1`) with `BINARY` collation and `child_station NOT NULL`.
+fn opened_chats_index_ok(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let list_rows = db.all(TELL_FROM_AFAR_INDEX_LIST_SQL, [])?
+  if list_rows.length() != 1 { return Ok(false) }
+  let lr = list_rows[0]
+  if opener_exact_text(lr, "name") != Some("sqlite_autoindex_opened_chats_1") ||
+  opener_exact_text(lr, "origin") != Some("pk") ||
+  opener_exact_int(lr, "unique") != Some(1L) ||
+  opener_exact_int(lr, "partial") != Some(0L) {
+    return Ok(false)
+  }
+  let col_rows = db.all(TELL_FROM_AFAR_TABLE_INFO_SQL, [])?
+  if col_rows.length() != 1 { return Ok(false) }
+  let cr = col_rows[0]
+  if opener_exact_text(cr, "name") != Some("child_station") ||
+  opener_exact_int(cr, "notnull") != Some(1L) {
+    return Ok(false)
+  }
+  match db.sqlite_master_sql("table", "opened_chats")? {
+    Some(s) if s != "" && opened_chats_sql_collations_ok(s) => ()
+    _ => return Ok(false)
+  }
+  let xinfo_rows = db.all(TELL_FROM_AFAR_INDEX_XINFO_SQL, [])?
+  Ok(
+    xinfo_rows.length() == 2 &&
+    opener_index_col_ok(xinfo_rows[0], 0L, "child_station") &&
+    opener_index_col_ok(xinfo_rows[1], 1L, "child"),
+  )
+}
+
+fn opener_is_index_hint_error(msg : String) -> Bool {
+  let raw = station_common::ascii_lower(msg.trim())
+  let low = if raw.starts_with("sqlite: ") { raw.slice(8, raw.length()) } else { raw }
+  low.starts_with("no such index:") || low.starts_with("cannot use index:") || low == "no query solution"
+}
+
+fn tell_from_afar_lookup_with(
+  db : sql_db::Db,
+  parent : String,
+  child : String,
+  home : String,
+  indexed_sql : String,
+  fallback_sql : String,
+  use_indexed~ : Option[Bool] = None,
+) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let params = [base_codec::json_str(parent), base_codec::json_str(child), base_codec::json_str(home)]
+  let allow_indexed = match use_indexed {
+    Some(v) => v
+    None => opened_chats_index_ok(db)?
+  }
+  if allow_indexed {
+    match db.first(indexed_sql, params) {
+      Ok(r) => return Ok(r)
+      Err(e) => if !opener_is_index_hint_error(e.message) { return Err(e) }
+    }
+  }
+  db.first(fallback_sql, params)
+}
+
+fn tell_from_afar_lookup(
+  db : sql_db::Db,
+  parent : String,
+  child : String,
+  home : String,
+) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  tell_from_afar_lookup_with(db, parent, child, home, TELL_FROM_AFAR_INDEXED_SQL, TELL_FROM_AFAR_FALLBACK_SQL)
+}
+
 // Of a chat that is not on this station (or no more), or that no row here is of: its leader told here, or where it went. True:
 // that station is asked to take one.
 fn Remoting::tell_from_afar(self : Remoting, parent : String, child : String, again : Bool) -> Bool {
   let home = field(self.cloud_state(),"workspace")
   // (as its leader's own row says it, where there are several)
-  let row = match self.db.first("SELECT o.parent IS NOT NULL AS known,o.parent_station,o.title,o.link,o.led,COALESCE((SELECT h.ws FROM handed_over h WHERE h.session=?1),(SELECT h.ws FROM handed_over h WHERE h.session=?2),?3) AS ws FROM (SELECT 1) LEFT JOIN opened_chats o ON o.parent=?1 AND o.child=?2 ORDER BY "+job_runs::OPENED_LED_FIRST+",o.parent_station='' DESC LIMIT 1",[
-    base_codec::json_str(parent),base_codec::json_str(child),base_codec::json_str(home),
-  ]) {
+  let row = match tell_from_afar_lookup(self.db,parent,child,home) {
     Ok(Some(r)) => r
     _ => return false
   }

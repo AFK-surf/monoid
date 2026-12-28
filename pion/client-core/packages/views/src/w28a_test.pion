@@ -29,22 +29,32 @@ test "w28a: list_workspace_stations_merged empty station table, live merge & Gat
       }
       let sql_s = j_str(args, "sql")
       let params = j_arr(args, "params")
-      if sql_s == store::sql_station_doc_by_kind() {
-        let rows = base_codec::json_arr([
-          base_codec::json_arr([
-            base_codec::json_str("ws-1/st-b"),
-            base_codec::json_str("overview"),
-            base_codec::json_str("{\"id\":\"st-b\",\"name\":\"Beta Live\",\"online\":true,\"version\":\"0.1.9999\"}"),
-            base_codec::json_int64(1000L),
-          ]),
-          base_codec::json_arr([
-            base_codec::json_str("ws-10/st-z"),
-            base_codec::json_str("overview"),
-            base_codec::json_str("{\"id\":\"st-z\",\"name\":\"Zeta Live\",\"online\":true}"),
-            base_codec::json_int64(1000L),
-          ]),
-        ])
-        return shell::AskResult::Ok(rows)
+      if sql_s == store::sql_station_doc_by_kind() || sql_s == store::sql_station_doc_by_ws_kind() {
+        let all_rows = [
+          ("ws-1/st-b", "overview", "{\"id\":\"st-b\",\"name\":\"Beta Live\",\"online\":true,\"version\":\"0.1.9999\"}"),
+          ("ws-10/st-z", "overview", "{\"id\":\"st-z\",\"name\":\"Zeta Live\",\"online\":true}"),
+        ]
+        let out : Array[base_codec::Json] = []
+        let ranged = sql_s == store::sql_station_doc_by_ws_kind()
+        let pstr = fn(idx : Int) -> String {
+          if params.length() > idx {
+            match params[idx] { base_codec::Json::Str(v) => v; _ => "" }
+          } else {
+            ""
+          }
+        }
+        let want_kind = if ranged { pstr(2) } else { pstr(0) }
+        for item in all_rows {
+          if item.1 == want_kind && (!ranged || (item.0 >= pstr(0) && item.0 < pstr(1))) {
+            out.push(base_codec::json_arr([
+              base_codec::json_str(item.0),
+              base_codec::json_str(item.1),
+              base_codec::json_str(item.2),
+              base_codec::json_int64(1000L),
+            ]))
+          }
+        }
+        return shell::AskResult::Ok(base_codec::json_arr(out))
       }
       if sql_s == store::sql_workspace_one() {
         let ws = if params.length() > 0 {

@@ -661,6 +661,10 @@ fn session_file_read(
   action : String,
   query : String,
 ) -> Option[host_http::Reply] {
+  match ask {
+    FileAsk::Member(ma) if ma.viewer.no_download => return Some(no_download_reply())
+    _ => ()
+  }
   let params = http::query_params(query)
   let raw_thumb = params.get("thumb").unwrap_or("")
   let thumb = if raw_thumb == "1" || raw_thumb == "2" { raw_thumb } else { "" }

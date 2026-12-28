@@ -54,7 +54,7 @@ test "progress settings are a person's own, merged by rev, their email kept lowe
   let dir = scratch("progress")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
-  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: " Alice@Example.com ", name: "A", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "s1", email: " Alice@Example.com ", name: "A", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   debug_assert(progress_prefs(db, ev, sask(v, "GET", "")).body == "{\"progress\":null}", "none before any")
   let r = progress_prefs(db, ev, sask(v, "PUT", "{\"progress\":{\"minutes\":4,\"strength\":\"require\",\"rev\":1,\"at\":0}}"))
   debug_assert(r.status == 400 && error_of(r) == "progress: minutes is 5 to 1440", "too short")
@@ -78,7 +78,7 @@ test "reply suggestion settings are a person's own, merged by rev and at, opting
   let dir = scratch("reply-suggest")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
-  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "L", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "s1", email: "lin@example.com", name: "L", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   debug_assert(reply_suggest_prefs(db, ev, sask(v, "GET", "")).body == "{\"replySuggest\":null}", "none before any")
   let bad = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":\"no\",\"rev\":1,\"at\":0}}"))
   debug_assert(bad.status == 400 && error_of(bad) == "replySuggest: enabled is a boolean", "bad bool")

@@ -103,7 +103,11 @@ fn Plane::hub_duplex_open(
 ) -> Unit {
   match authorize_member_duplex(kind, viewer, meta.method, full_path) {
     Err((status, msg)) => {
-      let err_body = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
+      let err_body = if status == 403 && msg == NO_DOWNLOAD_ERROR {
+        NO_DOWNLOAD_BODY
+      } else {
+        base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
+      }
       self.hub_res(id, priority, status, "application/json", err_body.to_bytes(), true, early=true)
       return
     }

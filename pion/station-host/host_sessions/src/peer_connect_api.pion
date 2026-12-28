@@ -237,6 +237,23 @@ fn resolve_api_connect(
     if owned.length() > 0 {
       return Ok(ApiConnect::{id:owned[0].id,station:"",plane:None})
     }
+    let shared = shared_feishu_connects(data, want_ws, home_ws)
+    if shared.length() == 1 {
+      let s = shared[0]
+      if s.station == "" {
+        return Ok(ApiConnect::{id:s.id,station:"",plane:None})
+      }
+      if plane.is_none() {
+        return Err(if s.station == station_mesh::HUB_PEER { "The workspace Hub is unavailable" } else { "station mesh unavailable" })
+      }
+      return Ok(ApiConnect::{id:s.id,station:s.station,plane})
+    }
+    if shared.length() > 1 {
+      let ids : Array[String] = []
+      for s in shared { ids.push(s.id) }
+      ids.sort()
+      return Err("Multiple shared Feishu bots are available (" + ids.join(", ") + "); pass `to` for a joined Feishu conversation, or ask a workspace admin to bind the right Feishu connect.")
+    }
     return Err(OWN_FEISHU_REFUSAL)
   }
   match host_connects::find_connect_cfg_in_data(data, if is_slack { "slack" } else { "feishu" }, wanted, want_ws, home_ws) {

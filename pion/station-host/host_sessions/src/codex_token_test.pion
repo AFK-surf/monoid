@@ -232,6 +232,7 @@ test "codex_token: ProfileDoor::route enforces 403/404/400/409 and allows consol
   let mk = fn(path : String, role : String, ws : String) -> host_mesh::MemberAsk {
     let viewer = host_mesh::Viewer::{
       managed_by_org: false, org_mode: "",
+      no_download: false,
       sub: "u1", email: "lin@example.com", name: "Lin", role: role,
       workspace: ws, device: "d1", home: true, lock_base: None, lock_proof: None,
     }

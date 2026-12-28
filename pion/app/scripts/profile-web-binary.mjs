@@ -97,6 +97,18 @@ function stackSlot(text, pos) {
   return /^\(i64\.const (\d+)\)/.exec(text.slice(afterExpression(text, pos)))?.[1];
 }
 
+function callArgs(text, pos) {
+  const args = [];
+  while (pos < text.length) {
+    while (text[pos] === " ") pos++;
+    if (text[pos] !== "(") break;
+    const end = afterExpression(text, pos);
+    args.push(text.slice(pos, end));
+    pos = end;
+  }
+  return args;
+}
+
 // Start with measured functions, short table leaves and short host bridges.
 // A bridge can make just one direct call, to an import. Keep walking direct
 // calls and tagged closure references until every target within the size limit
@@ -114,14 +126,37 @@ export function smallBranches(wat, measured, sizes) {
   // Binaryen gives stripped functions decimal names in code section order.
   const bodies = [];
   const constructors = new Set();
+  const allocators = new Set();
   for (const header of wat.matchAll(/\(func \$(\d+) \(type /g)) {
     const id = Number(header[1]);
     assert.equal(id, bodies.length, "Unexpected Binaryen function order");
     const body = wat.slice(header.index, afterExpression(wat, header.index));
     bodies.push(body);
     if (body.includes(stackClosure)) constructors.add(id);
+    if (body.length < 1500 && /\(param \$0 i32\)\(param \$1 i64\)/.test(body) &&
+        /\(i32\.and\(local\.get \$0\)\(i32\.const 15\)\)/.test(body)) {
+      allocators.add(id);
+    }
   }
   assert.equal(bodies.length, sizes.length, "Unexpected Binaryen function names");
+  // wasm-opt can outline a closure allocation behind a helper whose tag and slot
+  // parameters are reordered, so match the forwarded positions rather than call syntax.
+  const wrappers = new Map();
+  for (let id = 0; id < bodies.length; id++) {
+    const body = bodies[id];
+    if (body.length > 600) continue;
+    const paramBlock = /^\(func \$\d+ \(type \$\d+\)((?:\(param \$\w+ (?:i32|i64|f32|f64)\))+)/.exec(body)?.[1];
+    if (!paramBlock) continue;
+    const params = [...paramBlock.matchAll(/\(param \$(\w+) (i32|i64|f32|f64)\)/g)].map(m => ({ name: m[1], type: m[2] }));
+    for (const match of body.matchAll(/\(call \$(\d+)\(local\.get \$(\w+)\)\(local\.get \$(\w+)\)/g)) {
+      if (!allocators.has(Number(match[1]))) continue;
+      const tagPos = params.findIndex(p => p.name === match[2] && p.type === "i32");
+      const slotPos = params.findIndex(p => p.name === match[3] && p.type === "i64");
+      if (tagPos < 0 || slotPos < 0) continue;
+      if (!wrappers.has(id)) wrappers.set(id, []);
+      wrappers.get(id).push({ tagPos, slotPos });
+    }
+  }
   const hot = new Set(measured);
   for (const id of table) {
     if (id === undefined || sizes[id] > 64) continue;
@@ -138,6 +173,18 @@ export function smallBranches(wat, measured, sizes) {
       if (constructors.has(target)) {
         const closure = table[stackSlot(text, call.index + call[0].length)];
         if (sizes[closure] <= maxBodyBytes) hot.add(closure);
+      }
+      const forwarded = wrappers.get(target);
+      if (forwarded) {
+        const args = callArgs(text, call.index + call[0].length);
+        for (const { tagPos, slotPos } of forwarded) {
+          const tag = /^\(i32\.const (\d+)\)$/.exec(args[tagPos] ?? "")?.[1];
+          const slot = /^\(i64\.const (\d+)\)$/.exec(args[slotPos] ?? "")?.[1];
+          if (tag !== undefined && slot !== undefined && (Number(tag) & 31) === 6) {
+            const closure = table[Number(slot)];
+            if (closure !== undefined && sizes[closure] <= maxBodyBytes) hot.add(closure);
+          }
+        }
       }
     }
     // A tagged constructor can take two consecutive table slots. Stop at

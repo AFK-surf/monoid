@@ -1,0 +1,213 @@
+// Wave 10H-2 regression test: a chunk or attachment that one partial head claimed and the next head
+// released has left the catalog and S3. A later head that names it again must re-upload it, never
+// claim it from `vp.step.present` or `proven`: `live_publish` would otherwise succeed for a head
+// that cannot be restored.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+struct W10h2RelRun {
+  name : String
+  small : Bool
+  // pages split as on a large station, with another writer's commit in an unrelated page before A is named again
+  split : Bool
+  // (with split) keep only parts whose leaf holds other rows, as on a large station: an emptied leaf leaves `pages`
+  shared_leaf : Bool
+  // raw attachments, not transcript chunks
+  attached : Bool
+  // after the head is complete: 0 nothing more, 1 one more head without a receipt, 2 one more head with it
+  after : Int
+}
+
+struct W10h2RelEnd {
+  trace : String
+  back : String
+  sweep : String
+}
+
+fn w10h2_rel_state(client : station_replica::S3Client, rig : LpuRig, vp : LiveVerifiedPacks, a : String, what : String) -> String {
+  let cat = lpu_open(client)
+  let view = live_ok(LiveView::new(client, "w1", ORIGIN, cat))
+  let heads = live_ok(view.all_heads())
+  let mut said = "[" + what + "] no head"
+  let mut held = false
+  if let Some(h) = heads.get(GEN) {
+    let tf = h.head.transcript_files.unwrap_or(Map::new())
+    held = tf.contains(a) || h.meta.contains(a)
+    said = "[" + what + "] head to=" + h.head.to.to_string() + " partial=" + h.head.partial.to_string() + " claims=" + (tf.length() + h.meta.length()).to_string()
+  }
+  if a == "" { return said }
+  let c = live_ok(cat.get("c:" + a))
+  let f = live_ok(cat.get("f:" + a))
+  let body = match c {
+    None => "none"
+    Some(rel) => if rel == "b:s:" + a {
+      match cat.read_small(rel) { Ok(_) => "bundled,readable"; Err(e) => "bundled,UNREADABLE(" + e + ")" }
+    } else {
+      match live_key(cat, "cas", rel) {
+        Ok(k) => if rig.bucket.objects_in(rig.target.bucket).contains(k) { "object,there" } else { "object,GONE" }
+        Err(e) => "bad(" + e + ")"
+      }
+    }
+  }
+  let index = match live_check_stored_refs(cat, view.refs(heads).stored) { Ok(_) => "ok"; Err(e) => "ERR(" + e + ")" }
+  let b = cat.bucket("c:" + a)
+  let leaf = "leaf=" + b + "/" + live_ok(cat.page(b)).length().to_string() + "rows" + (if live_step_page_same(cat, vp.step.pages, "c:" + a) { "/same-as-cache" } else { "/not-as-cache" })
+  said + " claims_A=" + held.to_string() + " f:A=" + f.unwrap_or("none") + " c:A=" + body + " cache_has_A=" + vp.step.present.contains(a).to_string() + " index=" + index + " " + leaf
+}
+
+fn w10h2_rel_claimed(client : station_replica::S3Client) -> Array[String] {
+  let view = live_ok(LiveView::new(client, "w1", ORIGIN, lpu_open(client)))
+  let out : Array[String] = []
+  if let Some(h) = live_ok(view.all_heads()).get(GEN) {
+    for x in h.head.transcript_files.unwrap_or(Map::new()).keys() { out.push(x) }
+    for x in h.meta.keys() { out.push(x) }
+  }
+  out
+}
+
+fn w10h2_rel_raw_part(rig : LpuRig, what : String) -> (String, Int64) {
+  let hex = StringBuilder::new()
+  for j in 0..<256 { hex.write_string(crypto::sha256_hex((what + " " + j.to_string()).to_bytes())) }
+  let bytes = base_codec::hex_decode(hex.to_string()).unwrap_or(Bytes::new(0))
+  let (m, _) = cas_pack(bytes)
+  debug_assert(bytes.length() == 8192 && m.codec == "raw" && m.stored_sha256 == m.orig_sha256, "a raw attachment")
+  let path = rig.root + "/" + m.orig_sha256
+  debug_assert(station_sys::write_file_atomic(path, bytes), "write attachment")
+  rig.paths.set(m.orig_sha256, path)
+  (m.orig_sha256, 8192L)
+}
+
+fn w10h2_rel_drop_heads(rig : LpuRig, cat : Catalog) -> Unit {
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  let gone : Array[String] = []
+  for k in objs.keys() { if k.contains("/head/") { gone.push(k) } }
+  for k in gone { let _ = objs.remove(k) }
+  for pair in live_ok(cat.entries("h:")) { live_ok(cat.set(pair.0, None)) }
+  for pair in live_ok(cat.entries("f:")) { live_ok(cat.set(pair.0, None)) }
+  live_ok(cat.commit([], 1700000002000L))
+}
+
+fn w10h2_rel_run(run : W10h2RelRun) -> W10h2RelEnd {
+  let rig = LpuRig::new(run.name)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let open_cat = fn() { lpu_open(level.client) }
+  let mut pin_box = W10dPinBox::{ pin: None }
+  if run.split {
+    let _ = w10g_seed_two_packs(rig, level, open_cat, 60)
+    w10h2_rel_drop_heads(rig, open_cat())
+    pin_box = W10dPinBox::from_client(level.client)
+  }
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let vp = LiveVerifiedPacks::new()
+  let all : Map[String, Int64] = Map::new()
+  let first = if run.shared_leaf { Some(open_cat()) } else { None }
+  for i in 0..<400 {
+    if all.length() == 7 { break }
+    let mut h = ""
+    let mut size = 0L
+    if run.attached {
+      let (x, n) = w10h2_rel_raw_part(rig, run.name + " " + i.to_string())
+      h = x
+      size = n
+    } else {
+      let one = rig.parts(run.name + " " + i.to_string(), 1, small=run.small)
+      for x in one.keys() { h = x; size = one[x] }
+    }
+    if let Some(cat) = first { if !cat.pages.contains(cat.bucket("c:" + h)) { continue } }
+    all.set(h, size)
+  }
+  debug_assert(all.length() == 7, "seven parts")
+  let trace = StringBuilder::new()
+  let none : Map[String, Int64] = Map::new()
+  let head_of = fn(to : Int64, files : Map[String, Int64]) -> station_replica::Head {
+    if run.attached { lps_head(to, files, none) } else { lps_head(to, none, files) }
+  }
+  let mut a = ""
+  // one step of one head: it sends one file, commits, then yields to the newer head
+  let step = fn(to : Int64, files : Map[String, Int64], at : Int64, what : String) -> Unit {
+    let ss = S3StepStats::new()
+    match live_publish(level, rig.root, head_of(to, files), open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+      step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { at },
+      step_stats=Some(ss)) {
+      Err(e) if e == LIVE_STEP_YIELDED => ()
+      Ok(n) => panic(what + " expected a yield, got Ok(" + n.to_string() + ")\n" + trace.to_string())
+      Err(e) => panic(what + " failed: " + e + "\n" + trace.to_string())
+    }
+    trace.write_string(w10h2_rel_state(level.client, rig, vp, a, what) + " reuse=" + ss.step_reuse + " sent=" + ss.uploaded_chunks.to_string() + "\n")
+  }
+  if !run.attached { step(10L, all, 1000L, "1 chats alone") }
+  step(11L, all, 2000L, "2 sends the first file, A")
+  let claimed = w10h2_rel_claimed(level.client)
+  debug_assert(claimed.length() == 1, "one file is claimed after step 2\n" + trace.to_string())
+  a = claimed[0]
+  trace.write_string(w10h2_rel_state(level.client, rig, vp, a, "2 again") + "\n")
+  debug_assert(live_ok(open_cat().get("c:" + a)).is_some() && vp.step.present.contains(a), "A is in the catalog and in vp.step\n" + trace.to_string())
+  let rest = all.copy()
+  let _ = rest.remove(a)
+  step(12L, rest, 3000L, "3 head without A")
+  debug_assert(live_ok(open_cat().get("c:" + a)).is_none(), "the head without A let it go\n" + trace.to_string())
+  debug_assert(!vp.step.present.contains(a), "released A must not stay in vp.step.present\n" + trace.to_string())
+  if run.split {
+    let cat = open_cat()
+    let mut other = ""
+    for b in cat.pages.keys() { if b.starts_with("B") && b != cat.bucket("c:" + a) { other = b; break } }
+    let _ = w10f_commit_marker_in_bucket(rig.target, base_send, cat, other, run.name + "-other", 1700000010000L, pin_box=Some(pin_box))
+  }
+  step(13L, all, 4000L, "4 A named again")
+  let receipt : Array[LiveReceipt] = []
+  let finish = fn(head : station_replica::Head, prior : Option[LiveReceipt], at : Int64, what : String) -> Unit {
+    let ss = S3StepStats::new()
+    let last = live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, prior, "stamp", fn(r) { receipt.push(r) },
+      step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false }, verified_packs=Some(vp), now_mono_ms=fn() { at },
+      step_stats=Some(ss))
+    let said = match last { Ok(n) => "Ok(missing=" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+    trace.write_string(w10h2_rel_state(level.client, rig, vp, a, what) + " reuse=" + ss.step_reuse + " sent=" + ss.uploaded_chunks.to_string() + " live_publish=" + said + "\n")
+  }
+  finish(head_of(13L, all), None, 5000L, "5 completes")
+  if run.after > 0 {
+    debug_assert(receipt.length() == 1, "the complete head left a receipt")
+    let next = "0000000003-0000000004-8da28525.ndjson.zst"
+    debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + next, "log".to_bytes()), "the next batch")
+    let grown = station_replica::Head::{ ..head_of(14L, all), batches: [S3_BATCH, next] }
+    finish(grown, if run.after == 2 { Some(receipt[0]) } else { None }, 6000L, if run.after == 2 { "6 next head, with the receipt" } else { "6 next head, no receipt" })
+  }
+  let back = match live_restore(level.client, "w1", ORIGIN, GEN) {
+    Ok((view, held)) => match view.read(held, "", a) {
+      Ok(Some(b)) => if crypto::sha256_hex(b) == a { "restored" } else { "wrong bytes" }
+      Ok(None) => "missing"
+      Err(e) => "error: " + e
+    }
+    Err(e) => "no restore: " + e
+  }
+  let sweep = match open_cat().sweep(1700000100000L) { Ok(_) => "ok"; Err(e) => "error: " + e }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+  W10h2RelEnd::{ trace: trace.to_string(), back: back, sweep: sweep }
+}
+
+fn w10h2_rel_contract(w : World, run : W10h2RelRun) -> Unit {
+  station_sys::set_world(w)
+  let end = w10h2_rel_run(run)
+  debug_assert(end.back == "restored" && end.sweep == "ok",
+    "restoring A: " + end.back + "; the round of letting go: " + end.sweep + "\n" + end.trace)
+}
+
+test "s3_wave10h2 release return: a chunk of its own object let go and named again is sent again" (w : World) {
+  w10h2_rel_contract(w, W10h2RelRun::{ name: "w10h2-rel-own", small: false, split: false, shared_leaf: false, attached: false, after: 0 })
+}
+
+test "s3_wave10h2 release return: a bundled chunk let go and named again is sent again" (w : World) {
+  w10h2_rel_contract(w, W10h2RelRun::{ name: "w10h2-rel-small", small: true, split: false, shared_leaf: false, attached: false, after: 0 })
+}
+
+test "s3_wave10h2 release return: the same on a split index with another writer between (hit:partial)" (w : World) {
+  w10h2_rel_contract(w, W10h2RelRun::{ name: "w10h2-rel-split", small: false, split: true, shared_leaf: true, attached: false, after: 0 })
+}
+
+test "s3_wave10h2 release return: a raw attachment let go and named again is sent again" (w : World) {
+  w10h2_rel_contract(w, W10h2RelRun::{ name: "w10h2-rel-file", small: true, split: false, shared_leaf: false, attached: true, after: 0 })
+}

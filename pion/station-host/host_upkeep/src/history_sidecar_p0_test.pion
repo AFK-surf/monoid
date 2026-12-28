@@ -45,7 +45,7 @@ fn hssc_assert_foreign_db_untouched(db_path : String, main_db : String, label : 
 test "history_sidecar_p0: codex multi-subcall exec 31+3 split preserves ReadState and exact index 37" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("codex-split")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
   let fp = dir + "/codex.jsonl"
@@ -96,7 +96,7 @@ test "history_sidecar_p0: codex multi-subcall exec 31+3 split preserves ReadStat
 test "history_sidecar_p0: precomputed_lookup provenance catches background advance & mismatches" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("prov")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
   let f0 = dir + "/s0.jsonl"
@@ -158,7 +158,7 @@ test "history_sidecar_p0: precomputed_lookup provenance catches background advan
 test "history_sidecar_p0: 10 KiB middle rewrite strict prefix_crc vs trust_append_only & 2s racy window" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("prefix-racy")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
   let fp = dir + "/mid10k.jsonl"
@@ -214,7 +214,7 @@ test "history_sidecar_p0: 10 KiB middle rewrite strict prefix_crc vs trust_appen
 test "history_sidecar_p0: non-NotFound open error (EMFILE), unterminated EOF tail, and zero-hit zst" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("open-eof-zst")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
 
@@ -399,7 +399,7 @@ test "history_sidecar_p0: writer isolation, strict DDL foreign DB rejection, con
 test "history_sidecar_p0: unarchive race, racy skip, status overflow, trust downgrade, live tamper & seal" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("v4-guards")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
 
@@ -802,7 +802,7 @@ test "history_sidecar_p0: v4 integrity_check partial index, dup paths, truncate-
   pw.close()
   hssc_sh([
     "-c",
-    "python3 -c 'import sqlite3,struct,sys,zlib\nM=0xFFFFFFFFFFFFFFFF\ndef s64(x): x&=M; return x-(1<<64) if x&(1<<63) else x\ndef mix64(v):\n x=v&M\n x=((x^(x>>30))*0x5851F42D4C957F2D)&M\n x=((x^(x>>27))*0x2545F4914F6CDD1D)&M\n return s64(x^(x>>31))\ndef sh(seed,s):\n b=s.encode(); h=mix64(seed^len(b)); i=0\n while i+8<=len(b): h=mix64(h^struct.unpack_from(\"<Q\",b,i)[0]); i+=8\n t=0; shf=0\n while i<len(b): t|=b[i]<<shf; shf+=8; i+=1\n return mix64(h^t^0x9E3779B97F4A7C15)\ndef fhash(r):\n fid,path,rt,iz,dev,ino,isz,osz,mm,mn,cm,cn,hc,tc,pc,te,ers,tl,st,cg,ua=r\n h=mix64(fid^0x6A09E667F3BCC908)\n h=mix64(h^sh(0xBB67AE8584CAA73B,path))\n h=mix64(h^sh(0x3C6EF372FE94F82B,rt))\n h=mix64(h^(1 if iz else 0)^0xA54FF53A5F1D36F1)\n h=mix64(h^dev^0x4F1BBCDCBFA53E0A)\n h=mix64(h^ino^0x510E527FADE682D1)\n h=mix64(h^isz^0x9B05688C2B3E6C1F)\n h=mix64(h^osz^0x6C62272E07BB0142)\n h=mix64(h^mm^(mn<<32))\n h=mix64(h^cm^(cn<<32))\n h=mix64(h^hc^0x1F83D9ABFB41BD6B)\n h=mix64(h^tc^0x5BE0CD19137E2179)\n h=mix64(h^pc^0x3A39CE37198964C3)\n h=mix64(h^te^0x243F6A8885A308D3)\n h=mix64(h^sh(0x13198A2E03707344,ers))\n h=mix64(h^tl^0x85EBCA6B27D4EB4F)\n h=mix64(h^st^0xA4093822299F31D0)\n h=mix64(h^cg^0xD1B54A32D192ED03)\n return mix64(h^ua^0x082EFA98EC4E6C89)\ndef crc_str(c,s):\n b=s.encode(); c=zlib.crc32(struct.pack(\"<I\",len(b)),c); return zlib.crc32(b,c)\nc=sqlite3.connect(sys.argv[1])\ncols=\"fid,path,runtime,is_zst,dev,ino,indexed_size,observed_size,mtime_ms,mtime_nsec,ctime_ms,ctime_nsec,head_crc,tail_crc,prefix_crc,total_entries,end_read_state,trust_level,status,commit_gen,updated_at\"\nrow=list(c.execute(\"SELECT \"+cols+\" FROM files\").fetchone())\nold_h=fhash(row); row[18]=1; new_h=fhash(row)\nc.execute(\"UPDATE files SET status=1 WHERE fid=?\",(row[0],))\nm=dict(c.execute(\"SELECT key,value FROM meta\").fetchall())\nm[\"files_xor\"]=str(s64(int(m[\"files_xor\"])^old_h^new_h))\ncrc=0\nfor k in [\"format_version\",\"parser_tag\",\"commit_gen\",\"ready\",\"next_fid\",\"next_bid\",\"sealed_max_chunk\",\"files_count\",\"files_xor\",\"blocks_count\",\"blocks_xor\",\"postings_count\",\"postings_xor\",\"active_postings_count\",\"active_postings_xor\"]:\n if k==\"format_version\": crc=crc_str(crc,\"history-sidecar-meta-v1\")\n crc=crc_str(crc,m[k])\nm[\"meta_crc\"]=str(crc&0xFFFFFFFF)\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"files_xor\"],\"files_xor\"))\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"meta_crc\"],\"meta_crc\"))\nc.commit(); c.close()' \"$1\"",
+    "python3 -c 'import sqlite3,struct,sys,zlib\nM=0xFFFFFFFFFFFFFFFF\ndef s64(x): x&=M; return x-(1<<64) if x&(1<<63) else x\ndef mix64(v):\n x=v&M\n x=((x^(x>>30))*0x5851F42D4C957F2D)&M\n x=((x^(x>>27))*0x2545F4914F6CDD1D)&M\n return s64(x^(x>>31))\ndef sh(seed,s):\n b=s.encode(); h=mix64(seed^len(b)); i=0\n while i+8<=len(b): h=mix64(h^struct.unpack_from(\"<Q\",b,i)[0]); i+=8\n t=0; shf=0\n while i<len(b): t|=b[i]<<shf; shf+=8; i+=1\n return mix64(h^t^0x9E3779B97F4A7C15)\ndef fhash(r):\n fid,path,rt,iz,dev,ino,isz,osz,mm,mn,cm,cn,hc,tc,pc,te,ers,tl,st,cg,ua=r\n h=mix64(fid^0x6A09E667F3BCC908)\n h=mix64(h^sh(0xBB67AE8584CAA73B,path))\n h=mix64(h^sh(0x3C6EF372FE94F82B,rt))\n h=mix64(h^(1 if iz else 0)^0xA54FF53A5F1D36F1)\n h=mix64(h^dev^0x4F1BBCDCBFA53E0A)\n h=mix64(h^ino^0x510E527FADE682D1)\n h=mix64(h^isz^0x9B05688C2B3E6C1F)\n h=mix64(h^osz^0x6C62272E07BB0142)\n h=mix64(h^mm^(mn<<32))\n h=mix64(h^cm^(cn<<32))\n h=mix64(h^hc^0x1F83D9ABFB41BD6B)\n h=mix64(h^tc^0x5BE0CD19137E2179)\n h=mix64(h^pc^0x3A39CE37198964C3)\n h=mix64(h^te^0x243F6A8885A308D3)\n h=mix64(h^sh(0x13198A2E03707344,ers))\n h=mix64(h^tl^0x85EBCA6B27D4EB4F)\n h=mix64(h^st^0xA4093822299F31D0)\n h=mix64(h^cg^0xD1B54A32D192ED03)\n return mix64(h^ua^0x082EFA98EC4E6C89)\ndef crc_str(c,s):\n b=s.encode(); c=zlib.crc32(struct.pack(\"<I\",len(b)),c); return zlib.crc32(b,c)\nc=sqlite3.connect(sys.argv[1])\ncols=\"fid,path,runtime,is_zst,dev,ino,indexed_size,observed_size,mtime_ms,mtime_nsec,ctime_ms,ctime_nsec,head_crc,tail_crc,prefix_crc,total_entries,end_read_state,trust_level,status,commit_gen,updated_at\"\nrow=list(c.execute(\"SELECT \"+cols+\" FROM files\").fetchone())\nold_h=fhash(row); row[18]=1; new_h=fhash(row)\nc.execute(\"UPDATE files SET status=1 WHERE fid=?\",(row[0],))\nm=dict(c.execute(\"SELECT key,value FROM meta\").fetchall())\nm[\"files_xor\"]=str(s64(int(m[\"files_xor\"])^old_h^new_h))\ncrc=0\nfor k in [\"format_version\",\"parser_tag\",\"commit_gen\",\"ready\",\"next_fid\",\"next_bid\",\"sealed_max_chunk\",\"files_count\",\"files_xor\",\"blocks_count\",\"blocks_xor\",\"postings_count\",\"postings_xor\",\"active_postings_count\",\"active_postings_xor\"]:\n if k==\"format_version\": crc=crc_str(crc,\"history-sidecar-meta-v2\")\n crc=crc_str(crc,m[k])\nm[\"meta_crc\"]=str(crc&0xFFFFFFFF)\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"files_xor\"],\"files_xor\"))\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"meta_crc\"],\"meta_crc\"))\nc.commit(); c.close()' \"$1\"",
     "_",
     st_db,
   ], "flip file row to valid status=1 staged state")
@@ -1001,7 +1001,7 @@ test "history_sidecar_p0: v6 checkpoint, trusted commits, cancel, truncate recov
   ptw0.close()
   hssc_sh([
     "-c",
-    "python3 -c 'import sqlite3,struct,sys,zlib\ndef crc_str(c,s):\n b=s.encode(); c=zlib.crc32(struct.pack(\"<I\",len(b)),c); return zlib.crc32(b,c)\nc=sqlite3.connect(sys.argv[1])\nm=dict(c.execute(\"SELECT key,value FROM meta\").fetchall())\nm[\"parser_tag\"]=\"legacy_v0\"\ncrc=0\nfor k in [\"format_version\",\"parser_tag\",\"commit_gen\",\"ready\",\"next_fid\",\"next_bid\",\"sealed_max_chunk\",\"files_count\",\"files_xor\",\"blocks_count\",\"blocks_xor\",\"postings_count\",\"postings_xor\",\"active_postings_count\",\"active_postings_xor\"]:\n if k==\"format_version\": crc=crc_str(crc,\"history-sidecar-meta-v1\")\n crc=crc_str(crc,m[k])\nm[\"meta_crc\"]=str(crc&0xFFFFFFFF)\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(\"legacy_v0\",\"parser_tag\"))\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"meta_crc\"],\"meta_crc\"))\nc.commit(); c.close()' \"$1\"",
+    "python3 -c 'import sqlite3,struct,sys,zlib\ndef crc_str(c,s):\n b=s.encode(); c=zlib.crc32(struct.pack(\"<I\",len(b)),c); return zlib.crc32(b,c)\nc=sqlite3.connect(sys.argv[1])\nm=dict(c.execute(\"SELECT key,value FROM meta\").fetchall())\nm[\"parser_tag\"]=\"legacy_v0\"\ncrc=0\nfor k in [\"format_version\",\"parser_tag\",\"commit_gen\",\"ready\",\"next_fid\",\"next_bid\",\"sealed_max_chunk\",\"files_count\",\"files_xor\",\"blocks_count\",\"blocks_xor\",\"postings_count\",\"postings_xor\",\"active_postings_count\",\"active_postings_xor\"]:\n if k==\"format_version\": crc=crc_str(crc,\"history-sidecar-meta-v2\")\n crc=crc_str(crc,m[k])\nm[\"meta_crc\"]=str(crc&0xFFFFFFFF)\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(\"legacy_v0\",\"parser_tag\"))\nc.execute(\"UPDATE meta SET value=? WHERE key=?\",(m[\"meta_crc\"],\"meta_crc\"))\nc.commit(); c.close()' \"$1\"",
     "_",
     pt_db,
   ], "set legacy parser_tag")

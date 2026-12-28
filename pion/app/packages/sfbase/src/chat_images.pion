@@ -347,6 +347,7 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
         self.active_req.remove(id)
         self.coming.remove(id)
         self.since.remove(id)
+        signals::start_batch()
         match r {
           // (its whole picture given meanwhile, by the viewer that read it: kept, not swapped for the smaller)
           // (its whole picture given meanwhile, by the viewer that read it: kept, not swapped for the smaller)
@@ -372,6 +373,7 @@ pub fn ChatImages::get(self : ChatImages, station : String, id : String, name : 
         // of first where what showed it no longer reads it)
         self.tell(id)
         self.tell_coming(id)
+        signals::end_batch()
       })
       ""
     }
@@ -411,8 +413,10 @@ pub fn ChatImages::whole(self : ChatImages, id : String, key : String, size? : I
       self.coming.remove(id)
       self.since.remove(id)
       self.counted(id, size)
+      signals::start_batch()
       self.tell(id)
       self.tell_coming(id)
+      signals::end_batch()
     }
   }
 }
@@ -495,8 +499,10 @@ pub fn ChatImages::retry(self : ChatImages, id : String) -> Unit {
   self.keys.remove(id)
   self.coming.remove(id)
   self.since.remove(id)
+  signals::start_batch()
   self.tell(id)
   self.tell_coming(id)
+  signals::end_batch()
 }
 
 ///|

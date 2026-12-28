@@ -1,0 +1,813 @@
+// Live SQLite tests for `station_store::cloud_away` and `station_store::cloud_away_counts`:
+// semantic parity against the original `AWAY_SQL`, deterministic tie-breaks, linear scaling under
+// duplicate receipts and non-empty `except`, zero-evicted short-circuit, main-schema binding and
+// collation checks, runtime index-hint fallback, and EQP/VM-step regressions under stale `ANALYZE`.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let OLD_AWAY_SQL : String =
+"WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)) " +
+"SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes " +
+"FROM cloud_archives c INDEXED BY cloud_archives_evicted CROSS JOIN t " +
+"WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
+"AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id) " +
+"WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)"
+
+let OLD_AWAY_UNHINTED_SQL : String =
+"WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)) " +
+"SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes " +
+"FROM cloud_archives c CROSS JOIN t " +
+"WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
+"AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id) " +
+"WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)"
+
+let AWAY_TEST_TABLE_DDL : String =
+"CREATE TABLE cloud_archives (" +
+"  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
+"  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+"  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+"  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+"  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+"  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+"  PRIMARY KEY (conversation_key, target_id)" +
+");" +
+"CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+"CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+
+fn caw_t_text(r : Map[String, base_codec::Json], k : String) -> String {
+  match r.get(k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+fn caw_t_num(r : Map[String, base_codec::Json], k : String) -> Int64 {
+  match r.get(k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+}
+
+fn caw_t_bindings(targets : Array[(String,String,String)]) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  for t in targets { rows.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1), base_codec::json_str(t.2)])) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(rows)))
+}
+
+fn caw_t_db(ddl : String) -> sql_db::Db {
+  let db = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec(ddl) { Ok(_) => (); Err(e) => panic("ddl: " + e.message) }
+  db
+}
+
+fn caw_t_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic("exec: " + e.message + " sql=" + sql) }
+}
+
+fn caw_t_seed_row(
+  db : sql_db::Db,
+  conv : String,
+  tid : String,
+  ws : Option[String],
+  evicted_at : Option[Int64],
+  b_chat : Int64,
+  b_tr : Int64,
+  b_up : Int64,
+  target_scope : String,
+) -> Unit {
+  let ws_j = match ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let ev_j = match evicted_at { Some(n) => sql_db::int64_to_json(n); None => base_codec::json_null() }
+  match db.run(
+    "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+    "VALUES (?1, ?2, ?3, 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, ?4, ?5, ?6, ?7, '', ?8)",
+    [base_codec::json_str(conv), base_codec::json_str(tid), ws_j, ev_j, sql_db::int64_to_json(b_chat), sql_db::int64_to_json(b_tr), sql_db::int64_to_json(b_up), base_codec::json_str(target_scope)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed row: " + e.message)
+  }
+}
+
+fn caw_t_seed_bulk(db : sql_db::Db, prefix : String, tid : String, ws : String, target_scope : String, start : Int, end : Int) -> Unit {
+  let sql = "WITH RECURSIVE cnt(x) AS (SELECT " + start.to_string() + " UNION ALL SELECT x + 1 FROM cnt WHERE x < " + end.to_string() + ") " +
+  "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+  "SELECT '" + prefix + "' || x, '" + tid + "', '" + ws + "', 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, 100, 10, 20, 30, '', '" + target_scope + "' FROM cnt"
+  caw_t_exec(db, sql)
+}
+
+fn caw_t_away_str(rows : Array[station_store::CloudAway]) -> String {
+  let parts : Array[String] = []
+  for r in rows { parts.push(r.anchor + "|" + r.ws + "|" + r.bytes.to_string()) }
+  parts.join(",")
+}
+
+// Preserves exact returned row order (no sorting) so explicit `ORDER BY target_id, ws` is verified.
+fn caw_t_counts_str(rows : Array[station_store::CloudAwayCount]) -> String {
+  let parts : Array[String] = []
+  for r in rows { parts.push(r.target_id + "|" + r.ws + "|" + r.n.to_string() + "|" + r.bytes.to_string()) }
+  parts.join(",")
+}
+
+fn caw_t_old_away(db : sql_db::Db, base_sql : String, targets : Array[(String,String,String)], except : Array[String], limit : Int) -> Array[station_store::CloudAway] {
+  let skip : Array[base_codec::Json] = []
+  for a in except { skip.push(base_codec::json_str(a)) }
+  let sql = base_sql + " AND c.conversation_key NOT IN (SELECT value FROM json_each(?2)) GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?3"
+  let rows = match db.all(sql, [caw_t_bindings(targets), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(skip))), base_codec::json_num(limit.to_double())]) {
+    Ok(rs) => rs
+    Err(e) => panic("old away: " + e.message)
+  }
+  let out : Array[station_store::CloudAway] = []
+  for r in rows { out.push(station_store::CloudAway::{ anchor: caw_t_text(r, "anchor"), ws: caw_t_text(r, "ws"), bytes: caw_t_num(r, "bytes") }) }
+  out
+}
+
+fn caw_t_old_counts(db : sql_db::Db, base_sql : String, targets : Array[(String,String,String)]) -> Array[station_store::CloudAwayCount] {
+  let sql = "SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM (" + base_sql + " GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws ORDER BY target_id, ws"
+  let rows = match db.all(sql, [caw_t_bindings(targets)]) { Ok(rs) => rs; Err(e) => panic("old counts: " + e.message) }
+  let out : Array[station_store::CloudAwayCount] = []
+  for r in rows {
+    out.push(station_store::CloudAwayCount::{ target_id: caw_t_text(r, "target_id"), ws: caw_t_text(r, "ws"), n: caw_t_num(r, "n").to_int(), bytes: caw_t_num(r, "bytes") })
+  }
+  out
+}
+
+fn caw_t_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) { Ok(rs) => rs; Err(e) => panic("explain: " + e.message) }
+  let parts : Array[String] = []
+  for r in rows { parts.push(caw_t_text(r, "detail")) }
+  parts.join("\n")
+}
+
+fn caw_t_assert_plan_no_scan(plan : String, label : String) -> Unit {
+  for line in plan.split("\n") {
+    let t = line.trim()
+    debug_assert(!t.contains("SCAN cloud_archives"), label + ": forbidden SCAN cloud_archives in\n" + plan)
+    debug_assert(!t.contains("SCAN main.cloud_archives"), label + ": forbidden SCAN main.cloud_archives in\n" + plan)
+    debug_assert(!(t.ends_with("SCAN c") || t.contains("SCAN c ")), label + ": forbidden SCAN c in\n" + plan)
+    debug_assert(!(t.ends_with("SCAN o") || t.contains("SCAN o ")), label + ": forbidden SCAN o in\n" + plan)
+  }
+}
+
+fn caw_t_is_meta_sql(sql : String) -> Bool {
+  sql.contains("pragma_index_") || sql.contains("sqlite_master")
+}
+
+// Returns `(rows, total_vm, used_indexed, used_fallback, meta_vm, captured_main_sql)`.
+fn caw_t_observe_away(
+  db : sql_db::Db,
+  targets : Array[(String,String,String)],
+  except : Array[String],
+  limit : Int,
+) -> (Array[station_store::CloudAway], Int, Bool, Bool, Int, String) {
+  let metrics = [0, 0, 0, 0]
+  let main_sql = [""]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    metrics[0] = metrics[0] + vm
+    if sql.contains("INDEXED BY cloud_archives_ws_evicted") { metrics[1] = metrics[1] + 1; main_sql[0] = sql }
+    if !sql.contains("INDEXED BY") && sql.contains("FROM main.cloud_archives c WHERE c.evicted_at IS NOT NULL") { metrics[2] = metrics[2] + 1; main_sql[0] = sql }
+    if caw_t_is_meta_sql(sql) { metrics[3] = metrics[3] + vm }
+  }))
+  let res = match station_store::cloud_away(db, targets, except, limit) { Ok(r) => r; Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  (res, metrics[0], metrics[1] > 0, metrics[2] > 0, metrics[3], main_sql[0])
+}
+
+fn caw_t_observe_counts(
+  db : sql_db::Db,
+  targets : Array[(String,String,String)],
+) -> (Array[station_store::CloudAwayCount], Int, Bool, Bool, Int, String) {
+  let metrics = [0, 0, 0, 0]
+  let main_sql = [""]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    metrics[0] = metrics[0] + vm
+    if sql.contains("INDEXED BY cloud_archives_ws_evicted") { metrics[1] = metrics[1] + 1; main_sql[0] = sql }
+    if !sql.contains("INDEXED BY") && sql.contains("FROM main.cloud_archives c WHERE c.evicted_at IS NOT NULL") { metrics[2] = metrics[2] + 1; main_sql[0] = sql }
+    if caw_t_is_meta_sql(sql) { metrics[3] = metrics[3] + vm }
+  }))
+  let res = match station_store::cloud_away_counts(db, targets) { Ok(r) => r; Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  (res, metrics[0], metrics[1] > 0, metrics[2] > 0, metrics[3], main_sql[0])
+}
+
+fn caw_t_assert_parity(
+  db : sql_db::Db,
+  old_base : String,
+  targets : Array[(String,String,String)],
+  except : Array[String],
+  limit : Int,
+  label : String,
+) -> Unit {
+  let old_a = caw_t_away_str(caw_t_old_away(db, old_base, targets, except, limit))
+  let (new_a_rows, _vm_a, idx_a, fb_a, _p_a, _s_a) = caw_t_observe_away(db, targets, except, limit)
+  let new_a = caw_t_away_str(new_a_rows)
+  debug_assert(idx_a && !fb_a, label + ": cloud_away used indexed path")
+  debug_assert(new_a == old_a, label + ": cloud_away mismatch old=" + old_a + " new=" + new_a)
+
+  let old_c = caw_t_counts_str(caw_t_old_counts(db, old_base, targets))
+  let (new_c_rows, _vm_c, idx_c, fb_c, _p_c, _s_c) = caw_t_observe_counts(db, targets)
+  let new_c = caw_t_counts_str(new_c_rows)
+  debug_assert(idx_c && !fb_c, label + ": cloud_away_counts used indexed path")
+  debug_assert(new_c == old_c, label + ": cloud_away_counts mismatch old=" + old_c + " new=" + new_c)
+}
+
+test "cloud away: semantic parity against original AWAY_SQL across edge cases" {
+  let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+  let t1 = [("t-a", "sc-a", "ws-a")]
+  let t_multi = [("t-a", "sc-a", "ws-a"), ("t-b", "sc-b", "ws-b"), ("t-c", "sc-c", "ws-c"), ("t-e", "sc-e", "")]
+
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t1, [], 16, "empty-table")
+  debug_assert(caw_t_away_str(match station_store::cloud_away(db, [], [], 16) { Ok(r) => r; Err(e) => panic(e.message) }) == "", "empty-targets-away")
+  debug_assert(caw_t_counts_str(match station_store::cloud_away_counts(db, []) { Ok(r) => r; Err(e) => panic(e.message) }) == "", "empty-targets-counts")
+
+  caw_t_seed_row(db, "unev-1", "t-a", Some("ws-b"), None, 10L, 20L, 30L, "sc-a")
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t_multi, [], 16, "non-evicted-only")
+
+  caw_t_seed_row(db, "own-a", "t-a", Some("ws-a"), Some(100L), 1L, 2L, 3L, "sc-a")
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t1, [], 16, "single-ws")
+
+  caw_t_seed_row(db, "legacy-match", "t-a", Some("ws-b"), Some(100L), 10L, 0L, 0L, "")
+  caw_t_seed_row(db, "legacy-wrong-id", "t-z", Some("ws-b"), Some(100L), 20L, 0L, 0L, "")
+  caw_t_seed_row(db, "scoped-diff-id", "t-x", Some("ws-b"), Some(100L), 25L, 5L, 10L, "sc-a")
+  caw_t_seed_row(db, "scoped-wrong-scope", "t-a", Some("ws-b"), Some(100L), 50L, 0L, 0L, "sc-other")
+  caw_t_seed_row(db, "max-dup", "t-a", Some("ws-c"), Some(100L), 10L, 10L, 10L, "sc-a")
+  caw_t_seed_row(db, "max-dup", "t-a2", Some("ws-c"), Some(100L), 40L, 5L, 5L, "sc-a")
+  caw_t_seed_row(db, "has-own-evicted", "t-a", Some("ws-b"), Some(100L), 7L, 0L, 0L, "sc-a")
+  caw_t_seed_row(db, "has-own-evicted", "t-b", Some("ws-b"), Some(100L), 99L, 0L, 0L, "sc-b")
+  caw_t_seed_row(db, "has-own-unevicted", "t-a", Some("ws-b"), Some(100L), 12L, 3L, 5L, "sc-a")
+  caw_t_seed_row(db, "has-own-unevicted", "t-b", Some("ws-b"), None, 500L, 0L, 0L, "sc-b")
+  caw_t_seed_row(db, "tie-b", "t-e", Some("ws-a"), Some(100L), 100L, 0L, 0L, "sc-e")
+  caw_t_seed_row(db, "tie-a", "t-e", Some("ws-a"), Some(100L), 100L, 0L, 0L, "sc-e")
+  caw_t_seed_row(db, "from-empty-ws", "t-a", Some(""), Some(100L), 1L, 0L, 0L, "sc-a")
+  caw_t_seed_row(db, "evicted-zero", "t-c", Some("ws-a"), Some(0L), 2L, 1L, 0L, "sc-c")
+
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t_multi, [], 100, "multi-ws-all")
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t_multi, ["tie-a", "legacy-match"], 100, "multi-ws-except")
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t_multi, [], 2, "multi-ws-limit-2")
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t_multi, ["from-empty-ws", "evicted-zero", "legacy-match", "has-own-unevicted", "scoped-diff-id", "max-dup"], 1, "multi-ws-tie-break")
+  let t_dup = [("t-a", "sc-a", "ws-a"), ("t-a", "sc-a", "ws-a"), ("t-b", "sc-b", "ws-b"), ("t-c", "sc-c", "ws-c"), ("t-e", "sc-e", "")]
+  caw_t_assert_parity(db, OLD_AWAY_SQL, t_dup, [], 100, "dup-targets")
+  let tie_rows = match station_store::cloud_away(db, t_multi, ["from-empty-ws", "evicted-zero", "legacy-match", "has-own-unevicted", "scoped-diff-id", "max-dup"], 2) {
+    Ok(r) => r
+    Err(e) => panic(e.message)
+  }
+  debug_assert(caw_t_away_str(tie_rows) == "tie-a|ws-a|100,tie-b|ws-a|100", "tie order: " + caw_t_away_str(tie_rows))
+  db.close()
+
+  let null_ddl = "CREATE TABLE cloud_archives (" +
+  "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT, archive_id TEXT NOT NULL," +
+  "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+  "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+  "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+  "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+  "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+  "  PRIMARY KEY (conversation_key, target_id)" +
+  ");" +
+  "CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+  "CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+  let null_db = caw_t_db(null_ddl)
+  caw_t_seed_row(null_db, "null-ws-row", "t-a", None, Some(100L), 5L, 5L, 5L, "sc-a")
+  caw_t_seed_row(null_db, "real-away", "t-a", Some("ws-b"), Some(100L), 9L, 1L, 0L, "sc-a")
+  caw_t_assert_parity(null_db, OLD_AWAY_SQL, t1, [], 16, "null-ws")
+  debug_assert(caw_t_away_str(match station_store::cloud_away(null_db, t1, [], 16) { Ok(r) => r; Err(e) => panic(e.message) }) == "real-away|ws-b|10", "null-ws excludes null and keeps real away")
+  null_db.close()
+
+  let wr_ddl = "CREATE TABLE cloud_archives (" +
+  "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
+  "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+  "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+  "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+  "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+  "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+  "  PRIMARY KEY (conversation_key, target_id)" +
+  ") WITHOUT ROWID;" +
+  "CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+  "CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+  let wr_db = caw_t_db(wr_ddl)
+  caw_t_seed_row(wr_db, "wr-away", "t-a", Some("ws-b"), Some(100L), 3L, 4L, 5L, "sc-a")
+  let (wr_res, _wr_vm, wr_idx, wr_fb, _wr_p, _wr_sql) = caw_t_observe_away(wr_db, t1, [], 16)
+  let wr_old = caw_t_old_away(wr_db, OLD_AWAY_UNHINTED_SQL, t1, [], 16)
+  debug_assert(caw_t_away_str(wr_res) == caw_t_away_str(wr_old) && caw_t_away_str(wr_res) == "wr-away|ws-b|12", "without-rowid away parity")
+  debug_assert(wr_idx && !wr_fb, "without-rowid away uses indexed path")
+  let (wr_cnt, _wr_c_vm, wr_c_idx, wr_c_fb, _wr_c_p, _wr_c_sql) = caw_t_observe_counts(wr_db, t1)
+  debug_assert(wr_c_idx && !wr_c_fb && caw_t_counts_str(wr_cnt) == "t-a|ws-b|1|12", "without-rowid counts parity")
+  wr_db.close()
+}
+
+test "cloud away: deterministic tie-break on bytes across standard, WITHOUT ROWID, and fallback tables" {
+  let t1 = [("t-a", "sc-a", "ws-a")]
+  let wr_ddl = "CREATE TABLE cloud_archives (" +
+  "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
+  "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+  "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+  "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+  "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+  "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+  "  PRIMARY KEY (conversation_key, target_id)" +
+  ") WITHOUT ROWID;" +
+  "CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+  "CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+  let cases : Array[(String, String, Bool)] = [
+    ("standard", AWAY_TEST_TABLE_DDL, true),
+    ("without-rowid", wr_ddl, true),
+    ("fallback-missing-idx", AWAY_TEST_TABLE_DDL, false),
+  ]
+  for item in cases {
+    let db = caw_t_db(item.1)
+    // Insert in reversed order (`b` before `a`) so scan order would pick `ws='b'` without explicit tie-break.
+    caw_t_seed_row(db, "x", "b", Some("b"), Some(1L), 10L, 0L, 0L, "sc-a")
+    caw_t_seed_row(db, "x", "a", Some("z"), Some(1L), 10L, 0L, 0L, "sc-a")
+    if !item.2 {
+      caw_t_exec(db, "DROP INDEX cloud_archives_ws_evicted")
+    }
+    let (a0, _v0, idx0, fb0, _p0, _s0) = caw_t_observe_away(db, t1, [], 16)
+    let (a1, _v1, idx1, fb1, _p1, _s1) = caw_t_observe_away(db, t1, ["none"], 16)
+    let (c0, _vc, idxc, fbc, _pc, _sc) = caw_t_observe_counts(db, t1)
+    if item.2 {
+      debug_assert(idx0 && !fb0 && idx1 && !fb1 && idxc && !fbc, item.0 + ": tie-break indexed")
+    } else {
+      debug_assert(!idx0 && fb0 && !idx1 && fb1 && !idxc && fbc, item.0 + ": tie-break fallback")
+    }
+    debug_assert(caw_t_away_str(a0) == "x|z|10", item.0 + ": away empty except tie-break=" + caw_t_away_str(a0))
+    debug_assert(caw_t_away_str(a1) == "x|z|10", item.0 + ": away non-empty except tie-break=" + caw_t_away_str(a1))
+    debug_assert(caw_t_counts_str(c0) == "t-a|z|1|10", item.0 + ": counts tie-break=" + caw_t_counts_str(c0))
+    db.close()
+  }
+}
+
+test "cloud away: stale ANALYZE single-ws skip-scan stays under 1500 VM steps and dual-ws uses PK lookup after distinct" (w : World) {
+  let db_a = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_row(db_a, "c-0", "t-a", Some("ws-a"), None, 10L, 20L, 30L, "sc-a")
+  caw_t_exec(db_a, "ANALYZE")
+  caw_t_seed_bulk(db_a, "c-", "t-a", "ws-a", "sc-a", 1, 3000)
+  let t_a = [("t-a", "sc-a", "ws-a")]
+
+  let old_c_vm = [0]
+  db_a.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_c_vm[0] = old_c_vm[0] + vm
+  }))
+  let old_c = caw_t_old_counts(db_a, OLD_AWAY_SQL, t_a)
+  db_a.set_query_observer(None)
+  debug_assert(old_c.length() == 0 && old_c_vm[0] > 60000, "group A old counts vm > 60000: " + old_c_vm[0].to_string())
+
+  let old_a_vm = [0]
+  db_a.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_a_vm[0] = old_a_vm[0] + vm
+  }))
+  let old_a = caw_t_old_away(db_a, OLD_AWAY_SQL, t_a, [], 16)
+  db_a.set_query_observer(None)
+  debug_assert(old_a.length() == 0 && old_a_vm[0] > 60000, "group A old away vm > 60000: " + old_a_vm[0].to_string())
+
+  let (new_c, new_c_vm, c_idx, c_fb, c_p_vm, counts_sql) = caw_t_observe_counts(db_a, t_a)
+  debug_assert(new_c.length() == 0 && c_idx && !c_fb, "group A new counts empty via indexed path")
+  debug_assert(new_c_vm > 0 && new_c_vm < 1500, "group A new counts total vm < 1500: total=" + new_c_vm.to_string() + " meta=" + c_p_vm.to_string())
+
+  let (new_a, new_a_vm, a_idx, a_fb, a_p_vm, away_sql) = caw_t_observe_away(db_a, t_a, [], 16)
+  debug_assert(new_a.length() == 0 && a_idx && !a_fb, "group A new away empty via indexed path")
+  debug_assert(new_a_vm > 0 && new_a_vm < 1500, "group A new away total vm < 1500: total=" + new_a_vm.to_string() + " meta=" + a_p_vm.to_string())
+
+  let counts_plan = caw_t_explain(db_a, counts_sql, [caw_t_bindings(t_a)])
+  let away_plan = caw_t_explain(db_a, away_sql, [caw_t_bindings(t_a), base_codec::json_num(16.0)])
+  caw_t_assert_plan_no_scan(counts_plan, "group A counts")
+  caw_t_assert_plan_no_scan(away_plan, "group A away")
+  debug_assert(counts_plan.contains("SEARCH main.cloud_archives USING COVERING INDEX cloud_archives_ws_evicted"), "group A counts plan uses covering skip-scan: " + counts_plan)
+  debug_assert(counts_plan.contains("ev USING INDEX cloud_archives_evicted"), "group A counts plan checks evicted partial index: " + counts_plan)
+  let sv = match db_a.first("SELECT sqlite_version() AS v", []) { Ok(Some(r)) => caw_t_text(r, "v"); _ => "?" }
+  io_println(w, "AWAY_SQLITE_VERSION=" + sv)
+  io_println(w, "AWAY_PLAN_A_COUNTS:\n" + counts_plan)
+  io_println(w, "AWAY_BENCH_A counts_old=" + old_c_vm[0].to_string() + " counts_new=" + new_c_vm.to_string() + " counts_meta=" + c_p_vm.to_string() + " away_old=" + old_a_vm[0].to_string() + " away_new=" + new_a_vm.to_string() + " away_meta=" + a_p_vm.to_string())
+  db_a.close()
+
+  let db_b = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_row(db_b, "c-0", "t-a", Some("ws-a"), None, 10L, 20L, 30L, "sc-a")
+  caw_t_exec(db_b, "ANALYZE")
+  caw_t_seed_bulk(db_b, "a-", "t-a", "ws-a", "sc-a", 1, 2000)
+  caw_t_seed_bulk(db_b, "b-", "t-b", "ws-b", "sc-b", 1, 2000)
+  caw_t_seed_row(db_b, "away-1", "t-a", Some("ws-b"), Some(100L), 1L, 2L, 3L, "sc-a")
+  caw_t_seed_row(db_b, "away-2", "t-a", Some("ws-b"), Some(100L), 4L, 5L, 6L, "sc-a")
+  caw_t_seed_row(db_b, "both-1", "t-a", Some("ws-b"), Some(100L), 7L, 8L, 9L, "sc-a")
+  caw_t_seed_row(db_b, "both-1", "t-b", Some("ws-b"), Some(100L), 7L, 8L, 9L, "sc-b")
+  let t_b = [("t-a", "sc-a", "ws-a"), ("t-b", "sc-b", "ws-b")]
+
+  let old_b_c_vm = [0]
+  db_b.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_b_c_vm[0] = old_b_c_vm[0] + vm
+  }))
+  let old_b_c = caw_t_counts_str(caw_t_old_counts(db_b, OLD_AWAY_SQL, t_b))
+  db_b.set_query_observer(None)
+
+  let (new_b_c_rows, new_b_c_vm, b_c_idx, b_c_fb, b_c_p_vm, b_counts_sql) = caw_t_observe_counts(db_b, t_b)
+  let new_b_c = caw_t_counts_str(new_b_c_rows)
+  debug_assert(b_c_idx && !b_c_fb, "group B counts uses indexed path")
+  debug_assert(new_b_c == old_b_c && new_b_c == "t-a|ws-b|2|21", "group B counts mismatch: " + new_b_c + " vs " + old_b_c)
+
+  let old_b_a_vm = [0]
+  db_b.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_b_a_vm[0] = old_b_a_vm[0] + vm
+  }))
+  let old_b_a = caw_t_away_str(caw_t_old_away(db_b, OLD_AWAY_SQL, t_b, [], 16))
+  db_b.set_query_observer(None)
+
+  let (new_b_a_rows, new_b_a_vm, b_a_idx, b_a_fb, b_a_p_vm, b_away_sql) = caw_t_observe_away(db_b, t_b, [], 16)
+  let new_b_a = caw_t_away_str(new_b_a_rows)
+  debug_assert(b_a_idx && !b_a_fb, "group B away uses indexed path")
+  debug_assert(!b_away_sql.contains("NOT IN"), "group B empty except omits NOT IN clause")
+  debug_assert(new_b_a == old_b_a && new_b_a == "away-1|ws-b|6,away-2|ws-b|15", "group B away mismatch: " + new_b_a + " vs " + old_b_a)
+
+  let old_b_ex_vm = [0]
+  db_b.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_b_ex_vm[0] = old_b_ex_vm[0] + vm
+  }))
+  let old_b_ex = caw_t_away_str(caw_t_old_away(db_b, OLD_AWAY_SQL, t_b, ["away-1"], 16))
+  db_b.set_query_observer(None)
+
+  let (new_b_ex_rows, new_b_ex_vm, b_ex_idx, b_ex_fb, b_ex_p_vm, b_ex_sql) = caw_t_observe_away(db_b, t_b, ["away-1"], 16)
+  let new_b_ex = caw_t_away_str(new_b_ex_rows)
+  debug_assert(b_ex_idx && !b_ex_fb, "group B non-empty except uses indexed path")
+  debug_assert(new_b_ex == old_b_ex && new_b_ex == "away-2|ws-b|15", "group B except mismatch: " + new_b_ex + " vs " + old_b_ex)
+
+  let b_plan = caw_t_explain(db_b, b_counts_sql, [caw_t_bindings(t_b)])
+  let b_a_plan = caw_t_explain(db_b, b_away_sql, [caw_t_bindings(t_b), base_codec::json_num(16.0)])
+  let b_ex_plan = caw_t_explain(db_b, b_ex_sql, [caw_t_bindings(t_b), base_codec::json_str("[\"away-1\"]"), base_codec::json_num(16.0)])
+  caw_t_assert_plan_no_scan(b_plan, "group B counts")
+  caw_t_assert_plan_no_scan(b_a_plan, "group B away")
+  caw_t_assert_plan_no_scan(b_ex_plan, "group B away except")
+
+  let mut ex_search_c_line = -1
+  let mut ex_exists_line = -1
+  let mut ex_list_line = -1
+  let mut ex_line_no = 0
+  for line in b_ex_plan.split("\n") {
+    if line.contains("SEARCH c USING INDEX cloud_archives_ws_evicted") { ex_search_c_line = ex_line_no }
+    if ex_search_c_line >= 0 && ex_exists_line < 0 && line.contains("CORRELATED SCALAR SUBQUERY") { ex_exists_line = ex_line_no }
+    if line.contains("LIST SUBQUERY") { ex_list_line = ex_line_no }
+    ex_line_no = ex_line_no + 1
+  }
+  debug_assert(ex_search_c_line >= 0 && ex_exists_line > ex_search_c_line && ex_list_line > ex_exists_line, "group B NOT IN deferred after EXISTS target match:\n" + b_ex_plan)
+
+  let mut scan_d_line = -1
+  let mut pk_line = -1
+  let mut line_no = 0
+  for line in b_plan.split("\n") {
+    if line.trim().ends_with("SCAN d") { scan_d_line = line_no }
+    if line.contains("SEARCH o USING INDEX sqlite_autoindex_cloud_archives_1 (conversation_key=?)") { pk_line = line_no }
+    line_no = line_no + 1
+  }
+  debug_assert(scan_d_line >= 0 && pk_line > scan_d_line, "group B PK lookup runs after DISTINCT (anchor, ws):\n" + b_plan)
+  debug_assert(new_b_c_vm < old_b_c_vm[0], "group B new counts faster than old: new=" + new_b_c_vm.to_string() + " old=" + old_b_c_vm[0].to_string())
+  debug_assert(new_b_a_vm < old_b_a_vm[0], "group B new away faster than old: new=" + new_b_a_vm.to_string() + " old=" + old_b_a_vm[0].to_string())
+  debug_assert(new_b_ex_vm < old_b_ex_vm[0], "group B new away(except) faster than old: new=" + new_b_ex_vm.to_string() + " old=" + old_b_ex_vm[0].to_string())
+  io_println(w, "AWAY_PLAN_B_COUNTS:\n" + b_plan)
+  io_println(w, "AWAY_PLAN_B_EXCEPT:\n" + b_ex_plan)
+  io_println(w, "AWAY_BENCH_B counts_old=" + old_b_c_vm[0].to_string() + " counts_new=" + new_b_c_vm.to_string() + " counts_meta=" + b_c_p_vm.to_string() + " away_old=" + old_b_a_vm[0].to_string() + " away_new=" + new_b_a_vm.to_string() + " away_meta=" + b_a_p_vm.to_string() + " away_ex_old=" + old_b_ex_vm[0].to_string() + " away_ex_new=" + new_b_ex_vm.to_string() + " away_ex_pragma=" + b_ex_p_vm.to_string())
+  db_b.close()
+}
+
+test "cloud away: linear scaling under duplicate receipts, shared-scope targets, and zero-evicted sparse ws" (w : World) {
+  let t1 = [("t-a", "sc-a", "ws-a")]
+
+  // 1. N=500 vs N=1,000 receipts for the same conversation (`except=["same"]` and `except=[]`).
+  let dup_vms : Array[Int] = []
+  for n in [500, 1000] {
+    let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+    let sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < " + n.to_string() + ") " +
+    "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+    "SELECT 'same', 'r-' || x, 'ws-b', 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, 100, 10, 0, 0, '', 'sc-a' FROM cnt"
+    caw_t_exec(db, sql)
+    let (ex_rows, ex_vm, ex_idx, ex_fb, ex_meta, ex_sql) = caw_t_observe_away(db, t1, ["same"], 16)
+    let (all_rows, all_vm, all_idx, all_fb, _all_meta, _all_sql) = caw_t_observe_away(db, t1, [], 16)
+    debug_assert(ex_idx && !ex_fb && ex_rows.length() == 0, "dup-same except empty via indexed path")
+    debug_assert(all_idx && !all_fb && caw_t_away_str(all_rows) == "same|ws-b|10", "dup-same all via indexed path")
+    if n == 1000 {
+      let plan = caw_t_explain(db, ex_sql, [caw_t_bindings(t1), base_codec::json_str("[\"same\"]"), base_codec::json_num(16.0)])
+      caw_t_assert_plan_no_scan(plan, "dup-same N=1000 except")
+    }
+    io_println(w, "AWAY_BENCH_DUP n=" + n.to_string() + " ex_vm=" + ex_vm.to_string() + " ex_meta=" + ex_meta.to_string() + " all_vm=" + all_vm.to_string())
+    dup_vms.push(ex_vm)
+    dup_vms.push(all_vm)
+    db.close()
+  }
+  debug_assert(dup_vms[2] * 10 < dup_vms[0] * 25, "dup-same except linear: 500=" + dup_vms[0].to_string() + " 1000=" + dup_vms[2].to_string())
+  debug_assert(dup_vms[3] * 10 < dup_vms[1] * 25, "dup-same empty linear: 500=" + dup_vms[1].to_string() + " 1000=" + dup_vms[3].to_string())
+  debug_assert(dup_vms[2] < 40000, "dup-same N=1000 except vm < 40000: " + dup_vms[2].to_string())
+
+  // 2. 64 targets sharing `sc-a` x 100 conversations: verify no quadratic NOT EXISTS blowup.
+  let db_s = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_bulk(db_s, "sh-", "t-x", "ws-b", "sc-a", 1, 100)
+  let shared_t : Array[(String,String,String)] = []
+  for i in 0..<64 { shared_t.push(("t-" + i.to_string(), "sc-a", "ws-a")) }
+  let old_sc_vm = [0]
+  db_s.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_sc_vm[0] = old_sc_vm[0] + vm
+  }))
+  let old_sc = caw_t_old_counts(db_s, OLD_AWAY_SQL, shared_t)
+  db_s.set_query_observer(None)
+  let old_sa_vm = [0]
+  db_s.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    old_sa_vm[0] = old_sa_vm[0] + vm
+  }))
+  let old_sa = caw_t_old_away(db_s, OLD_AWAY_SQL, shared_t, [], 16)
+  db_s.set_query_observer(None)
+  let (new_sc, new_sc_vm, sc_idx, sc_fb, sc_meta, sc_sql) = caw_t_observe_counts(db_s, shared_t)
+  let (new_sa, new_sa_vm, sa_idx, sa_fb, sa_meta, sa_sql) = caw_t_observe_away(db_s, shared_t, [], 16)
+  debug_assert(sc_idx && !sc_fb && sa_idx && !sa_fb, "shared-scope uses indexed path")
+  debug_assert(caw_t_counts_str(new_sc) == caw_t_counts_str(old_sc), "shared-scope counts parity")
+  debug_assert(caw_t_away_str(new_sa) == caw_t_away_str(old_sa), "shared-scope away parity")
+  caw_t_assert_plan_no_scan(caw_t_explain(db_s, sc_sql, [caw_t_bindings(shared_t)]), "shared-scope counts")
+  caw_t_assert_plan_no_scan(caw_t_explain(db_s, sa_sql, [caw_t_bindings(shared_t), base_codec::json_num(16.0)]), "shared-scope away")
+  debug_assert(new_sc_vm < old_sc_vm[0], "shared-scope counts faster than old: new=" + new_sc_vm.to_string() + " old=" + old_sc_vm[0].to_string())
+  debug_assert(new_sa_vm < old_sa_vm[0], "shared-scope away faster than old: new=" + new_sa_vm.to_string() + " old=" + old_sa_vm[0].to_string())
+  io_println(w, "AWAY_BENCH_SHARED64 counts_old=" + old_sc_vm[0].to_string() + " counts_new=" + new_sc_vm.to_string() + " counts_meta=" + sc_meta.to_string() + " away_old=" + old_sa_vm[0].to_string() + " away_new=" + new_sa_vm.to_string() + " away_meta=" + sa_meta.to_string())
+  db_s.close()
+
+  // 3. 1,000 distinct non-evicted workspaces, 0 evicted rows: short-circuits under 1,500 VM steps.
+  let db_z = caw_t_db(AWAY_TEST_TABLE_DDL)
+  let seed_zero = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 1000) " +
+  "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+  "SELECT 'z-' || x, 't-a', 'ws-' || x, 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, NULL, 10, 0, 0, '', 'sc-a' FROM cnt"
+  caw_t_exec(db_z, seed_zero)
+  let (zc, zc_vm, zc_idx, zc_fb, zc_meta, zc_sql) = caw_t_observe_counts(db_z, t1)
+  let (za, za_vm, za_idx, za_fb, za_meta, _za_sql) = caw_t_observe_away(db_z, t1, [], 16)
+  debug_assert(zc_idx && !zc_fb && zc.length() == 0, "zero-evicted counts empty via indexed path")
+  debug_assert(za_idx && !za_fb && za.length() == 0, "zero-evicted away empty via indexed path")
+  caw_t_assert_plan_no_scan(caw_t_explain(db_z, zc_sql, [caw_t_bindings(t1)]), "zero-evicted counts")
+  debug_assert(zc_vm > 0 && zc_vm < 1500, "zero-evicted counts vm < 1500: " + zc_vm.to_string() + " meta=" + zc_meta.to_string())
+  debug_assert(za_vm > 0 && za_vm < 1500, "zero-evicted away vm < 1500: " + za_vm.to_string() + " meta=" + za_meta.to_string())
+  io_println(w, "AWAY_BENCH_ZERO1000 counts_new=" + zc_vm.to_string() + " counts_meta=" + zc_meta.to_string() + " away_new=" + za_vm.to_string() + " away_meta=" + za_meta.to_string())
+  db_z.close()
+}
+
+test "cloud away: invalid/shadowed/collated indexes fall back, runtime hint error falls back, and missing table propagates" (w : World) {
+  let bad_ddls : Array[(String, String)] = [
+    ("missing-ws-evicted", "DROP INDEX cloud_archives_ws_evicted"),
+    ("ws-desc", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws DESC, evicted_at)"),
+    ("evicted-desc", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at DESC)"),
+    ("ws-nocase", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws COLLATE NOCASE, evicted_at)"),
+    ("partial-ws", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at) WHERE evicted_at IS NOT NULL"),
+    ("three-cols", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at, target_id)"),
+    ("expr-ws", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives ((ws || ''), evicted_at)"),
+    ("missing-evicted-idx", "DROP INDEX cloud_archives_evicted"),
+    ("non-partial-evicted-idx", "DROP INDEX cloud_archives_evicted; CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key)"),
+    ("wrong-pred-evicted-idx", "DROP INDEX cloud_archives_evicted; CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL AND target_id <> ''"),
+    ("wrong-cols-evicted-idx", "DROP INDEX cloud_archives_evicted; CREATE INDEX cloud_archives_evicted ON cloud_archives (conversation_key, target_id) WHERE evicted_at IS NOT NULL"),
+    ("nocase-evicted-idx", "DROP INDEX cloud_archives_evicted; CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id COLLATE NOCASE, conversation_key) WHERE evicted_at IS NOT NULL"),
+    ("temp-shadow-bad-main", "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws DESC, evicted_at); CREATE TEMP TABLE other (ws TEXT, evicted_at INTEGER); CREATE INDEX temp.cloud_archives_ws_evicted ON other (ws, evicted_at)"),
+  ]
+  let targets = [("t-a", "sc-a", "ws-a"), ("t-b", "sc-b", "ws-b")]
+  for item in bad_ddls {
+    let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+    caw_t_seed_row(db, "a-1", "t-a", Some("ws-b"), Some(100L), 10L, 5L, 5L, "sc-a")
+    caw_t_seed_row(db, "d-1", "t-a", Some("ws-b"), Some(100L), 2L, 0L, 0L, "sc-a")
+    caw_t_seed_row(db, "d-1", "t-b", Some("ws-b"), Some(100L), 2L, 0L, 0L, "sc-b")
+    caw_t_exec(db, item.1)
+    let want_a = caw_t_away_str(caw_t_old_away(db, OLD_AWAY_UNHINTED_SQL, targets, [], 16))
+    let want_c = caw_t_counts_str(caw_t_old_counts(db, OLD_AWAY_UNHINTED_SQL, targets))
+    let (got_a, _va, idx_a, fb_a, _pa, _sa) = caw_t_observe_away(db, targets, [], 16)
+    let (got_c, _vc, idx_c, fb_c, _pc, _sc) = caw_t_observe_counts(db, targets)
+    debug_assert(!idx_a && fb_a && caw_t_away_str(got_a) == want_a, item.0 + ": away fallback")
+    debug_assert(!idx_c && fb_c && caw_t_counts_str(got_c) == want_c, item.0 + ": counts fallback")
+    db.close()
+  }
+
+  // Lowercase `COLLATE binary` on index must still take the indexed path.
+  let lc_db = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_row(lc_db, "a-1", "t-a", Some("ws-b"), Some(100L), 10L, 5L, 5L, "sc-a")
+  caw_t_exec(lc_db, "DROP INDEX cloud_archives_ws_evicted; CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws COLLATE binary, evicted_at)")
+  let (lc_a, _lva, lc_idx_a, lc_fb_a, _lpa, lc_sa) = caw_t_observe_away(lc_db, targets, [], 16)
+  let (lc_c, _lvc, lc_idx_c, lc_fb_c, _lpc, lc_sc) = caw_t_observe_counts(lc_db, targets)
+  debug_assert(lc_idx_a && !lc_fb_a && caw_t_away_str(lc_a) == "a-1|ws-b|20", "lowercase binary away indexed")
+  debug_assert(lc_idx_c && !lc_fb_c && caw_t_counts_str(lc_c) == "t-a|ws-b|1|20", "lowercase binary counts indexed")
+  caw_t_assert_plan_no_scan(caw_t_explain(lc_db, lc_sa, [caw_t_bindings(targets), base_codec::json_num(16.0)]), "lowercase binary away")
+  caw_t_assert_plan_no_scan(caw_t_explain(lc_db, lc_sc, [caw_t_bindings(targets)]), "lowercase binary counts")
+  lc_db.close()
+
+  // Column collation NOCASE with COLLATE BINARY index must fall back.
+  let col_nocase_ddl = "CREATE TABLE cloud_archives (" +
+  "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL COLLATE NOCASE, archive_id TEXT NOT NULL," +
+  "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+  "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+  "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+  "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+  "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+  "  PRIMARY KEY (conversation_key, target_id)" +
+  ");" +
+  "CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws COLLATE BINARY, evicted_at);" +
+  "CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+  let cn_db = caw_t_db(col_nocase_ddl)
+  caw_t_seed_row(cn_db, "a-1", "t-a", Some("ws-b"), Some(100L), 10L, 5L, 5L, "sc-a")
+  let (cn_a, _cnva, cn_idx_a, cn_fb_a, _cnpa, _cnsa) = caw_t_observe_away(cn_db, targets, [], 16)
+  let (cn_c, _cnvc, cn_idx_c, cn_fb_c, _cnpc, _cnsc) = caw_t_observe_counts(cn_db, targets)
+  debug_assert(!cn_idx_a && cn_fb_a && caw_t_away_str(cn_a) == "a-1|ws-b|20", "column nocase away fallback")
+  debug_assert(!cn_idx_c && cn_fb_c && caw_t_counts_str(cn_c) == "t-a|ws-b|1|20", "column nocase counts fallback")
+  cn_db.close()
+
+  let bad_tables : Array[(String, String)] = [
+    ("wrong-pk-order", "PRIMARY KEY (target_id, conversation_key)"),
+    ("unique-not-pk", "UNIQUE (conversation_key, target_id)"),
+    ("no-pk", "CHECK (conversation_key <> '')"),
+  ]
+  for item in bad_tables {
+    let ddl = "CREATE TABLE cloud_archives (" +
+    "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
+    "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+    "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+    "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+    "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+    "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+    "  " + item.1 +
+    ");" +
+    "CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+    "CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+    let db = caw_t_db(ddl)
+    caw_t_seed_row(db, "a-1", "t-a", Some("ws-b"), Some(100L), 10L, 5L, 5L, "sc-a")
+    let (got_a, _va, idx_a, fb_a, _pa, _sa) = caw_t_observe_away(db, targets, [], 16)
+    let (got_c, _vc, idx_c, fb_c, _pc, _sc) = caw_t_observe_counts(db, targets)
+    debug_assert(!idx_a && fb_a && caw_t_away_str(got_a) == "a-1|ws-b|20", item.0 + ": away fallback")
+    debug_assert(!idx_c && fb_c && caw_t_counts_str(got_c) == "t-a|ws-b|1|20", item.0 + ": counts fallback")
+    db.close()
+  }
+
+  // Runtime index-hint fallback: drop `cloud_archives_ws_evicted` right after `pragma_index_xinfo` finishes
+  // so `away_indexes_ok` returns `Ok(true)`, the indexed SQL fails with `no such index:`, and fallback succeeds.
+  let rt_a_db = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_row(rt_a_db, "a-1", "t-a", Some("ws-b"), Some(100L), 10L, 5L, 5L, "sc-a")
+  let dropped_a = [false]
+  let saw_fb_a = [0]
+  rt_a_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if !dropped_a[0] && sql.contains("pragma_index_xinfo") {
+      dropped_a[0] = true
+      caw_t_exec(rt_a_db, "DROP INDEX main.cloud_archives_ws_evicted")
+    }
+    if !sql.contains("INDEXED BY") && sql.contains("FROM main.cloud_archives c WHERE c.evicted_at IS NOT NULL") { saw_fb_a[0] = saw_fb_a[0] + 1 }
+  }))
+  let rt_a_res = match station_store::cloud_away(rt_a_db, targets, [], 16) { Ok(r) => r; Err(e) => panic("rt away: " + e.message) }
+  rt_a_db.set_query_observer(None)
+  debug_assert(dropped_a[0] && saw_fb_a[0] == 1 && caw_t_away_str(rt_a_res) == "a-1|ws-b|20", "runtime hint fallback away")
+  rt_a_db.close()
+
+  let rt_c_db = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_row(rt_c_db, "a-1", "t-a", Some("ws-b"), Some(100L), 10L, 5L, 5L, "sc-a")
+  let dropped_c = [false]
+  let saw_fb_c = [0]
+  rt_c_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if !dropped_c[0] && sql.contains("pragma_index_xinfo") {
+      dropped_c[0] = true
+      caw_t_exec(rt_c_db, "DROP INDEX main.cloud_archives_ws_evicted")
+    }
+    if !sql.contains("INDEXED BY") && sql.contains("FROM main.cloud_archives c WHERE c.evicted_at IS NOT NULL") { saw_fb_c[0] = saw_fb_c[0] + 1 }
+  }))
+  let rt_c_res = match station_store::cloud_away_counts(rt_c_db, targets) { Ok(r) => r; Err(e) => panic("rt counts: " + e.message) }
+  rt_c_db.set_query_observer(None)
+  debug_assert(dropped_c[0] && saw_fb_c[0] == 1 && caw_t_counts_str(rt_c_res) == "t-a|ws-b|1|20", "runtime hint fallback counts")
+  rt_c_db.close()
+  io_println(w, "AWAY_RUNTIME_FALLBACK ok away_fb=" + saw_fb_a[0].to_string() + " counts_fb=" + saw_fb_c[0].to_string())
+
+  let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_exec(db, "DROP TABLE cloud_archives")
+  debug_assert(station_store::cloud_away(db, targets, [], 16).is_err(), "missing table propagates in cloud_away")
+  debug_assert(station_store::cloud_away_counts(db, targets).is_err(), "missing table propagates in cloud_away_counts")
+  db.close()
+}
+
+test "cloud away: counts handles same target id mapped to multiple (scope, ws) pairs without double-counting" {
+  let targets = [("t-a", "sc-1", "ws-1"), ("t-a", "sc-2", "ws-2")]
+  for use_idx in [true, false] {
+    let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+    // Conversation matching both sc-1 and sc-2 with different bytes: must count once at max (50 in ws-c).
+    caw_t_seed_row(db, "c-both-diff", "r-1", Some("ws-b"), Some(100L), 10L, 0L, 0L, "sc-1")
+    caw_t_seed_row(db, "c-both-diff", "r-2", Some("ws-c"), Some(100L), 50L, 0L, 0L, "sc-2")
+    // Conversation matching both sc-1 and sc-2 with tied bytes: r-a < r-b picks ws-c, counted once.
+    caw_t_seed_row(db, "c-both-tie", "r-b", Some("ws-b"), Some(100L), 20L, 0L, 0L, "sc-1")
+    caw_t_seed_row(db, "c-both-tie", "r-a", Some("ws-c"), Some(100L), 20L, 0L, 0L, "sc-2")
+    // Conversation matching only sc-1.
+    caw_t_seed_row(db, "c-only1", "r-3", Some("ws-b"), Some(100L), 5L, 0L, 0L, "sc-1")
+    // Conversation owned by ws-1 via sc-1 while also stored in sc-2 in ws-1: must be excluded.
+    caw_t_seed_row(db, "c-both-own", "r-4", Some("ws-1"), Some(100L), 99L, 0L, 0L, "sc-2")
+    caw_t_seed_row(db, "c-both-own", "r-5", Some("ws-1"), Some(100L), 1L, 0L, 0L, "sc-1")
+    if !use_idx {
+      caw_t_exec(db, "DROP INDEX cloud_archives_ws_evicted")
+    }
+    let old_base = if use_idx { OLD_AWAY_SQL } else { OLD_AWAY_UNHINTED_SQL }
+    let want = caw_t_counts_str(caw_t_old_counts(db, old_base, targets))
+    let (got, _vm, idx, fb, _meta, sql) = caw_t_observe_counts(db, targets)
+    let got_s = caw_t_counts_str(got)
+    if use_idx {
+      debug_assert(idx && !fb, "conflict-id indexed path")
+      caw_t_assert_plan_no_scan(caw_t_explain(db, sql, [caw_t_bindings(targets)]), "conflict-id counts")
+    } else {
+      debug_assert(!idx && fb, "conflict-id fallback path")
+    }
+    debug_assert(want == "t-a|ws-b|1|5,t-a|ws-c|2|70", "conflict-id expected old=" + want)
+    debug_assert(got_s == want, "conflict-id mismatch got=" + got_s + " want=" + want)
+    db.close()
+  }
+}
+
+test "cloud away: fallback stays pinned to main.cloud_archives even when TEMP cloud_archives shadows it" {
+  let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+  caw_t_seed_row(db, "main-row", "t-a", Some("ws-b"), Some(100L), 12L, 0L, 0L, "sc-a")
+  caw_t_exec(db, "DROP INDEX main.cloud_archives_ws_evicted")
+  caw_t_exec(
+    db,
+    "CREATE TEMP TABLE cloud_archives (" +
+    "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
+    "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+    "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+    "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+    "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+    "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+    "  PRIMARY KEY (conversation_key, target_id)" +
+    ");" +
+    "INSERT INTO temp.cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+    "VALUES ('temp-row', 't-a', 'ws-c', 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, 100, 5, 0, 0, '', 'sc-a');",
+  )
+  let t1 = [("t-a", "sc-a", "ws-a")]
+  let (got_a, _va, idx_a, fb_a, _ma, _sa) = caw_t_observe_away(db, t1, [], 16)
+  let (got_c, _vc, idx_c, fb_c, _mc, _sc) = caw_t_observe_counts(db, t1)
+  debug_assert(!idx_a && fb_a && caw_t_away_str(got_a) == "main-row|ws-b|12", "temp shadow away=" + caw_t_away_str(got_a))
+  debug_assert(!idx_c && fb_c && caw_t_counts_str(got_c) == "t-a|ws-b|1|12", "temp shadow counts=" + caw_t_counts_str(got_c))
+  db.close()
+}
+
+test "cloud away: zero-evicted and single-ws stay under 1500 VM steps across all 4 ANALYZE states" (w : World) {
+  let stats_modes = ["no-analyze", "empty-analyze", "stale-1row-analyze", "fresh-analyze"]
+  let dists = ["zero-1000", "single-3000"]
+  let t1 = [("t-a", "sc-a", "ws-a")]
+  for dist in dists {
+    for mode in stats_modes {
+      let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+      if mode == "empty-analyze" {
+        caw_t_exec(db, "ANALYZE")
+      }
+      if dist == "zero-1000" {
+        if mode == "stale-1row-analyze" {
+          caw_t_seed_row(db, "z-0", "t-a", Some("ws-0"), None, 10L, 0L, 0L, "sc-a")
+          caw_t_exec(db, "ANALYZE")
+          let seed = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 999) " +
+          "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+          "SELECT 'z-' || x, 't-a', 'ws-' || x, 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, NULL, 10, 0, 0, '', 'sc-a' FROM cnt"
+          caw_t_exec(db, seed)
+        } else {
+          let seed = "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 999) " +
+          "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+          "SELECT 'z-' || x, 't-a', 'ws-' || x, 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, NULL, 10, 0, 0, '', 'sc-a' FROM cnt"
+          caw_t_exec(db, seed)
+        }
+      } else {
+        if mode == "stale-1row-analyze" {
+          caw_t_seed_row(db, "c-0", "t-a", Some("ws-a"), None, 10L, 20L, 30L, "sc-a")
+          caw_t_exec(db, "ANALYZE")
+        }
+        caw_t_seed_bulk(db, "c-", "t-a", "ws-a", "sc-a", 1, 3000)
+      }
+      if mode == "fresh-analyze" {
+        caw_t_exec(db, "ANALYZE")
+      }
+      let (gc, c_vm, c_idx, c_fb, c_meta, c_sql) = caw_t_observe_counts(db, t1)
+      let (ga, a_vm, a_idx, a_fb, a_meta, a_sql) = caw_t_observe_away(db, t1, [], 16)
+      let tag = dist + "/" + mode
+      debug_assert(c_idx && !c_fb && gc.length() == 0, tag + ": counts empty indexed")
+      debug_assert(a_idx && !a_fb && ga.length() == 0, tag + ": away empty indexed")
+      caw_t_assert_plan_no_scan(caw_t_explain(db, c_sql, [caw_t_bindings(t1)]), tag + " counts")
+      caw_t_assert_plan_no_scan(caw_t_explain(db, a_sql, [caw_t_bindings(t1), base_codec::json_num(16.0)]), tag + " away")
+      debug_assert(c_vm > 0 && c_vm < 1500, tag + ": counts vm < 1500 got=" + c_vm.to_string() + " meta=" + c_meta.to_string())
+      debug_assert(a_vm > 0 && a_vm < 1500, tag + ": away vm < 1500 got=" + a_vm.to_string() + " meta=" + a_meta.to_string())
+      io_println(w, "AWAY_STAT_MATRIX " + tag + " counts_vm=" + c_vm.to_string() + " counts_meta=" + c_meta.to_string() + " away_vm=" + a_vm.to_string() + " away_meta=" + a_meta.to_string())
+      db.close()
+    }
+  }
+}
+
+test "cloud away: counts preserves nullable conversation_key across regular and conflicting target paths" {
+  let ddl = "CREATE TABLE cloud_archives (" +
+  "  conversation_key TEXT, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
+  "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
+  "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
+  "  uploaded_at INTEGER NOT NULL, evicted_at INTEGER, touched_at INTEGER," +
+  "  bytes_chat INTEGER NOT NULL DEFAULT 0, bytes_transcripts INTEGER NOT NULL DEFAULT 0," +
+  "  bytes_uploads INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT '', target_scope TEXT NOT NULL DEFAULT ''," +
+  "  PRIMARY KEY (conversation_key, target_id)" +
+  ");" +
+  "CREATE INDEX cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+  "CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;"
+  let target_sets : Array[(String, Array[(String,String,String)])] = [
+    ("regular", [("t-a", "sc-a", "ws-a")]),
+    ("conflict", [("t-a", "sc-a", "ws-a"), ("t-a", "sc-b", "ws-b")]),
+  ]
+  for item in target_sets {
+    for use_idx in [true, false] {
+      let db = caw_t_db(ddl)
+      caw_t_exec(
+        db,
+        "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, bytes_chat, bytes_transcripts, bytes_uploads, origin, target_scope) " +
+        "VALUES (NULL, 't-a', 'ws-c', 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, 100, 12, 0, 0, '', 'sc-a')," +
+        "       ('other', 't-a', 'ws-c', 'a-1', 'mk', 'ms', 1, '{}', 1, 0, 1, 100, 15, 0, 0, '', 'sc-a')",
+      )
+      if !use_idx {
+        caw_t_exec(db, "DROP INDEX main.cloud_archives_ws_evicted")
+      }
+      let old_base = if use_idx { OLD_AWAY_SQL } else { OLD_AWAY_UNHINTED_SQL }
+      let want = caw_t_counts_str(caw_t_old_counts(db, old_base, item.1))
+      let (got, _vm, idx, fb, _meta, _sql) = caw_t_observe_counts(db, item.1)
+      let got_s = caw_t_counts_str(got)
+      debug_assert(if use_idx { idx && !fb } else { !idx && fb }, item.0 + ": mode mismatch")
+      debug_assert(want == "t-a|ws-c|2|27", item.0 + ": expected old=t-a|ws-c|2|27 got=" + want)
+      debug_assert(got_s == want, item.0 + ": got=" + got_s + " want=" + want)
+      db.close()
+    }
+  }
+}

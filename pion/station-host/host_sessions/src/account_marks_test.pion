@@ -24,7 +24,7 @@ fn am_said(db : sql_db::Db, sql : String) -> String {
 fn am_run(db : sql_db::Db, sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) } }
 
 fn am_viewer(ws : String, sub : String, email : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub, email, name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub, email, name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
 }
 
 fn am_strs(j : base_codec::Json, k : String) -> Option[Array[String]] {

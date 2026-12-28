@@ -327,10 +327,9 @@ fn hssc_repeat_str(unit : String, n : Int) -> String {
 test "history_sidecar_sqlite: 0-FN parity across runtimes, escapes, lone surrogates, CJK, and 20 mixed files" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("parity")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
-  let stable_wall = hssc_stable_wall()
 
   let paths : Array[(String, String)] = []
 
@@ -418,12 +417,39 @@ test "history_sidecar_sqlite: 0-FN parity across runtimes, escapes, lone surroga
 
   hssc_assert(paths.length() == 20, "expected 20 mixed files")
 
+  let mut stable_wall = host_shim::wall_ms()
   for p in paths {
-    let _ = hssc_ok_str(
+    let real_p = if p.0 == f19 { p.0 + ".zst" } else { p.0 }
+    match fs::stat(w, real_p) {
+      Ok(m) => {
+        if m.mtime_ms > stable_wall { stable_wall = m.mtime_ms }
+        if m.ctime_ms > stable_wall { stable_wall = m.ctime_ms }
+      }
+      Err(_) => ()
+    }
+  }
+  stable_wall = stable_wall + 10000L
+
+  for p in paths {
+    let out = hssc_ok_str(
       writer.index_file(p.0, p.1, zstd_unpack=Some(hssc_zstd_unpack), now_ms=1000L, world=Some(w), skip_noise_lines=true, wall_ms=stable_wall),
       "index " + p.0,
     )
+    match out {
+      builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _) => ()
+      _ => panic("history_sidecar_sqlite_test: expected IndexedFull for " + p.0)
+    }
   }
+  let raw_check = hssc_ok_db(sql_db::Db::attach_isolated(db_path, wait_ms=200), "attach live files check")
+  let mut live_files = 0L
+  hssc_ok_db(
+    raw_check.each_row_args("SELECT COUNT(*) FROM files WHERE status = 0", [], fn(c : sql_db::RowCursor) -> Unit {
+      live_files = c.raw_i64(0)
+    }),
+    "count live files",
+  )
+  raw_check.close()
+  hssc_assert(live_files == 20L, "expected 20 live files rows, got " + live_files.to_string())
   hssc_assert(hssc_ok_str(writer.verify_integrity(), "verify integrity"), "integrity ok after 20 files")
 
   // Verify parity across diverse queries (including lone surrogate preservation, 1-char CJK, 3-char ASCII, multi-word, early stop, dsh)
@@ -515,7 +541,7 @@ test "history_sidecar_sqlite: 0-FN parity across runtimes, escapes, lone surroga
 test "history_sidecar_sqlite: append-only delta, unclosed half-line, rewrite/truncation/ino rebuild" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("append")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
   let fp = dir + "/live.jsonl"
@@ -654,7 +680,7 @@ test "history_sidecar_sqlite: append-only delta, unclosed half-line, rewrite/tru
 test "history_sidecar_sqlite: overflow >16384 grams block keeps 100% recall" (w : World) {
   host_shim::set_world(w)
   let dir = hssc_tmp_dir("overflow")
-  let db_path = dir + "/history-v1-1.db"
+  let db_path = dir + "/history-v2-1.db"
   let main_db = dir + "/stillfail.db"
   let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
   let fp = dir + "/ov.jsonl"

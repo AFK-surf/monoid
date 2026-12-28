@@ -185,3 +185,96 @@ test "slack-markdown: rich list links drop Markdown escapes from the destination
     "a backslash before a letter stays literal and a doubled backslash yields one",
   )
 }
+
+test "slack-markdown: rich list bare URLs and padded or titled Markdown links stay clickable" {
+  let md = [
+    "1. **设计稿（供 <@U0123456789> 审阅）**： https://example.com/a/org/design-doc",
+    "   - 子项说明。",
+    "2. **公开页**： https://example.com/a/org/overview",
+    "   - 另一个子项。",
+    "3. **任务**：[执行 · S1（标记）]( https://example.com/o/ws/chat%3Ac-1 ) 正在运行。",
+  ].join("\n")
+
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(md)),
+    "[{\"type\":\"rich_text\",\"elements\":[" +
+    "{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[" +
+    "{\"type\":\"text\",\"text\":\"设计稿（供 \",\"style\":{\"bold\":true}}," +
+    "{\"type\":\"user\",\"user_id\":\"U0123456789\",\"style\":{\"bold\":true}}," +
+    "{\"type\":\"text\",\"text\":\" 审阅）\",\"style\":{\"bold\":true}}," +
+    "{\"type\":\"text\",\"text\":\"： \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/a/org/design-doc\"}]}]}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"子项说明。\"}]}]}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[" +
+    "{\"type\":\"text\",\"text\":\"公开页\",\"style\":{\"bold\":true}}," +
+    "{\"type\":\"text\",\"text\":\"： \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/a/org/overview\"}]}],\"offset\":1}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"另一个子项。\"}]}]}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[" +
+    "{\"type\":\"text\",\"text\":\"任务\",\"style\":{\"bold\":true}}," +
+    "{\"type\":\"text\",\"text\":\"：\"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/o/ws/chat%3Ac-1\",\"text\":\"执行 · S1（标记）\"}," +
+    "{\"type\":\"text\",\"text\":\" 正在运行。\"}]}],\"offset\":2}" +
+    "]}]",
+    "nested ordered list bare URLs and whitespace-padded markdown link",
+  )
+
+  // Bare URL boundary, punctuation, balanced parens, CJK punctuation, inline code, and style.
+  smd_assert_json_eq(
+    base_codec::json_arr(
+      smd_parse_inline("见（https://example.com/wiki/Foo_(bar)），以及 (http://example.com/a_b.) 和 `https://code.example.com` 和 **https://bold.example.com** 和 foohttps://no.example.com 和 https://... 和 slack://open?team=T1。"),
+    ),
+    "[" +
+    "{\"type\":\"text\",\"text\":\"见（\"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/wiki/Foo_(bar)\"}," +
+    "{\"type\":\"text\",\"text\":\"），以及 (\"}," +
+    "{\"type\":\"link\",\"url\":\"http://example.com/a_b\"}," +
+    "{\"type\":\"text\",\"text\":\".) 和 \"}," +
+    "{\"type\":\"text\",\"text\":\"https://code.example.com\",\"style\":{\"code\":true}}," +
+    "{\"type\":\"text\",\"text\":\" 和 \"}," +
+    "{\"type\":\"link\",\"url\":\"https://bold.example.com\",\"style\":{\"bold\":true}}," +
+    "{\"type\":\"text\",\"text\":\" 和 foohttps://no.example.com 和 https://... 和 \"}," +
+    "{\"type\":\"link\",\"url\":\"slack://open?team=T1\"}," +
+    "{\"type\":\"text\",\"text\":\"。\"}" +
+    "]",
+    "bare URL boundaries, trailing punctuation, code span, bold, and non-URLs",
+  )
+
+  // CommonMark link variants: padded angle brackets, escaped parens, optional titles, and invalid fallback.
+  smd_assert_json_eq(
+    base_codec::json_arr(
+      smd_parse_inline("[a]( <https://example.com/1> ) [b](https://example.com/2 \"t \\\"q\\\"\") [c]( https://example.com/3 's' ) [d](https://example.com/4 (p)) [e]( https://example.com/Foo_\\(bar\\) ) [bad]( https://example.com/5 extra )"),
+    ),
+    "[" +
+    "{\"type\":\"link\",\"url\":\"https://example.com/1\",\"text\":\"a\"}," +
+    "{\"type\":\"text\",\"text\":\" \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/2\",\"text\":\"b\"}," +
+    "{\"type\":\"text\",\"text\":\" \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/3\",\"text\":\"c\"}," +
+    "{\"type\":\"text\",\"text\":\" \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/4\",\"text\":\"d\"}," +
+    "{\"type\":\"text\",\"text\":\" \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/Foo_(bar)\",\"text\":\"e\"}," +
+    "{\"type\":\"text\",\"text\":\" [bad]( \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/5\"}," +
+    "{\"type\":\"text\",\"text\":\" extra )\"}" +
+    "]",
+    "markdown link whitespace padding, angle brackets, escapes, titles, and graceful fallback",
+  )
+
+  // Bare URLs stop before non-ASCII text/marks, keep balanced brackets, and reject empty hosts.
+  smd_assert_json_eq(
+    base_codec::json_arr(
+      smd_parse_inline("HTTPS://example.com/ok已上线 [https://example.com/a[1]] https://example.com/m\u{2063} https:// https:///bad https://?q=1"),
+    ),
+    "[" +
+    "{\"type\":\"link\",\"url\":\"HTTPS://example.com/ok\"}," +
+    "{\"type\":\"text\",\"text\":\"已上线 [\"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/a[1]\"}," +
+    "{\"type\":\"text\",\"text\":\"] \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/m\"}," +
+    "{\"type\":\"text\",\"text\":\"\u{2063} https:// https:///bad https://?q=1\"}" +
+    "]",
+    "bare URL uppercase scheme, CJK boundary, notice mark, brackets, and empty hosts",
+  )
+}

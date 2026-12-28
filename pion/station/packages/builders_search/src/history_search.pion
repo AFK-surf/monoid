@@ -597,6 +597,11 @@ fn HistoriesStepper::finish_collected_session_with(
   col_t0 : Int64,
   other0 : Int64,
 ) -> Option[HistStepResult] {
+  if ordered.length() == 0 {
+    self.looked = self.looked + 1
+    self.add_collect_net_us(driver, col_t0, other0)
+    return None
+  }
   let thread_row = match (driver.thread_of)(key) {
     Ok(r) => r
     Err(e) => {
@@ -631,9 +636,7 @@ fn HistoriesStepper::finish_collected_session_with(
       })
     }
   }
-  if ordered.length() > 0 {
-    self.hit_sessions.push(key)
-  }
+  self.hit_sessions.push(key)
   let key_str = match json_text_of(key) {
     Some(s) => s
     None => (driver.key_stringify)(key)

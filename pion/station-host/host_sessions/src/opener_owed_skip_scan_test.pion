@@ -1,0 +1,431 @@
+// Skip-scan regression and semantics tests for `tell_from_afar_lookup` (`opener_owed.pion`).
+import "base_codec"
+import "job_runs"
+import "sql_db"
+import "station_sys"
+
+let OOSS_OLD_SQL : String =
+"SELECT o.parent IS NOT NULL AS known,o.parent_station,o.title,o.link,o.led," +
+"COALESCE((SELECT h.ws FROM handed_over h WHERE h.session=?1),(SELECT h.ws FROM handed_over h WHERE h.session=?2),?3) AS ws " +
+"FROM (SELECT 1) LEFT JOIN opened_chats o ON o.parent=?1 AND o.child=?2 " +
+"ORDER BY " + job_runs::OPENED_LED_FIRST + ",o.parent_station='' DESC LIMIT 1"
+
+let OOSS_CANON_DDL : String =
+"CREATE TABLE opened_chats (" +
+"child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, " +
+"key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, " +
+"opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child));" +
+"CREATE INDEX opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);" +
+"CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT);"
+
+fn ooss_open(ddl : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(db.exec(ddl).is_ok(), "apply ddl")
+  db
+}
+
+fn ooss_insert_opened(
+  db : sql_db::Db,
+  cs : String,
+  child : String,
+  ps : String,
+  parent : String,
+  title : base_codec::Json,
+  link : base_codec::Json,
+  led : base_codec::Json,
+) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,?3,?4,?2,?5,?6,100,?7)",
+      [base_codec::json_str(cs), base_codec::json_str(child), base_codec::json_str(ps), base_codec::json_str(parent), title, link, led],
+    ).is_ok(),
+    "insert opened_chats",
+  )
+}
+
+fn ooss_insert_handed(db : sql_db::Db, session : String, ws : base_codec::Json) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session,station,ws,at) VALUES(?1,'st-h',?2,100)",
+      [base_codec::json_str(session), ws],
+    ).is_ok(),
+    "insert handed_over",
+  )
+}
+
+fn ooss_row_sig(row : Option[Map[String, base_codec::Json]]) -> String {
+  match row {
+    None => "NONE"
+    Some(r) => {
+      let col = fn(k : String) -> String { base_codec::json_stringify(sql_db::row_val(r, k)) }
+      col("known") + "|" + col("parent_station") + "|" + col("title") + "|" + col("link") + "|" + col("led") + "|" + col("ws")
+    }
+  }
+}
+
+fn ooss_must_lookup(db : sql_db::Db, parent : String, child : String, home : String) -> Option[Map[String, base_codec::Json]] {
+  match tell_from_afar_lookup(db, parent, child, home) {
+    Ok(r) => r
+    Err(e) => panic("tell_from_afar_lookup failed: " + e.message)
+  }
+}
+
+// Returns `(result, used_indexed, used_fallback, total_vm_steps, main_vm_steps)`.
+fn ooss_measure(db : sql_db::Db, parent : String, child : String, home : String) -> (Option[Map[String, base_codec::Json]], Bool, Bool, Int, Int) {
+  let flags = [false, false]
+  let steps = [0, 0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    steps[0] = steps[0] + vm
+    if sql.contains("INDEXED BY sqlite_autoindex_opened_chats_1") {
+      flags[0] = true
+      steps[1] = steps[1] + vm
+    } else if sql.contains("FROM main.opened_chats o") {
+      flags[1] = true
+      steps[1] = steps[1] + vm
+    }
+  }))
+  let res = ooss_must_lookup(db, parent, child, home)
+  db.set_query_observer(None)
+  (res, flags[0], flags[1], steps[0], steps[1])
+}
+
+fn ooss_measure_sql(db : sql_db::Db, sql : String, parent : String, child : String, home : String) -> (Option[Map[String, base_codec::Json]], Int) {
+  let steps = [0]
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    steps[0] = steps[0] + vm
+  }))
+  let res = match db.first(sql, [base_codec::json_str(parent), base_codec::json_str(child), base_codec::json_str(home)]) {
+    Ok(r) => r
+    Err(e) => panic("sql failed: " + e.message)
+  }
+  db.set_query_observer(None)
+  (res, steps[0])
+}
+
+fn ooss_explain(db : sql_db::Db, sql : String, parent : String, child : String, home : String) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, [base_codec::json_str(parent), base_codec::json_str(child), base_codec::json_str(home)]) {
+    Ok(rs) => rs
+    Err(e) => panic("explain failed: " + e.message)
+  }
+  let parts : Array[String] = []
+  for r in rows { parts.push(text_column(r, "detail")) }
+  parts.join("\n")
+}
+
+fn ooss_assert_eq_all(db : sql_db::Db, parent : String, child : String, home : String, label : String) -> Unit {
+  let (got, used_idx, used_fb, _tot, _main) = ooss_measure(db, parent, child, home)
+  debug_assert(used_idx && !used_fb, label + ": expected indexed path")
+  let fb = match db.first(TELL_FROM_AFAR_FALLBACK_SQL, [base_codec::json_str(parent), base_codec::json_str(child), base_codec::json_str(home)]) {
+    Ok(r) => r
+    Err(e) => panic(label + " fallback failed: " + e.message)
+  }
+  let orig = match db.first(OOSS_OLD_SQL, [base_codec::json_str(parent), base_codec::json_str(child), base_codec::json_str(home)]) {
+    Ok(r) => r
+    Err(e) => panic(label + " old failed: " + e.message)
+  }
+  let gs = ooss_row_sig(got)
+  let fs = ooss_row_sig(fb)
+  let os = ooss_row_sig(orig)
+  debug_assert(gs == fs, label + ": indexed != fallback: " + gs + " vs " + fs)
+  debug_assert(gs == os, label + ": indexed != old: " + gs + " vs " + os)
+}
+
+fn ooss_seed_rows(db : sql_db::Db, total : Int, hot_count : Int) -> Unit {
+  let mut cs_expr = "CASE (x % 10) WHEN 0 THEN ''"
+  for s in 1..=9 {
+    cs_expr = cs_expr + " WHEN " + s.to_string() + " THEN 'st-0" + s.to_string() + "'"
+  }
+  cs_expr = cs_expr + " END"
+  let parent_expr = "CASE WHEN x <= " + hot_count.to_string() + " THEN 'chat:p-hot' ELSE 'chat:p-other-' || (x % 50) END"
+  let sql =
+  "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < " + total.to_string() + ") " +
+  "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) " +
+  "SELECT " + cs_expr + ", 'chat:c-' || x, 'st-p', " + parent_expr + ", 'k-' || x, 'Child ' || x, 'https://example.invalid/' || x, 100 + x, 1 FROM cnt"
+  debug_assert(db.exec(sql).is_ok(), "seed rows " + total.to_string())
+}
+
+test "opener_owed skip-scan: semantics parity across empty, tie-breakers, handed_over, WITHOUT ROWID, nullable parent_station, and COLLATE binary" (w : World) {
+  station_sys::set_world(w)
+  // Empty table with home fallback and handed_over parent/child/NULL precedence.
+  let db = ooss_open(OOSS_CANON_DDL)
+  let sv = match db.first("SELECT sqlite_version() AS v", []) { Ok(Some(r)) => text_column(r, "v"); _ => "" }
+  io_println(w, "ooss_sqlite_version=" + sv)
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "empty-home")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")) == "0|null|null|null|null|\"ws-home\"", "empty row exact")
+  ooss_insert_handed(db, "chat:c-1", base_codec::json_str("ws-child"))
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "empty-handed-child")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")).ends_with("|\"ws-child\""), "child ws wins over home")
+  ooss_insert_handed(db, "chat:p-1", base_codec::json_null())
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "empty-handed-parent-null")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")).ends_with("|\"ws-child\""), "NULL parent ws falls through to child")
+  debug_assert(db.run("UPDATE handed_over SET ws='ws-parent' WHERE session='chat:p-1'", []).is_ok(), "set parent ws")
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "empty-handed-parent")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")).ends_with("|\"ws-parent\""), "parent ws wins over child")
+
+  // Hit, miss, local empty child_station, and led ordering: 1 > NULL > 0.
+  ooss_insert_opened(db, "st-c", "chat:c-1", "st-p", "chat:p-1", base_codec::json_str("Led 0"), base_codec::json_str("l0"), base_codec::json_int(0))
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "hit-led-0")
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-missing", "ws-home", "miss-nonempty")
+  ooss_insert_opened(db, "", "chat:c-1", "st-p", "chat:p-1", base_codec::json_str("Led NULL"), base_codec::json_str("ln"), base_codec::json_null())
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "led-null-beats-0")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")).contains("\"Led NULL\""), "NULL beats 0")
+  ooss_insert_opened(db, "st-z", "chat:c-1", "st-p", "chat:p-1", base_codec::json_str("Led 1 remote"), base_codec::json_str("l1r"), base_codec::json_int(1))
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "led-1-beats-null")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")).contains("\"Led 1 remote\""), "1 beats NULL")
+  // Same led=1: parent_station='' DESC beats non-empty parent_station.
+  ooss_insert_opened(db, "st-y", "chat:c-1", "", "chat:p-1", base_codec::json_str("Led 1 local"), base_codec::json_str("l1l"), base_codec::json_int(1))
+  ooss_assert_eq_all(db, "chat:p-1", "chat:c-1", "ws-home", "local-parent-wins")
+  debug_assert(ooss_row_sig(ooss_must_lookup(db, "chat:p-1", "chat:c-1", "ws-home")).contains("\"Led 1 local\""), "parent_station='' wins")
+  // Same led=1 and parent_station='': child_station COLLATE BINARY ASC ('st-B' < 'st-a' < 'st-y').
+  ooss_insert_opened(db, "st-a", "chat:c-1", "", "chat:p-1", base_codec::json_str("Lower a"), base_codec::json_str("la"), base_codec::json_int(1))
+  ooss_insert_opened(db, "st-B", "chat:c-1", "", "chat:p-1", base_codec::json_str("Upper B"), base_codec::json_str("lB"), base_codec::json_int(1))
+  let (tie_idx, tie_used_idx, tie_used_fb, _t1, _t2) = ooss_measure(db, "chat:p-1", "chat:c-1", "ws-home")
+  let (tie_fb, _s_fb) = ooss_measure_sql(db, TELL_FROM_AFAR_FALLBACK_SQL, "chat:p-1", "chat:c-1", "ws-home")
+  debug_assert(tie_used_idx && !tie_used_fb, "tie-break uses indexed path")
+  debug_assert(ooss_row_sig(tie_idx) == ooss_row_sig(tie_fb), "tie-break indexed matches fallback")
+  debug_assert(ooss_row_sig(tie_idx).contains("\"Upper B\""), "BINARY ASC puts st-B before st-a: " + ooss_row_sig(tie_idx))
+  db.close()
+
+  // WITHOUT ROWID table.
+  let wr_ddl =
+  "CREATE TABLE opened_chats (" +
+  "child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, " +
+  "key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, " +
+  "opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child)) WITHOUT ROWID;" +
+  "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"
+  let wr = ooss_open(wr_ddl)
+  ooss_insert_opened(wr, "st-b", "chat:c-wr", "st-p", "chat:p-wr", base_codec::json_str("WR b"), base_codec::json_str("lb"), base_codec::json_int(1))
+  ooss_insert_opened(wr, "st-a", "chat:c-wr", "", "chat:p-wr", base_codec::json_str("WR a"), base_codec::json_str("la"), base_codec::json_int(1))
+  ooss_assert_eq_all(wr, "chat:p-wr", "chat:c-wr", "ws-wr", "without-rowid")
+  wr.close()
+
+  // Nullable parent_station: '' > 'st-p' > NULL.
+  let np_ddl =
+  "CREATE TABLE opened_chats (" +
+  "child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT, parent TEXT NOT NULL, " +
+  "key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, " +
+  "opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child));" +
+  "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"
+  let np = ooss_open(np_ddl)
+  debug_assert(np.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('st-a','chat:c-np',NULL,'chat:p-np','k','Null ps','ln',1,1)", []).is_ok(), "insert null ps")
+  ooss_assert_eq_all(np, "chat:p-np", "chat:c-np", "ws-np", "nullable-ps-only-null")
+  ooss_insert_opened(np, "st-b", "chat:c-np", "st-p", "chat:p-np", base_codec::json_str("Non-empty ps"), base_codec::json_str("lp"), base_codec::json_int(1))
+  ooss_assert_eq_all(np, "chat:p-np", "chat:c-np", "ws-np", "nullable-ps-nonempty-beats-null")
+  debug_assert(ooss_row_sig(ooss_must_lookup(np, "chat:p-np", "chat:c-np", "ws-np")).contains("\"Non-empty ps\""), "non-empty ps beats NULL")
+  ooss_insert_opened(np, "st-c", "chat:c-np", "", "chat:p-np", base_codec::json_str("Empty ps"), base_codec::json_str("le"), base_codec::json_int(1))
+  ooss_assert_eq_all(np, "chat:p-np", "chat:c-np", "ws-np", "nullable-ps-empty-beats-nonempty")
+  debug_assert(ooss_row_sig(ooss_must_lookup(np, "chat:p-np", "chat:c-np", "ws-np")).contains("\"Empty ps\""), "empty ps beats non-empty")
+  np.close()
+
+  // Lowercase `COLLATE binary` in DDL still uses indexed skip-scan.
+  let cb_ddl =
+  "CREATE TABLE opened_chats (" +
+  "child_station TEXT NOT NULL COLLATE binary, child TEXT NOT NULL COLLATE binary, parent_station TEXT NOT NULL, parent TEXT NOT NULL, " +
+  "key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, " +
+  "opener_title TEXT, led INTEGER, PRIMARY KEY (child_station COLLATE binary, child COLLATE binary));" +
+  "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"
+  let cb = ooss_open(cb_ddl)
+  ooss_insert_opened(cb, "st-a", "chat:c-cb", "", "chat:p-cb", base_codec::json_str("Lower binary"), base_codec::json_str("lcb"), base_codec::json_int(1))
+  ooss_assert_eq_all(cb, "chat:p-cb", "chat:c-cb", "ws-cb", "lowercase-collate-binary")
+  cb.close()
+}
+
+test "opener_owed skip-scan: 4 ANALYZE states x 5000 rows hot leader stay O(distinct child_station) with exact EQP" (w : World) {
+  station_sys::set_world(w)
+  let states = ["none", "empty-analyze", "stale-1-row-analyze", "fresh-analyze"]
+  for st in states {
+    let db = ooss_open(OOSS_CANON_DDL)
+    let sv = match db.first("SELECT sqlite_version() AS v", []) { Ok(Some(r)) => text_column(r, "v"); _ => "" }
+    io_println(w, "ooss_sqlite_version=" + sv)
+    if st == "empty-analyze" {
+      debug_assert(db.exec("ANALYZE").is_ok(), "empty analyze")
+      ooss_seed_rows(db, 5000, 4000)
+    } else if st == "stale-1-row-analyze" {
+      ooss_insert_opened(db, "", "chat:c-1", "st-p", "chat:p-hot", base_codec::json_str("Child 1"), base_codec::json_str("https://example.invalid/1"), base_codec::json_int(1))
+      debug_assert(db.exec("ANALYZE").is_ok(), "1-row analyze")
+      let sql =
+      "WITH RECURSIVE cnt(x) AS (SELECT 2 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000), " +
+      "stations(i,s) AS (VALUES(0,''),(1,'st-01'),(2,'st-02'),(3,'st-03'),(4,'st-04'),(5,'st-05'),(6,'st-06'),(7,'st-07'),(8,'st-08'),(9,'st-09')) " +
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) " +
+      "SELECT st.s, 'chat:c-' || cnt.x, 'st-p', CASE WHEN cnt.x <= 4000 THEN 'chat:p-hot' ELSE 'chat:p-other-' || (cnt.x % 50) END, 'k-' || cnt.x, 'Child ' || cnt.x, 'https://example.invalid/' || cnt.x, 100 + cnt.x, 1 " +
+      "FROM cnt JOIN stations st ON st.i = (cnt.x % 10)"
+      debug_assert(db.exec(sql).is_ok(), "seed remaining 4999")
+    } else {
+      ooss_seed_rows(db, 5000, 4000)
+      if st == "fresh-analyze" {
+        debug_assert(db.exec("ANALYZE").is_ok(), "fresh analyze")
+      }
+    }
+    let (hit_res, hit_idx, hit_fb, hit_tot, hit_main) = ooss_measure(db, "chat:p-hot", "chat:c-3999", "ws-home")
+    let (old_hit, old_hit_steps) = ooss_measure_sql(db, OOSS_OLD_SQL, "chat:p-hot", "chat:c-3999", "ws-home")
+    debug_assert(hit_idx && !hit_fb, st + " hit uses indexed path")
+    debug_assert(ooss_row_sig(hit_res) == ooss_row_sig(old_hit), st + " hit matches old SQL")
+    debug_assert(hit_tot > 0 && hit_tot < 1500, st + " hit total vm_steps < 1500: tot=" + hit_tot.to_string() + " main=" + hit_main.to_string())
+    if st != "fresh-analyze" {
+      debug_assert(old_hit_steps > 20000, st + " old hit vm_steps > 20000: " + old_hit_steps.to_string())
+    }
+
+    let (miss_res, miss_idx, miss_fb, miss_tot, miss_main) = ooss_measure(db, "chat:p-hot", "chat:c-missing", "ws-home")
+    let (old_miss, old_miss_steps) = ooss_measure_sql(db, OOSS_OLD_SQL, "chat:p-hot", "chat:c-missing", "ws-home")
+    debug_assert(miss_idx && !miss_fb, st + " miss uses indexed path")
+    debug_assert(ooss_row_sig(miss_res) == ooss_row_sig(old_miss), st + " miss matches old SQL")
+    debug_assert(miss_tot > 0 && miss_tot < 1500, st + " miss total vm_steps < 1500: tot=" + miss_tot.to_string() + " main=" + miss_main.to_string())
+    if st != "fresh-analyze" {
+      debug_assert(old_miss_steps > 20000, st + " old miss vm_steps > 20000: " + old_miss_steps.to_string())
+    }
+
+    let plan = ooss_explain(db, TELL_FROM_AFAR_INDEXED_SQL, "chat:p-hot", "chat:c-3999", "ws-home")
+    let old_plan = ooss_explain(db, OOSS_OLD_SQL, "chat:p-hot", "chat:c-3999", "ws-home")
+    let mut has_cover = false
+    let mut has_point = false
+    for line in plan.split("\n") {
+      debug_assert(!line.contains("SCAN opened_chats") && !line.contains("SCAN main.opened_chats") && !line.contains("BLOOM FILTER"), st + " unexpected scan/bloom: " + plan)
+      debug_assert(!line.ends_with("SCAN o") && !line.contains("SCAN o "), st + " unexpected alias scan: " + plan)
+      if line.contains("SEARCH main.opened_chats USING COVERING INDEX sqlite_autoindex_opened_chats_1") { has_cover = true }
+      if line.contains("SEARCH o USING INDEX sqlite_autoindex_opened_chats_1 (child_station=? AND child=?)") { has_point = true }
+    }
+    debug_assert(has_cover && has_point, st + " EQP missing expected SEARCH lines:\n" + plan)
+    io_println(w, "ooss_bench state=" + st + " hit_tot=" + hit_tot.to_string() + " hit_main=" + hit_main.to_string() + " old_hit=" + old_hit_steps.to_string() + " miss_tot=" + miss_tot.to_string() + " miss_main=" + miss_main.to_string() + " old_miss=" + old_miss_steps.to_string())
+    if st == "none" || st == "fresh-analyze" {
+      io_println(w, "ooss_old_eqp state=" + st + "\n" + old_plan)
+      io_println(w, "ooss_new_eqp state=" + st + "\n" + plan)
+    }
+    db.close()
+  }
+
+  // Growth stability check: 1,000 rows -> 5,000 rows (10 stations, 80% hot leader, stale 1,000-row ANALYZE).
+  let g1 = ooss_open(OOSS_CANON_DDL)
+  ooss_seed_rows(g1, 1000, 800)
+  debug_assert(g1.exec("ANALYZE").is_ok(), "g1 analyze")
+  let (_r1, i1, f1, t1, m1) = ooss_measure(g1, "chat:p-hot", "chat:c-799", "ws-home")
+  let g5 = ooss_open(OOSS_CANON_DDL)
+  ooss_seed_rows(g5, 1000, 800)
+  debug_assert(g5.exec("ANALYZE").is_ok(), "g5 stale 1000-row analyze")
+  let sql_more =
+  "WITH RECURSIVE cnt(x) AS (SELECT 1001 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000), " +
+  "stations(i,s) AS (VALUES(0,''),(1,'st-01'),(2,'st-02'),(3,'st-03'),(4,'st-04'),(5,'st-05'),(6,'st-06'),(7,'st-07'),(8,'st-08'),(9,'st-09')) " +
+  "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) " +
+  "SELECT st.s, 'chat:c-' || cnt.x, 'st-p', CASE WHEN cnt.x <= 4000 THEN 'chat:p-hot' ELSE 'chat:p-other-' || (cnt.x % 50) END, 'k-' || cnt.x, 'Child ' || cnt.x, 'https://example.invalid/' || cnt.x, 100 + cnt.x, 1 " +
+  "FROM cnt JOIN stations st ON st.i = (cnt.x % 10)"
+  debug_assert(g5.exec(sql_more).is_ok(), "grow to 5000")
+  let (_r5, i5, f5, t5, m5) = ooss_measure(g5, "chat:p-hot", "chat:c-3999", "ws-home")
+  debug_assert(i1 && !f1 && i5 && !f5, "growth uses indexed path")
+  debug_assert(t5 <= t1 + 150 && m5 <= m1 + 120, "growth stays nearly constant: 1k=(" + t1.to_string() + "/" + m1.to_string() + ") 5k=(" + t5.to_string() + "/" + m5.to_string() + ")")
+  io_println(w, "ooss_growth 1k_tot=" + t1.to_string() + " 1k_main=" + m1.to_string() + " 5k_tot=" + t5.to_string() + " 5k_main=" + m5.to_string())
+  g1.close()
+  g5.close()
+}
+
+test "opener_owed skip-scan: mismatched DDL, nullable child_station, TEMP shadowing, hint errors, and DB error propagation" (w : World) {
+  station_sys::set_world(w)
+  let bad_cases : Array[(String, String)] = [
+    ("wrong-pk-order", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child, child_station)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("no-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("unique-not-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, UNIQUE (child_station, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("desc-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station DESC, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("extra-pk-col", "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child, parent)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("nocase-col-binary-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE NOCASE, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station COLLATE BINARY, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+    ("bom-nocase-col-binary-pk", "CREATE TABLE opened_chats (child_station TEXT NOT NULL \u{feff}COLLATE NOCASE, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, opener_title TEXT, led INTEGER, PRIMARY KEY (child_station COLLATE BINARY, child)); CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"),
+  ]
+  for item in bad_cases {
+    let db = ooss_open(item.1)
+    ooss_insert_opened(db, "st-a", "chat:c-1", "st-p", "chat:p-1", base_codec::json_str("Bad " + item.0), base_codec::json_str("lb"), base_codec::json_int(1))
+    let (res, used_idx, used_fb, _tot, _main) = ooss_measure(db, "chat:p-1", "chat:c-1", "ws-home")
+    debug_assert(!used_idx && used_fb, item.0 + ": must fall back")
+    debug_assert(ooss_row_sig(res).contains("\"Bad " + item.0 + "\""), item.0 + ": returns exact row")
+    db.close()
+  }
+
+  // Nullable child_station with a NULL row must fall back and still find the NULL row.
+  let nul_ddl =
+  "CREATE TABLE opened_chats (" +
+  "child_station TEXT, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, " +
+  "key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, " +
+  "opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child));" +
+  "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, at INTEGER NOT NULL);"
+  let ndb = ooss_open(nul_ddl)
+  debug_assert(ndb.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(NULL,'chat:c-nul','st-p','chat:p-nul','k','Null cs','ln',1,1)", []).is_ok(), "insert null cs")
+  let (nres, nidx, nfb, _nt, _nm) = ooss_measure(ndb, "chat:p-nul", "chat:c-nul", "ws-home")
+  debug_assert(!nidx && nfb && ooss_row_sig(nres).contains("\"Null cs\""), "nullable child_station falls back and returns NULL row: " + ooss_row_sig(nres))
+  ndb.close()
+
+  // TEMP TABLE shadowing must not affect indexed or fallback paths.
+  let tdb = ooss_open(OOSS_CANON_DDL)
+  ooss_insert_opened(tdb, "st-m", "chat:c-t", "st-p", "chat:p-t", base_codec::json_str("Main row"), base_codec::json_str("lm"), base_codec::json_int(1))
+  ooss_insert_handed(tdb, "chat:p-t", base_codec::json_str("ws-main"))
+  debug_assert(
+    tdb.exec(
+      "CREATE TEMP TABLE opened_chats (child_station TEXT, child TEXT, parent_station TEXT, parent TEXT, title TEXT, link TEXT, led INTEGER);" +
+      "INSERT INTO temp.opened_chats VALUES('st-temp','chat:c-t','st-evil','chat:p-t','Temp row','lt',1);" +
+      "CREATE TEMP TABLE handed_over (session TEXT, ws TEXT);" +
+      "INSERT INTO temp.handed_over VALUES('chat:p-t','ws-temp');",
+    ).is_ok(),
+    "create temp shadows",
+  )
+  let (tr_idx, ti, tf, _tt, _tm) = ooss_measure(tdb, "chat:p-t", "chat:c-t", "ws-home")
+  debug_assert(ti && !tf && ooss_row_sig(tr_idx).contains("\"Main row\"") && ooss_row_sig(tr_idx).ends_with("|\"ws-main\""), "indexed ignores temp shadows: " + ooss_row_sig(tr_idx))
+  let tr_fb = match tell_from_afar_lookup_with(tdb, "chat:p-t", "chat:c-t", "ws-home", TELL_FROM_AFAR_INDEXED_SQL, TELL_FROM_AFAR_FALLBACK_SQL, use_indexed=Some(false)) {
+    Ok(r) => r
+    Err(e) => panic("temp fallback failed: " + e.message)
+  }
+  debug_assert(ooss_row_sig(tr_fb).contains("\"Main row\"") && ooss_row_sig(tr_fb).ends_with("|\"ws-main\""), "fallback ignores temp shadows: " + ooss_row_sig(tr_fb))
+  // TEMP tables named after pragma functions must not shadow main.pragma_*.
+  debug_assert(
+    tdb.exec(
+      "CREATE TEMP TABLE pragma_index_list (x INT);" +
+      "CREATE TEMP TABLE pragma_index_xinfo (x INT);" +
+      "CREATE TEMP TABLE pragma_table_info (x INT);",
+    ).is_ok(),
+    "create temp pragma shadows",
+  )
+  let (tr_pragma, pi, pf, _pt, _pm) = ooss_measure(tdb, "chat:p-t", "chat:c-t", "ws-home")
+  debug_assert(pi && !pf && ooss_row_sig(tr_pragma).contains("\"Main row\"") && ooss_row_sig(tr_pragma).ends_with("|\"ws-main\""), "indexed ignores temp pragma shadows: " + ooss_row_sig(tr_pragma))
+  tdb.close()
+
+  // Runtime hint-error fallback and real DB error propagation.
+  let edb = ooss_open(OOSS_CANON_DDL)
+  ooss_insert_opened(edb, "st-a", "chat:c-e", "st-p", "chat:p-e", base_codec::json_str("Hint ok"), base_codec::json_str("le"), base_codec::json_int(1))
+  debug_assert(edb.exec("CREATE INDEX partial_o ON opened_chats(child) WHERE led = 1").is_ok(), "create partial index")
+  let bogus_sql = "SELECT 1 AS known, o.parent_station, o.title, o.link, o.led, ?3 AS ws FROM main.opened_chats o INDEXED BY no_such_opened_idx WHERE o.parent=?1 AND o.child=?2 LIMIT 1"
+  let mut saw_fb = false
+  edb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) {
+    if sql == TELL_FROM_AFAR_FALLBACK_SQL { saw_fb = true }
+  }))
+  match tell_from_afar_lookup_with(edb, "chat:p-e", "chat:c-e", "ws-home", bogus_sql, TELL_FROM_AFAR_FALLBACK_SQL, use_indexed=Some(true)) {
+    Ok(r) => debug_assert(saw_fb && ooss_row_sig(r).contains("\"Hint ok\""), "no such index falls back")
+    Err(e) => panic("hint error must fall back, got: " + e.message)
+  }
+  let unusable_sql = "SELECT 1 AS known, o.parent_station, o.title, o.link, o.led, ?3 AS ws FROM main.opened_chats o INDEXED BY partial_o WHERE o.parent=?1 AND o.child=?2 LIMIT 1"
+  let unusable_params = [base_codec::json_str("chat:p-e"), base_codec::json_str("chat:c-e"), base_codec::json_str("ws-home")]
+  match edb.first(unusable_sql, unusable_params) {
+    Err(e) => debug_assert(opener_is_index_hint_error(e.message) && station_common::ascii_lower(e.message) == "no query solution", "partial_o must trigger no query solution, got: " + e.message)
+    Ok(_) => panic("partial_o unexpectedly succeeded without fallback")
+  }
+  saw_fb = false
+  match tell_from_afar_lookup_with(edb, "chat:p-e", "chat:c-e", "ws-home", unusable_sql, TELL_FROM_AFAR_FALLBACK_SQL, use_indexed=Some(true)) {
+    Ok(r) => debug_assert(saw_fb && ooss_row_sig(r).contains("\"Hint ok\""), "unusable index falls back")
+    Err(e) => panic("unusable index must fall back, got: " + e.message)
+  }
+  edb.set_query_observer(None)
+  debug_assert(edb.exec("DROP TABLE main.opened_chats").is_ok(), "drop main.opened_chats")
+  debug_assert(tell_from_afar_lookup(edb, "chat:p-e", "chat:c-e", "ws-home").is_err(), "DROP TABLE main.opened_chats propagates Err")
+  edb.close()
+
+  // Pure string matchers.
+  debug_assert(opener_is_index_hint_error("no such index: sqlite_autoindex_opened_chats_1"), "match no such index")
+  debug_assert(opener_is_index_hint_error("CANNOT USE INDEX: idx"), "match cannot use index case-insensitive")
+  debug_assert(opener_is_index_hint_error("no query solution"), "match no query solution")
+  debug_assert(opener_is_index_hint_error("sqlite: no such index: idx"), "match prefixed no such index")
+  debug_assert(!opener_is_index_hint_error("no such column: no query solution"), "reject column error containing phrase")
+  debug_assert(!opener_is_index_hint_error("no query solution: extra"), "reject non-exact no query solution")
+  debug_assert(!opener_is_index_hint_error("database is locked"), "do not match busy")
+  debug_assert(!opener_is_index_hint_error("interrupted"), "do not match interrupt")
+  debug_assert(opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "no collate ok")
+  debug_assert(opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE binary, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE \"BINARY\", child))"), "binary collate ok")
+  debug_assert(opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL DEFAULT 'collate nocase', child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "string literal ignored")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE NOCASE, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE BINARY, child))"), "nocase rejected")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL \u{feff}COLLATE NOCASE, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE BINARY, child))"), "bom nocase rejected")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL \u{feff}COLLATE RTRIM, child TEXT NOT NULL, PRIMARY KEY (child_station COLLATE BINARY, child))"), "bom rtrim rejected")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE /* x */ BINARY, child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "comment rejected")
+  debug_assert(!opened_chats_sql_collations_ok("CREATE TABLE opened_chats (child_station TEXT NOT NULL COLLATE 'NOCASE', child TEXT NOT NULL, PRIMARY KEY (child_station, child))"), "quoted nocase rejected")
+}

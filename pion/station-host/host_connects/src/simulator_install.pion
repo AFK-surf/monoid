@@ -5,6 +5,8 @@ import "station_common"
 import "station_sys"
 
 let SIMULATOR_UPLOAD_MAX : Int64 = 1073741824L
+// Why an app was not installed that is built for real devices alone.
+let SIMULATOR_FOR_DEVICES : String = "the app is built for real devices"
 
 // The file at `path`, by its name, where it is one sent here to be installed.
 fn SimulatorScreen::upload_at(self : SimulatorScreen, path : String) -> Option[String] {
@@ -60,7 +62,17 @@ fn unpack_simulator_app(stop : host_runtime::CancelToken, device : SimulatorScre
   let info = match base_codec::json_parse(plist) { Ok(info) => info; Err(_) => return Ok(None) }
   let app_id = tab_string(info,"CFBundleIdentifier")
   if !simulator_bundle_id(app_id) { return Ok(None) }
-  install_simulator_bundle(device.udid,app,app_id,run)
+  match install_simulator_bundle(device.udid,app,app_id,run) {
+    Err(_) if simulator_app_for_devices(info) => Err(SIMULATOR_FOR_DEVICES)
+    result => result
+  }
+}
+
+// Whether an app, by its Info.plist, is built for real devices alone: "iPhoneOS", never "iPhoneSimulator".
+fn simulator_app_for_devices(info : base_codec::Json) -> Bool {
+  let built = match base_codec::json_get(info,"CFBundleSupportedPlatforms") { Some(Arr(built)) => built; _ => return false }
+  for one in built { if let Str(name) = one { if name.ends_with("Simulator") { return false } } }
+  built.length() > 0
 }
 
 fn install_simulator_bundle(udid : String, app : String, app_id : String, run : (Array[String],Int)->Result[String,String]) -> Result[Option[String],String] {

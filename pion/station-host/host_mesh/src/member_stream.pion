@@ -378,6 +378,7 @@ fn Plane::set_member_viewer(self : Plane, door : Door, viewer : Viewer) -> Unit 
 // person, or let go of) ends with nothing more of it sent.
 fn Plane::streams_held(self : Plane, door : Door, promoted : Bool = false) -> Unit {
   let key = match door.viewer { Some(v) => viewer_key(v); None => "" }
+  let no_dl = match door.viewer { Some(v) => v.no_download; None => false }
   for token in self.members.streams.keys() {
     let st = match self.members.streams.get(token) { Some(s) => s; None => continue }
     if st.conn != door.conn { continue }
@@ -392,7 +393,7 @@ fn Plane::streams_held(self : Plane, door : Door, promoted : Bool = false) -> Un
   }
   for token in self.members.duplex.keys() {
     let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
-    if !d.is_peer && d.conn == door.conn && d.key != key { self.duplex_cut(token, d) }
+    if !d.is_peer && d.conn == door.conn && (d.key != key || no_dl) { self.duplex_cut(token, d) }
   }
 }
 
@@ -620,12 +621,23 @@ pub fn screen_id_from_path(path : String) -> Option[String] {
   if id.contains("/") { None } else { Some(id) }
 }
 
+pub let NO_DOWNLOAD_ERROR : String = "download_disabled"
+pub let NO_DOWNLOAD_BODY : String = "{\"error\":\"download_disabled\",\"code\":\"org.downloadDisabled\"}"
+
 pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method : String, path : String) -> Result[Unit, (Int, String)] {
   if !path.starts_with("/admin/api/") || !member_path_allowed(path) {
     return Err((404, "not found"))
   }
   if viewer.workspace == "" {
     return Err((401, "no credential"))
+  }
+  if viewer.no_download {
+    match kind {
+      MemberDuplexKind::Screen | MemberDuplexKind::Terminal | MemberDuplexKind::Phone | MemberDuplexKind::PreviewSocket => {
+        return Err((403, NO_DOWNLOAD_ERROR))
+      }
+      _ => ()
+    }
   }
   match kind {
     MemberDuplexKind::Screen => {

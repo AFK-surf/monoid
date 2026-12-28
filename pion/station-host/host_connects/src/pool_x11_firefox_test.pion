@@ -124,7 +124,7 @@ test "pool firefox policy dir, binary lookup, capability matrix, and fail-closed
 
 test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-tab args" (w : World) {
   station_sys::set_world(w)
-  let run_dir = station_sys::tmpdir() + "/sf-x11-ff-" + station_sys::random_hex(6).unwrap_or("ff")
+  let run_dir = x11_test_dir()
   let profile_dir = run_dir + "/profile"
 
   let dirs = match x11_pool_prepare_session_dirs(run_dir) {
@@ -366,6 +366,6 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   debug_assert(tab_string(doc, "browser_engine") == "firefox")
   debug_assert(tab_string(doc, "browser_version") == "136.0.1")
 
-  x11_pool_remove_tree(w, run_dir)
+  debug_assert(x11_pool_cleanup_run_dir(w, station_sys::tmpdir(), run_dir, "test").is_ok())
   debug_assert(!fs_exists(w, run_dir), "run_dir cleaned up")
 }

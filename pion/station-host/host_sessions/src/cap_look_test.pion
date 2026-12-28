@@ -44,6 +44,10 @@ fn cl_unread(db : sql_db::Db, table : String, column~ : String = "") -> Unit {
   sched_must(db.exec("CREATE TEMP VIEW " + table + " AS " + rows).is_ok(), "not read: " + table)
 }
 
+// Nothing of `table` is read or written, till `cl_read`: a view of what is not there stands before it. (Renamed instead, it
+// takes a parse of all the store's schema, and another back.)
+fn cl_away(db : sql_db::Db, table : String) -> Unit { sched_must(db.exec("CREATE TEMP VIEW " + table + " AS SELECT * FROM away").is_ok(), "away: " + table) }
+
 fn cl_read(db : sql_db::Db, table : String) -> Unit { sched_must(db.exec("DROP VIEW temp." + table).is_ok(), "read again: " + table) }
 
 // The actor for `ms` with nobody to tell it anything: it comes back only as it says itself, and finds `used` calls of its
@@ -235,9 +239,9 @@ test "cap look: a notice is given to nobody while what its chat stands by there 
   let owner = wt_test_owner(dir)
   sched_must(owner.notices.push(db, "chat", "The job is done.", HCR_NOW) is Ok(true), "told")
   let batches = match pending_batches(db, owner.notices) { Ok(bs) => bs; Err(e) => panic(e.message) }
-  sched_must(db.exec("ALTER TABLE turns RENAME TO turns_away").is_ok(), "away")
+  cl_away(db, "turns")
   sched_must(batches.length() == 1 && cap_order_batches(db, owner, batches).length() == 0, "it stays")
-  sched_must(db.exec("ALTER TABLE turns_away RENAME TO turns").is_ok(), "back")
+  cl_read(db, "turns")
   sched_must(hcr_line(db, owner) == "chat goes on", "given with what goes on by itself: " + hcr_line(db, owner))
   engine.close()
 }
@@ -255,11 +259,11 @@ test "cap look: a turn cut off goes on all the same where the store takes no pau
       let owner = hcr_process(dir, clock, launches)
       let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
       cr_rounds(w, s, engine, db, owner, clock, hourly, !why.starts_with("not read"))
-      if why == "not read" { sched_must(db.exec("ALTER TABLE turns RENAME TO turns_away; ALTER TABLE sessions RENAME TO sessions_away").is_ok(), "away") } else if why.starts_with("not read") { cl_unread(db, "crash_waits", column="turn") } else { cr_refuses(db, "INSERT") }
+      if why == "not read" { cl_away(db, "turns"); cl_away(db, "sessions") } else if why.starts_with("not read") { cl_unread(db, "crash_waits", column="turn") } else { cr_refuses(db, "INSERT") }
       let goes = fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) }
       if why == "not read as its station starts" { adopt_cut_off_turns_with(s, engine, db, owner, Map::new(), false, clock.now_wall(), goes, fn(_ : String, _ : String) -> Unit {}, fn(_ : String) -> Unit {}, crash_resume=true) } else { goes(s, "chat", "cut", 1L) }
       if why.starts_with("not read") {
-        if why == "not read" { sched_must(db.exec("ALTER TABLE sessions_away RENAME TO sessions; ALTER TABLE turns_away RENAME TO turns").is_ok(), "back") } else { cl_read(db, "crash_waits") }
+        if why == "not read" { cl_read(db, "turns"); cl_read(db, "sessions") } else { cl_read(db, "crash_waits") }
         sched_must(cr_stands(db, owner) == "1 turns, 0 told, waits", at + "looked at again: " + cr_stands(db, owner))
         cl_goes_on(w, s, engine, db, owner, clock, hourly, launched, cl_words("cut off"), at)
         return
@@ -369,9 +373,9 @@ test "cap look: a wait not read as it is taken up again is looked at soon, and i
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let before = hcr_process(dir, clock, launches)
       let _ = before.failover.hourly_calls.enable_and_request(clock.now_wall())
-      sched_must(db.exec("ALTER TABLE turns RENAME TO turns_away").is_ok(), "away")
+      cl_away(db, "turns")
       restore_wait_of(db, before, "chat", clock.now_wall(), clock.now_mono())
-      sched_must(db.exec("ALTER TABLE turns_away RENAME TO turns").is_ok(), "back")
+      cl_read(db, "turns")
       sched_must(waiting_delay_ms(before, clock.now_mono()) == CAP_LOOK_MS, at + "looked at soon")
       // (the next process reads it: it is told of no time)
       sched_must(left_running(db, dir, clock.now_wall(), [], Map::new(), now_mono=clock.now_mono(), waiting=Some(before.waiting)).length() == 0, at + "handed on")
@@ -529,9 +533,11 @@ test "cap look: a turn cut off that did not go on yet does as its station is bac
       let owner = hcr_process(dir, clock, launches)
       let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
       cr_rounds(w, s, engine, db, owner, clock, hourly, false)
-      sched_must(db.exec("ALTER TABLE turns RENAME TO turns_away; ALTER TABLE sessions RENAME TO sessions_away").is_ok(), "away")
+      cl_away(db, "turns")
+      cl_away(db, "sessions")
       launch_auto_resume_turn(w, s, engine, db, owner, "chat", "cut", 1L)
-      sched_must(db.exec("ALTER TABLE sessions_away RENAME TO sessions; ALTER TABLE turns_away RENAME TO turns").is_ok(), "back")
+      cl_read(db, "turns")
+      cl_read(db, "sessions")
       sched_must(cr_stands(db, owner) == "1 turns, 0 told, waits", at + "looked at again: " + cr_stands(db, owner))
       handle_workspace_left(w, db, owner, "W1")
       sched_must(!owner.waiting.contains("chat"), at + "not while it is away")
@@ -655,9 +661,9 @@ test "cap look: a wait not read as the turn it is of ends is over in its own tim
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = hcr_process(dir, clock, launches)
       let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
-      sched_must(db.exec("ALTER TABLE " + away + " RENAME TO away").is_ok(), "away")
+      cl_away(db, away)
       arm_waiting_after_turn(db, owner, "chat", "wait", clock.now_mono(), w_opt=Some(w), now_wall_ms=clock.now_wall())
-      sched_must(db.exec("ALTER TABLE away RENAME TO " + away).is_ok(), "back")
+      cl_read(db, away)
       cl_alone(w, s, engine, db, owner, clock, 9, 59000L)
       sched_must(bpr_launched(launched).length() == 0 && cr_stands(db, owner) == "1 turns, 0 told, waits", away + ", not before: " + cr_stands(db, owner))
       cl_alone(w, s, engine, db, owner, clock, 9, 1000L)

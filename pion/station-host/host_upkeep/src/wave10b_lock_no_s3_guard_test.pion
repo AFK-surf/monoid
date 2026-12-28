@@ -444,16 +444,15 @@ test "wave10b_lock_no_s3: compact skips redundant mark_archives when uncontended
       base_send(method, url, headers, body)
     },
   })
-  // Warm conditions_checked on the long-lived CloudArchive client outside lock (steady state).
-  let probe_cmp = live_ok(cloud.catalog(rig.db, t_cmp, "ws", CA_ORIGIN))
-  live_ok(catalog_s3(probe_cmp.fence.ensure_conditions_probed()))
   let wm0 = live_ok(dcu_receipts_watermark(rig.db, t_cmp, "ws", CA_ORIGIN))
   debug_assert(wm0 != "", "non-empty receipts watermark")
-  let warm_chk = live_ok(dcu_warm_compact(cloud, rig.db, t_cmp, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t_cmp, "ws", CA_ORIGIN)))
+  // Use a separate instance for the sanity check so `cloud` remains genuinely cold entering `compact`.
+  let cloud_warm = rig.cloud()
+  let warm_chk = live_ok(dcu_warm_compact(cloud_warm, rig.db, t_cmp, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t_cmp, "ws", CA_ORIGIN)))
   debug_assert(warm_chk.mark_verified && warm_chk.receipts_watermark == wm0, "dcu_warm_compact must verify mark and capture watermark")
   if let Some(wc) = warm_chk.cat { wc.release_caches() }
   if let Some(sp) = warm_chk.snap { sp.release_caches() }
-  dcu_delete_paths_best_effort(cloud, rig.db, t_cmp, "ws", CA_ORIGIN, warm_chk.cat, warm_chk.all_uploaded)
+  dcu_delete_paths_best_effort(cloud_warm, rig.db, t_cmp, "ws", CA_ORIGIN, warm_chk.cat, warm_chk.all_uploaded)
   locked_stop_calls.store(0)
   locked_non_fence.store(0)
   locked_detail.clear()

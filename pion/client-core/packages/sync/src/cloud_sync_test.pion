@@ -186,9 +186,9 @@ test "CloudSync fetch_me, fetch_workspace, and credential caching/refresh" {
   let _ = rt.run_ready()
   cloud_sync_must(c1 == "cred-v1", "cred v1")
 
-  // Still valid at now=1500 -> served from cache without network call
+  // Still valid and under half-life at now=1400 -> served from cache without network call
   let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    cs.fetch_member_credential_k(ulid_ws1, "dev-1", 1500.to_int64(), fn(ex : effect::Exit[MemberCredential]) -> Unit {
+    cs.fetch_member_credential_k(ulid_ws1, "dev-1", 1400.to_int64(), fn(ex : effect::Exit[MemberCredential]) -> Unit {
       match ex {
         effect::Exit::Succeeded(c) => c2 = c.credential
         _ => ()

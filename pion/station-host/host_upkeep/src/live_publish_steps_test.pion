@@ -114,7 +114,8 @@ test "Live keeps what a cut publication sent, beside a whole copy as beside none
     let first = lps_head(2L,rig.parts("old file",1,small=small),rig.parts("old chunk",2,small=small))
     let next = lps_head(3L,rig.parts("new file",2,small=small),rig.parts("new chunk",6,small=small))
     for head in [first,next] {
-      let chunks = head.transcript_files.unwrap_or(Map::new()).keys()
+      let tf = head.transcript_files.unwrap_or(Map::new())
+      let chunks = live_order_pending(tf,head.files,Map::new(),None)
       let last = chunks[chunks.length()-1]
       rig.cut.set(last,true)
       debug_assert(rig.publish(head,0L).is_err(),"cut short")
@@ -143,7 +144,8 @@ test "Live drops claims a later export no longer names" (w : World) {
   let rig = LpsRig::new()
   let _ = live_ok(rig.publish(lps_head(2L,Map::new(),rig.parts("old",1)),0L))
   let gone = rig.parts("gone",3)
-  let last = gone.keys()[2]
+  let gone_order = live_order_pending(gone,Map::new(),Map::new(),None)
+  let last = gone_order[2]
   rig.cut.set(last,true)
   debug_assert(rig.publish(lps_head(3L,Map::new(),gone),0L).is_err(),"cut short")
   debug_assert(rig.held().1.chunks.length() == 3,"two claimed beside the old one")
@@ -194,7 +196,8 @@ test "Live keeps the ledger a whole copy was exported under while it claims more
   deletes("chat:second")
   let now = live_ledger(rig.open())
   let chunks = rig.parts("new",3)
-  let last = chunks.keys()[2]
+  let chunk_order = live_order_pending(chunks,Map::new(),Map::new(),None)
+  let last = chunk_order[2]
   rig.cut.set(last,true)
   let next = lps_head(3L,Map::new(),chunks)
   debug_assert(rig.publish(next,0L).is_err() && rig.held().1.chunks.length() == 3,"cut short, two claimed")

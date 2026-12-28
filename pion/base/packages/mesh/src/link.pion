@@ -233,14 +233,20 @@ fn Control::answer_k(self : Control, k : (effect::Exit[base_codec::Json]) -> Uni
   })
 }
 
-/// What a credential source provides: the credential and optional extra control-line fields.
+/// What a credential source provides: the credential, optional extra control-line fields,
+/// and an optional renewal interval hint (`renew_in_ms > 0` shortens the default `renew_ms`).
 pub struct Presented {
   pub credential : String
   pub also : Array[(String, base_codec::Json)]
+  pub renew_in_ms : Int
 }
 
-pub fn Presented::new(credential : String, also : Array[(String, base_codec::Json)] = []) -> Presented {
-  Presented::{ credential: credential, also: also }
+pub fn Presented::new(
+  credential : String,
+  also : Array[(String, base_codec::Json)] = [],
+  renew_in_ms : Int = 0,
+) -> Presented {
+  Presented::{ credential: credential, also: also, renew_in_ms: renew_in_ms }
 }
 
 /// Why a connection ended.
@@ -337,7 +343,11 @@ pub struct Link {
   control : Control
   lock : effect::Semaphore
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit
+  renew_credentials : Option[(String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit]
   mut credential : String
+  mut renew_in_ms : Int
+  mut renew_gen : Int64
+  mut renew_wake : effect::Deferred[Unit]
   // True when the station's initial hello reply advertised `ping: true` (lightweight control-stream pings).
   mut light_ping : Bool
   mut renewal_failed : Bool
@@ -397,6 +407,61 @@ pub fn Link::admitted_k(self : Link, k : (effect::Exit[base_codec::Json]) -> Uni
       }
     }
   })
+}
+
+/// Marks that an external credential exchange (such as a push refresh) is starting,
+/// superseding any in-flight `Mesh::renew_k` attempt before the station replies.
+pub fn Link::begin_external_renew(self : Link) -> Unit {
+  self.renew_gen += 1L
+  let prev = self.renew_wake
+  self.renew_wake = effect::Deferred::new()
+  let _ = prev.succeed(())
+}
+
+/// Updates the link's current credential and renewal hint after an external control-stream exchange
+/// (such as a push-triggered credential refresh), and wakes the renewal timer so a shorter TTL
+/// reschedules immediately instead of waiting out the previous interval.
+pub fn Link::note_renewed(self : Link, credential : String, renew_in_ms : Int = 0) -> Unit {
+  self.credential = credential
+  self.renew_in_ms = renew_in_ms
+  self.renew_gen += 1L
+  let prev = self.renew_wake
+  self.renew_wake = effect::Deferred::new()
+  let _ = prev.succeed(())
+}
+
+fn Link::exchange_if_gen_k(
+  self : Link,
+  gen : Int64,
+  credential : String,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  self.lock.with_permit_k(
+    fn(pk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      if self.renew_gen != gen {
+        pk(effect::Exit::Succeeded(base_codec::json_null()))
+        return
+      }
+      self.control.send_k(credential, fn(sex : effect::Exit[Unit]) -> Unit {
+        match sex {
+          effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(_) =>
+          self.control.answer_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+            match aex {
+              effect::Exit::Succeeded(ans) => {
+                self.control.noted()
+                pk(effect::Exit::Succeeded(ans))
+              }
+              effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+            }
+          })
+        }
+      })
+    },
+    k,
+  )
 }
 
 pub fn Link::exchange_k(self : Link, credential : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -1269,7 +1334,7 @@ fn Link::begin_k(
           effect::Exit::Failed(err) => done(effect::Exit::Failed(err))
           effect::Exit::Interrupted => done(effect::Exit::Interrupted)
         }
-      }, link_scope=self.link_scope)
+      }, link_scope=self.link_scope, renew_credentials=self.renew_credentials)
     }, k, link_scope=self.link_scope)
     return
   }

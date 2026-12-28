@@ -1184,7 +1184,14 @@ pub fn list_workspace_station_documents(
   overviews : Option[Array[StationDocRow]] = None,
   prefer_roster_name : Bool = false,
 ) -> sql::SqlResult[Array[StationDocRow]] {
-  let source = match overviews { Some(rows) => sql::SqlResult::Ok(rows); None => list_stations(db, kind="overview") }
+  let source = match overviews {
+    Some(rows) => sql::SqlResult::Ok(rows)
+    None => if workspace.length() > 0 {
+      list_workspace_station_docs(db, workspace, kind="overview")
+    } else {
+      list_stations(db, kind="overview")
+    }
+  }
   let ov_rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs

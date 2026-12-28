@@ -472,19 +472,14 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
 
 struct ScreenChat {
   station : String
-  db : Int
-  chat : Int64
-  agent : Int64
-  losses : Int64
+  guard_ : store::DbGuard
   value : Option[(String, Option[String])]
 }
 
 fn ClientCore::screen_names(self : ClientCore, st : String, screens : Array[base_codec::Json]) -> Map[String, Option[(String, Option[String])]] {
   let db = self.db
-  let chat = db.table_generation("chat")
-  let agent = db.table_generation("chat_agent")
-  let losses = db.soon_rollback_count()
-  let trusted = !db.is_read_only() && !db.is_closed()
+  let guard_ = store::DbGuard::new(["chat", "chat_agent"], require_trusted=false)
+  let usable = !(guard_.settle(db) is store::DbSettle::Unusable)
   let cache = self.screens.names
   let prefix = st.length().to_string() + ":" + st
   let out : Map[String, Option[(String, Option[String])]] = Map::new()
@@ -493,7 +488,7 @@ fn ClientCore::screen_names(self : ClientCore, st : String, screens : Array[base
     if cj_string(screen, "openedBy") is Some(key) {
       if key.length() == 0 || out.contains(key) { continue }
       match cache.get(prefix + key) {
-        Some(e) if trusted && e.db == db.id && e.chat == chat && e.agent == agent && e.losses == losses => out.set(key, e.value)
+        Some(e) if usable && e.guard_.is_current(db) => out.set(key, e.value)
         _ => missing.push(key)
       }
     }
@@ -501,14 +496,13 @@ fn ClientCore::screen_names(self : ClientCore, st : String, screens : Array[base
   if missing.length() == 0 { return out }
   // A failed batch leaves its keys absent for the individual lookup in screens_env.
   if store::chat_named_of_agents_many(db, st, missing) is sql::SqlResult::Ok(found) {
-    let keep = trusted && !db.is_read_only() && !db.is_closed() && chat == db.table_generation("chat") &&
-    agent == db.table_generation("chat_agent") && losses == db.soon_rollback_count()
+    let keep = usable && guard_.is_current(db)
     for key in found.keys() {
       let value = found.get(key).unwrap_or(None)
       out.set(key, value)
       if keep {
         if cache.length() >= 512 && !cache.contains(prefix + key) { cache.clear() }
-        cache.set(prefix + key, ScreenChat::{ station: st, db: db.id, chat, agent, losses, value })
+        cache.set(prefix + key, ScreenChat::{ station: st, guard_, value })
       }
     }
   }

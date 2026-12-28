@@ -30,7 +30,7 @@ test "an inbox state is said by its digest to who holds it, and a change over it
   station_sys::set_world(w)
   let db = settings_db()
   let ev = open_member_events(scratch("inbox_delta"), db, None)
-  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "s1", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let ask = fn(a : SettingsAsk) -> host_http::Reply { inbox_state_route(db, ev, a, 1000L) }
   let must = fn(on : Bool, what : String) -> Unit { if !on { panic(what) } }
 

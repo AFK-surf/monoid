@@ -341,8 +341,9 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
     let stood = signals::signal(false)
     debug_drawn_for(f, ui::move_most_ms, fn() { debug_drawn_for(f, ui::double_click_ms, fn() { stood.set(true) }) })
     let doing = debug_doing(s, ["screen.uninstall"], of=("app", app.id))
-    // (since when it is drawn as one to press, none while it is not: what was pressed before that, let go or heard only
-    // after, is no answer; and which copy of the app the device last said it has as it first was: none installed after
+    // (since when it is drawn as one to press, none while it is not. What goes down on it while it is none is no answer,
+    // however late it is let go or heard; what went down while it was one is, let go while it is one, though the app was at
+    // a standstill in between. And which copy of the app the device last said it has as it first was: none installed after
     // that is taken off)
     let from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
     let one : signals::Ref[Option[DebugApp]] = signals::ref_new(Option::None)

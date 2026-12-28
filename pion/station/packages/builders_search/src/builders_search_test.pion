@@ -871,3 +871,54 @@ test "search windows keep column positions when optional columns are missing" {
   expect_bs(jobs_window_sessions_sql("?", false, true) == "SELECT key, NULL, conv FROM sessions WHERE key IN (?)", "missing workspace")
   expect_bs(job_session_sql(true, false) == "SELECT ws, NULL FROM sessions WHERE key = ?", "missing conversation")
 }
+
+test "HistoriesStepper skips thread_of SQL on 0-hit session and calls it on hit session" {
+  let thread_calls = [0]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, 1000L)
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { 1000L },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] { [] },
+    text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    text_next: fn(_id : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    text_close: fn(_id : base_codec::Json) -> Unit { () },
+    text_stat: None,
+    wall_ms: None,
+    zstd_unpack: None,
+    hist_sidecar_query: None,
+    hist_sidecar_collect: None,
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
+      thread_calls[0] = thread_calls[0] + 1
+      let m : Map[String, base_codec::Json] = Map::new()
+      m.set("id", base_codec::json_str("th-1"))
+      m.set("title", base_codec::json_str("  Pinned Title  "))
+      Ok(Some(m))
+    },
+    parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  let s0 = make_mock_session_row("s-miss")
+  expect_bs(stepper.finish_collected_session_with(driver, base_codec::json_str("s-miss"), s0, [], 0L, 0L).is_none(), "0-hit ok")
+  expect_bs(thread_calls[0] == 0, "0-hit session must NOT call thread_of")
+  expect_bs(stepper.looked == 1 && stepper.hit_sessions.length() == 0 && stepper.found.length() == 0, "0-hit counters updated")
+
+  let s1 = make_mock_session_row("s-hit")
+  let hit_step = HistStep::{ index: 3, entry: "assistant", tool: None, at: Some(42.0), text_units: [110, 101, 101, 100, 108, 101] }
+  expect_bs(stepper.finish_collected_session_with(driver, base_codec::json_str("s-hit"), s1, [hit_step], 0L, 0L).is_none(), "hit ok")
+  expect_bs(thread_calls[0] == 1, "hit session calls thread_of once")
+  expect_bs(stepper.looked == 2 && stepper.hit_sessions.length() == 1 && stepper.found.length() == 1, "hit counters updated")
+  expect_bs(stepper.found[0].contains("\"thread\":\"th-1\"") && stepper.found[0].contains("\"chatTitle\":\"Pinned Title\""), "hit fills thread and chatTitle: " + stepper.found[0])
+}

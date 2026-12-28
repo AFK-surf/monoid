@@ -738,7 +738,7 @@ fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next 
     self.release_pinned()
     return
   }
-  let taken = Opening::new(place, next.credentials, false)
+  let taken = Opening::new(place, next.credentials, false, renew_credentials=next.renew_credentials)
   taken.result = Some(Opened::Open(next))
   let _ = taken.done.succeed(next)
   self.set_opening(taken)

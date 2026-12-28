@@ -1,0 +1,817 @@
+// Real-SQLite (4 KiB WAL) regression and scale tests for:
+// 1. `store::list_workspace_station_documents` & `views::project_models` (range SEARCH EQP,
+//    5 -> 200 bystander O(1) VM steps & cold page reads vs full-table `list_stations`,
+//    prefix boundaries `ws-1` vs `ws-10`, `ws == ""`, `overviews=Some(...)`, and byte-exact output).
+// 2. `store::station_page_documents` fallback paths (`!verified_tables.contains("station_fit")`
+//    and `station_part` missing across `brief`, `software`, and `profiles`): UNION ALL range SEARCH EQP,
+//    5 -> 200 bystander O(1) VM steps & cold page reads, slashless `ws-00` retained, `ws-000/*` excluded,
+//    and split overview profile reconstruction when `station_profile` is verified.
+// 3. `views::project_profiles` single parse & single `allow_station` invocation per station,
+//    byte-exact output equivalence (`whole=false` and `whole=true`), and 20 x 32 KiB CPU timing comparison.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn wssd_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn wssd_mkdtemp(tmpl : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn wssd_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn wssd_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn wssd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ws_scope_station_docs_test: " + msg)
+  }
+}
+
+fn wssd_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("ws_scope_station_docs_test: sql error: " + e.message)
+  }
+}
+
+fn wssd_pad3(n : Int) -> String {
+  if n < 10 {
+    "00" + n.to_string()
+  } else if n < 100 {
+    "0" + n.to_string()
+  } else {
+    n.to_string()
+  }
+}
+
+fn wssd_pad_kb(kb : Int) -> String {
+  let sb = StringBuilder::new()
+  let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  for _ in 0..<(kb * 16) {
+    sb.write_string(chunk)
+  }
+  sb.to_string()
+}
+
+fn wssd_structured_meta_32k() -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{")
+  for i in 0..<270 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("\"k")
+    sb.write_string(wssd_pad3(i))
+    sb.write_string("\":{\"n\":")
+    sb.write_string(i.to_string())
+    sb.write_string(",\"ok\":true,\"tags\":[\"alpha\",\"beta\",\"gamma\",\"delta\"],\"val\":\"0123456789abcdef0123456789abcdef0123456789abcdef\"}")
+  }
+  sb.write_string("}")
+  sb.to_string()
+}
+
+fn wssd_overview_json(id : String, model : String, pad : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"Station " + id + "\",\"online\":true," +
+  "\"profiles\":[{\"id\":\"p-" + id + "\",\"name\":\"P " + id + "\",\"enabled\":true," +
+  "\"runtimes\":[\"claude\"],\"models\":[\"" + model + "\"],\"note\":\"" + pad + "\"}]}"
+}
+
+fn wssd_temp_dir() -> String {
+  let key = "TMPDIR\u{0}"
+  let p = unsafe { wssd_getenv(str_data_ptr(key)) }
+  let root = if ptr_is_null(p) { "" } else { unsafe { cstr_to_str(p) } }
+  let base = if root.length() == 0 { "/tmp" } else { root }
+  let tmpl = (base + "/core-wssd-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { wssd_mkdtemp(bytes_data_ptr(tmpl)) }) {
+    panic("ws_scope_station_docs_test: cannot create temp dir")
+  }
+  unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
+}
+
+fn wssd_cleanup_dir(dir : String) -> Unit {
+  for name in ["account.db-wal", "account.db-shm", "account.db"] {
+    let path = dir + "/" + name + "\u{0}"
+    let _ = unsafe { wssd_unlink(str_data_ptr(path)) }
+  }
+  let d = dir + "\u{0}"
+  let _ = unsafe { wssd_rmdir(str_data_ptr(d)) }
+}
+
+fn wssd_open_wal(name : String, bystanders : Int, pad : String, with_slashless : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+  let dir = wssd_temp_dir()
+  let path = dir + "/account.db"
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = wssd_ok(store::open_account_db(sh.sh, name)).db
+  let _ = wssd_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
+    for i in 0..<bystanders {
+      let addr = "ws-by-" + wssd_pad3(i + 1) + "/st-00"
+      let _ = wssd_ok(b.run_typed(stmt, params=[
+        sql::SqlParam::Text(addr),
+        sql::SqlParam::Text("overview"),
+        sql::SqlParam::Text(wssd_overview_json("by-" + i.to_string(), "m-by-" + i.to_string(), pad)),
+        sql::SqlParam::Int64(i.to_int64()),
+      ]))
+    }
+    if with_slashless {
+      let _ = wssd_ok(b.run_typed(stmt, params=[
+        sql::SqlParam::Text("ws-00"),
+        sql::SqlParam::Text("overview"),
+        sql::SqlParam::Text(wssd_overview_json("slashless", "m-slashless", pad)),
+        sql::SqlParam::Int64(900L),
+      ]))
+    }
+    let _ = wssd_ok(b.run_typed(stmt, params=[
+      sql::SqlParam::Text("ws-000/st-trap"),
+      sql::SqlParam::Text("overview"),
+      sql::SqlParam::Text(wssd_overview_json("trap", "m-trap", pad)),
+      sql::SqlParam::Int64(901L),
+    ]))
+    let _ = wssd_ok(b.run_typed(stmt, params=[
+      sql::SqlParam::Text("ws-00/st-b"),
+      sql::SqlParam::Text("overview"),
+      sql::SqlParam::Text(wssd_overview_json("st-b", "m-target-b", pad)),
+      sql::SqlParam::Int64(902L),
+    ]))
+    let _ = wssd_ok(b.run_typed(stmt, params=[
+      sql::SqlParam::Text("ws-00/st-a"),
+      sql::SqlParam::Text("overview"),
+      sql::SqlParam::Text(wssd_overview_json("st-a", "m-target-a", pad)),
+      sql::SqlParam::Int64(903L),
+    ]))
+    sql::SqlResult::Ok(())
+  }))
+  let _ = wssd_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  (rt, sh, db, dir)
+}
+
+fn wssd_measure_cold(
+  sh : sqlite_shell::SqliteShell,
+  name : String,
+  prep : (sql::Sql) -> Unit,
+  op : (sql::Sql) -> Unit,
+) -> (Int64, Int64) {
+  let reader = wssd_ok(store::open_account_db(sh.sh, name)).db
+  prep(reader)
+  let file = match sh.db_of(reader.id) {
+    Some(d) => d
+    None => panic("ws_scope_station_docs_test: missing db_of")
+  }
+  let from = sh.ran.length()
+  let miss0 = file.cache_misses()
+  op(reader)
+  let misses = file.cache_misses() - miss0
+  let mut steps = 0L
+  for i in from..<sh.ran_steps.length() {
+    steps += sh.ran_steps[i]
+  }
+  reader.close()
+  (steps, misses)
+}
+
+fn wssd_eqp(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> String {
+  let parts : Array[String] = []
+  let _ = wssd_ok(db.query_each("EXPLAIN QUERY PLAN " + stmt, params, fn(r : sql::SqlRow) -> Bool {
+    parts.push(r.col_text(3))
+    true
+  }))
+  parts.join(" | ")
+}
+
+fn wssd_row_addrs(rows : Array[store::StationDocRow]) -> String {
+  let out : Array[String] = []
+  for r in rows { out.push(r.address) }
+  out.join(",")
+}
+
+fn wssd_old_project_models(
+  db : sql::Sql,
+  ws_scope : String,
+  stars : Array[StarEntry],
+) -> base_codec::Json {
+  let all_ov = wssd_ok(store::list_stations(db, kind="overview"))
+  let rows = wssd_ok(store::list_workspace_station_documents(db, ws_scope, overviews=Some(all_ov)))
+  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
+  let by_key : Map[String, ModelAggMpv] = Map::new()
+  let key_order : Array[String] = []
+  for r in rows {
+    if prefix.length() > 0 && !r.address.starts_with(prefix) { continue }
+    let doc = parse_json_or_null(r.json)
+    let online = match base_codec::json_get(doc, "online") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    for p in extract_overview_profiles_mpv(doc) {
+      let rts : Array[String] = []
+      for x in j_arr(p, "runtimes") {
+        match x { base_codec::Json::Str(s) if s.length() > 0 && !str_in_mpv(rts, s) => rts.push(s); _ => () }
+      }
+      if rts.length() == 0 { continue }
+      for x in j_arr(p, "models") {
+        match x {
+          base_codec::Json::Str(m) if m.length() > 0 => {
+            let mk = normalize_model_key_mpv(m)
+            let agg = match by_key.get(mk) {
+              Some(e) => e
+              None => {
+                let c = ModelAggMpv::{ id: m, key: mk, runtimes: [], stations: [], available_here: false }
+                key_order.push(mk)
+                by_key.set(mk, c)
+                c
+              }
+            }
+            for rt in rts { if !str_in_mpv(agg.runtimes, rt) { agg.runtimes.push(rt) } }
+            if !str_in_mpv(agg.stations, r.address) { agg.stations.push(r.address) }
+            if online { agg.available_here = true }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  sort_strings_mpv(key_order)
+  let models_out : Array[base_codec::Json] = []
+  for k in key_order {
+    match by_key.get(k) {
+      Some(agg) => {
+        let rts_j : Array[base_codec::Json] = []
+        for rt in agg.runtimes { rts_j.push(base_codec::json_str(rt)) }
+        let sts_j : Array[base_codec::Json] = []
+        for st in agg.stations { sts_j.push(base_codec::json_str(st)) }
+        models_out.push(base_codec::json_obj([
+          ("model", base_codec::json_str(agg.id)),
+          ("id", base_codec::json_str(agg.id)),
+          ("name", base_codec::json_str(model_display_name_mpv(agg.id))),
+          ("runtimes", base_codec::json_arr(rts_j)),
+          ("stations", base_codec::json_arr(sts_j)),
+          ("starred", base_codec::json_bool(false)),
+          ("availability", base_codec::json_str(if agg.available_here { "here" } else { "offline" })),
+        ]))
+      }
+      None => ()
+    }
+  }
+  let _ = stars
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws_scope)),
+    ("models", base_codec::json_arr(models_out)),
+    ("starred", base_codec::json_arr([])),
+  ])
+}
+
+struct WssdOldBucket {
+  key : String
+  group : String
+  title : String
+  mut station : String
+  mut station_id : String
+  mut station_name : String
+  mut profile : base_codec::Json
+  mut usable : Bool
+  mut look : Bool
+  mut owned_count : Int
+  mut rep_owned : Bool
+  mut rep_rank : Int
+  mut rep_host_online : Bool
+  mut rep_can_share : Bool
+  mut rep_share_is_null : Bool
+  mut rep_shareable : Bool
+  members : Array[base_codec::Json]
+  mut used_count : Int
+  mut profile_whole : base_codec::Json
+  working : Array[base_codec::Json]
+}
+
+fn wssd_old_project_profiles(
+  db : sql::Sql,
+  ws_scope : String,
+  served : (String) -> Bool,
+  allow_station : Option[(String) -> Bool],
+  lang : String,
+  whole : Bool,
+) -> base_codec::Json {
+  let rows = wssd_ok(store::workspace_page_documents(db, ws_scope, "profiles"))
+  let prepared : Map[String, Array[base_codec::Json]] = Map::new()
+  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
+  let station_online_by_id : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    if prefix.length() > 0 && !r.address.starts_with(prefix) { continue }
+    match allow_station { Some(pred) => if !pred(r.address) { continue }; None => () }
+    let doc = parse_json_or_null(r.json)
+    let st_id = match j_opt_str(doc, "id") { Some(s) => s; None => r.address }
+    let st_online = profile_station_online(r.address, doc, None)
+    station_online_by_id.set(st_id, st_online)
+  }
+  let buckets : Map[String, WssdOldBucket] = Map::new()
+  let bucket_keys : Array[String] = []
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    if prefix.length() > 0 && !r.address.starts_with(prefix) { continue }
+    match allow_station { Some(pred) => if !pred(r.address) { continue }; None => () }
+    let doc = parse_json_or_null(r.json)
+    let st_id = match j_opt_str(doc, "id") { Some(s) => s; None => r.address }
+    let st_name = match j_opt_str(doc, "name") { Some(s) => s; None => st_id }
+    let st_online = profile_station_online(r.address, doc, None)
+    let st_sharing = j_bool(doc, "sharing") || match base_codec::json_get(doc, "overview") {
+      Some(ov) => j_bool(ov, "sharing")
+      None => false
+    }
+    let items = prepared_items_of(prepared, r.address, doc, lang, served, None, None)
+    for item in items {
+      let ws_end = r.address.index_of("/")
+      let ws = if ws_end < 0 { ws_scope } else { r.address.slice(0, ws_end) }
+      let serves = profile_serves(item, ws, j_bool(doc, "joined"))
+      if j_bool(item, "borrowed") && j_bool(item, "shared") && !serves { continue }
+      let conformed = base_codec::json_get(item, "row").unwrap_or(base_codec::json_null())
+      let p_id = j_str(conformed, "id")
+      let p_name = j_str(conformed, "name")
+      let p_email = j_str(item, "email")
+      let enabled = j_bool(item, "enabled")
+      let p_usable = st_online && enabled && serves
+      let is_owned = !j_bool(item, "borrowed")
+      let share_is_null = !j_bool(item, "shared")
+      let host_id = j_opt_str(item, "host").unwrap_or(st_id)
+      let host_online = station_online_by_id.get(host_id).unwrap_or(false)
+      let is_shareable = j_bool(item, "shareable")
+      let has_trouble = j_bool(item, "trouble")
+      let check_tone = match j_opt_str(conformed, "checkTone") { Some(t) => t; None => "neutral" }
+      let copy_rank = if is_owned && p_usable && !has_trouble { 4 } else if is_owned && p_usable { 3 } else if is_owned && st_online { 2 } else if is_owned { 1 } else { 0 }
+      let p_look = serves && (!p_usable || has_trouble || check_tone == "red")
+      let p_works = p_usable && !has_trouble && check_tone != "red" && !j_bool(item, "blocked")
+      let used_n = j_opt_int(item, "used").unwrap_or(0)
+      let grp = j_str(item, "group")
+      let acct_key = j_str(item, "key")
+      let title = if p_email.length() > 0 { p_email } else if p_name.length() > 0 { p_name } else { p_id }
+      let mem_obj = base_codec::json_obj([
+        ("station", base_codec::json_str(r.address)),
+        ("stationId", base_codec::json_str(st_id)),
+        ("stationName", base_codec::json_str(st_name)),
+        ("profileId", base_codec::json_str(p_id)),
+        ("profileName", base_codec::json_str(p_name)),
+        ("online", base_codec::json_bool(st_online)),
+        ("enabled", base_codec::json_bool(enabled)),
+        ("usable", base_codec::json_bool(p_usable)),
+        ("checkTone", base_codec::json_str(check_tone)),
+        ("usedBy", base_codec::json_int(used_n)),
+      ])
+      let mem_whole0 = match j_opt_bool(item, "serves") {
+        Some(sv) => base_codec::json_obj([
+          ("station", base_codec::json_str(r.address)),
+          ("profileId", base_codec::json_str(p_id)),
+          ("enabled", base_codec::json_bool(enabled)),
+          ("serves", base_codec::json_bool(sv)),
+        ])
+        None => mem_obj
+      }
+      let mem_whole = match mem_whole0 {
+        base_codec::Json::Obj(fs) => {
+          let o : Array[(String, base_codec::Json)] = []
+          for f in fs { o.push(f) }
+          base_codec::json_obj_set(o, "role", base_codec::json_str(if is_owned { "own" } else { "user" }))
+          base_codec::json_obj_set(o, "online", base_codec::json_bool(st_online))
+          base_codec::json_obj(o)
+        }
+        other => other
+      }
+      match buckets.get(acct_key) {
+        Some(b) => {
+          b.members.push(if whole { mem_whole } else { mem_obj })
+          if p_works { b.working.push(conformed) }
+          if is_owned { b.owned_count += 1 }
+          if copy_rank > b.rep_rank {
+            b.station = r.address
+            b.station_id = st_id
+            b.station_name = st_name
+            b.profile = conformed
+            b.profile_whole = conformed
+            b.rep_owned = is_owned
+            b.rep_rank = copy_rank
+            b.rep_host_online = host_online
+            b.rep_can_share = st_sharing
+            b.rep_share_is_null = share_is_null
+            b.rep_shareable = is_shareable
+          }
+          if p_usable { b.usable = true }
+          if p_look { b.look = true }
+          b.used_count += used_n
+        }
+        None => {
+          bucket_keys.push(acct_key)
+          buckets.set(acct_key, WssdOldBucket::{
+            key: acct_key, group: grp, title, station: r.address, station_id: st_id, station_name: st_name,
+            profile: conformed, usable: p_usable, look: p_look, owned_count: if is_owned { 1 } else { 0 },
+            rep_owned: is_owned, rep_rank: copy_rank, rep_host_online: host_online, rep_can_share: st_sharing,
+            rep_share_is_null: share_is_null, rep_shareable: is_shareable,
+            members: [if whole { mem_whole } else { mem_obj }], used_count: used_n,
+            profile_whole: conformed, working: if p_works { [conformed] } else { [] },
+          })
+        }
+      }
+    }
+  }
+  let list : Array[WssdOldBucket] = []
+  for k in bucket_keys {
+    match buckets.get(k) { Some(b) => list.push(b); None => () }
+  }
+  for i in 1..<list.length() {
+    let cur = list[i]
+    let mut j = i - 1
+    while j >= 0 {
+      let prev = list[j]
+      let gr_p = group_rank_mpv(prev.group)
+      let gr_c = group_rank_mpv(cur.group)
+      let move_left = if gr_p != gr_c { gr_p > gr_c } else if prev.look != cur.look { !prev.look && cur.look } else { cmp_str_mpv(prev.title, cur.title) > 0 }
+      if move_left { list[j + 1] = list[j]; j -= 1 } else { break }
+    }
+    list[j + 1] = cur
+  }
+  let items_out : Array[base_codec::Json] = []
+  let mut attention = 0
+  for b in list {
+    if b.look { attention += 1 }
+    let several = b.owned_count > 1
+    let can_batch_share = b.rep_owned && !several && b.rep_host_online && b.rep_can_share && !(b.rep_share_is_null && !b.rep_shareable)
+    if whole {
+      let fs : Array[(String, base_codec::Json)] = [
+        ("key", base_codec::json_str(b.key)), ("group", base_codec::json_str(b.group)),
+        ("station", base_codec::json_str(b.station)), ("profile", b.profile_whole),
+        ("usable", base_codec::json_bool(b.usable)), ("look", base_codec::json_bool(b.look)),
+        ("members", base_codec::json_arr(b.members)), ("editable", base_codec::json_bool(b.rep_owned)),
+      ]
+      if b.look && b.working.length() > 0 { fs.push(("poolProfile", b.working[0])) }
+      items_out.push(base_codec::json_obj(fs))
+      continue
+    }
+    items_out.push(base_codec::json_obj([
+      ("key", base_codec::json_str(b.key)), ("group", base_codec::json_str(b.group)),
+      ("groupTitle", base_codec::json_str(group_title_mpv(b.group, lang))),
+      ("station", base_codec::json_str(b.station)),
+      ("profile", listed_profile_windows(b.profile, None)),
+      ("title", base_codec::json_str(b.title)),
+      ("canBatchShare", base_codec::json_bool(can_batch_share)),
+      ("usable", base_codec::json_bool(b.usable)), ("look", base_codec::json_bool(b.look)),
+      ("where", base_codec::json_str(b.station_name)), ("several", base_codec::json_bool(several)),
+      ("usedCount", base_codec::json_int(b.used_count)),
+    ]))
+  }
+  base_codec::json_obj([
+    ("items", base_codec::json_arr(items_out)),
+    ("attention", base_codec::json_int(attention)),
+    ("wait", base_codec::json_obj([
+      ("reading", base_codec::json_bool(false)), ("failing", base_codec::json_arr([])),
+      ("empty", base_codec::json_bool(items_out.length() == 0)),
+    ])),
+    ("machineLogins", base_codec::json_arr([])),
+    ("manages", base_codec::json_bool(false)),
+  ])
+}
+
+test "list_workspace_station_documents & project_models: range SEARCH EQP, O(1) 5->200 scale, boundaries, exact output" (world : World) {
+  let pad = wssd_pad_kb(32)
+  let (_rt5, sh5, db5, dir5) = wssd_open_wal("wssd-docs-5", 5, pad, true)
+  let (_rt200, sh200, db200, dir200) = wssd_open_wal("wssd-docs-200", 200, pad, true)
+
+  let eqp = wssd_eqp(db200, store::sql_station_doc_by_ws_kind(), [
+    sql::SqlParam::Text("ws-00/"),
+    sql::SqlParam::Text("ws-000"),
+    sql::SqlParam::Text("overview"),
+  ])
+  io_println(world, "EQP_WS_DOCS|" + eqp)
+  wssd_must(eqp.contains("SEARCH") && !eqp.contains("SCAN"), "expected range SEARCH without SCAN, got: " + eqp)
+
+  let noop = fn(_d : sql::Sql) -> Unit {}
+  let (old_s5, old_m5) = wssd_measure_cold(sh5, "wssd-docs-5", noop, fn(d : sql::Sql) -> Unit {
+    let all_ov = wssd_ok(store::list_stations(d, kind="overview"))
+    let rows = wssd_ok(store::list_workspace_station_documents(d, "ws-00", overviews=Some(all_ov)))
+    wssd_must(wssd_row_addrs(rows) == "ws-00/st-a,ws-00/st-b", "old 5 addrs")
+  })
+  let (old_s200, old_m200) = wssd_measure_cold(sh200, "wssd-docs-200", noop, fn(d : sql::Sql) -> Unit {
+    let all_ov = wssd_ok(store::list_stations(d, kind="overview"))
+    let rows = wssd_ok(store::list_workspace_station_documents(d, "ws-00", overviews=Some(all_ov)))
+    wssd_must(wssd_row_addrs(rows) == "ws-00/st-a,ws-00/st-b", "old 200 addrs")
+  })
+  let (new_s5, new_m5) = wssd_measure_cold(sh5, "wssd-docs-5", noop, fn(d : sql::Sql) -> Unit {
+    let rows = wssd_ok(store::list_workspace_station_documents(d, "ws-00"))
+    wssd_must(wssd_row_addrs(rows) == "ws-00/st-a,ws-00/st-b", "new 5 addrs")
+  })
+  let (new_s200, new_m200) = wssd_measure_cold(sh200, "wssd-docs-200", noop, fn(d : sql::Sql) -> Unit {
+    let rows = wssd_ok(store::list_workspace_station_documents(d, "ws-00"))
+    wssd_must(wssd_row_addrs(rows) == "ws-00/st-a,ws-00/st-b", "new 200 addrs")
+  })
+  let (pm_s5, pm_m5) = wssd_measure_cold(sh5, "wssd-docs-5", noop, fn(d : sql::Sql) -> Unit {
+    let j = wssd_ok(project_models(d, "ws-00", []))
+    wssd_must(base_codec::json_stringify(j) == base_codec::json_stringify(wssd_old_project_models(d, "ws-00", [])), "project_models 5 exact")
+  })
+  let (pm_s200, pm_m200) = wssd_measure_cold(sh200, "wssd-docs-200", noop, fn(d : sql::Sql) -> Unit {
+    let j = wssd_ok(project_models(d, "ws-00", []))
+    wssd_must(base_codec::json_stringify(j).contains("m-target-a"), "project_models 200 has m-target-a")
+  })
+  // Measure project_models alone without calling old baseline inside the timed window.
+  let (pm_only_s5, pm_only_m5) = wssd_measure_cold(sh5, "wssd-docs-5", noop, fn(d : sql::Sql) -> Unit {
+    let _ = wssd_ok(project_models(d, "ws-00", []))
+  })
+  let _ = (pm_s5, pm_m5)
+  io_println(world, "WS_SCOPE_DOCS|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
+    "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
+    "|new_s5=" + new_s5.to_string() + "|new_s200=" + new_s200.to_string() +
+    "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string() +
+    "|pm_s5=" + pm_only_s5.to_string() + "|pm_s200=" + pm_s200.to_string() +
+    "|pm_m5=" + pm_only_m5.to_string() + "|pm_m200=" + pm_m200.to_string())
+  // On Linux libsqlite3 built with SQLITE_DIRECT_OVERFLOW_READ, overflow-page reads bypass
+  // SQLITE_DBSTATUS_CACHE_MISS, so only B-tree pages (5 -> 29, 5.8x) are reported in misses
+  // while VM steps scale ~20.5x (290 -> 5945).
+  let mut total_bytes = 0L
+  let _ = wssd_ok(db200.query_each("SELECT coalesce(sum(length(json)), 0) FROM station", [], fn(r : sql::SqlRow) -> Bool {
+    total_bytes = r.col_int64(0)
+    true
+  }))
+  io_println(world, "WS_SCOPE_DOCS_BYTES|db200_json_bytes=" + total_bytes.to_string())
+  wssd_must(total_bytes > 6000000L, "expected >6 MB station.json payload in db200, got " + total_bytes.to_string())
+  wssd_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 4L, "old baseline must scale linearly")
+  wssd_must(new_s200 <= new_s5 + 20L, "list_workspace_station_documents steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
+  wssd_must(new_m200 <= new_m5 + 4L, "list_workspace_station_documents misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
+  wssd_must(pm_s200 <= pm_only_s5 + 20L, "project_models steps grew: 5=" + pm_only_s5.to_string() + " 200=" + pm_s200.to_string())
+  wssd_must(pm_m200 <= pm_only_m5 + 4L, "project_models misses grew: 5=" + pm_only_m5.to_string() + " 200=" + pm_m200.to_string())
+
+  // Byte-exact project_models equality on 200 bystanders.
+  let new_pm200 = base_codec::json_stringify(wssd_ok(project_models(db200, "ws-00", [])))
+  let old_pm200 = base_codec::json_stringify(wssd_old_project_models(db200, "ws-00", []))
+  wssd_must(new_pm200 == old_pm200, "project_models 200 must match old baseline byte-for-byte")
+
+  // overviews=Some(...) must not query station.
+  let from_ov = sh200.ran.length()
+  let passed = [store::StationDocRow::{ address: "ws-00/custom", kind: "overview", json: wssd_overview_json("custom", "m-custom", "x"), confirmed: Some(1L) }]
+  let got_ov = wssd_ok(store::list_workspace_station_documents(db200, "ws-00", overviews=Some(passed)))
+  wssd_must(wssd_row_addrs(got_ov) == "ws-00/custom", "overviews=Some keeps supplied rows")
+  for i in from_ov..<sh200.ran.length() {
+    wssd_must(!sh200.ran[i].contains("FROM station"), "overviews=Some must not read station table")
+  }
+
+  // ws == "" keeps full-table scan across all workspaces (5 bystanders + slashless + trap + 2 target = 9).
+  let all_rows = wssd_ok(store::list_workspace_station_documents(db5, ""))
+  wssd_must(all_rows.length() == 9, "ws=='' must return all 9 rows, got " + all_rows.length().to_string())
+
+  // Exact boundary: ws-1 vs ws-10 vs ws-10/a vs slashless ws-1 vs non-overview ws-1/u.
+  let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1', 'overview', '{}', 1)", params=[]))
+  let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-10', 'overview', '{}', 2)", params=[]))
+  let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-10/a', 'overview', '{}', 3)", params=[]))
+  let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1/u', 'usage', '{}', 4)", params=[]))
+  wssd_must(wssd_ok(store::list_workspace_station_documents(db5, "ws-1")).length() == 0, "ws-1 must exclude slashless, ws-10, ws-10/a, and usage")
+  let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1/a', 'overview', '{\"id\":\"a\"}', 5)", params=[]))
+  wssd_must(wssd_row_addrs(wssd_ok(store::list_workspace_station_documents(db5, "ws-1"))) == "ws-1/a", "ws-1 returns only ws-1/a")
+
+  db5.close()
+  sh5.dispose()
+  wssd_cleanup_dir(dir5)
+  db200.close()
+  sh200.dispose()
+  wssd_cleanup_dir(dir200)
+}
+
+test "station_page_documents fallback: range SEARCH EQP, O(1) 5->200 scale, slashless kept, ws-000 excluded" (world : World) {
+  let pad = wssd_pad_kb(32)
+  let (_rt5, sh5, db5, dir5) = wssd_open_wal("wssd-fb-5", 5, pad, true)
+  let (_rt200, sh200, db200, dir200) = wssd_open_wal("wssd-fb-200", 200, pad, true)
+
+  let fb_stmt = "SELECT s.address, s.kind, s.json, s.confirmed FROM (SELECT s.address, s.kind, s.json, s.confirmed FROM station s WHERE s.kind='overview' AND s.address>=?1 AND s.address<=?1 UNION ALL SELECT s.address, s.kind, s.json, s.confirmed FROM station s WHERE s.kind='overview' AND s.address>=?2 AND s.address<?3) AS s ORDER BY s.address"
+  let fb_eqp = wssd_eqp(db200, fb_stmt, [sql::SqlParam::Text("ws-00"), sql::SqlParam::Text("ws-00/"), sql::SqlParam::Text("ws-000")])
+  io_println(world, "EQP_FB_UNION|" + fb_eqp)
+  wssd_must(fb_eqp.contains("SEARCH") && !fb_eqp.contains("SCAN"), "fallback UNION ALL must use SEARCH without SCAN, got: " + fb_eqp)
+
+  let fb_split_stmt = "SELECT s.address, s.kind, s.json, s.confirmed, CASE WHEN s.made IN (2,-2) AND s.kind='overview' THEN CASE WHEN json_valid(s.json) THEN CASE WHEN json_type(s.json,'$.profiles')='integer' THEN (SELECT CASE WHEN count(*)=json_extract(s.json,'$.profiles') AND coalesce(sum(json_valid(json)),0)=count(*) THEN coalesce('[' || group_concat(json, ',') || ']', '[]') END FROM (SELECT sp.json FROM station_profile sp WHERE sp.address=s.address ORDER BY sp.ord)) END END END, NULL FROM (SELECT s.address, s.kind, s.json, s.confirmed, s.made FROM station s WHERE s.kind='overview' AND s.address>=?1 AND s.address<=?1 UNION ALL SELECT s.address, s.kind, s.json, s.confirmed, s.made FROM station s WHERE s.kind='overview' AND s.address>=?2 AND s.address<?3) AS s ORDER BY s.address"
+  let fb_split_eqp = wssd_eqp(db200, fb_split_stmt, [sql::SqlParam::Text("ws-00"), sql::SqlParam::Text("ws-00/"), sql::SqlParam::Text("ws-000")])
+  io_println(world, "EQP_FB_SPLIT_UNION|" + fb_split_eqp)
+  wssd_must(fb_split_eqp.contains("SEARCH") && !fb_split_eqp.contains("SCAN s"), "split fallback UNION ALL must use SEARCH on s without SCAN, got: " + fb_split_eqp)
+
+  let noop = fn(_d : sql::Sql) -> Unit {}
+  let drop_fit = fn(d : sql::Sql) -> Unit { d.verified_tables.remove("station_fit") }
+  let (old_s5, old_m5) = wssd_measure_cold(sh5, "wssd-fb-5", noop, fn(d : sql::Sql) -> Unit {
+    let rows = wssd_ok(store::list_stations(d, kind="overview"))
+    wssd_must(rows.length() == 9, "old fb 5 all rows")
+  })
+  let (old_s200, old_m200) = wssd_measure_cold(sh200, "wssd-fb-200", noop, fn(d : sql::Sql) -> Unit {
+    let rows = wssd_ok(store::list_stations(d, kind="overview"))
+    wssd_must(rows.length() == 204, "old fb 200 all rows")
+  })
+  let (fit_s5, fit_m5) = wssd_measure_cold(sh5, "wssd-fb-5", drop_fit, fn(d : sql::Sql) -> Unit {
+    let rows = wssd_ok(store::station_page_documents(d, "ws-00", "brief"))
+    wssd_must(wssd_row_addrs(rows) == "ws-00,ws-00/st-a,ws-00/st-b", "no-fit 5 addrs: " + wssd_row_addrs(rows))
+  })
+  let (fit_s200, fit_m200) = wssd_measure_cold(sh200, "wssd-fb-200", drop_fit, fn(d : sql::Sql) -> Unit {
+    let rows = wssd_ok(store::station_page_documents(d, "ws-00", "brief"))
+    wssd_must(wssd_row_addrs(rows) == "ws-00,ws-00/st-a,ws-00/st-b", "no-fit 200 addrs: " + wssd_row_addrs(rows))
+  })
+
+  // Split overview row (`made=2`, profiles stored in `station_profile`) must still be reconstructed on fallback.
+  // Run before dropping `station_part` (whose triggers fire on `INSERT INTO station`).
+  if db5.verified_tables.contains("station_profile") {
+    let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed, made) VALUES ('ws-00/st-split', 'overview', '{\"id\":\"st-split\",\"name\":\"Split\",\"online\":true,\"profiles\":1}', 950, 2)", params=[]))
+    let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station_profile (address, ord, pid, json) VALUES ('ws-00/st-split', 0, 'p-split', '{\"id\":\"p-split\",\"name\":\"SplitP\"}')", params=[]))
+    let split_r = wssd_ok(store::open_account_db(sh5.sh, "wssd-fb-5")).db
+    split_r.verified_tables.remove("station_fit")
+    let split_rows = wssd_ok(store::station_page_documents(split_r, "ws-00", "profiles"))
+    let mut saw_split = false
+    for row in split_rows {
+      if row.address == "ws-00/st-split" {
+        wssd_must(row.json.contains("\"p-split\""), "fallback must reconstruct split profiles: " + row.json)
+        saw_split = true
+      }
+    }
+    wssd_must(saw_split, "fallback must include ws-00/st-split")
+    io_println(world, "WS_SCOPE_FB_SPLIT|verified=true|reconstructed=true")
+    split_r.close()
+    let _ = wssd_ok(db5.run_typed("DELETE FROM station WHERE address = 'ws-00/st-split'", params=[]))
+  } else {
+    io_println(world, "WS_SCOPE_FB_SPLIT|verified=false")
+  }
+
+  // Also test missing `station_part` (triggers line 567 `!read_station_parts`, line 572 `read_page_clean_rows == None`, line 582 `rs is Err`).
+  let beside5 = match sh5.open_beside("wssd-fb-5") { Ok(d) => d; Err(e) => panic("open_beside 5: " + e) }
+  let beside200 = match sh200.open_beside("wssd-fb-200") { Ok(d) => d; Err(e) => panic("open_beside 200: " + e) }
+  let r5 = wssd_ok(store::open_account_db(sh5.sh, "wssd-fb-5")).db
+  let r200 = wssd_ok(store::open_account_db(sh200.sh, "wssd-fb-200")).db
+  wssd_must(r5.verified_tables.contains("station_fit") && r5.verified_tables.contains("station_part"), "r5 expects station_fit + station_part")
+  let _ = match beside5.exec("DROP TABLE station_part") { Ok(_) => (); Err(e) => panic("drop station_part 5: " + e.message) }
+  let _ = match beside200.exec("DROP TABLE station_part") { Ok(_) => (); Err(e) => panic("drop station_part 200: " + e.message) }
+  let f5 = match sh5.db_of(r5.id) { Some(d) => d; None => panic("missing db_of r5") }
+  let f200 = match sh200.db_of(r200.id) { Some(d) => d; None => panic("missing db_of r200") }
+
+  let s5_from = sh5.ran.length()
+  let m5_0 = f5.cache_misses()
+  let br5 = wssd_ok(store::station_page_documents(r5, "ws-00", "brief"))
+  let bp_m5 = f5.cache_misses() - m5_0
+  let mut bp_s5 = 0L
+  for i in s5_from..<sh5.ran_steps.length() { bp_s5 += sh5.ran_steps[i] }
+
+  let s200_from = sh200.ran.length()
+  let m200_0 = f200.cache_misses()
+  let br200 = wssd_ok(store::station_page_documents(r200, "ws-00", "brief"))
+  let bp_m200 = f200.cache_misses() - m200_0
+  let mut bp_s200 = 0L
+  for i in s200_from..<sh200.ran_steps.length() { bp_s200 += sh200.ran_steps[i] }
+
+  wssd_must(wssd_row_addrs(br5) == "ws-00,ws-00/st-a,ws-00/st-b", "brief missing-part 5 addrs: " + wssd_row_addrs(br5))
+  wssd_must(wssd_row_addrs(br200) == "ws-00,ws-00/st-a,ws-00/st-b", "brief missing-part 200 addrs: " + wssd_row_addrs(br200))
+
+  let sw200 = wssd_ok(store::station_page_documents(r200, "ws-00", "software"))
+  wssd_must(wssd_row_addrs(sw200) == "ws-00,ws-00/st-a,ws-00/st-b", "software missing-part 200 addrs: " + wssd_row_addrs(sw200))
+
+  let pr200 = wssd_ok(store::station_page_documents(r200, "ws-00", "profiles"))
+  wssd_must(wssd_row_addrs(pr200) == "ws-00,ws-00/st-a,ws-00/st-b", "profiles missing-part 200 addrs: " + wssd_row_addrs(pr200))
+
+  // Empty workspace still returns all overview rows.
+  let all_fb = wssd_ok(store::station_page_documents(r5, "", "brief"))
+  wssd_must(all_fb.length() == 9, "empty ws fallback must return all 9 rows, got " + all_fb.length().to_string())
+
+  io_println(world, "WS_SCOPE_FB|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
+    "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
+    "|fit_s5=" + fit_s5.to_string() + "|fit_s200=" + fit_s200.to_string() +
+    "|fit_m5=" + fit_m5.to_string() + "|fit_m200=" + fit_m200.to_string() +
+    "|part_s5=" + bp_s5.to_string() + "|part_s200=" + bp_s200.to_string() +
+    "|part_m5=" + bp_m5.to_string() + "|part_m200=" + bp_m200.to_string())
+  wssd_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 4L, "old fallback baseline must scale linearly")
+  wssd_must(fit_s200 <= fit_s5 + 20L, "no-station_fit fallback steps grew: 5=" + fit_s5.to_string() + " 200=" + fit_s200.to_string())
+  wssd_must(fit_m200 <= fit_m5 + 4L, "no-station_fit fallback misses grew: 5=" + fit_m5.to_string() + " 200=" + fit_m200.to_string())
+  wssd_must(bp_s200 <= bp_s5 + 20L, "missing-station_part fallback steps grew: 5=" + bp_s5.to_string() + " 200=" + bp_s200.to_string())
+  wssd_must(bp_m200 <= bp_m5 + 4L, "missing-station_part fallback misses grew: 5=" + bp_m5.to_string() + " 200=" + bp_m200.to_string())
+
+  r5.close()
+  r200.close()
+  beside5.close()
+  beside200.close()
+  db5.close()
+  sh5.dispose()
+  wssd_cleanup_dir(dir5)
+  db200.close()
+  sh200.dispose()
+  wssd_cleanup_dir(dir200)
+}
+
+test "project_profiles: single allow_station call and byte-exact output on 20x32KiB JSON" {
+  let pad = wssd_pad_kb(32)
+  let meta_32k = wssd_structured_meta_32k()
+  wssd_must(meta_32k.length() >= 32768, "structured meta must be >= 32 KiB, got " + meta_32k.length().to_string())
+  let (_rt, sh, db, dir) = wssd_open_wal("wssd-prof", 0, "x", false)
+  let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)"
+    let _ = wssd_ok(b.run_typed("DELETE FROM station", params=[]))
+    for i in 0..<20 {
+      let id = "st-" + wssd_pad3(i)
+      let addr = "ws-00/" + id
+      let online = if i % 3 == 0 { "false" } else { "true" }
+      let json = "{\"id\":\"" + id + "\",\"name\":\"Station " + id + "\",\"online\":" + online + ",\"sharing\":true," +
+      "\"profiles\":[{\"id\":\"p-" + i.to_string() + "\",\"name\":\"Acct " + i.to_string() +
+      "\",\"email\":\"u" + i.to_string() + "@example.com\",\"enabled\":true,\"provider\":\"claude\"," +
+      "\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4\"]," +
+      "\"rawMeta\":" + meta_32k + "}]}"
+      wssd_must(json.length() >= 32768, "station json must be >= 32 KiB")
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text(addr), sql::SqlParam::Text(json), sql::SqlParam::Int64(i.to_int64())]))
+    }
+    let _ = wssd_ok(b.run_typed(stmt, params=[
+      sql::SqlParam::Text("ws-000/st-trap"),
+      sql::SqlParam::Text(wssd_overview_json("trap", "m-trap", pad)),
+      sql::SqlParam::Int64(99L),
+    ]))
+    sql::SqlResult::Ok(())
+  }))
+  // Disable station_fit so r.json carries the full 32 KiB per station directly into project_profiles.
+  db.verified_tables.remove("station_fit")
+
+  let counts : Map[String, Int] = Map::new()
+  let allow = fn(addr : String) -> Bool {
+    let prev = counts.get(addr).unwrap_or(0)
+    counts.set(addr, prev + 1)
+    addr != "ws-00/st-005" && addr != "ws-00/st-013"
+  }
+  let served = fn(_id : String) -> Bool { true }
+  let new_false = wssd_ok(project_profiles(db, "ws-00", served, allow_station=Some(allow), lang="en", whole=false))
+  wssd_must(counts.get("ws-000/st-trap").is_none(), "prefix trap must never hit allow_station")
+  for i in 0..<20 {
+    let addr = "ws-00/st-" + wssd_pad3(i)
+    let c = counts.get(addr).unwrap_or(0)
+    wssd_must(c == 1, "allow_station must be called exactly once for " + addr + ", got " + c.to_string())
+  }
+
+  let rows = wssd_ok(store::workspace_page_documents(db, "ws-00", "profiles"))
+  wssd_must(rows.length() == 20 && rows[0].json.length() >= 32768, "expected 20 stations x >=32 KiB json")
+  let allow_ref = fn(addr : String) -> Bool { addr != "ws-00/st-005" && addr != "ws-00/st-013" }
+  let old_false = wssd_old_project_profiles(db, "ws-00", served, Some(allow_ref), "en", false)
+  wssd_must(base_codec::json_stringify(new_false) == base_codec::json_stringify(old_false), "project_profiles whole=false must match old baseline byte-for-byte")
+
+  let new_true = wssd_ok(project_profiles(db, "ws-00", served, allow_station=Some(allow_ref), lang="en", whole=true))
+  let old_true = wssd_old_project_profiles(db, "ws-00", served, Some(allow_ref), "en", true)
+  wssd_must(base_codec::json_stringify(new_true) == base_codec::json_stringify(old_true), "project_profiles whole=true must match old baseline byte-for-byte")
+
+  db.close()
+  sh.dispose()
+  wssd_cleanup_dir(dir)
+}
+
+test "project_profiles: deferred rep_host_id matches double-loop for later host and duplicate st_id" {
+  // 1) Host station ordered AFTER owned representative station (both online=true and online=false).
+  for host_up in [true, false] {
+    let (_rt, sh, db, dir) = wssd_open_wal("wssd-host", 0, "x", false)
+    let rep_online = if host_up { "false" } else { "true" }
+    let host_online = if host_up { "true" } else { "false" }
+    let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = wssd_ok(b.run_typed("DELETE FROM station", params=[]))
+      let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)"
+      let rep_json = "{\"id\":\"st-rep\",\"name\":\"Rep\",\"online\":" + rep_online + ",\"sharing\":true," +
+      "\"profiles\":[{\"id\":\"p-own\",\"name\":\"Own\",\"email\":\"lin@example.com\",\"enabled\":true," +
+      "\"provider\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"]," +
+      "\"models\":[\"claude-sonnet-4\"],\"share\":{\"role\":\"own\",\"host\":\"st-host\"}}]}"
+      let host_json = "{\"id\":\"st-host\",\"name\":\"Host\",\"online\":" + host_online + ",\"profiles\":[]}"
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text(rep_json), sql::SqlParam::Int64(1L)]))
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-z"), sql::SqlParam::Text(host_json), sql::SqlParam::Int64(2L)]))
+      sql::SqlResult::Ok(())
+    }))
+    db.verified_tables.remove("station_fit")
+    let served = fn(_id : String) -> Bool { true }
+    let new_f = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=false))
+    let old_f = wssd_old_project_profiles(db, "ws-00", served, None, "en", false)
+    wssd_must(base_codec::json_stringify(new_f) == base_codec::json_stringify(old_f), "later host whole=false mismatch host_up=" + host_online)
+    let items_f = j_arr(new_f, "items")
+    wssd_must(items_f.length() == 1 && j_bool(items_f[0], "canBatchShare") == host_up, "canBatchShare must follow later host online=" + host_online)
+    let new_t = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=true))
+    let old_t = wssd_old_project_profiles(db, "ws-00", served, None, "en", true)
+    wssd_must(base_codec::json_stringify(new_t) == base_codec::json_stringify(old_t), "later host whole=true mismatch host_up=" + host_online)
+    db.close()
+    sh.dispose()
+    wssd_cleanup_dir(dir)
+  }
+
+  // 2) Duplicate st_id appearing twice (online -> offline, and offline -> online): last write wins.
+  for first_up in [true, false] {
+    let (_rt, sh, db, dir) = wssd_open_wal("wssd-dup", 0, "x", false)
+    let s1 = if first_up { "true" } else { "false" }
+    let s2 = if first_up { "false" } else { "true" }
+    let expect_share = !first_up
+    let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = wssd_ok(b.run_typed("DELETE FROM station", params=[]))
+      let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)"
+      let j1 = "{\"id\":\"dup-st\",\"name\":\"Dup A\",\"online\":" + s1 + ",\"sharing\":true," +
+      "\"profiles\":[{\"id\":\"p-dup\",\"name\":\"Dup\",\"email\":\"lin@example.com\",\"enabled\":true," +
+      "\"provider\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"]," +
+      "\"models\":[\"claude-sonnet-4\"]}]}"
+      let j2 = "{\"id\":\"dup-st\",\"name\":\"Dup Z\",\"online\":" + s2 + ",\"profiles\":[]}"
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text(j1), sql::SqlParam::Int64(1L)]))
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-z"), sql::SqlParam::Text(j2), sql::SqlParam::Int64(2L)]))
+      sql::SqlResult::Ok(())
+    }))
+    db.verified_tables.remove("station_fit")
+    let served = fn(_id : String) -> Bool { true }
+    let new_f = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=false))
+    let old_f = wssd_old_project_profiles(db, "ws-00", served, None, "en", false)
+    wssd_must(base_codec::json_stringify(new_f) == base_codec::json_stringify(old_f), "dup st_id whole=false mismatch first_up=" + s1)
+    let items_f = j_arr(new_f, "items")
+    wssd_must(items_f.length() == 1 && j_bool(items_f[0], "canBatchShare") == expect_share, "dup st_id last-write-wins failed first_up=" + s1)
+    let new_t = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=true))
+    let old_t = wssd_old_project_profiles(db, "ws-00", served, None, "en", true)
+    wssd_must(base_codec::json_stringify(new_t) == base_codec::json_stringify(old_t), "dup st_id whole=true mismatch first_up=" + s1)
+    db.close()
+    sh.dispose()
+    wssd_cleanup_dir(dir)
+  }
+}

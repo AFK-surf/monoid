@@ -1,0 +1,331 @@
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+fn nd_claims(ws : String, dev : String, now : Int64, no_dl : Option[Bool]) -> Array[(String, base_codec::Json)] {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("iss", base_codec::json_str("stillfail-cloud")),
+    ("sub", base_codec::json_str("u-lin")),
+    ("email", base_codec::json_str("lin@example.com")),
+    ("name", base_codec::json_str("Lin")),
+    ("ws", base_codec::json_str(ws)),
+    ("device", base_codec::json_str(dev)),
+    ("role", base_codec::json_str("member")),
+    ("sid", base_codec::json_str("s-nd")),
+    ("iat", base_codec::json_int64(now - 10L)),
+    ("exp", base_codec::json_int64(now + 3600L)),
+  ]
+  match no_dl {
+    Some(b) => fs.push(("no_dl", base_codec::json_bool(b)))
+    None => ()
+  }
+  fs
+}
+
+fn nd_keys_json(grant : Bytes) -> base_codec::Json {
+  let x = base_codec::base64url_encode(match crypto::ed25519_public_key(grant) { Ok(p) => p; Err(_) => Bytes::new(32) })
+  base_codec::json_obj([("keys", base_codec::json_arr([base_codec::json_obj([("kid", base_codec::json_str("k1")), ("x", base_codec::json_str(x))])]))])
+}
+
+test "credential_member parses no_dl true, false, and absent" {
+  let grant = seed_of(41)
+  let keys = nd_keys_json(grant)
+  let accepted = station_cloud::spec_of(station_cloud::Provider::Stillfail).credential
+  let now = 1800000000L
+  let device = "dev-lin"
+  let mine = [membership("w1", [])]
+  let check = fn(no_dl : Option[Bool]) -> Viewer {
+    let cred = credential_by(grant, "k1", nd_claims("w1", device, now, no_dl))
+    match credential_member(base_codec::json_obj([("credential", base_codec::json_str(cred))]), accepted, mine, Some("w1"), fn(_ : String, _ : Bool) -> base_codec::Json { keys }, device, now) {
+      Ok((v, _, _, _, _)) => v
+      Err((why, _)) => panic("credential_member failed: " + why)
+    }
+  }
+  debug_assert(check(Some(true)).no_download == true, "no_dl=true sets viewer.no_download=true")
+  debug_assert(check(Some(false)).no_download == false, "no_dl=false sets viewer.no_download=false")
+  debug_assert(check(None).no_download == false, "absent no_dl defaults viewer.no_download=false")
+}
+
+test "member credential renewal updates viewer.no_download in place and cuts active duplex on upgrade" (w : World) {
+  station_sys::set_world(w)
+  let grant = seed_of(42)
+  let keys = nd_keys_json(grant)
+  let now = 1800000000L
+  let device = "dev-renew"
+  let p = stream_test_plane("/no-dl-renew", "", false)
+  let s = match p.client.store.state { Some(st) => st; None => panic("state") }
+  s.workspace = "w1"
+  s.grant_keys = keys
+  let door = Door::{
+    conn: 10L, device: device, state: mesh_door::DoorConn::new(10L), control: 11L, writing: false,
+    queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "",
+  }
+  p.members.doors.set(10L, door)
+  // 1. Initial hello with no_dl absent -> viewer.no_download == false
+  let cred0 = credential_by(grant, "k1", nd_claims("w1", device, now, None))
+  match p.member_line(door, base_codec::json_obj([("credential", base_codec::json_str(cred0))]), true, now) {
+    Ok(_) => ()
+    Err(r) => panic("hello failed: " + r.error)
+  }
+  let v0 = match door.viewer { Some(v) => v; None => panic("viewer0") }
+  debug_assert(!v0.no_download, "initial viewer allows download")
+  // Plant an active duplex stream on this door to verify renewal to no_dl=true cuts it.
+  let in_box : host_runtime::Mailbox[DuplexIn] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+  let cancel = host_runtime::CancelToken::new()
+  p.members.duplex.set(-1L, MemberDuplex::{
+    conn: 10L, sid: 20L, key: viewer_key(v0), is_peer: false, full_peer: false,
+    in_box: in_box, cancel: cancel, plane_done: Channel::new(1), in_inflight: 0, in_reading: false, in_eof: false,
+    out_queue: station_common::FifoQueue::new(), out_queued: 0, out_writing: false, out_finishing: false, out_finished: false,
+    draining: false, drain_bytes: 0, app_released: false, closed: false,
+  })
+  // 2. Renewal with no_dl=true -> viewer.no_download flips true without closing door, active duplex cut.
+  let cred1 = credential_by(grant, "k1", nd_claims("w1", device, now + 10L, Some(true)))
+  match p.member_line(door, base_codec::json_obj([("credential", base_codec::json_str(cred1))]), false, now + 10L) {
+    Ok(_) => ()
+    Err(r) => panic("renew upgrade failed: " + r.error)
+  }
+  debug_assert(p.members.doors.contains(10L), "door stays open on renewal")
+  debug_assert(match door.viewer { Some(v) => v.no_download; None => false }, "viewer upgraded to no_download=true")
+  debug_assert(!p.members.duplex.contains(-1L) && host_runtime::cancelled(cancel), "active duplex cut on no_dl upgrade")
+  // 3. Renewal back to no_dl absent -> viewer.no_download flips false without closing door.
+  let cred2 = credential_by(grant, "k1", nd_claims("w1", device, now + 20L, None))
+  match p.member_line(door, base_codec::json_obj([("credential", base_codec::json_str(cred2))]), false, now + 20L) {
+    Ok(_) => ()
+    Err(r) => panic("renew downgrade failed: " + r.error)
+  }
+  debug_assert(p.members.doors.contains(10L), "door stays open on downgrade renewal")
+  debug_assert(match door.viewer { Some(v) => !v.no_download; None => false }, "viewer downgraded to no_download=false")
+  in_box.release(w)
+}
+
+test "authorize_member_duplex blocks Screen, Terminal, Phone, PreviewSocket when viewer.no_download is true" {
+  let allowed = Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u-lin", email: "lin@example.com", name: "Lin", role: "member", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let denied = Viewer::{ ..allowed, no_download: true }
+  let cases = [
+    (MemberDuplexKind::Screen, "POST", "/admin/api/screens/desktop/view"),
+    (MemberDuplexKind::Terminal, "POST", "/admin/api/terminals/new/view"),
+    (MemberDuplexKind::Phone, "POST", "/admin/api/devices/adb"),
+    (MemberDuplexKind::PreviewSocket, "GET", "/admin/api/preview/3000/ws"),
+  ]
+  for c in cases {
+    let (kind, method, path) = c
+    debug_assert(authorize_member_duplex(kind, allowed, method, path).is_ok(), "allowed when no_download=false: " + path)
+    match authorize_member_duplex(kind, denied, method, path) {
+      Err((403, msg)) => debug_assert(msg == NO_DOWNLOAD_ERROR, "expected download_disabled for " + path)
+      _ => panic("expected 403 download_disabled for " + path)
+    }
+  }
+}
+
+test "Hub propagates JWT no_dl into MemberAsk and blocks Hub duplex with 403 download_disabled" (w : World) {
+  station_sys::set_world(w)
+  let grant = seed_of(43)
+  let keys = nd_keys_json(grant)
+  let now = 1800000000L
+  let device = "dev-hub-nd"
+  let p = hub_test_plane()
+  let s = match p.client.store.state { Some(st) => st; None => panic("state") }
+  s.workspace = "w1"
+  s.grant_keys = keys
+  p.hub.announced = ["w1"]
+  p.hub.machine.welcomed = true
+  p.hub.machine.streams = true
+  p.hub.machine.duplex = true
+  let q = MemberQueue::new()
+  p.install_members(q, 0L)
+
+  // 1. Normal Hub GET with no_dl=true propagates viewer.no_download=true into MemberAsk.
+  let cred_nd = credential_by(grant, "k1", nd_claims("w1", device, now, Some(true)))
+  let meta_get = station_mesh::HubOpenMeta::{
+    method: "GET", path: "/status", headers: [], credential: Some(cred_nd), sse: false, duplex: false, raw: base_codec::json_obj([]),
+  }
+  p.hub_member_open(100L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta_get, Bytes::new(0), 0L, now)
+  match q.try_take() {
+    Some(MemberNote::Asked(ask)) => debug_assert(ask.viewer.no_download == true, "Hub GET carries viewer.no_download=true")
+    _ => panic("expected MemberNote::Asked for Hub GET")
+  }
+
+  // 2. Normal Hub GET with no_dl absent propagates viewer.no_download=false.
+  let cred_ok = credential_by(grant, "k1", nd_claims("w1", device, now, None))
+  let meta_ok = station_mesh::HubOpenMeta::{
+    method: "GET", path: "/status", headers: [], credential: Some(cred_ok), sse: false, duplex: false, raw: base_codec::json_obj([]),
+  }
+  p.hub_member_open(101L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta_ok, Bytes::new(0), 0L, now)
+  match q.try_take() {
+    Some(MemberNote::Asked(ask)) => debug_assert(ask.viewer.no_download == false, "Hub GET carries viewer.no_download=false")
+    _ => panic("expected MemberNote::Asked for Hub GET (no_dl absent)")
+  }
+
+  // 3. Hub duplex (Terminal) with no_dl=true returns 403 {"error":"download_disabled","code":"org.downloadDisabled"}.
+  let meta_term = station_mesh::HubOpenMeta::{
+    method: "POST", path: "/admin/api/terminals/new/view", headers: [], credential: Some(cred_nd), sse: false, duplex: true,
+    raw: base_codec::json_obj([("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))]),
+  }
+  p.hub_member_open(102L, 0, "w1", p.client.key.id, meta_term, Bytes::new(0), 0L, now)
+  match hub_test_last(p).payload {
+    Res(res_meta, res_body) => {
+      debug_assert(res_meta.status == 403, "Hub terminal duplex blocked 403")
+      debug_assert(res_body.to_string() == NO_DOWNLOAD_BODY, "Hub terminal duplex exact body: " + res_body.to_string())
+    }
+    _ => panic("expected Hub Res 403 for terminal duplex")
+  }
+}
+
+fn nd_claims_at(ws : String, dev : String, iat : Int64, exp : Int64, no_dl : Option[Bool]) -> Array[(String, base_codec::Json)] {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("iss", base_codec::json_str("stillfail-cloud")),
+    ("sub", base_codec::json_str("u-lin")),
+    ("email", base_codec::json_str("lin@example.com")),
+    ("name", base_codec::json_str("Lin")),
+    ("ws", base_codec::json_str(ws)),
+    ("device", base_codec::json_str(dev)),
+    ("role", base_codec::json_str("member")),
+    ("sid", base_codec::json_str("s-nd")),
+    ("iat", base_codec::json_int64(iat)),
+    ("exp", base_codec::json_int64(exp)),
+  ]
+  match no_dl {
+    Some(b) => fs.push(("no_dl", base_codec::json_bool(b)))
+    None => ()
+  }
+  fs
+}
+
+test "Hub policy tighten via revocations closes active terminal duplex idempotently and re-enforces across reconnect" (w : World) {
+  station_sys::set_world(w)
+  let grant = seed_of(44)
+  let keys = nd_keys_json(grant)
+  let t1 = 1800000100L
+  let t2 = 1800000120L
+  let t3 = 1800000140L
+  let exp = 1800003600L
+  let device = "dev-hub-rev"
+  let p = hub_test_plane()
+  let s = match p.client.store.state { Some(st) => st; None => panic("state") }
+  s.workspace = "w1"
+  s.grant_keys = keys
+  p.hub.announced = ["w1"]
+  p.hub.machine.welcomed = true
+  p.hub.machine.streams = true
+  p.hub.machine.duplex = true
+  let q = MemberQueue::new()
+  p.install_members(q, 0L)
+  let duplex_q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(16, 16)
+  p.members.duplex_sink = Some(duplex_q)
+
+  // 1. Open active Hub Terminal duplex + normal read stream with no_dl=false (iat = t1).
+  let cred_t1 = credential_by(grant, "k1", nd_claims_at("w1", device, t1, exp, Some(false)))
+  let meta_term_1 = station_mesh::HubOpenMeta::{
+    method: "POST", path: "/admin/api/terminals/new/view", headers: [], credential: Some(cred_t1), sse: false, duplex: true,
+    raw: base_codec::json_obj([("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))]),
+  }
+  p.hub_member_open(200L, 0, "w1", p.client.key.id, meta_term_1, Bytes::new(0), 0L, t1 + 1L)
+  debug_assert(p.hub.streams.contains(200L), "terminal duplex stream 200 opened")
+  let term_open_1 = match duplex_q.recv() {
+    Some(op) => op
+    None => panic("expected terminal duplex open in duplex_sink")
+  }
+  debug_assert(!term_open_1.viewer.no_download, "initial terminal duplex viewer has no_download=false")
+
+  let meta_read_1 = station_mesh::HubOpenMeta::{
+    method: "GET", path: "/threads/1/entries", headers: [], credential: Some(cred_t1), sse: false, duplex: false, raw: base_codec::json_obj([]),
+  }
+  p.hub_member_open(201L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta_read_1, Bytes::new(0), 0L, t1 + 1L)
+  debug_assert(p.hub.streams.contains(201L), "read stream 201 opened")
+  match q.try_take() {
+    Some(MemberNote::Asked(ask)) => debug_assert(!ask.viewer.no_download, "initial read stream has no_download=false")
+    _ => panic("expected MemberNote::Asked for stream 201")
+  }
+
+  // 2. Policy tightened -> sub revocation at t1 + 5 -> hub_recheck closes active streams with HUB_AUTH_REVOKED.
+  s.revocations.push(station_cloud::Revocation::{ kind: "sub", id: "u-lin", at: t1 + 5L })
+  let before_outbox = p.hub.outbox.length()
+  p.hub_recheck(t1 + 6L)
+  debug_assert(!p.hub.streams.contains(200L), "active terminal duplex closed on revocation")
+  debug_assert(!p.hub.streams.contains(201L), "active read stream closed on revocation")
+  debug_assert(host_runtime::cancelled(term_open_1.cancel), "terminal duplex cancel token fired")
+  let mut saw_term_revoked = false
+  for i in before_outbox..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(bytes) => match station_mesh::hub_frame_decode(bytes) {
+        Ok(f) if f.id == 200L => match f.payload {
+          Reset(code, _) if code == station_mesh::HUB_AUTH_REVOKED => saw_term_revoked = true
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  debug_assert(saw_term_revoked, "terminal duplex received HUB_AUTH_REVOKED Reset")
+  // Stream 201 emitted MemberNote::Gone when revoked.
+  debug_assert(q.try_take() is Some(MemberNote::Gone(_)), "revoked read stream emitted MemberNote::Gone")
+  // Repeated hub_recheck is idempotent (no duplicate frames or errors).
+  let after_first_recheck = p.hub.outbox.length()
+  p.hub_recheck(t1 + 7L)
+  debug_assert(p.hub.outbox.length() == after_first_recheck, "repeated hub_recheck is idempotent")
+  term_open_1.in_box.release(w)
+
+  // 3. Reconnect with newly minted JWT (iat = t2 > revoked.at, no_dl = true):
+  //    normal chat read succeeds with viewer.no_download=true; new Terminal & Screen duplex blocked 403.
+  let cred_t2 = credential_by(grant, "k1", nd_claims_at("w1", device, t2, exp, Some(true)))
+  let meta_read_2 = station_mesh::HubOpenMeta::{
+    method: "GET", path: "/threads/1/entries", headers: [], credential: Some(cred_t2), sse: false, duplex: false, raw: base_codec::json_obj([]),
+  }
+  p.hub_member_open(202L, station_mesh::HUB_FIN, "w1", p.client.key.id, meta_read_2, Bytes::new(0), 0L, t2 + 1L)
+  match q.try_take() {
+    Some(MemberNote::Asked(ask)) => debug_assert(ask.viewer.no_download == true, "reconnected read carries viewer.no_download=true")
+    _ => panic("expected MemberNote::Asked for reconnected read")
+  }
+
+  let meta_term_2 = station_mesh::HubOpenMeta::{
+    method: "POST", path: "/admin/api/terminals/new/view", headers: [], credential: Some(cred_t2), sse: false, duplex: true,
+    raw: base_codec::json_obj([("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))]),
+  }
+  let before_203 = p.hub.outbox.length()
+  p.hub_member_open(203L, 0, "w1", p.client.key.id, meta_term_2, Bytes::new(0), 0L, t2 + 1L)
+  debug_assert(p.hub.outbox.length() > before_203, "stream 203 emitted a new Hub frame")
+  let f203 = hub_test_last(p)
+  match f203.payload {
+    Res(res_meta, res_body) => {
+      debug_assert(f203.id == 203L && res_meta.status == 403 && res_body.to_string() == NO_DOWNLOAD_BODY, "Hub terminal stream 203 blocked 403 after tighten")
+    }
+    _ => panic("expected Hub Res 403 for terminal stream 203 after tighten")
+  }
+  debug_assert(duplex_q.items.with_lock(fn(arr) { arr.length() == 0 }), "blocked terminal must not enter duplex_sink")
+
+  let meta_screen_2 = station_mesh::HubOpenMeta::{
+    method: "POST", path: "/admin/api/screens/desktop/view", headers: [], credential: Some(cred_t2), sse: false, duplex: true,
+    raw: base_codec::json_obj([("screen", base_codec::json_obj([]))]),
+  }
+  let before_204 = p.hub.outbox.length()
+  p.hub_member_open(204L, 0, "w1", p.client.key.id, meta_screen_2, Bytes::new(0), 0L, t2 + 1L)
+  debug_assert(p.hub.outbox.length() > before_204, "stream 204 emitted a new Hub frame")
+  let f204 = hub_test_last(p)
+  match f204.payload {
+    Res(res_meta, res_body) => {
+      debug_assert(f204.id == 204L && res_meta.status == 403 && res_body.to_string() == NO_DOWNLOAD_BODY, "Hub screen stream 204 blocked 403 after tighten")
+    }
+    _ => panic("expected Hub Res 403 for screen stream 204 after tighten")
+  }
+  debug_assert(duplex_q.items.with_lock(fn(arr) { arr.length() == 0 }), "blocked screen must not enter duplex_sink")
+
+  // 4. Policy restored -> newly minted JWT (iat = t3 > t2, no_dl = false) reopens Terminal duplex.
+  let cred_t3 = credential_by(grant, "k1", nd_claims_at("w1", device, t3, exp, Some(false)))
+  let meta_term_3 = station_mesh::HubOpenMeta::{
+    method: "POST", path: "/admin/api/terminals/new/view", headers: [], credential: Some(cred_t3), sse: false, duplex: true,
+    raw: base_codec::json_obj([("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))]))]),
+  }
+  p.hub_member_open(205L, 0, "w1", p.client.key.id, meta_term_3, Bytes::new(0), 0L, t3 + 1L)
+  debug_assert(p.hub.streams.contains(205L), "terminal duplex reopened after policy restore")
+  let term_open_3 = match duplex_q.recv() {
+    Some(op) => op
+    None => panic("expected reopened terminal in duplex_sink")
+  }
+  debug_assert(!term_open_3.viewer.no_download, "reopened terminal viewer has no_download=false")
+  term_open_3.in_box.release(w)
+}

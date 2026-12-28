@@ -11,7 +11,11 @@ brings you back, then end the turn `waiting`. Never as a background command: it 
 station restarted, another account), and nothing would tell you CI is done. They need `gh` signed in (else use the
 login tool) and `jq`.
 
-- A PR: `bash <this skill>/ci-wait.sh <PR> [owner/name]`. Give the repository when not running inside its clone.
+- For a PR with `job_start(watch: true)`, use `bash <this skill>/ci-wait.sh --watch <PR> [owner/name]`.
+  Exit 0 means the station received the result, **not** that CI passed. Read the log and check GitHub before merging.
+  Follow up on failed checks, new commits and runs that need approval. Tell the person which checks failed and what
+  you are doing. Ask them to act only if you need their help. Read or report errors still exit 2.
+- For a PR without `watch: true`: `bash <this skill>/ci-wait.sh <PR> [owner/name]`. Give the repository when not running inside its clone.
   Exits 1 at the first failed or cancelled check, printing it, its link and what its failure annotations say; 0 once this commit's runs all completed
   with nothing pending, listing them; 3 when the PR got a new commit (run it again); 4 when a PR from a fork has no
   run until it is approved; 2 when GitHub cannot be read at the first look or for about 10 minutes in a row

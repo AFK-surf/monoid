@@ -123,11 +123,15 @@ test "written marks others: what was read before is not under way, and what was 
   }
 }
 
+fn wo_receipt(seq : Int, receipt : BatchReceipt) -> String {
+  seq.to_string() + (match receipt { Wrote => " wrote"; Took(id) => " wrote as " + id; Through => " read"; Echo => " echo"; Rejected => " refused" })
+}
+
 fn wo_receipts(input : RunnerInput) -> String {
   let out : Array[String] = []
   for r in rdl_drain_requests(input.sessions) {
     match r {
-      SteerReceipt(_, _, seq, receipt) => out.push(seq.to_string() + (match receipt { Wrote => " wrote"; Took(id) => " wrote as " + id; Through => " read"; Echo => " echo"; Rejected => " refused" }))
+      SteerReceipt(_, _, seq, receipt) => out.push(wo_receipt(seq, receipt))
       _ => ()
     }
   }

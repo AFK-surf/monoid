@@ -12,7 +12,7 @@ import "station_sys"
 // a member does (`AccountEmails::came`), never by rows of `account_emails` written here.
 
 fn eco_came(e : AccountEmails, db : sql_db::Db, sub : String, email : String, at : Int64) -> Unit {
-  e.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub, email, name: "Lin", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, at)
+  e.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub, email, name: "Lin", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, at)
 }
 
 fn eco_viewer(email : String, sub~ : String = "acct-1") -> base_codec::Json {
@@ -174,8 +174,8 @@ test "an account whose email another took is neither who has it now nor who had 
   mine("nobody's chat, to the next", nobodys, old, "acct-2", false)
   mine("nobody's chat, to the first", nobodys, old, "acct-1", false)
   // The first's old device is seen long after: what is written with the email since is the next's still.
-  emails.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "acct-2", email: old, name: "Mei", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, 12L * hour, iat=9L * 3600L)
-  emails.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "acct-1", email: old, name: "Lin", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, 30L * hour, iat=3600L)
+  emails.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "acct-2", email: old, name: "Mei", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, 12L * hour, iat=9L * 3600L)
+  emails.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "acct-1", email: old, name: "Lin", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, 30L * hour, iat=3600L)
   let later = begun("d", "", 31L * hour)
   mine("one begun after the first's old device was seen, to the next", later, old, "acct-2", true)
   mine("the same, to the first", later, old, "acct-1", false)

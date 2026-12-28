@@ -578,7 +578,7 @@ fn live_publish(
       if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
     }
     if let Some(vp) = verified_packs {
-      if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
+      if init.cat.replayed { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
     let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)
@@ -586,7 +586,8 @@ fn live_publish(
     let planned = match planned_res { Ok(v) => v; Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) }
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear() } }
+        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "plan_retry" } } }
+        if let Some(ss) = step_stats { ss.commit_retries += 1 }
         retries += 1
         if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
         pass -= 1
@@ -634,7 +635,8 @@ fn live_publish(
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
-                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear() }
+                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }
+                if let Some(ss) = step_stats { ss.commit_retries += 1 }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1
                 if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
@@ -675,15 +677,17 @@ fn live_publish(
             Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
           // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
-          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } }
+          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases,step_stats=step_stats) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } }
           // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
           let rollback_paths : Array[String] = []
           let cstats = LiveCommitStats::new()
+          let t_lock0 = clock_monotonic_us() / 1000L
           let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
             fn() -> Result[LiveCommitOutcome,String] {
               if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
               s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths)) })
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
+          if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           let pw_committed = match outcome { Ok(Retry(_)) | Err(_) => false; Ok(_) => true }
@@ -697,6 +701,7 @@ fn live_publish(
           }
           match ok_outcome {
             Committed(d) => {
+              if let Some(ss) = step_stats { ss.commit_count += 1 }
               retries = 0
               carry.clear()
               if let Some(rl) = retained_logs { rl.clear() }
@@ -704,6 +709,7 @@ fn live_publish(
               Some(d)
             }
             Stepped => {
+              if let Some(ss) = step_stats { ss.commit_count += 1 }
               retries = 0
               let retained_complete = match retained_logs {
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
@@ -716,7 +722,8 @@ fn live_publish(
               None
             }
             Retry(clear_proven) => {
-              if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear() } }
+              if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
+              if let Some(ss) = step_stats { ss.commit_retries += 1 }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
