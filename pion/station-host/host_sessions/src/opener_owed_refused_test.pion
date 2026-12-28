@@ -27,15 +27,17 @@ fn OoStation::stopping(self : OoStation) -> Unit {
   self.owner.stopping.set("c", "t1")
 }
 
-// It ends so at `at`; `locked`: the store takes nothing of it.
+// Its runner is gone at `at`, so it ends.
+fn OoStation::ends_so(self : OoStation, at : Int64) -> Unit {
+  let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "c", "t1", None, self.data, at, 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+    let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, owner=Some(self.owner))
+  })
+}
+
+// Both; `locked`: the store takes nothing of it.
 fn OoStation::stopped(self : OoStation, at : Int64, locked~ : Bool = true) -> Unit {
   self.stopping()
-  let ends = fn() -> Unit {
-    let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "c", "t1", None, self.data, at, 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
-      let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, owner=Some(self.owner))
-    })
-  }
-  if locked { owe_locked(self.db, ends) } else { ends() }
+  if locked { owe_locked(self.db, fn() -> Unit { self.ends_so(at) }) } else { self.ends_so(at) }
   debug_assert(!locked || self.engine.owed.by.contains("c"), "its end is owed")
 }
 
@@ -44,17 +46,17 @@ fn OoStation::goes_on(self : OoStation, at : Int64) -> Unit {
   debug_assert(self.engine.start_turn_for(at, "t2", base_codec::json_str("c"), "input", base_codec::json_null()).is_ok(), "goes on")
 }
 
-// That stop came by a hub, and stays in its inbox till it is done.
-fn OoStation::asked_by_hub(self : OoStation) -> Unit {
+// That stop came by a hub, and stays in its inbox till it is done. (`turn`: or one of another turn of `c`)
+fn OoStation::asked_by_hub(self : OoStation, turn~ : String = "t1") -> Unit {
   debug_assert(station_store::hub_inbox_ensure(self.db).is_ok(), "the inbox")
-  let ask = station_store::HubInboxScope::{ hub_id: "hub", station_id: self.name, workspace_id: OO_WS, seq: 1L, msg_id: "stop" }
-  debug_assert(self.db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { station_store::hub_inbox_put_action_tx(t, ask, "stop_turn", "c", 0L, 0L, 1000L, target_id="t1") }) is Ok(true), "asked")
+  let ask = station_store::HubInboxScope::{ hub_id: "hub", station_id: self.name, workspace_id: OO_WS, seq: 1L, msg_id: "stop " + turn }
+  debug_assert(self.db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { station_store::hub_inbox_put_action_tx(t, ask, "stop_turn", "c", 0L, 0L, 1000L, target_id=turn) }) is Ok(true), "asked")
 }
 
-// It is done again, as the actor does. Whether it is still to be done.
-fn OoStation::stops_again(self : OoStation, w : World) -> Bool {
+// It is done again, as the actor does. How many are still to be done.
+fn OoStation::stops_again(self : OoStation, w : World) -> Int {
   scope(w, fn(s : Scope) -> Unit { replay_pending_hub_inbox_actions(w, s, self.engine, self.db, waiting_jobs(self.data), self.owner) })
-  match station_store::hub_inbox_load_pending_actions(self.db) { Ok(left) => left.length() > 0; Err(e) => panic(e.message) }
+  match station_store::hub_inbox_load_pending_actions(self.db) { Ok(left) => left.length(); Err(e) => panic(e.message) }
 }
 
 // As it starts, before it first looks at what leaders are owed, what is still asked to stop and runs no more is ended.
@@ -94,7 +96,7 @@ test "opener_owed: a leader hears once that its chat was stopped as the store to
       _ => ()
     }
     if then.starts_with("stopped again") {
-      debug_assert(a.stops_again(w), how + ": to be done till the store has it")
+      debug_assert(a.stops_again(w) == 1, how + ": to be done till the store has it")
       if then.ends_with("next turn") { a.goes_on(at + 20L) }
     }
     let rouses = order == "" || order == "leader stopped before"
@@ -109,7 +111,7 @@ test "opener_owed: a leader hears once that its chat was stopped as the store to
     a.owner.notices.look = true
     a.settles()
     once(a, "looked at again")
-    if then.starts_with("stopped again") { debug_assert(!a.stops_again(w), how + ": done") }
+    if then.starts_with("stopped again") { debug_assert(a.stops_again(w) == 0, how + ": done") }
     a = a.next(w)
     once(a, "in the next process")
     a.reads("p")
@@ -125,12 +127,14 @@ test "opener_owed: a stopped turn whose end is owed is ended by what writes that
     let mut a = or_station(w)
     let at = remote_now()
     a.asked_by_hub()
+    // (long over)
+    a.asked_by_hub(turn="t0")
     a.stopped(at)
     owe_locked(a.db, fn() -> Unit { settle_owed_ends(None, a.engine, a.db, a.owner, 10L) })
     debug_assert(a.engine.owed.by["c"].due_mono_ms > 10L, "refused again, tried later")
     let told_at = fn(b : OoStation) -> Int64 { match b.engine.owed.told_of("t1") { Some(owed) => owed_at(owed); None => -1L } }
     let told = told_at(a)
-    if by == "its hub" { debug_assert(a.stops_again(w), by + ": to be done till the store has it") } else {
+    if by == "its hub" { debug_assert(a.stops_again(w) == 1, by + ": it alone to be done till the store has it") } else {
       let ends = a.engine.owed.hand_on()
       a = a.next(w)
       a.engine.owed.take_up(ends)
@@ -139,7 +143,7 @@ test "opener_owed: a stopped turn whose end is owed is ended by what writes that
     debug_assert(int_column(ot_turn(a.db, "c", "t1"), "ended_at") < 0L && told_at(a) == told, by + ": left to that")
     settle_owed_ends(None, a.engine, a.db, a.owner, 10L)
     a.remote.tell_owed()
-    debug_assert(int_column(ot_turn(a.db, "c", "t1"), "ended_at") == at && !a.stops_again(w), by + ": ended")
+    debug_assert(int_column(ot_turn(a.db, "c", "t1"), "ended_at") == at && a.stops_again(w) == 0, by + ": ended")
     let said = ot_said(a.db, "SELECT count(*)||'' AS said FROM entries WHERE thread=1 AND notice LIKE '%station.notice.stopped%'")
     debug_assert(said == "1" && a.heard("p").length() == 1, by + ": its chat was told " + said + " times, its leader " + a.heard("p").join("|"))
     a.close()
@@ -172,6 +176,22 @@ test "opener_owed: a leader hears once of a stop that its chat's station ends as
     debug_assert(then.heard("p").length() == times, how + ", in the next process: " + then.heard("p").join("|"))
     then.close()
   } }
+}
+
+test "opener_owed: a stop that ends no turn, or one held for another station's account, keeps nothing for a leader" (w : World) {
+  // ("over": the store has that turn as over by then, and its leader is told as its runner goes. Of one held none is told)
+  for how in ["over", "held"] {
+    let a = or_station(w)
+    a.stopping()
+    if how == "over" {
+      jno_must_run(a.db, "UPDATE turns SET ended_at=2000,outcome='aborted' WHERE id='t1'", [])
+      a.ends_so(remote_now())
+    } else { debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now()).is_ok(), "ended") }
+    a.owner.notices.look = true
+    a.settles()
+    debug_assert(a.engine.owed.telling.length() == 0 && a.heard("p").length() == (if how == "over" { 1 } else { 0 }), how + ": " + a.heard("p").join("|"))
+    a.close()
+  }
 }
 
 test "opener_owed: what the store takes of an end and of what its leader is told, one without the other, is told at once and once" (w : World) {
