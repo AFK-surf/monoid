@@ -111,6 +111,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   // Later ActivateDone ok=true clears stage and must NOT emit another reply.
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 11L)
   debug_assert(srt_waits_left(owner, "chat:m202") == 0, "ActivateDone ok=true lets go of all its chat waits by")
+  debug_assert(!owner.failover.handoff_in_flight.contains("chat:m202") && handoff_read_json(handoff_out_path(dir, "chat:m202")).is_none(), "ActivateDone ok=true: the move is over here")
   debug_assert(owner.failover.handoff_stages.get("chat:m202").is_none(), "ActivateDone ok=true clears actor stage")
   debug_assert(read_handoff_stage_for(dir, "chat:m202").is_none(), "ActivateDone ok=true clears read-lane stage")
   h202_assert_no_reply(plane, 501L)
@@ -120,8 +121,12 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   owner.failover.handoff_in_flight.set("chat:m202", 12L)
   srt_waits(db, owner, "chat:m202")
   owner.inbox_changed = false
+  let told : Array[String] = []
+  owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit { for row in rows { told.push(base_codec::json_stringify(row)) } })
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 12L)
+  owner.told = None
   debug_assert(srt_waits_left(owner, "chat:m202") == 4 && owner.inbox_changed, "here again: what its chat waits by stays, and what came while it was held for that is looked at")
+  debug_assert(fb260_told_has(told, comma_session_row("chat:m202")), "and the lists are told, though no stage of that move is left")
   // (one that began here again before that was answered is held for it no more: only the job that asked is over)
   owner.failover.handoff_active_jobs.set("chat:m202", true)
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 13L)

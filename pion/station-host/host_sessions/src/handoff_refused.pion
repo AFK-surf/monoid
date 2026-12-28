@@ -175,11 +175,14 @@ fn refused_well(db : sql_db::Db, owner : TurnOwner, group : String) -> Unit {
 }
 
 /// What the store has of a chat that came here, `h`, but for the accounts that refused it where the file of the same hand-over
-/// says none any more: one of the two may not have been told that their list is over (`refused_over`).
-fn refused_told(data : String, h : station_store::HandedIn) -> base_codec::Json {
+/// says none any more: the store could not be told that their list is over (`refused_over`), and is told now.
+fn refused_told(db : sql_db::Db, data : String, h : station_store::HandedIn) -> base_codec::Json {
   if prop(h.record, "refused") is Null { return h.record }
   match handoff_read_json(handoff_in_path(data, h.session)) {
-    Some(m) if field(m, "handoffId") == h.handoff => with_key(h.record, "refused", prop(m, "refused"))
+    Some(m) if field(m, "handoffId") == h.handoff && prop(m, "refused") is Null => {
+      let _ = station_store::handed_in_forget(db, h.session, "refused")
+      without_key(h.record, "refused")
+    }
     _ => h.record
   }
 }

@@ -49,16 +49,12 @@ fn handoff_staged_record(db : sql_db::Db, data : String, key : String) -> Result
 
 /// What the last hand-over without the files that brought session `key` here said of it: where it came from, and where its agent
 /// ran last. A platform thread's as its file says it, a chat's as the store does, but for one that the store does not know: a
-/// station from before wrote that file, and later than all that the store has of the chat (`handoff_handle_chat_prepare`). One
-/// that cannot be read may be such a one, so where its agent ran last is not known then.
+/// station from before wrote that file, and later than all that the store has of the chat (`handoff_handle_chat_prepare`). A file
+/// that cannot be read says nothing.
 fn handoff_came_by(db : sql_db::Db, data : String, key : String) -> Result[Option[base_codec::Json], String] {
-  let unknown = match handoff_record(handoff_in_path(data, key)) {
-    Ok(Some(m)) if ix(station_store::handed_in(db, field(m, "handoffId")))?.is_some() => Ok(None)
-    said => said
-  }
-  match ix(station_store::handed_in_last(db, key))? {
-    Some(h) => Ok(Some(match unknown { Ok(Some(m)) if field(m, "state") == "active" => m; Err(_) => without_key(h.record, HANDOFF_LAST_RAN); _ => h.record }))
-    None => unknown
+  match handoff_record(handoff_in_path(data, key)) {
+    Ok(Some(m)) if ix(station_store::handed_in(db, field(m, "handoffId")))?.is_none() => Ok(Some(m))
+    _ => Ok(match ix(station_store::handed_in_last(db, key))? { Some(h) => Some(h.record); None => None })
   }
 }
 
@@ -93,7 +89,10 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
       // (of one deleted since, only that it began)
       if row.is_none() { return ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_WHOLE)) }
       let whole = prop(meta, "activatedByOrigin") is Bool(true)
-      return ix(station_store::handed_in_brings(t, handoff_id, key, whole, with_key(meta, "state", base_codec::json_str("active"))))
+      ix(station_store::handed_in_brings(t, handoff_id, key, whole, with_key(meta, "state", base_codec::json_str("active"))))?
+      // (nor did the store know of it as the chat went on from here)
+      let went = !live || ix(t.first("SELECT 1 FROM handed_over WHERE session=?1", [base_codec::json_str(key)]))?.is_some()
+      return if went { ix(station_store::handed_in_left(t, key)) } else { Ok(()) }
     }
     if row != Some("coming:" + field(meta, "workspace")) || handoff_staged_chat(t, key)?.is_some() {
       // (it was let go of, and only its file could not go)

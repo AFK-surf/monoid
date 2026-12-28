@@ -403,7 +403,7 @@ fn handoff_handle_chat_prepare(
     if reason == "model_change" || admit_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
       handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
     }
-    let _ = t.run(
+    let _ = ix(t.run(
       "UPDATE threads SET title=COALESCE(?1,title), auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15 WHERE id=?16",
       [
         handoff_json_opt_val(th, "title"), handoff_json_opt_val(th, "auto_title"), handoff_json_opt_val(th, "auto_title_n"),
@@ -415,7 +415,7 @@ fn handoff_handle_chat_prepare(
         handoff_json_opt_val(th, "shown_at"), handoff_json_opt_val(th, "hidden_at"), handoff_json_opt_val(th, "hidden_by"),
         handoff_json_opt_val(th, "created_by"), sql_db::int64_to_json(created_at), sql_db::int64_to_json(tid_out),
       ],
-    )
+    ))?
     match station_store::take_agent_numbers_in_tx(t, tid_out, field(th, "agent_numbers")) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -466,8 +466,6 @@ fn handoff_handle_chat_prepare(
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
     ])
     let record = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
-    // (in place of what an earlier one here told of it: `refused_keep`)
-    ix(station_store::handed_in_forget(t, session_key, "refused"))?
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record~))
   }, fn(e : sql_db::SqlError) -> String { e.message })
   write_res?
@@ -550,10 +548,7 @@ fn handoff_chat_activate_db(
   let note = field(meta, "note")
   // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
   let ws_col = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
-  let ws_dir = match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
-    Ok(Some(r)) => text_column(r, "workspace")
-    _ => ""
-  }
+  let ws_dir = match ix(db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "workspace"); None => "" }
   if ws_dir != "" { let _ = station_sys::mkdir_p(ws_dir) }
   let mut cleared_moved = false
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
@@ -590,66 +585,46 @@ fn handoff_chat_activate_db(
     // (but not what its person stopped while it was on its way)
     let goes_on = (field(meta, "reason") == "rate_limit" || prop(meta, "resumeUnanswered") is Bool(true)) && !(prop(said, HANDOFF_DELTAS[5]) is Bool(true))
     if goes_on {
-      let has_pending = match t.first(HANDOFF_HAS_MESSAGE, [base_codec::json_str(session_key)]) {
-        Ok(Some(_)) => true
-        _ => false
-      } || match t.first(HANDOFF_HAS_LETTER, [base_codec::json_str(session_key)]) {
-        Ok(Some(_)) => true
-        _ => false
-      }
+      let has_pending = ix(t.first(HANDOFF_HAS_MESSAGE, [base_codec::json_str(session_key)]))?.is_some() || ix(t.first(HANDOFF_HAS_LETTER, [base_codec::json_str(session_key)]))?.is_some()
       if !has_pending {
         let mut person_n = 0L
         let mut person_at = 0L
-        match t.first("SELECT n, at FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]) {
-          Ok(Some(nr)) => {
-            person_n = int_column(nr, "n")
-            person_at = int_column(nr, "at")
-          }
-          _ => ()
+        if let Some(nr) = ix(t.first("SELECT n, at FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]))? {
+          person_n = int_column(nr, "n")
+          person_at = int_column(nr, "at")
         }
         let mut letter_n = 0L
         let mut letter_at = 0L
-        match t.all("SELECT n, at, letter FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 20", [sql_db::int64_to_json(tid)]) {
-          Ok(lrs) => {
-            for lr in lrs {
-              let meta_j = match base_codec::json_parse(text_column(lr, "letter")) { Ok(j) => j; Err(_) => base_codec::json_null() }
-              if field(meta_j, "way") == "in" {
-                letter_n = int_column(lr, "n")
-                letter_at = int_column(lr, "at")
-                break
-              }
-            }
+        for lr in ix(t.all("SELECT n, at, letter FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 20", [sql_db::int64_to_json(tid)]))? {
+          let meta_j = match base_codec::json_parse(text_column(lr, "letter")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+          if field(meta_j, "way") == "in" {
+            letter_n = int_column(lr, "n")
+            letter_at = int_column(lr, "at")
+            break
           }
-          _ => ()
         }
         if letter_n > 0L && (person_n == 0L || letter_at >= person_at) {
-          let answered = match t.first(
+          let answered = ix(t.first(
             "SELECT 1 FROM entries WHERE thread=?1 AND at>?2 AND kind='message' AND author_kind='agent' LIMIT 1",
             [sql_db::int64_to_json(tid), sql_db::int64_to_json(letter_at)],
-          ) {
-            Ok(Some(_)) => true
-            _ => false
-          }
+          ))?.is_some()
           if !answered {
-            let _ = t.run(
+            let _ = ix(t.run(
               "INSERT OR REPLACE INTO letter_deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,NULL)",
               [sql_db::int64_to_json(tid), sql_db::int64_to_json(letter_n), base_codec::json_str(session_key)],
-            )
+            ))?
           }
         } else if person_n > 0L {
-          let answered = match t.first(
+          let answered = ix(t.first(
             "SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='agent' LIMIT 1",
             [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n)],
-          ) {
-            Ok(Some(_)) => true
-            _ => false
-          }
+          ))?.is_some()
           if !answered {
             // (one put aside waits for its person's word)
-            let _ = t.run(
+            let _ = ix(t.run(
               "INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) SELECT ?1,?2,?3,NULL WHERE NOT EXISTS(SELECT 1 FROM deliveries WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at<0)",
               [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n), base_codec::json_str(session_key)],
-            )
+            ))?
           }
         }
       }
@@ -662,8 +637,8 @@ fn handoff_chat_activate_db(
 
 /// Target-side Fence 3 activation (`session.handoff.chat.activate`), which its origin asks for till it is told that the chat
 /// began here. One staged here by that hand-over begins now. One that began without what its origin still had to say takes that
-/// now, its `moved_notes` as they are, while it is here since: one that is not, or came again since, takes none of it. Where
-/// nothing says that it began here this is refused, and its origin keeps what it has for it.
+/// now, its `moved_notes` as they are, unless it went on from here since (station_store `HANDED_WHOLE`). Where nothing says that
+/// it began here this is refused, and its origin keeps what it has for it.
 fn handoff_handle_chat_activate(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -694,8 +669,9 @@ fn handoff_handle_chat_activate(
   if state == station_store::HANDED_STAGED { return Ok(ok_reply(tid, true, handoff_chat_begin(db, owner, data, meta, request)?)) }
   let mut added_deliveries = 0
   let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    // (a move with its files writes on a thread of its own: it may have brought the chat again since that was read)
+    // (a move with its files writes on a thread of its own: the chat may have gone on by one since that was read)
     let now = match ix(station_store::handed_in(t, handoff_id))? { Some(h) if h.state == station_store::HANDED_BEGAN => h; _ => return Ok(()) }
+    // (a station from before that deleted the chat did not tell the store so)
     if !handoff_is_gone(t, session_key)? {
       for kv in [("entries", 0), ("letters", 2)] {
         for r in values(prop(request, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }

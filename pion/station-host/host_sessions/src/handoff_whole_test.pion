@@ -1,0 +1,45 @@
+// A station's store fails a statement while a chat comes to it (cross_station_handoff_chat_target.pion).
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+/// What `s` has of the chat for whoever goes on with it.
+fn hw_has(s : LrStation) -> String {
+  let folder = lr_one(s, "SELECT workspace AS v FROM sessions WHERE key=?1 AND ws='ws-1'")
+  let list = lr_one(s, "SELECT project || ', ' || (SELECT COUNT(*) FROM entries WHERE thread=t.id) || ' messages' AS v FROM threads t WHERE home=?1")
+  list + ", " + ha_state(s) + (if station_sys::lstat_raw(folder) is Some(_) { ", its folder" } else { "" })
+}
+
+test "handoff_whole: whichever statement of a station's store fails while a chat comes, that is said, and asked again all of the chat comes" (w : World) {
+  station_sys::set_world(w)
+  let word = sql_db::stop_word()
+  unsafe { sql_db::stop_word_say(word) }
+  let a = lr_first("whole")
+  lr_run(a, "UPDATE threads SET project='garden' WHERE home=?1")
+  let mut at = 0
+  let mut failed = true
+  while failed {
+    at = at + 1
+    failed = false
+    let b = lr_station("whole-" + at.to_string(), "station-b")
+    let mut n = 0
+    b.db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
+      n = n + 1
+      if rows < 0 { let _ = b.db.stop_off() } else if n == at { failed = unsafe { b.db.stop_on(word) } }
+    }))
+    // (of a chat that met a limit: what it was asked last goes on there)
+    let first = lr_ask(w, a, [b], 10000L, reason="rate_limit")
+    let _ = b.db.stop_off()
+    let out = if first.ok { first } else { lr_ask(w, a, [b], 10001L, reason="rate_limit") }
+    debug_assert(out.ok, "asked again, statement " + at.to_string() + ": " + out.error)
+    let begins = fn() -> Bool { handoff_handle_chat_activate(Some(w), b.db, b.owner, b.dir, a.id, "ws-1", handoff_chat_activate_request("ws-1", out.handoff_id, LR_KEY, base_codec::json_obj([]))).is_ok() }
+    let begun = begins()
+    let _ = b.db.stop_off()
+    debug_assert(begun || begins(), "begins, statement " + at.to_string())
+    b.db.set_query_observer(None)
+    debug_assert(hw_has(b) == "garden, 3 messages, 3 waits, its folder", "statement " + at.to_string() + ": " + hw_has(b))
+    b.db.close()
+  }
+  debug_assert(at > 40, "statements: " + at.to_string())
+  a.db.close()
+}

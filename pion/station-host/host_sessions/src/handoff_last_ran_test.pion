@@ -18,7 +18,6 @@ fn lr_station(tag : String, id : String) -> LrStation {
   csh_write_config(dir, true)
   let db = csh_chat_db(dir)
   csh_chat_seed_profile_ok(db)
-  let _ = db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;")
   LrStation::{ id, dir, db, owner: csh_chat_owner(dir) }
 }
 

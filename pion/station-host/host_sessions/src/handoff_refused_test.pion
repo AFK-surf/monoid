@@ -274,7 +274,7 @@ test "refused accounts: who refused a chat before it came is in the store till t
   }
   // (its file, once it began: gone; or "from before", all that the version before kept, which that station had as it came; or not
   // to be written any more. "again": it went on from there, and a person has it brought back. "store not read": as that station
-  // starts; "store not told": that it is over, and the chat comes back, refused by another account since)
+  // starts; "store not told": that it is over. As "as it was", the chat comes back then, refused by another account since)
   for how in ["as it was", "gone", "not written", "from before", "again", "again, from before", "store not read", "store not told"] {
     let a = lr_first("refused-kept")
     let b = lr_station("refused-kept", "station-b")
@@ -301,6 +301,12 @@ test "refused accounts: who refused a chat before it came is in the store till t
     }
     debug_assert(by(b) == "" && refused_for(b.owner, LR_KEY, 10000L).length() == 0, how + ": over: " + by(b))
     if how == "store not told" {
+      // (that start told it)
+      hn_files_gone(b)
+      debug_assert(by(b) == "", how + ": over still, with nothing beside the store: " + by(b))
+    }
+    if how == "store not told" || how == "as it was" {
+      // (the file of the move before, where it is there yet, says nothing of this one)
       let c = lr_station("refused-kept", "station-c")
       lr_move(w, b, c, 20000L)
       let next = lr_ask(w, c, [b], 9000L, refused=told_of("two"))
@@ -309,4 +315,42 @@ test "refused accounts: who refused a chat before it came is in the store till t
     }
     for s in [a, b] { s.db.close() }
   }
+}
+
+test "refused accounts: who refused a chat is of the move that brought it last, though a station from before took that one" (w : World) {
+  station_sys::set_world(w)
+  let told_of = fn(id : String) -> String { base_codec::json_stringify(refused_json([RefusedAccount::{ ids: [id], group: "gemini", until: 1000L + REFUSED_MOST_MS, told: 1000L }], 1000L)) }
+  // (its store knows the first move alone, by which it was told of "one"; the last one is in its file, begun or not)
+  for list in ["two", ""] { for begun in [true, false] {
+    let now = "told of '" + list + "'" + (if begun { ", begun" } else { "" })
+    let a = lr_first("refused-last")
+    let b = lr_station("refused-last", "station-b")
+    let c = lr_station("refused-last", "station-c")
+    let moves = fn(from : LrStation, to : LrStation, at : Int64, refused : String, begins : Bool) -> String {
+      let out = lr_ask(w, from, [to], at, refused~)
+      debug_assert(out.ok, now + ": staged: " + out.error)
+      if begins {
+        let said = match hrc_commits(from, to, out) { Ok(v) => v; Err(e) => panic(e) }
+        let ask = handoff_chat_activate_request("ws-1", out.handoff_id, LR_KEY, said)
+        debug_assert(handoff_handle_chat_activate(Some(w), to.db, to.owner, to.dir, from.id, "ws-1", ask).is_ok() && handoff_chat_finalize_source_db(from.db, LR_KEY, "ws-1", at) is Ok(true), now + ": begun")
+      }
+      out.handoff_id
+    }
+    let id = moves(a, b, 1000L, told_of("one"), true)
+    let _ = moves(b, c, 2000L, "", true)
+    let first = match station_store::handed_in(b.db, id) { Ok(Some(h)) => h; _ => panic("not known") }
+    let _ = moves(c, b, 3000L, if list == "" { "" } else { told_of(list) }, begun)
+    let last = if begun { handoff_read_json(handoff_in_path(b.dir, LR_KEY)) } else { handoff_staged_chat(b.db, LR_KEY).unwrap_or(None) }
+    hn_from_before(b, record=last.unwrap_or(base_codec::json_null()))
+    debug_assert(station_store::handed_in_keep(b.db, id, LR_KEY, first.state, record=first.record).is_ok(), "as it knew it")
+    for looked in [false, true] {
+      let owner = csh_chat_owner(b.dir)
+      if looked { let _ = handoff_sweep_stale_files(b.db, owner, b.dir, 4000L); hn_files_gone(b) }
+      handoff_load_prepared_on_start(b.db, b.dir, owner)
+      let names : Array[String] = []
+      for r in refused_for(owner, LR_KEY, 10000L) { names.push(r.ids.join("+")) }
+      debug_assert(names.join(" ") == list, now + (if looked { ", taken in" } else { "" }) + ": " + names.join(" "))
+    }
+    for s in [a, b, c] { s.db.close() }
+  } }
 }

@@ -711,7 +711,7 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
     }
   }
   match said {
-    Ok(chats) => { for h in chats { let staged = h.state == station_store::HANDED_STAGED; handoff_hold_prepared(owner, h.session, refused_told(data, h), staged~); if staged { look = true } } }
+    Ok(chats) => { for h in chats { let staged = h.state == station_store::HANDED_STAGED; handoff_hold_prepared(owner, h.session, refused_told(db, data, h), staged~); if staged { look = true } } }
     Err(_) => look = true
   }
   if look { owner.failover.handoff_sweep_next_mono = 1L }
