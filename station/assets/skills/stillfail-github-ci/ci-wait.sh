@@ -2,7 +2,8 @@
 # Waits for a pull request's checks: exit 0 when all passed, 1 at the first failure (printing the check and its link),
 # 3 when the PR got a new commit, 4 when a PR from a fork has no run yet (it needs approval), 2 when GitHub cannot be read
 # (at the first look, or at CI_WAIT_UNREAD looks in a row, 20 by default: 10 minutes at CI_WAIT_EVERY's 30 s).
-# Usage: bash ci-wait.sh <PR number> [owner/name, default the current directory's GitHub repository]
+# Usage: bash ci-wait.sh [--watch] <PR number> [owner/name, default the current directory's GitHub repository]
+# With --watch, exit 0 means the station received a result, not that CI passed.
 # Run it in the background; when it ends, look at the checks yourself before merging.
 #
 # - Each look is one GraphQL query (a point of GraphQL's own 5000 an hour): the REST calls it made before (gh pr view,
@@ -27,8 +28,10 @@
 # - Each GraphQL look reads the quota left (`rateLimit`, in the same query: `gh api rate_limit`'s graphql figure has
 #   said 4798 left where GraphQL itself said 0) and looks less often as it falls: see pace.
 set -u
+watch=false
+if [ "${1-}" = --watch ]; then watch=true; shift; fi
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-  echo 'usage: ci-wait.sh <PR number> [owner/name]' >&2
+  echo 'usage: ci-wait.sh [--watch] <PR number> [owner/name]' >&2
   exit 2
 fi
 pr=${1-}
@@ -641,16 +644,28 @@ notes() {
       | "\($id)\t\((if ($m | length) > 600 then $m[:600] + " …" else $m end) | gsub("\n"; "\n      "))"' 2>/dev/null
 }
 
+# A watch treats a nonzero exit as a broken monitor. Only a complete GitHub reading belongs here.
+finish_ci() {
+  if ! "$watch"; then exit "$1"; fi
+  stillfail-job report --outcome "$2" "$repo PR #$pr: $3" || {
+    echo "Could not report the CI result to the station" >&2
+    exit 2
+  }
+  exit 0
+}
+
 check_ci_state() {
   if [ -n "$_l_sha" ] && [ "$_l_sha" != "$sha" ]; then
     echo "The PR got a new commit $_l_sha (was $sha): run this again"
-    exit 3
+    finish_ci 3 changed "new commit $_l_sha, check again"
   fi
   if [ -n "$_l_bad_chks" ]; then
+    local failed=0
     echo "Failed:"
     said=$(notes "$_l_bad_ids")
     # (fields apart by US, not a tab: read joins empty tab-separated fields, and REST's checks have no id)
     while IFS=$'\x1f' read -r id name link; do
+      failed=$((failed + 1))
       printf '%s\t%s\n' "$name" "$link"
       if [ -n "$id" ] && [ -n "$said" ]; then
         while IFS= read -r _sl; do
@@ -658,17 +673,17 @@ check_ci_state() {
         done <<< "$said"
       fi
     done <<< "$_l_bad_chks"
-    exit 1
+    finish_ci 1 changed "failed or cancelled checks: $failed"
   fi
   # A run dispatched by hand is not always among the PR's checks; completed can still be failed or cancelled.
   if [ -n "$_l_bad_runs" ]; then
     echo "Runs failed:"
     printf '%s\n' "$_l_bad_runs"
-    exit 1
+    finish_ci 1 changed "workflow runs failed or were cancelled"
   fi
   if [ "$_l_passed" = true ]; then
     echo "All passed: $_l_summary"
-    exit 0
+    finish_ci 0 ok "all checks passed"
   fi
 }
 
@@ -680,7 +695,7 @@ echo "PR #$pr $repo at $sha"
 # A PR from a fork has no run at all until the repository approves it: waiting would last until a timeout.
 if [ "$_l_cross" = true ] && [ "$_l_runs_len" = 0 ]; then
   echo "This PR comes from a fork and its commit has no run yet: approve its runs (gh api -X POST repos/$repo/actions/runs/<id>/approve) or as the project does, then run this again"
-  exit 4
+  finish_ci 4 changed "no runs yet, check whether approval is required"
 fi
 
 check_ci_state
