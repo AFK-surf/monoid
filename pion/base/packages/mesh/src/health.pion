@@ -254,6 +254,7 @@ fn Mesh::race_k(
   let endpoint = self.endpoint
   let wake_gen = self.woke.gen
   let main_timed_out = [false]
+  let probe_failed = [false]
   let before = old.control.answers
   let recovered = fn() -> Bool { race.missed && old.usable() && old.control.answers > before }
   let dialled : effect::Deferred[Option[Link]] = effect::Deferred::new()
@@ -325,6 +326,9 @@ fn Mesh::race_k(
               fk(effect::Exit::Succeeded(()))
             }
             _ => {
+              if race.probing {
+                probe_failed[0] = true
+              }
               race.probing = false
               let _ = probed.succeed(false)
               fk(effect::Exit::Succeeded(()))
@@ -377,10 +381,17 @@ fn Mesh::race_k(
         None => ()
       }
       Won::New(next) => {
+        let old_was_usable = old.usable()
+        let old_dead = probe_failed[0] && old.control.answers == before
+        let dead_after = if old_dead { 0 } else { retire_dead_after_ms(old) }
         race.next = None
-        self.switch(place, opening, old, next)
+        self.switch(place, opening, old, next, dead_now=old_dead, dead_after_ms=dead_after, answers_before=before)
         if race.wake && self.is_current(next) {
-          self.heed_replaced(place, race, before, parent)
+          if old_dead && old_was_usable {
+            self.heed_replaced(place, race, before, parent, already_silent=true)
+          } else {
+            self.heed_replaced(place, race, before, parent)
+          }
         }
       }
     }
@@ -727,7 +738,22 @@ fn Mesh::end_race(self : Mesh, place : Place) -> Unit {
   race.let_go()
 }
 
-fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next : Link) -> Unit {
+fn retire_dead_after_ms(old : Link) -> Int {
+  let w = woken_answer_wait(old)
+  let d = if w > replaced_heed_ms + 1 { w } else { replaced_heed_ms + 1 }
+  if d >= retire_ms { retire_ms - 1 } else { d }
+}
+
+fn Mesh::switch(
+  self : Mesh,
+  place : Place,
+  opening : Opening,
+  old : Link,
+  next : Link,
+  dead_now : Bool = false,
+  dead_after_ms : Int = 0,
+  answers_before : Int = -1,
+) -> Unit {
   let pk = place.map_key()
   let still = match self.links.get(pk) {
     Some(cur) => cur.uid == opening.uid
@@ -742,7 +768,11 @@ fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next 
   taken.result = Some(Opened::Open(next))
   let _ = taken.done.succeed(next)
   self.set_opening(taken)
-  self.retire(place, old)
+  if dead_now {
+    self.retire_now(place, old)
+  } else {
+    self.retire(place, old, dead_after_ms=dead_after_ms, answers_before=answers_before)
+  }
   self.changed()
   self.adopt(place, taken, next)
 }

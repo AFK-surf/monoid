@@ -1104,7 +1104,13 @@ fn Mesh::lost_direct(self : Mesh, place : Place, stayed : Int64) -> Option[Int64
   Some(hold)
 }
 
-fn Mesh::retire(self : Mesh, place : Place, link : Link) -> Unit {
+enum RetireWait {
+  Answered
+  Gone
+  Dead
+}
+
+fn Mesh::drop_way_entry(self : Mesh, place : Place, link : Link) -> Unit {
   let ws = self.ways_at(place)
   let kept : Array[Way] = []
   for i in 0..<ws.all.length() {
@@ -1113,29 +1119,134 @@ fn Mesh::retire(self : Mesh, place : Place, link : Link) -> Unit {
     }
   }
   ws.all = kept
+}
+
+fn Mesh::close_retired(self : Mesh, place : Place, link : Link) -> Unit {
+  if !link.released_idle && !self.is_current(link) {
+    self.count(place.peer, link)
+    link.close()
+  }
+  self.release_pinned()
+}
+
+fn Mesh::finish_retire(self : Mesh, place : Place, link : Link) -> Unit {
+  let rkept : Array[Link] = []
+  for i in 0..<self.retiring.length() {
+    if self.retiring[i].uid != link.uid {
+      rkept.push(self.retiring[i])
+    }
+  }
+  self.retiring = rkept
+  self.close_retired(place, link)
+}
+
+fn Mesh::retire_now(self : Mesh, place : Place, link : Link) -> Unit {
+  self.drop_way_entry(place, link)
+  self.linked_end(link)
+  self.close_retired(place, link)
+}
+
+fn Mesh::retire(
+  self : Mesh,
+  place : Place,
+  link : Link,
+  dead_after_ms : Int = 0,
+  answers_before : Int = -1,
+) -> Unit {
+  self.drop_way_entry(place, link)
   self.retiring.push(link)
   self.linked_end(link)
-  let _ = self.fibers.fork_named("mesh retire", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::sleep_later_k(retire_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => {
-          let rkept : Array[Link] = []
-          for i in 0..<self.retiring.length() {
-            if self.retiring[i].uid != link.uid {
-              rkept.push(self.retiring[i])
-            }
+  let wait_full_k = fn(ms : Int, wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if ms <= 0 {
+      wk(effect::Exit::Succeeded(()))
+      return
+    }
+    effect::race_first_k(
+      fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        effect::sleep_later_k(ms, true, rk)
+      },
+      fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        link.gone.wait_k(fn(gex : effect::Exit[Closed]) -> Unit {
+          match gex {
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+            _ => rk(effect::Exit::Succeeded(()))
           }
-          self.retiring = rkept
-          if !link.released_idle && !self.is_current(link) {
-            self.count(place.peer, link)
-            link.close()
-          }
-          self.release_pinned()
-          fk(effect::Exit::Succeeded(()))
-        }
-        other => fk(other)
+        })
+      },
+      wk,
+    )
+  }
+  let finish_k = fn(ex : effect::Exit[Unit], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => {
+        self.finish_retire(place, link)
+        fk(effect::Exit::Succeeded(()))
       }
-    })
+      other => fk(other)
+    }
+  }
+  let _ = self.fibers.fork_named("mesh retire", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if dead_after_ms <= 0 || dead_after_ms >= retire_ms || answers_before < 0 || link.control.answers > answers_before {
+      wait_full_k(retire_ms, fn(ex : effect::Exit[Unit]) -> Unit { finish_k(ex, fk) })
+      return
+    }
+    let started = self.now_ms()
+    let remaining = fn() -> Int {
+      let elapsed = (self.now_ms() - started).to_int()
+      retire_ms - (if elapsed < 0 { 0 } else { elapsed })
+    }
+    effect::race_first_k(
+      fn(rk : (effect::Exit[RetireWait]) -> Unit) -> Unit {
+        link.control.next_answer_k(answers_before, fn(nex : effect::Exit[Unit]) -> Unit {
+          match nex {
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(RetireWait::Answered))
+          }
+        })
+      },
+      fn(rk : (effect::Exit[RetireWait]) -> Unit) -> Unit {
+        effect::race_first_k(
+          fn(rk2 : (effect::Exit[RetireWait]) -> Unit) -> Unit {
+            link.gone.wait_k(fn(gex : effect::Exit[Closed]) -> Unit {
+              match gex {
+                effect::Exit::Interrupted => rk2(effect::Exit::Interrupted)
+                _ => rk2(effect::Exit::Succeeded(RetireWait::Gone))
+              }
+            })
+          },
+          fn(rk2 : (effect::Exit[RetireWait]) -> Unit) -> Unit {
+            effect::sleep_later_k(dead_after_ms, true, fn(sex : effect::Exit[Unit]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => rk2(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => rk2(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(_) => rk2(effect::Exit::Succeeded(RetireWait::Dead))
+              }
+            })
+          },
+          rk,
+        )
+      },
+      fn(rex : effect::Exit[RetireWait]) -> Unit {
+        match rex {
+          effect::Exit::Succeeded(RetireWait::Answered) =>
+          wait_full_k(remaining(), fn(ex : effect::Exit[Unit]) -> Unit { finish_k(ex, fk) })
+          effect::Exit::Succeeded(RetireWait::Dead) =>
+          if link.control.answers > answers_before {
+            wait_full_k(remaining(), fn(ex : effect::Exit[Unit]) -> Unit { finish_k(ex, fk) })
+          } else {
+            self.finish_retire(place, link)
+            fk(effect::Exit::Succeeded(()))
+          }
+          effect::Exit::Succeeded(RetireWait::Gone) => {
+            self.finish_retire(place, link)
+            fk(effect::Exit::Succeeded(()))
+          }
+          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
+        }
+      },
+    )
   })
 }
 

@@ -21,7 +21,14 @@ struct ReplacedHeed {
 
 /// The old link `race`, a wake's, just replaced in `place`, heard for an answer past the `before` it had given as the
 /// race began. At most one a place: one heard before it is let go of.
-fn Mesh::heed_replaced(self : Mesh, place : Place, race : Race, before : Int, parent : Option[String]) -> Unit {
+fn Mesh::heed_replaced(
+  self : Mesh,
+  place : Place,
+  race : Race,
+  before : Int,
+  parent : Option[String],
+  already_silent : Bool = false,
+) -> Unit {
   let old = race.old
   let pk = place.map_key()
   self.unheed_replaced(pk, "left")
@@ -37,6 +44,10 @@ fn Mesh::heed_replaced(self : Mesh, place : Place, race : Race, before : Int, pa
       own("relayed", SpanValue::Flag(net.relay.is_some()))
     }
     None => ()
+  }
+  if already_silent {
+    heed.said("silent")
+    return
   }
   if !old.usable() {
     heed.said("closed")

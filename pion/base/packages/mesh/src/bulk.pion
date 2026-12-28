@@ -251,7 +251,7 @@ fn Mesh::prune(self : Mesh, place : Place) -> Unit {
   let live1 = self.live_ways(place)
   for i in 0..<live1.length() {
     if !is_cur(live1[i]) && live1[i].link.missed >= dead_pings {
-      self.retire(place, live1[i].link)
+      self.retire_now(place, live1[i].link)
     }
   }
   let by_key : Map[String, Way] = Map::new()

@@ -1,0 +1,247 @@
+// Fast retirement for proven-dead old links while keeping full retire_ms grace for healthy ones.
+
+import "effect"
+
+fn rdf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("retire dead fast: " + msg)
+  }
+}
+
+struct Rdf {
+  net : SimNet
+  client : Mesh
+  server : Mesh
+  peer : String
+  place : Place
+  r1 : SimWay
+  r2 : SimWay
+  spans : Array[RhSpan]
+  old : Link
+}
+
+fn rdf_setup(r1_ms : Int = 20, r2_ms : Int = 20, background : Bool = false) -> Rdf {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, r1_ms)
+  let r2 = net.relay(sim_r2, r2_ms)
+  let spans : Array[RhSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2], trace=rh_trace(spans))
+  let peer = server.device_id()
+  let place = Place::{ link_scope: "", peer: peer }
+  let old = woke_link(net, client, peer, theirs=Some([sim_r2]))
+  net.rt.advance(tick_ms * 2 + 200)
+  if background {
+    client.set_background(true)
+  }
+  Rdf::{ net: net, client: client, server: server, peer: peer, place: place, r1: r1, r2: r2, spans: spans, old: old }
+}
+
+fn rdf_wait_switch(t : Rdf, max_ms : Int = 12000) -> Int64 {
+  let mut waited = 0
+  while waited <= max_ms {
+    match t.client.current(t.peer) {
+      Some(cur) => if cur.uid != t.old.uid { return t.net.rt.now() }
+      None => ()
+    }
+    t.net.rt.advance(1)
+    waited += 1
+  }
+  panic("retire dead fast: switch did not happen within " + max_ms.to_string() + "ms")
+}
+
+fn rdf_replaced(spans : Array[RhSpan]) -> RhSpan {
+  let told = rh_named(spans, "mesh.replaced")
+  rdf_must(told.length() == 1 && told[0].ends == 1, "expected one ended mesh.replaced span, got " + told.length().to_string())
+  told[0]
+}
+
+// (1) First::Probed(false) dead link (old_was_usable == true): close immediately at switch, emit silent, no heeding/retiring.
+test "retire dead fast: probe timeout dead link closes at 0ms and emits silent immediately" {
+  let t = rdf_setup(r2_ms=2200)
+  let wake_at = t.net.rt.now()
+  t.r1.down = true
+  t.client.wake(away_ms=60000L)
+  let sw_at = rdf_wait_switch(t)
+  rdf_must(sw_at - wake_at >= probe_ms.to_int64(), "expected First::Probed(false), switched after " + (sw_at - wake_at).to_string() + "ms")
+  rdf_must(t.old.close_sent, "old link must close immediately on probe-failed switch")
+  rdf_must(t.client.retiring.length() == 0, "dead link must not enter retiring")
+  rdf_must(t.client.heeding.length() == 0, "probe-failed dead link must not enter heeding")
+  let said = rdf_replaced(t.spans)
+  rdf_must(said.word("replaced") == "silent", "expected silent, got " + said.word("replaced"))
+  rdf_must(said.attrs.get("relayed") is Some(SpanValue::Flag(true)), "expected relayed=true")
+  woke_close(t.net, t.client, t.server)
+}
+
+// (2) First::Probed(false) with late answer (answers > before) before next wins: keep full retire_ms, emit answered.
+test "retire dead fast: probe timeout followed by late answer keeps full retire_ms drain" {
+  let t = rdf_setup(r2_ms=2200)
+  let wake_at = t.net.rt.now()
+  let before = t.old.control.answers
+  t.r1.down = true
+  t.client.wake(away_ms=60000L)
+  t.net.rt.advance(probe_ms + 100)
+  let still_old = match t.client.current(t.peer) {
+    Some(cur) => cur.uid == t.old.uid
+    None => false
+  }
+  rdf_must(still_old, "next dial still in flight after probe timeout")
+  t.old.control.noted()
+  rdf_must(t.old.control.answers > before, "late answer recorded")
+  let sw_at = rdf_wait_switch(t, max_ms=8000)
+  rdf_must(sw_at - wake_at > probe_ms.to_int64(), "switched after probe timeout")
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "late-answering old link stays in retiring")
+  t.net.rt.advance(5500)
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "still open at 5500ms")
+  let said = rdf_replaced(t.spans)
+  rdf_must(said.word("replaced") == "answered", "expected answered, got " + said.word("replaced"))
+  t.net.rt.advance(4000)
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "still open at 9500ms")
+  t.net.rt.advance(500)
+  rdf_must(t.old.close_sent && t.client.retiring.length() == 0, "closed at full retire_ms")
+  woke_close(t.net, t.client, t.server)
+}
+
+// (3) First::Probed(false) with old already closed (!old_was_usable): retire_now, emit closed.
+test "retire dead fast: probe failure on already-closed link retires immediately and emits closed" {
+  let t = rdf_setup(r2_ms=100)
+  t.r1.down = true
+  t.client.wake(away_ms=60000L)
+  t.net.rt.advance(10)
+  t.old.close()
+  let _ = rdf_wait_switch(t)
+  rdf_must(!t.old.usable(), "old link already closed")
+  rdf_must(t.client.retiring.length() == 0, "must not enter retiring")
+  rdf_must(t.client.heeding.length() == 0, "must not enter heeding")
+  let said = rdf_replaced(t.spans)
+  rdf_must(said.word("replaced") == "closed", "expected closed, got " + said.word("replaced"))
+  woke_close(t.net, t.client, t.server)
+}
+
+// (4) First::Dialled(Some(next)) fast dial wins, old alive (1500ms reply): emit answered, keep full retire_ms=10000ms.
+test "retire dead fast: fast dial switch protects healthy old link for full retire_ms" {
+  let t = rdf_setup(r2_ms=20)
+  t.r1.ms = 750
+  t.client.wake(away_ms=60000L)
+  let _ = rdf_wait_switch(t)
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "old link enters retiring")
+  t.net.rt.advance(3000)
+  let said = rdf_replaced(t.spans)
+  rdf_must(said.word("replaced") == "answered", "expected answered, got " + said.word("replaced"))
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "still open at 3000ms")
+  t.net.rt.advance(2500)
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "still open at 5500ms")
+  t.net.rt.advance(4000)
+  rdf_must(!t.old.close_sent && t.client.retiring.length() == 1, "still open at 9500ms")
+  t.net.rt.advance(500)
+  rdf_must(t.old.close_sent && t.client.retiring.length() == 0, "closed at full retire_ms")
+  woke_close(t.net, t.client, t.server)
+}
+
+// (5) First::Dialled(Some(next)) fast dial wins, old silent: silent at 5000ms (not closed), closed at 5001ms.
+test "retire dead fast: fast dial switch emits silent at 5000ms before closing dead link at 5001ms" {
+  let t = rdf_setup(r2_ms=20)
+  t.r1.down = true
+  t.client.wake(away_ms=60000L)
+  let _ = rdf_wait_switch(t)
+  t.net.rt.advance(replaced_heed_ms - 1)
+  rdf_must(!t.old.close_sent && t.client.heeding.length() == 1 && t.client.retiring.length() == 1, "still waiting at 4999ms")
+  t.net.rt.advance(1)
+  let said = rdf_replaced(t.spans)
+  rdf_must(said.word("replaced") == "silent", "must report silent, not " + said.word("replaced"))
+  rdf_must(!t.old.close_sent && t.client.heeding.length() == 0 && t.client.retiring.length() == 1, "not yet closed at 5000ms")
+  t.net.rt.advance(1)
+  rdf_must(t.old.close_sent && t.client.retiring.length() == 0, "closed at 5001ms")
+  woke_close(t.net, t.client, t.server)
+}
+
+// (6) background=true and non-wake suspect race still close silent old link at dead_after_ms without heed_replaced.
+test "retire dead fast: background wake and non-wake suspect race close silent old link at dead_after_ms" {
+  let bg = rdf_setup(r2_ms=20, background=true)
+  bg.r1.down = true
+  bg.client.wake(away_ms=60000L)
+  let _ = rdf_wait_switch(bg)
+  rdf_must(bg.client.heeding.length() == 0 && rh_named(bg.spans, "mesh.replaced").length() == 0, "background skips heed")
+  bg.net.rt.advance(replaced_heed_ms)
+  rdf_must(!bg.old.close_sent && bg.client.retiring.length() == 1, "still open at 5000ms")
+  bg.net.rt.advance(1)
+  rdf_must(bg.old.close_sent && bg.client.retiring.length() == 0, "background dead link closed at 5001ms")
+  woke_close(bg.net, bg.client, bg.server)
+
+  let sus = rdf_setup(r2_ms=20)
+  sus.r1.down = true
+  let opening = match sus.client.links.get(sus.place.map_key()) {
+    Some(o) => o
+    None => panic("retire dead fast: missing opening for suspect race")
+  }
+  sus.old.missed = 1
+  sus.client.begin_race(sus.place, opening, sus.old, true)
+  let _ = rdf_wait_switch(sus)
+  rdf_must(sus.client.heeding.length() == 0 && rh_named(sus.spans, "mesh.replaced").length() == 0, "non-wake suspect skips heed")
+  sus.net.rt.advance(replaced_heed_ms)
+  rdf_must(!sus.old.close_sent && sus.client.retiring.length() == 1, "suspect still open at 5000ms")
+  sus.net.rt.advance(1)
+  rdf_must(sus.old.close_sent && sus.client.retiring.length() == 0, "suspect dead link closed at 5001ms")
+  woke_close(sus.net, sus.client, sus.server)
+}
+
+// (7) High-RTT satellite link (answered_ms=2500 -> woken_answer_wait=7500).
+test "retire dead fast: high-RTT satellite link waits 7500ms and keeps full retire_ms if answered" {
+  let alive = rdf_setup(r2_ms=20)
+  alive.old.answered_ms = Some(2500)
+  rdf_must(retire_dead_after_ms(alive.old) == 7500, "expected dead_after_ms=7500")
+  alive.old.missed = 1
+  alive.r1.down = true
+  alive.client.wake(away_ms=60000L)
+  let alive_wake = alive.net.rt.now()
+  let alive_sw = rdf_wait_switch(alive)
+  rdf_must(alive_sw - alive_wake < probe_ms.to_int64(), "expected First::Dialled before probe_ms, got " + (alive_sw - alive_wake).to_string() + "ms")
+  alive.net.rt.advance(5500)
+  rdf_must(!alive.old.close_sent && alive.client.retiring.length() == 1, "satellite link protected at 5500ms")
+  alive.net.rt.advance(1000)
+  alive.old.control.noted()
+  alive.net.rt.advance(3000)
+  rdf_must(!alive.old.close_sent && alive.client.retiring.length() == 1, "answered satellite link protected at 9500ms")
+  alive.net.rt.advance(500)
+  rdf_must(alive.old.close_sent && alive.client.retiring.length() == 0, "answered satellite link closed at 10000ms")
+  woke_close(alive.net, alive.client, alive.server)
+
+  let dead = rdf_setup(r2_ms=20)
+  dead.old.answered_ms = Some(2500)
+  dead.old.missed = 1
+  dead.r1.down = true
+  dead.client.wake(away_ms=60000L)
+  let dead_wake = dead.net.rt.now()
+  let dead_sw = rdf_wait_switch(dead)
+  rdf_must(dead_sw - dead_wake < probe_ms.to_int64(), "expected First::Dialled before probe_ms, got " + (dead_sw - dead_wake).to_string() + "ms")
+  dead.net.rt.advance(5500)
+  rdf_must(!dead.old.close_sent && dead.client.retiring.length() == 1, "silent satellite link protected at 5500ms")
+  dead.net.rt.advance(1999)
+  rdf_must(!dead.old.close_sent && dead.client.retiring.length() == 1, "silent satellite link protected at 7499ms")
+  dead.net.rt.advance(1)
+  rdf_must(dead.old.close_sent && dead.client.retiring.length() == 0, "silent satellite link closed at 7500ms")
+  woke_close(dead.net, dead.client, dead.server)
+}
+
+// (8) bulk.pion dead backup closes immediately without retiring; self-close during retire clears retiring immediately.
+test "retire dead fast: dead backup closes immediately and self-close clears retiring immediately" {
+  let p = backup_pair()
+  p.relay.down = true
+  p.net.rt.advance(tick_ms)
+  p.net.rt.advance(tick_ms)
+  p.net.rt.advance(tick_ms)
+  rdf_must(p.backup.missed == dead_pings, "backup reached dead_pings")
+  rdf_must(p.backup.close_sent, "dead backup closed immediately")
+  rdf_must(p.client.retiring.length() == 0, "dead backup must not stay in retiring")
+  dw_close(p.net, p.client, p.server)
+
+  let q = backup_pair()
+  q.client.retire(q.place, q.backup)
+  rdf_must(q.client.retiring.length() == 1 && !q.backup.close_sent, "healthy backup enters retiring")
+  q.net.rt.advance(100)
+  rdf_must(q.client.retiring.length() == 1, "still retiring before gone")
+  q.backup.close()
+  q.net.rt.advance(50)
+  rdf_must(q.client.retiring.length() == 0, "self-closed link cleared from retiring immediately")
+  dw_close(q.net, q.client, q.server)
+}
