@@ -196,7 +196,13 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
     Some(v) if v is base_codec::Json::Obj(_) => {
       let own_chats = station_common::json_bool_field(v, "own_chats").unwrap_or(false)
       let own_feishu = station_common::json_bool_field(v, "own_feishu").unwrap_or(false)
-      let rev = json_int64_opt(base_codec::json_get(v, "rev")).unwrap_or(0L)
+      let rev = match base_codec::json_get(v, "rev") {
+        None => 0L
+        Some(rv) => match json_int64_opt(Some(rv)) {
+          Some(n) if n >= 0L => n
+          _ => return None
+        }
+      }
       Some(AgentLimits::{ own_chats, own_feishu, rev })
     }
     _ => None

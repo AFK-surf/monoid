@@ -133,6 +133,21 @@ fn is_direct_leader_or_subchat(db : sql_db::Db, a : String, b : String) -> Bool 
   }
 }
 
+/// Whether `caller` (with pre-resolved `caller_id`) is permitted to read/list/message `target` when `own_chats == true`.
+/// Always allows self (even when starter is unrecognized), direct leader/sub-chat, or same starter.
+fn own_chats_session_allowed_with_caller(
+  db : sql_db::Db,
+  caller : String,
+  caller_id : StarterIdentity,
+  target : String,
+) -> Bool {
+  if target == "" { return false }
+  if caller == target { return true }
+  if is_direct_leader_or_subchat(db, caller, target) { return true }
+  let target_id = resolve_session_starter(db, target)
+  same_starter_identity(caller_id, target_id)
+}
+
 /// Whether `caller` is permitted to read/list/message `target` when `own_chats == true`.
 /// Always allows self (even when starter is unrecognized), direct leader/sub-chat, or same starter.
 fn own_chats_session_allowed(db : sql_db::Db, caller : String, target : String) -> Bool {

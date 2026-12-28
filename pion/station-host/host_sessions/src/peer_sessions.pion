@@ -457,47 +457,80 @@ fn peer_chat_list(db : sql_db::Db, cloud : base_codec::Json, ws : String, args :
   let archived = prop(args,"archived")
   let filter = model != "" || (creator != "" && station_common::ascii_lower(creator) != "me") || archived is Bool(_)
   let own_chats = caller != "" && ws_own_chats_enabled(cloud, ws)
-  let fetch_offset = if own_chats { 0 } else { offset }
-  let fetch_limit = if own_chats { 500 } else { limit }
-  let routed = base_codec::json_obj([
-    ("ws",base_codec::json_str(ws)),
-    ("home",base_codec::json_str(field(cloud,"workspace"))),
-    ("query",base_codec::json_str(jscase::lower(query))),
-    ("model",base_codec::json_str(model)),
-    ("createdBy",base_codec::json_str(if station_common::ascii_lower(creator) == "me" { "" } else { creator })),
-    ("archived",archived),("offset",base_codec::json_int(fetch_offset)),("limit",base_codec::json_int(fetch_limit)),
-  ])
-  let found = match readops_chats::search_chat_list(db,routed) { Ok(v) => v; Err(e) => return Err(readops_core::read_error_message(e)) }
-  let sessions : Map[String,base_codec::Json] = Map::new()
-  for row in values(prop(found,"sessions")) { sessions.set(field(row,"key"),row) }
   let lines : Array[String] = []
-  let mut matched_total = 0
+  let mut total_rows = 0
   if own_chats {
-    for row in values(prop(found,"threads")) {
-      let mut allowed = false
-      let thread_home = field(prop(row, "thread"), "home")
-      if thread_home != "" && own_chats_session_allowed(db, caller, thread_home) {
-        allowed = true
-      } else {
-        for member in values(prop(row, "sessions")) {
-          let key = field(member, "session")
-          if key != "" && own_chats_session_allowed(db, caller, key) {
-            allowed = true
-            break
+    let batch_limit = 500
+    let snap_res = db.deferred_tx_err(
+      fn(e : sql_db::SqlError) -> String { e.message },
+      fn() -> Result[Int, String] {
+        let caller_id = resolve_session_starter(db, caller)
+        let mut raw_offset = 0
+        let mut matched_total = 0
+        while true {
+          let routed = base_codec::json_obj([
+            ("ws", base_codec::json_str(ws)),
+            ("home", base_codec::json_str(field(cloud, "workspace"))),
+            ("query", base_codec::json_str(jscase::lower(query))),
+            ("model", base_codec::json_str(model)),
+            ("createdBy", base_codec::json_str(if station_common::ascii_lower(creator) == "me" { "" } else { creator })),
+            ("archived", archived),
+            ("offset", base_codec::json_int(raw_offset)),
+            ("limit", base_codec::json_int(batch_limit)),
+          ])
+          let found = match readops_chats::search_chat_list(db, routed) {
+            Ok(v) => v
+            Err(e) => return Err(readops_core::read_error_message(e))
           }
+          let raw_threads = values(prop(found, "threads"))
+          let raw_total = number_arg(found, "total", 0, 2147483647, 0)
+          let sessions : Map[String, base_codec::Json] = Map::new()
+          for row in values(prop(found, "sessions")) { sessions.set(field(row, "key"), row) }
+          for row in raw_threads {
+            let mut allowed = false
+            let thread_home = field(prop(row, "thread"), "home")
+            if thread_home != "" && own_chats_session_allowed_with_caller(db, caller, caller_id, thread_home) {
+              allowed = true
+            } else {
+              for member in values(prop(row, "sessions")) {
+                let key = field(member, "session")
+                if key != "" && own_chats_session_allowed_with_caller(db, caller, caller_id, key) {
+                  allowed = true
+                  break
+                }
+              }
+            }
+            if !allowed { continue }
+            if matched_total >= offset && lines.length() < limit {
+              lines.push(format_peer_list_row(row, sessions, cloud, ws, compact))
+            }
+            matched_total = matched_total + 1
+          }
+          raw_offset = raw_offset + raw_threads.length()
+          if raw_threads.length() < batch_limit || raw_offset >= raw_total { break }
         }
-      }
-      if !allowed { continue }
-      if matched_total >= offset && lines.length() < limit {
-        lines.push(format_peer_list_row(row,sessions,cloud,ws,compact))
-      }
-      matched_total = matched_total + 1
+        Ok(matched_total)
+    })
+    total_rows = match snap_res {
+      Ok(n) => n
+      Err(e) => return Err(e)
     }
   } else {
+    let routed = base_codec::json_obj([
+      ("ws",base_codec::json_str(ws)),
+      ("home",base_codec::json_str(field(cloud,"workspace"))),
+      ("query",base_codec::json_str(jscase::lower(query))),
+      ("model",base_codec::json_str(model)),
+      ("createdBy",base_codec::json_str(if station_common::ascii_lower(creator) == "me" { "" } else { creator })),
+      ("archived",archived),("offset",base_codec::json_int(offset)),("limit",base_codec::json_int(limit)),
+    ])
+    let found = match readops_chats::search_chat_list(db,routed) { Ok(v) => v; Err(e) => return Err(readops_core::read_error_message(e)) }
+    let sessions : Map[String,base_codec::Json] = Map::new()
+    for row in values(prop(found,"sessions")) { sessions.set(field(row,"key"),row) }
     for row in values(prop(found,"threads")) { lines.push(format_peer_list_row(row,sessions,cloud,ws,compact)) }
+    total_rows = number_arg(found,"total",0,2147483647,0)
   }
-  let total_rows = if own_chats { matched_total } else { number_arg(found,"total",0,2147483647,0) }
-  let more = total_rows-offset-lines.length()
+  let more = if total_rows > offset + lines.length() { total_rows - offset - lines.length() } else { 0 }
   let filtered = filter || offset > 0
   let mut text = lines.join("\n")
   if lines.length() == 0 {

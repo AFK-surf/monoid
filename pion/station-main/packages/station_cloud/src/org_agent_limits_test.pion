@@ -149,4 +149,28 @@ test "org agent_limits: zero-byte omission in normal mode, parse/persist round-t
     Some(s) => assert_true(!serialize_cloud_state(s).contains("agent_limits"))
     None => panic("expected state")
   }
+
+  // 6. Strict `rev` validation: absent `rev` defaults to 0L; invalid `rev` (-1, "7", 1.5, 9007199254740992)
+  //    is rejected by parse_agent_limits and preserves previous valid limits in merge_agent_limits.
+  let no_rev = match base_codec::json_parse("{\"own_chats\":true,\"own_feishu\":false}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  match parse_agent_limits(Some(no_rev)) {
+    Some(l) => assert_true(l.own_chats && !l.own_feishu && l.rev == 0L)
+    None => panic("missing rev should default to 0L")
+  }
+  let prev = Some(AgentLimits::{ own_chats: true, own_feishu: false, rev: 5L })
+  for bad_rev in ["-1", "\"7\"", "1.5", "9007199254740992"] {
+    let raw = "{\"agent_limits\":{\"own_chats\":false,\"own_feishu\":true,\"rev\":" + bad_rev + "}}"
+    let obj = match base_codec::json_parse(raw) {
+      Ok(j) => j
+      Err(e) => panic(e)
+    }
+    assert_true(parse_agent_limits(base_codec::json_get(obj, "agent_limits")) is None)
+    match merge_agent_limits(prev, obj) {
+      Some(kept) => assert_true(kept.own_chats && !kept.own_feishu && kept.rev == 5L)
+      None => panic("invalid rev " + bad_rev + " must preserve prev")
+    }
+  }
 }

@@ -326,3 +326,96 @@ test "org agent_limits own_feishu: blocks explicit args.connect (local/peer/Hub)
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "org agent_limits own_chats: peer_chat_list paginates past 500 threads accurately" (w : World) {
+  station_sys::set_world(w)
+  let dir = oal_dir("own-chats-501")
+  let cloud_str =
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"st_here\",\"workspace\":\"ws_org\",\"workspace_name\":\"Org\",\"name\":\"here\",\"relay_url\":\"https://r\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]," +
+  "\"agent_limits\":{\"own_chats\":true,\"own_feishu\":false,\"rev\":1},\"joined\":[]}"
+  oal_write(dir + "/mesh/cloud.json", cloud_str)
+  let cloud = match base_codec::json_parse(cloud_str) { Ok(j) => j; Err(e) => panic(e) }
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // Seed 501 independent threads for Alice plus 10 newer threads for Bob (511 raw threads > 500 batch window).
+  let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<501 {
+      let key = "s_a_" + i.to_string()
+      let at = 1000L + i.to_int64()
+      let _ = t.run(
+        "INSERT INTO sessions (key, token, title, connect, scope, workspace, runtime, profile, model, ws, created_by, created_at, last_active_at) VALUES (?1, ?2, ?3, 'chat', 'user', '/tmp/ws', 'claude', 'p1', 'm1', 'ws_org', 'alice@example.com', ?4, ?4)",
+        [
+          base_codec::json_str(key),
+          base_codec::json_str("tok_" + key),
+          base_codec::json_str("Alice Chat " + i.to_string()),
+          sql_db::int64_to_json(at),
+        ],
+      )?
+      let _ = t.run(
+        "INSERT INTO session_creators (session_key, email_lower, sub) VALUES (?1, 'alice@example.com', 'sub-alice')",
+        [base_codec::json_str(key)],
+      )?
+      let tid = station_store::open_thread(t, "chat", "CHAT", "a_" + i.to_string(), Some(key), at)?
+      let _ = station_store::join_thread(t, tid, key, "chat", at)?
+      let _ = t.run(
+        "INSERT INTO entries (thread, n, kind, at, author_kind, author, text) VALUES (?1, 1, 'message', ?2, 'person', 'alice@example.com', 'hi')",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(at)],
+      )?
+    }
+    for j in 0..<10 {
+      let key = "s_b_" + j.to_string()
+      let at = 5000L + j.to_int64()
+      let _ = t.run(
+        "INSERT INTO sessions (key, token, title, connect, scope, workspace, runtime, profile, model, ws, created_by, created_at, last_active_at) VALUES (?1, ?2, ?3, 'chat', 'user', '/tmp/ws', 'claude', 'p1', 'm1', 'ws_org', 'bob@example.com', ?4, ?4)",
+        [
+          base_codec::json_str(key),
+          base_codec::json_str("tok_" + key),
+          base_codec::json_str("Bob Chat " + j.to_string()),
+          sql_db::int64_to_json(at),
+        ],
+      )?
+      let _ = t.run(
+        "INSERT INTO session_creators (session_key, email_lower, sub) VALUES (?1, 'bob@example.com', 'sub-bob')",
+        [base_codec::json_str(key)],
+      )?
+      let tid = station_store::open_thread(t, "chat", "CHAT", "b_" + j.to_string(), Some(key), at)?
+      let _ = station_store::join_thread(t, tid, key, "chat", at)?
+      let _ = t.run(
+        "INSERT INTO entries (thread, n, kind, at, author_kind, author, text) VALUES (?1, 1, 'message', ?2, 'person', 'bob@example.com', 'bob-secret')",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(at)],
+      )?
+    }
+    Ok(())
+  })
+  match seeded { Ok(_) => (); Err(e) => panic("seed 501: " + e.message) }
+
+  let p1 = match peer_chat_list(
+    db,
+    cloud,
+    "ws_org",
+    base_codec::json_obj([("compact", base_codec::json_bool(true)), ("limit", base_codec::json_int(500))]),
+    caller="s_a_0",
+  ) {
+    Ok(v) => field(v, "text")
+    Err(e) => panic("page 1 failed: " + e)
+  }
+  debug_assert(p1.contains("(1 more of 501; next offset=500)"), "page 1 reports 1 more of 501: " + p1)
+  debug_assert(!p1.contains("CHAT/b_") && !p1.contains("Bob Chat"), "page 1 excludes Bob's chats")
+
+  let p2 = match peer_chat_list(
+    db,
+    cloud,
+    "ws_org",
+    base_codec::json_obj([("compact", base_codec::json_bool(true)), ("limit", base_codec::json_int(500)), ("offset", base_codec::json_int(500))]),
+    caller="s_a_0",
+  ) {
+    Ok(v) => field(v, "text")
+    Err(e) => panic("page 2 failed: " + e)
+  }
+  debug_assert(p2.contains("CHAT/a_0"), "page 2 returns 501st (oldest) Alice chat CHAT/a_0: " + p2)
+  debug_assert(!p2.contains("more of") && !p2.contains("CHAT/b_"), "page 2 has no more suffix and excludes Bob: " + p2)
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

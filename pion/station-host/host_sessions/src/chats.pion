@@ -507,21 +507,33 @@ fn chat_list_in_tx(db : sql_db::Db, caller : base_codec::Json, args : base_codec
   if own_chats {
     let limit_n = match count { Num(n, _) => n.to_int(); _ => 30 }
     let caller_key = match caller { Str(s) => s; _ => "" }
+    let caller_id = resolve_session_starter(db, caller_key)
+    let batch_size = 200
     let sql = if query == "" {
-      "SELECT s.key," + title + source + pred + order
+      "SELECT s.key," + title + " FROM (SELECT s.key,s.title,s.last_active_at" + source + pred + order + " LIMIT ? OFFSET ?) s" + order
     } else {
       params.push(base_codec::json_str(query))
       let inner = "SELECT s.key," + title + ",s.last_active_at" + source + pred
-      "SELECT s.key,s.title FROM (" + inner + (if stream { order } else { "" }) + " LIMIT -1) s WHERE instr(lower(COALESCE(s.title,s.key)),lower(?))>0" + (if stream { "" } else { order })
+      "SELECT s.key,s.title FROM (" + inner + (if stream { order } else { "" }) + " LIMIT -1) s WHERE instr(lower(COALESCE(s.title,s.key)),lower(?))>0" + (if stream { "" } else { order }) + " LIMIT ? OFFSET ?"
     }
     let lines = StringBuilder()
     let mut kept = 0
-    for r in db.all(sql,params)? {
-      let key = text_column(r,"key")
-      if !own_chats_session_allowed(db, caller_key, key) { continue }
-      lines.write_string(key+" "+text_column(r,"title")+"\n")
-      kept = kept + 1
-      if kept >= limit_n { break }
+    let mut batch_offset = 0
+    while kept < limit_n {
+      let batch_params : Array[base_codec::Json] = []
+      for p in params { batch_params.push(p) }
+      batch_params.push(base_codec::json_int(batch_size))
+      batch_params.push(base_codec::json_int(batch_offset))
+      let rows = db.all(sql, batch_params)?
+      for r in rows {
+        let key = text_column(r,"key")
+        if !own_chats_session_allowed_with_caller(db, caller_key, caller_id, key) { continue }
+        lines.write_string(key+" "+text_column(r,"title")+"\n")
+        kept = kept + 1
+        if kept >= limit_n { break }
+      }
+      if rows.length() < batch_size { break }
+      batch_offset = batch_offset + rows.length()
     }
     return Ok(lines.to_string())
   }
