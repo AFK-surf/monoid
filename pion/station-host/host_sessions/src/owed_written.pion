@@ -126,15 +126,44 @@ fn InboxNotices::mark_again(self : InboxNotices, key : String, id : String) -> U
 /// station that wrote it: with what that turn failed, till the next message or retry, and starts none by itself.
 fn owed_look(remoting : Remoting, db : sql_db::Db, owner : TurnOwner) -> Unit {
   let held : Array[String] = []
+  let defer_failed : Array[String] = []
   for key in owner.notices.failed.keys() {
+    if owner.active.contains(key) || owner.failover.given_up.contains(key) { continue }
+    if owner.notices.blocked_from(key).is_some() {
+      // Do not evaluate `pending_newest_for` (which excludes blocked notices) before `tell_owed()` retries,
+      // unless a brand-new non-notice delivery arrived since `failed_input`.
+      let said : Array[String] = []
+      match pending_newest_for(db, owner, key, said~) {
+        Err(_) => defer_failed.push(key)
+        Ok(Some(_)) if said.length() > 0 && said[0] != "[[]," => match owner.failed_input.get(key) {
+          Some(prev) if prev.starts_with(said[0]) => held.push(key)
+          _ => ()
+        }
+        Ok(_) => held.push(key)
+      }
+      continue
+    }
     // (something came since it failed: that starts the next turn, with all that waits)
-    if !owner.active.contains(key) && !owner.failover.given_up.contains(key) && (pending_newest_for(db, owner, key) is Ok(newest) && newest == owner.failed_input.get(key)) { held.push(key) }
+    match pending_newest_for(db, owner, key) {
+      Ok(newest) if newest == owner.failed_input.get(key) => held.push(key)
+      Err(_) => defer_failed.push(key)
+      _ => ()
+    }
   }
   owner.notices.failed.clear()
   remoting.tell_owed()
   for key in held {
-    if pending_newest_for(db, owner, key) is Ok(Some(newest)) && owner.failed_input.get(key) != Some(newest) { fail_input(owner, key, newest) }
+    if owner.notices.blocked_from(key).is_some() {
+      defer_failed.push(key)
+      continue
+    }
+    match pending_newest_for(db, owner, key) {
+      Ok(Some(newest)) => if owner.failed_input.get(key) != Some(newest) { fail_input(owner, key, newest) }
+      Err(_) => defer_failed.push(key)
+      Ok(None) => ()
+    }
   }
+  for key in defer_failed { owner.notices.failed.set(key, true) }
 }
 
 fn InboxNotices::drop_owed(self : InboxNotices, key : String, id : String) -> Unit {

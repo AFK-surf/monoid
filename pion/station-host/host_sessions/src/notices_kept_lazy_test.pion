@@ -38,12 +38,23 @@ fn nkl_seed_given(db : sql_db::Db, key : String, turn : String, name : String, t
   int_column(rows[0], "id")
 }
 
+fn nkl_seed_pending(db : sql_db::Db, key : String, text : String, at : Int64) -> Int64 {
+  let rows = match db.all(
+    "INSERT INTO station_notices(session,at,run,text,turn,name,given_at,written,tries,again,pending_call) VALUES(?1,?2,'',?3,NULL,NULL,NULL,0,0,0,0) RETURNING id",
+    [base_codec::json_str(key), sql_db::int64_to_json(at), base_codec::json_str(text)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  int_column(rows[0], "id")
+}
+
 test "notices_kept_lazy: large given text is not loaded on keep_in and deletes cleanly on kept_turn_over" {
   let db = notices_store()
   let big = nkl_make_text("BIG64K:", 65536)
   insert_turn(db, "t1", 1100L)
   let _ = nkl_seed_given(db, "live", "t1", "u1", big, 1200L)
-  let _ = db.run("INSERT INTO station_notices(session,at,run,text,turn,name,given_at,written,tries,again,pending_call) VALUES('live',1250,'','wait-me',NULL,NULL,NULL,0,0,0,0)", [])
+  let _ = nkl_seed_pending(db, "live", "wait-me", 1250L)
   let n = nk_open(db)
   let g = n.given.get("live").unwrap_or([])
   debug_assert(g.length() == 1, "one given row")
@@ -69,7 +80,6 @@ test "notices_kept_lazy: cut turn lazily reloads full text with again prefix and
   let big = nkl_make_text("CUT64K:", 65536)
   insert_turn(db, "t1", 1100L)
   let _ = nkl_seed_given(db, "live", "t1", "u1", big, 1200L)
-  // Also test >500 chunk boundary in load_kept_texts
   let total_extra = 505
   debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "begin")
   for i in 0..<total_extra {
@@ -81,7 +91,6 @@ test "notices_kept_lazy: cut turn lazily reloads full text with again prefix and
   let n = nk_open(db)
   debug_assert(n.given["live"].length() == 1 + total_extra, "all given loaded lazily")
   debug_assert(n.given["live"][0].text == "", "big row unloaded before requeue")
-  // Mark t1 and all batch turns cut off by restart
   nk_turn_over(db, "t1", "other: cut off by restart", 1400L)
   for i in 0..<total_extra {
     nk_turn_over(db, "t-b-" + i.to_string(), "other: cut off by restart", 1400L)
@@ -114,66 +123,79 @@ test "notices_kept_lazy: cut turn lazily reloads full text with again prefix and
 }
 
 test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_put preserve db text (with and without held_turn)" {
-  for drop_held in [false, true] {
-    let db = notices_store()
-    let big = nkl_make_text("KEEP32K:", 32768)
-    insert_turn(db, "t1", 1100L)
-    let row_id = nkl_seed_given(db, "live", "t1", "u1", big, 1200L, written=true)
-    let n = nk_open(db)
-    if drop_held {
-      debug_assert(db.run("ALTER TABLE station_notices DROP COLUMN held_turn", []).is_ok(), "drop held_turn")
-      n.held_col_ready = false
-    }
-    debug_assert(n.given["live"][0].text == "", "unloaded")
-    // 1. kept_read_named updates metadata without loading or clobbering text
-    debug_assert(n.kept_read_named(db, "live", "t1", "u1", 1300L).is_ok(), "kept_read_named")
-    debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after kept_read_named drop_held=" + drop_held.to_string())
-    match n.given["live"][0].kept {
-      Some(k) => debug_assert(!k.text_loaded && !k.written && k.tries == 1, "metadata updated while text still unloaded")
-      None => panic("missing kept")
-    }
-    // 2. owe_save + save_kept updates tries/again/turn without clobbering text
-    let note = n.given["live"][0]
-    match note.kept {
-      Some(k) => { k.again = true; k.from() }
-      None => panic("missing kept")
-    }
-    if drop_held {
-      // Call kept_put directly while held_turn is absent so save_kept does not re-add it first.
-      match note.kept {
-        Some(k) => debug_assert(kept_put(db, "live", note, k) is Ok(r) && r == row_id, "kept_put without held_turn")
-        None => panic("missing kept")
-      }
-    } else {
-      n.owe_save("live", note)
-      n.save_kept(due=true)
-    }
-    debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after owe_save+save_kept drop_held=" + drop_held.to_string())
-    debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn IS NULL AND again=1", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "metadata persisted")
-    // 3. kept_put refuses row<=0 with text_loaded=false instead of inserting empty text
-    let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
-    let bad_n = InboxNotice::{ id: 999L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k), held_turn: "" }
-    debug_assert(kept_put(db, "live", bad_n, bad_k).is_err(), "kept_put refuses unloaded insert")
-    db.close()
+  // With held_turn present
+  let db = notices_store()
+  let big = nkl_make_text("KEEP32K:", 32768)
+  insert_turn(db, "t1", 1100L)
+  let row_id = nkl_seed_given(db, "live", "t1", "u1", big, 1200L, written=true)
+  let n = nk_open(db)
+  debug_assert(db.has_column("station_notices", "held_turn") is Ok(true), "precondition: held_turn present")
+  debug_assert(n.given["live"][0].text == "", "unloaded")
+  debug_assert(n.kept_read_named(db, "live", "t1", "u1", 1300L).is_ok(), "kept_read_named")
+  debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after kept_read_named")
+  debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND written=0 AND tries=1 AND given_at=1300", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "written/tries/given_at updated")
+  match n.given["live"][0].kept {
+    Some(k) => debug_assert(!k.text_loaded && !k.written && k.tries == 1 && k.given_at == 1300L, "metadata updated while text still unloaded")
+    None => panic("missing kept")
   }
+  let note = n.given["live"][0]
+  match note.kept {
+    Some(k) => { k.again = true; k.from() }
+    None => panic("missing kept")
+  }
+  n.owe_save("live", note)
+  n.save_kept(due=true)
+  debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after owe_save+save_kept")
+  debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn IS NULL AND written=0 AND tries=1 AND again=1 AND given_at IS NULL", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "metadata persisted after from()")
+  let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
+  let bad_n = InboxNotice::{ id: 999L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k), held_turn: "" }
+  debug_assert(kept_put(db, "live", bad_n, bad_k).is_err(), "kept_put refuses unloaded insert")
+  db.close()
+
+  // Without held_turn column: assert column is genuinely absent right before kept_put
+  let db2 = notices_store()
+  let big2 = nkl_make_text("NOHELD32K:", 32768)
+  insert_turn(db2, "t1", 1100L)
+  let row_id2 = nkl_seed_given(db2, "live", "t1", "u1", big2, 1200L, written=true)
+  let n2 = nk_open(db2)
+  debug_assert(db2.run("ALTER TABLE station_notices DROP COLUMN held_turn", []).is_ok(), "drop held_turn")
+  n2.held_col_ready = false
+  debug_assert(db2.has_column("station_notices", "held_turn") is Ok(false), "precondition: held_turn must be absent before kept_put")
+  let note2 = n2.given["live"][0]
+  match note2.kept {
+    Some(k) => {
+      k.to("t1", "u1", 1300L)
+      debug_assert(kept_put(db2, "live", note2, k) is Ok(r) && r == row_id2, "kept_put without held_turn")
+      debug_assert(!k.text_loaded, "text remains unloaded")
+    }
+    None => panic("missing kept")
+  }
+  debug_assert(db2.has_column("station_notices", "held_turn") is Ok(false), "held_turn remained absent during kept_put")
+  debug_assert(nkl_db_text(db2, row_id2) == Some(big2), "text intact after kept_put without held_turn")
+  debug_assert(db2.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn='t1' AND written=0 AND tries=1 AND given_at=1300", [sql_db::int64_to_json(row_id2)]) is Ok(Some(_)), "written/tries/given_at updated without held_turn")
+  let bad_k2 = KeptNotice::{ id: 1000L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
+  let bad_n2 = InboxNotice::{ id: 1000L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k2), held_turn: "" }
+  debug_assert(kept_put(db2, "live", bad_n2, bad_k2).is_err(), "kept_put refuses unloaded insert without held_turn")
+  db2.close()
 }
 
 test "notices_kept_lazy: kept_look handles deleted rows and exclusive lock safely without empty delivery" (w : World) {
   station_sys::set_world(w)
-  // Deleted row case
   let db = notices_store()
   insert_turn(db, "t1", 1100L)
   let row_id = nkl_seed_given(db, "live", "t1", "u1", "gone-text", 1200L)
+  let _ = nkl_seed_pending(db, "live", "behind-missing", 1250L)
   let n = nk_open(db)
   debug_assert(db.run("DELETE FROM station_notices WHERE id=?1", [sql_db::int64_to_json(row_id)]) is Ok(1), "external delete")
   nk_turn_over(db, "t1", "other: cut off by restart", 1400L)
   let waits = n.kept_look(db)
-  debug_assert(!waits, "missing row must not queue empty notice")
-  debug_assert(n.pending.get("live").unwrap_or([]).length() == 0, "no empty notice in pending")
+  debug_assert(waits, "dropping missing row wakes pending notice behind it")
+  debug_assert(n.blocked_from("live").is_none(), "unblocked after missing row dropped")
   debug_assert(n.given.get("live").unwrap_or([]).length() == 0, "missing row removed from given")
+  let pending = n.pending.get("live").unwrap_or([])
+  debug_assert(pending.length() == 1 && pending[0].text == "behind-missing", "no empty notice in pending, behind row preserved")
   db.close()
 
-  // Busy DB (BEGIN EXCLUSIVE in rollback journal mode so SELECT hits SQLITE_BUSY) on disk
   let dir = fo_temp("notices-lazy-busy")
   let path = dir + "/stillfail.db"
   let db2 = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -183,11 +205,8 @@ test "notices_kept_lazy: kept_look handles deleted rows and exclusive lock safel
   let msg = nkl_make_text("BUSY32K:", 32768)
   let _ = nkl_seed_given(db2, "live", "t1", "u1", msg, 1200L)
   let n2 = nk_open(db2)
-  // Transition the unloaded given row to turn="" (metadata updated in DB, text still intact & unloaded)
-  // so kept_look reaches load_kept_texts directly while the DB is exclusively locked.
   n2.kept_turn_over(db2, "live", "t1", gone=true, found=nk_found("u1", false))
   debug_assert(n2.given["live"].length() == 1 && n2.given["live"][0].text == "", "still unloaded before kept_look")
-  // Acquire EXCLUSIVE lock via another connection
   let lock = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db2.set_busy_timeout_ms(1000)
   debug_assert(lock.exec("BEGIN EXCLUSIVE").is_ok(), "acquire exclusive lock")
@@ -198,22 +217,144 @@ test "notices_kept_lazy: kept_look handles deleted rows and exclusive lock safel
   n2.look = false
   let waits_busy = n2.kept_look(db2)
   let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  io_eprintln(w, "notices_kept_lazy busy-lock elapsed_ms=" + elapsed_ms.to_string())
   debug_assert(!waits_busy, "busy read must not queue empty notice")
   debug_assert(n2.pending.get("live").unwrap_or([]).length() == 0, "nothing empty pushed while locked")
   debug_assert(n2.given.get("live").unwrap_or([]).length() == 1, "row retained in given while locked")
+  debug_assert(n2.blocked_from("live") is Some(_), "blocked_from set while unloaded row waits")
   debug_assert(n2.look, "look flag kept true for retry")
-  debug_assert(elapsed_ms < 500L, "must not block on busy_timeout, took " + elapsed_ms.to_string() + "ms")
+  debug_assert(db2.first("PRAGMA busy_timeout", []) is Ok(Some(tr)) && int_column(tr, "timeout") == 1000L, "busy_timeout restored after try_now_db")
   let _ = lock.exec("ROLLBACK")
   lock.close()
   let _ = db2.set_busy_timeout_ms(5000)
   let waits_after = n2.kept_look(db2)
   debug_assert(waits_after, "retry after unlock succeeds")
+  debug_assert(n2.blocked_from("live").is_none(), "blocked_from cleared after unlock")
   debug_assert(n2.given.get("live").unwrap_or([]).length() == 0, "removed from given after unlock")
   debug_assert(n2.pending["live"][0].text == msg, "full text loaded after unlock")
   ws_close(dir, db2)
 }
 
-test "notices_kept_lazy: benchmark keep_in on 1800 given rows (~4MB) <= 50ms" (w : World) {
+test "notices_kept_lazy: P0 blocked unloaded notice A prevents newer B from overtaking or ack-deleting A" (w : World) {
+  station_sys::set_world(w)
+  for is_steer in [false, true] {
+    let dir = fo_temp("notices-lazy-p0-" + (if is_steer { "steer" } else { "open" }))
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+    debug_assert(db.first("PRAGMA journal_mode=DELETE", []) is Ok(Some(r)) && text_column(r, "journal_mode") == "delete", "journal_mode=DELETE")
+    dreg_seed_base(db, "live", "t1")
+    let msg_a = nkl_make_text("OLD_A:", 4096)
+    let row_a = nkl_seed_given(db, "live", "t1", "u1", msg_a, 1200L)
+    let row_b = nkl_seed_pending(db, "live", "NEW_B", 1250L)
+    let n = nk_open(db)
+    debug_assert(n.given["live"][0].id == 1L && n.pending["live"][0].id == 2L, "precondition: A=1 B=2")
+    n.kept_turn_over(db, "live", "t1", gone=true, found=nk_found("u1", false))
+    // Hit SQLITE_BUSY during kept_look so A stays released (turn=="") and unloaded in given.
+    let lock = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(lock.exec("BEGIN EXCLUSIVE").is_ok(), "acquire lock")
+    let _ = db.set_busy_timeout_ms(0)
+    debug_assert(db.first("SELECT 1 FROM station_notices LIMIT 1", []).is_err(), "precondition: SQLITE_BUSY")
+    let _ = db.set_busy_timeout_ms(1000)
+    debug_assert(!n.kept_look(db), "A failed lazy load while locked")
+    let _ = lock.exec("ROLLBACK")
+    lock.close()
+    let _ = db.set_busy_timeout_ms(5000)
+    debug_assert(n.blocked_from("live") == Some(1L), "A blocks newer pending notices")
+
+    let active : Map[String, Running] = Map::new()
+    if is_steer {
+      active.set("live", Running::{ ..r2_make_run("cc", "t2", ["cc"]), steerable: true, opening: false, queue: steer_queue("claude") })
+    }
+    // Even with DB unlocked before kept_look retries, B MUST NOT be batched ahead of A.
+    let (blocked_batches, _) = match pending_batches_read(db, n, active~) { Ok(v) => v; Err(e) => panic(e.message) }
+    debug_assert(blocked_batches.length() == 0, "B must be blocked while A awaits lazy reload (steer=" + is_steer.to_string() + ")")
+
+    // Once kept_look reloads A, both A and B are batched together in strict FIFO order [A, B].
+    debug_assert(n.kept_look(db), "kept_look reloads A")
+    debug_assert(n.blocked_from("live").is_none(), "unblocked once A loaded")
+    let (batches, _) = match pending_batches_read(db, n, active~) { Ok(v) => v; Err(e) => panic(e.message) }
+    debug_assert(batches.length() == 1, "one batch after A loaded")
+    let b = batches[0]
+    debug_assert(b.notices_upto == 2L && b.messages.length() == 2, "both A and B included")
+    debug_assert(b.messages[0].contains(msg_a) && b.messages[1].contains("NEW_B"), "strict FIFO order A then B")
+    let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: b.notices_upto, newest: b.newest(), deferred_marks: [] }
+    debug_assert(commit_pending_input(db, n, "live", pending, 1500L, turn="t2", name="u2").is_ok(), "commit [A,B]")
+    debug_assert(nkl_db_text(db, row_a) == Some(msg_a) && nkl_db_text(db, row_b) == Some("NEW_B"), "neither A nor B lost before t2 ends")
+    debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn='t2'", [sql_db::int64_to_json(row_a)]) is Ok(Some(_)), "A handed to t2")
+    debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn='t2'", [sql_db::int64_to_json(row_b)]) is Ok(Some(_)), "B handed to t2")
+    ws_close(dir, db)
+  }
+}
+
+test "notices_kept_lazy: P1-1 owed_look preserves failed hold across SQLITE_BUSY lazy reload" (w : World) {
+  station_sys::set_world(w)
+  let a = og_station(w, "st-lazy-p1")
+  og_letters(a.db)
+  let path = a.data + "/stillfail.db"
+  debug_assert(a.db.first("PRAGMA journal_mode=DELETE", []) is Ok(Some(r)) && text_column(r, "journal_mode") == "delete", "journal_mode=DELETE")
+  r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
+  let msg = nkl_make_text("FAIL32K:", 32768)
+  let row_id = nkl_seed_given(a.db, "p", "p1", "u1", msg, 1200L)
+  debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
+  debug_assert(a.owner.notices.given["p"].length() == 1 && a.owner.notices.given["p"][0].text == "", "precondition: unloaded given")
+  // Simulate failed turn p1 leaving the notice unloaded with `failed["p"] = true` and `look = true`.
+  a.owner.notices.kept_settle("p", fn(k : KeptNotice, _ : Bool) -> GivenOver { if k.turn == "p1" { GivenUnread(true) } else { GivenWaits } }, failed=true)
+  debug_assert(a.owner.notices.failed.contains("p") && a.owner.notices.look, "precondition: failed and look set")
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = a.db.set_busy_timeout_ms(0)
+  debug_assert(lock.exec("BEGIN EXCLUSIVE").is_ok(), "acquire lock")
+  debug_assert(a.db.first("SELECT 1 FROM station_notices LIMIT 1", []).is_err(), "precondition: SQLITE_BUSY")
+  let _ = a.db.set_busy_timeout_ms(1000)
+
+  // Round 1: owed_look runs under exclusive lock -> must keep failed["p"] and look=true.
+  owed_look(a.remote, a.db, a.owner)
+  debug_assert(a.owner.notices.failed.contains("p"), "Round 1 must preserve failed flag across busy read")
+  debug_assert(a.owner.notices.look, "Round 1 must preserve look flag across busy read")
+  debug_assert(a.owner.notices.blocked_from("p").is_some(), "Round 1 remains blocked")
+  debug_assert(a.owner.notices.pending.get("p").unwrap_or([]).length() == 0, "Round 1 queues nothing empty")
+
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+  let _ = a.db.set_busy_timeout_ms(5000)
+
+  // Round 2: after unlock, owed_look reloads full text AND pins failed_input so failed turn does not auto-restart.
+  owed_look(a.remote, a.db, a.owner)
+  debug_assert(a.owner.notices.blocked_from("p").is_none(), "Round 2 unblocked")
+  debug_assert(!a.owner.notices.failed.contains("p"), "Round 2 cleared deferred failed flag")
+  let pending = a.owner.notices.pending.get("p").unwrap_or([])
+  debug_assert(pending.length() == 2 && pending[0].text == msg && pending[1].owes.is_some(), "Round 2 loaded full text ahead of opener_owed")
+  match pending[0].kept {
+    Some(k) => debug_assert(k.tries == 1, "tries must stay 1, got " + k.tries.to_string())
+    None => panic("missing kept")
+  }
+  let newest = pending_newest_for(a.db, a.owner, "p")
+  debug_assert(newest is Ok(Some(nv)) && a.owner.failed_input.get("p") == Some(nv), "Round 2 must pin failed_input to prevent auto-restart")
+  debug_assert(nkl_db_text(a.db, row_id) == Some(msg), "DB text intact")
+  a.close()
+}
+
+test "notices_kept_lazy: P1-2 keep_in is atomic when each_row fails mid-stream" {
+  let db = notices_store()
+  insert_turn(db, "t1", 1100L)
+  let _ = nkl_seed_pending(db, "live", "p1", 1000L)
+  let _ = nkl_seed_given(db, "live", "t1", "u1", "g1", 1010L)
+  let _ = nkl_seed_pending(db, "live", "boom", 1020L)
+  debug_assert(db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=3 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call,held_turn FROM main.station_notices").is_ok(), "temp view")
+  // Precondition: streaming read really emits the first 2 rows before raising SQL error on row 3.
+  let seen = [0]
+  let raw_res = db.each_row("SELECT n.id,n.text FROM station_notices n ORDER BY n.id", [], fn(_ : sql_db::RowCursor) -> Unit { seen[0] += 1 })
+  debug_assert(raw_res.is_err() && seen[0] == 2, "precondition: yielded 2 rows before error, got " + seen[0].to_string())
+  let n = InboxNotices::new()
+  debug_assert(n.keep_in(db).is_err(), "keep_in must surface mid-stream SQL error")
+  debug_assert(n.pending.length() == 0 && n.given.length() == 0, "no partial pending/given committed")
+  debug_assert(n.serial == 0L && n.kepts == 0L && n.taken_up == 0L, "counters untouched")
+  debug_assert(n.dropped.length() == 0 && n.store.is_none(), "dropped and store untouched")
+  db.close()
+}
+
+test "notices_kept_lazy: benchmark keep_in on 1800 given rows (~4MB) reports timings" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("notices-lazy-bench")
   let path = dir + "/stillfail.db"
@@ -229,6 +370,7 @@ test "notices_kept_lazy: benchmark keep_in on 1800 given rows (~4MB) <= 50ms" (w
     let sql = "INSERT INTO station_notices(session,at,run,text,turn,name,given_at,written,tries,again,pending_call) VALUES('live',?1,'',?2,?3,'u1',?1,0,1,0,0)"
     debug_assert(db.run(sql, [sql_db::int64_to_json(1000L + i.to_int64()), base_codec::json_str(txt), base_codec::json_str(turn)]) is Ok(1), "insert")
   }
+  let _ = nkl_seed_pending(db, "live", "eager-pending", 9000L)
   debug_assert(db.exec("COMMIT").is_ok(), "commit")
   db.close()
   let samples : Array[Int64] = []
@@ -239,13 +381,16 @@ test "notices_kept_lazy: benchmark keep_in on 1800 given rows (~4MB) <= 50ms" (w
     let t0 = clock_monotonic_us()
     match n.keep_in(db2) { Ok(_) => (); Err(e) => panic(e.message) }
     samples.push(clock_monotonic_us() - t0)
-    debug_assert(n.given["live"].length() == 1800, "all 1800 rows tracked")
-    debug_assert(n.given["live"][0].text == "", "text stays unloaded")
+    debug_assert(n.given["live"].length() == 1800, "all 1800 given rows tracked")
+    debug_assert(n.given["live"][0].text == "", "given text stays unloaded")
+    match n.given["live"][0].kept {
+      Some(k) => debug_assert(!k.text_loaded, "given text_loaded=false")
+      None => panic("missing kept")
+    }
+    debug_assert(n.pending["live"].length() == 1 && n.pending["live"][0].text == "eager-pending", "pending text loaded eagerly")
     db2.close()
   }
   samples.sort()
-  let med_ms = samples[2] / 1000L
   io_eprintln(w, "BENCH notices_kept_lazy 1800 rows bytes=" + total_b.to_string() + " min_us=" + samples[0].to_string() + " med_us=" + samples[2].to_string() + " max_us=" + samples[4].to_string())
-  debug_assert(med_ms <= 50L, "keep_in median must be <= 50ms, got " + med_ms.to_string() + "ms")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

@@ -93,6 +93,10 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
     }
   }
   let gone : Array[Int64] = []
+  let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()
+  let tmp_given : Map[String, Array[InboxNotice]] = Map::new()
+  let mut tmp_serial = self.serial
+  let mut tmp_kepts = self.kepts
   let gone_expr = "(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session))"
   let held_expr = if self.held_col_ready { "n.held_turn" } else { "''" }
   let sql = "SELECT n.id,n.session,n.at,n.run,CASE WHEN COALESCE(n.turn,'')='' AND NOT " + gone_expr + " THEN n.text ELSE '' END,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + held_expr + "," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.id"
@@ -104,13 +108,14 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
     // (the answer of a call that died with the station was never told)
     let unheard = r.i64(11, 0L) != 0L
     let text_loaded = turn == ""
+    tmp_kepts += 1L
     let kept = KeptNotice::{
-      ..self.kept_new(), row, tries: r.i64(9, 0L).to_int(), again: r.i64(10, 0L) != 0L || (turn == "" && !unheard),
+      id: tmp_kepts, row, call: false, tries: r.i64(9, 0L).to_int(), again: r.i64(10, 0L) != 0L || (turn == "" && !unheard),
       turn, written: turn != "" && r.i64(8, 0L) != 0L, name: r.opt_str(6).unwrap_or(""), given_at: r.i64(7, 0L), text_loaded,
     }
-    self.serial += 1L
+    tmp_serial += 1L
     let note = InboxNotice::{
-      id: self.serial,
+      id: tmp_serial,
       at: r.i64(2, 0L),
       text: if text_loaded { r.opt_str(4).unwrap_or("") } else { "" },
       run: r.opt_str(3).unwrap_or(""),
@@ -118,8 +123,19 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
       kept: Some(kept),
       held_turn: r.opt_str(12).unwrap_or(""),
     }
-    notes_of(if turn == "" { self.pending } else { self.given }, key).push(note)
+    notes_of(if turn == "" { tmp_pending } else { tmp_given }, key).push(note)
   })?
+  // Commit staged rows only after the full streaming read succeeded (no partial state on SQL error).
+  for key in tmp_pending.keys() {
+    let dst = notes_of(self.pending, key)
+    for n in tmp_pending[key] { dst.push(n) }
+  }
+  for key in tmp_given.keys() {
+    let dst = notes_of(self.given, key)
+    for n in tmp_given[key] { dst.push(n) }
+  }
+  self.serial = tmp_serial
+  self.kepts = tmp_kepts
   self.store = Some(db)
   self.taken_up = self.serial
   for row in gone { self.dropped.push(row) }
@@ -459,6 +475,22 @@ fn InboxNotices::drop_missing_kept(self : InboxNotices, missing : Array[InboxNot
   }
 }
 
+// Lowest notice `id` in `self.given[key]` whose turn was cleared (`k.turn == ""`) and whose
+// `text` has not finished lazy loading (`!k.text_loaded`). Newer pending notices (`id >= limit`)
+// must wait so they cannot overtake or range-ack an unloaded notice.
+fn InboxNotices::blocked_from(self : InboxNotices, key : String) -> Option[Int64] {
+  let mut min_id : Option[Int64] = None
+  for n in self.given.get(key).unwrap_or([]) {
+    if n.kept is Some(k) && k.turn == "" && !k.text_loaded {
+      min_id = match min_id {
+        Some(cur) if cur <= n.id => Some(cur)
+        _ => Some(n.id)
+      }
+    }
+  }
+  min_id
+}
+
 /// Every one of a turn looked at again, and those no turn has any more wait (true: some do): as the station starts, and as
 /// a chat came or went or a turn left some unread.
 fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db) -> Bool {
@@ -472,6 +504,7 @@ fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db) -> Bool {
     if missing.length() > 0 {
       self.drop_missing_kept(missing)
       notes_less(self.given, key, missing)
+      if self.waits_for(key) { waits = true }
     }
     if had_err { self.look = true }
     if ready.length() > 0 {

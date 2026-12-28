@@ -832,7 +832,7 @@ fn inbox_batches(
       }
       for key in notices.pending.keys() {
         if unprepared_keys.contains(key) || (asked != "" && key != asked) { continue }
-        let fresh = fresh_notices(active.get(key), notices.pending[key])
+        let fresh = fresh_notices(active.get(key), notices.pending[key], blocked_from=notices.blocked_from(key))
         if fresh.length() == 0 { continue }
         let row = match by_key.get(key) {
           Some(batch) => { batch.add_notices(fresh); continue }
