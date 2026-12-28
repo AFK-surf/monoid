@@ -182,7 +182,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
 
   // (no glass of its own (floating_sheet_nodes): what it holds told whether it stands risen, as it rises and as it
   // closes, each part of it moving in and out by that itself: floating_sheet_lent; gone as they are)
-  let bare = signals::untracked(fn() { pages()[0].x.nodes.bare })
+  let (bare, sheet_heads) = signals::untracked(fn() {
+    match collections::arr_get(pages(), 0) {
+      Some(pg) => (pg.x.nodes.bare, pg.x.nodes.sheet_heads)
+      None => (false, false)
+    }
+  })
   parent.show(open, fn(layer) {
     shown()
     layer.owns(gone) |> ignore
@@ -319,6 +324,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       } else {
         wh
       }
+    }
+    // The page sliding out must have the same limit as it had while on screen. For a sheet headed by
+    // its first controls, keep the top bar of the page behind it clear, including the system inset.
+    let sheet_limit = fn(wh : Double) {
+      if !sheet_heads { return wh * sheet_most }
+      let room = dmax(0.0, wh - viewer_room_of(layer).0)
+      dmin(room * sheet_most, dmax(0.0, room - sheet_step_back_side))
     }
     // (how fast a finger had it going down as it let it go, closing it: what it sinks away at from there; none, from
     // rest)
@@ -1063,7 +1075,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           let under = reach.get()
           let wh = body_win_h()
           let dragging = tall_held.get() is Some(_) || sized.get()
-          let most = wh * (if pg.x.grows && dragging { 1.0 } else { sheet_most }) + under
+          let most = under + if !dragging { sheet_limit(wh) } else if pg.x.grows { wh } else { wh * sheet_most }
           Some(if !dragging && capped_of(pg.x) && hugs_of(pg) && pg.x.tall > 0.0 { dmin(most, pg.x.tall * wh + under) } else { most })
         }), loc="src/controls/sheet_node.pion@ui")
         .height(.By(fn() {
@@ -1553,9 +1565,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // compact as a page's bar: sheet_title_row_compact, sheet_bar_row_style's `compact`; every other keeps a
                 // dialog's room over and under its title)
                 let compact_head = x.nodes.compact_head && !x.nodes.steps
-                // (what heads itself where it says so on a sheet too)
-                let heads = x.heads_itself && x.nodes.sheet_heads
                 let stepped = k != 0 || step_back is Some(_)
+                let heads = !stepped && x.heads_itself && x.nodes.sheet_heads
                 // (a root page with a compact head on a sheet a share of the window tall (a chat's): its head drawn over
                 // what it holds, on a progressive blur as a page's bar is, what scrolls going on under it; laid where it
                 // would stand in line, so nothing of it moves; what it holds from the sheet's top, under the grabber.)
@@ -1585,7 +1596,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 .max_height(.By(fn() {
                   if !shows() {
                     let wh = win_h()
-                    let most = wh * (if x.grows { 1.0 } else { sheet_most })
+                    let most = if x.grows { wh } else { sheet_limit(wh) }
                     let lim = if capped && hugs_of(pg) && x.tall > 0.0 { dmin(most, x.tall * wh) } else { most }
                     Some(dmax(0.0, lim - (if capped { bars_under() } else { 0.0 })))
                   } else {
@@ -1735,7 +1746,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   }
                 }
                 let head_line = fn(r : view::View) { if has_end { title_row(r) } else { bar_row(r, false) } }
-                if stepped && !heads {
+                if stepped {
                   head_chrome(page, fn(r) { bar_row(r, true) })
                 } else if heads || blur_head {
                   ()

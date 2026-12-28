@@ -3148,10 +3148,22 @@ test "another station's ACP agent is picked as an agent's, its default by its ac
   sffixture::new_fix.agents_there = true
   t.click(.Radio, label=sf::t("web-main.model.everywhere"))
   t.run_for(ui::move_most_ms)
-  match (t.find("Maple"), t.find_last("Maple")) {
-    (Some(model), Some(agent)) => cl_must(agent.1 > model.1 && (agent.0 - model.0).abs() < 0.5, "the stations named at the rows' ends in one column, a row with no star too: \{model.0}, \{agent.0}")
-    _ => cl_must(false, "their station named")
+  // On the phone the station follows the configuration at the same distance, with or without a star.
+  let station_gap = fn(name : String, note : String) {
+    let row = t.get(.Button, has=name).rect
+    let words = fn(word : String) {
+      collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) {
+        r.text == word && r.top >= row.1 && r.bottom <= row.1 + row.3 + 0.5 && r.x0 >= row.0 && r.x1 <= row.0 + row.2 + 0.5
+      }))
+    }
+    let how = words(note)
+    let station = words("Maple")
+    cl_must((how.top - station.top).abs() < 0.5 && station.x0 > how.x1, "Maple follows \{note} in \{name}")
+    station.x0 - how.x1
   }
+  let model = station_gap("GPT-6", "Medium")
+  let agent = station_gap("Internal ACP", sf::t("core-views.choose.acp_default"))
+  cl_must((agent - model).abs() < 0.5, "the station follows each configuration by the same gap: \{model}, \{agent}")
   let last = fn() -> Option[codec::Json] {
     let cs = model_calls(calls, "pick.set")
     Some(cs[cs.length() - 1])
