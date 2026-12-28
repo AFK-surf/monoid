@@ -198,7 +198,18 @@ try_prebuilt() (
 
   set -- "bin/qbe$EXE" lib/libpionrt.a share/pion/pion_wasm_rt.mjs share/pion/pion_wasm_rt_web.mjs \
     share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h share/pion/runtime/pion_prof.c share/pion/runtime/pion_prof.h
-  for pb_extra in share/pion/runtime/pion_math.c share/pion/runtime/pion_budget_stub.c; do
+  if [ -f "$PION_SRC/runtime/pion_simd.c" ] || [ -f "$pb_root/lib/libpionrt_simd.a" ]; then
+    set -- "$@" lib/libpionrt_simd.a
+  fi
+  for pb_extra in \
+    share/pion/runtime/pion_math.c \
+    share/pion/runtime/pion_budget_stub.c \
+    share/pion/runtime/pion_simd.c \
+    share/pion/runtime/pion_simd_strip.c \
+    share/pion/runtime/pion_simd_f32.c \
+    share/pion/runtime/pion_simd_bytes.c \
+    share/pion/runtime/pion_simd_crc32.c \
+    share/pion/runtime/pion_simd_crc32c.c; do
     if [ -f "$PION_SRC/${pb_extra#share/pion/}" ] || [ -f "$pb_root/$pb_extra" ]; then
       set -- "$@" "$pb_extra"
     fi
@@ -222,12 +233,38 @@ try_prebuilt() (
     done
     echo "Installed prebuilt $pb_asset from $pb_tag"
   else
-    echo "Installed prebuilt share/pion/std from $pb_asset ($pb_tag)"
+    pb_repaired=""
+    for pb_file do
+      if [ ! -s "$PREFIX/$pb_file" ]; then
+        cp -p "$pb_root/$pb_file" "$PREFIX/$pb_file.tmp.$$" || return 1
+        mv -f "$PREFIX/$pb_file.tmp.$$" "$PREFIX/$pb_file" || return 1
+        pb_repaired="${pb_repaired:+$pb_repaired, }$pb_file"
+      fi
+    done
+    if [ -n "$pb_repaired" ]; then
+      echo "Installed prebuilt share/pion/std and missing files ($pb_repaired) from $pb_asset ($pb_tag)"
+    else
+      echo "Installed prebuilt share/pion/std from $pb_asset ($pb_tag)"
+    fi
   fi
   "$PREFIX/bin/pionc$EXE" doctor --json || true
 )
 
-if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; then
+need_simd_install=0
+if [ -f "$PION_SRC/runtime/pion_simd.c" ]; then
+  if [ ! -s "$PREFIX/lib/libpionrt_simd.a" ] || [ ! -s "$PREFIX/share/pion/runtime/pion_simd.c" ]; then
+    need_simd_install=1
+  else
+    for _simd_src in pion_simd_strip.c pion_simd_f32.c pion_simd_bytes.c pion_simd_crc32.c pion_simd_crc32c.c; do
+      if [ -f "$PION_SRC/runtime/$_simd_src" ] && [ ! -s "$PREFIX/share/pion/runtime/$_simd_src" ]; then
+        need_simd_install=1
+        break
+      fi
+    done
+  fi
+fi
+
+if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ] || [ "$need_simd_install" -eq 1 ]; then
   if [ "${PION_BUILD_FROM_SOURCE:-0}" != 1 ]; then
     if try_prebuilt; then
       exit 0
@@ -243,6 +280,7 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; t
   QBE="$OUT_DIR/qbe$EXE"
   RT_LIB="$OUT_DIR/libpionrt.a"
   RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
+  RT_SIMD_LIB="$OUT_DIR/libpionrt_simd.a"
   RELEASE_BIN="$OUT_DIR/pionc_release$EXE"
 
   # 1. Build QBE, libpionrt.a (+ libpionrt_cli.a), and decompress seed.ssa in parallel.
@@ -345,11 +383,15 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; t
   cp "$QBE" "$PREFIX/bin/qbe$EXE"
   chmod +x "$PREFIX/bin/pionc$EXE" "$PREFIX/bin/qbe$EXE"
   cp "$RT_LIB" "$PREFIX/lib/libpionrt.a"
+  [ ! -s "$RT_SIMD_LIB" ] || cp "$RT_SIMD_LIB" "$PREFIX/lib/libpionrt_simd.a"
   cp "$RT_DIR/pion_wasm_rt.mjs" "$PREFIX/share/pion/pion_wasm_rt.mjs"
   cp "$RT_DIR/pion_wasm_rt_web.mjs" "$PREFIX/share/pion/pion_wasm_rt_web.mjs"
   cp "$RT_DIR/pion_rt.c" "$PREFIX/share/pion/runtime/pion_rt.c"
   [ ! -f "$RT_DIR/pion_math.c" ] || cp "$RT_DIR/pion_math.c" "$PREFIX/share/pion/runtime/pion_math.c"
   [ ! -f "$RT_DIR/pion_budget_stub.c" ] || cp "$RT_DIR/pion_budget_stub.c" "$PREFIX/share/pion/runtime/pion_budget_stub.c"
+  for _simd_src in pion_simd.c pion_simd_strip.c pion_simd_f32.c pion_simd_bytes.c pion_simd_crc32.c pion_simd_crc32c.c; do
+    [ ! -f "$RT_DIR/$_simd_src" ] || cp "$RT_DIR/$_simd_src" "$PREFIX/share/pion/runtime/$_simd_src"
+  done
   cp "$RT_DIR/pion_rt.h" "$PREFIX/share/pion/runtime/pion_rt.h"
   cp "$RT_DIR/pion_prof.c" "$PREFIX/share/pion/runtime/pion_prof.c"
   cp "$RT_DIR/pion_prof.h" "$PREFIX/share/pion/runtime/pion_prof.h"

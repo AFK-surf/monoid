@@ -91,6 +91,7 @@ if [ "${#PINNED_SHA}" -ne 40 ]; then
 fi
 
 REQUIRED_FILES="bin/pionc bin/qbe lib/libpionrt.a share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h"
+OPTIONAL_SIMD_FILES="lib/libpionrt_simd.a share/pion/runtime/pion_simd.c share/pion/runtime/pion_simd_strip.c share/pion/runtime/pion_simd_f32.c share/pion/runtime/pion_simd_bytes.c share/pion/runtime/pion_simd_crc32.c share/pion/runtime/pion_simd_crc32c.c"
 
 canon_dir() {
   CDPATH= cd -- "$1" 2>/dev/null && pwd -P
@@ -127,6 +128,21 @@ verify_sums() {
       return 1
     fi
   done
+  for opt in $OPTIONAL_SIMD_FILES; do
+    want="$(awk -v target="$opt" '$2 == target { print $1; exit }' "$sums")"
+    if [ -n "$want" ] || [ -e "$dir/$opt" ] || [ -L "$dir/$opt" ]; then
+      [ -f "$dir/$opt" ] || return 1
+      if [ "${#want}" -ne 64 ]; then
+        echo "ensure-pionc.sh: missing or malformed checksum entry for $opt in $sums" >&2
+        return 1
+      fi
+      got="$(sha256_file "$dir/$opt")"
+      if [ "$got" != "$want" ]; then
+        echo "ensure-pionc.sh: checksum mismatch for $dir/$opt (got $got, expected $want)" >&2
+        return 1
+      fi
+    fi
+  done
   return 0
 }
 
@@ -141,6 +157,11 @@ write_sums() {
       return 1
     fi
     printf '%s  %s\n' "$(sha256_file "$dir/$rel")" "$rel" >> "$tmp"
+  done
+  for rel in $OPTIONAL_SIMD_FILES; do
+    if [ -f "$dir/$rel" ]; then
+      printf '%s  %s\n' "$(sha256_file "$dir/$rel")" "$rel" >> "$tmp"
+    fi
   done
   mv -f "$tmp" "$dir/SHA256SUMS"
 }
@@ -396,6 +417,9 @@ try_prebuilt() {
   for req in $REQUIRED_FILES; do
     [ -f "$STAGE_DIR/$req" ] || return 1
   done
+  if [ -f "$STAGE_DIR/share/pion/runtime/pion_simd.c" ] && [ ! -s "$STAGE_DIR/lib/libpionrt_simd.a" ]; then
+    return 1
+  fi
   [ -x "$STAGE_DIR/bin/pionc" ] && [ -x "$STAGE_DIR/bin/qbe" ] || return 1
   "$STAGE_DIR/bin/pionc" --version >/dev/null 2>&1 || return 1
   return 0
