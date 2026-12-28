@@ -14,23 +14,22 @@ import "store"
 /// older generation is read whole again too: that read binds it anew for the readers after, and the cut, walking every
 /// profile's text, costs more than the whole row read and parsed. None where the read failed: nothing is kept of it.
 fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Option[(Option[base_codec::Json], Int)] {
-  match self.warm_overview_fields(station) {
-    // (what the stream holds is the row: its fields shared, nothing more held)
-    Some((_, fs)) => return Some((Some(project_model_overview(base_codec::json_obj(fs))), 0))
-    None => ()
+  if let Some((_, fs)) = self.warm_overview_fields(station) {
+    return Some((Some(project_model_overview(base_codec::json_obj(fs))), 0))
   }
-  let held_whole = (self.overview_cache.scope_depth > 0 && self.overview_cache.full.contains(station) && self.overview_readings.of(self.db.id, station).length() == 0) || self.overview_cache.kept.contains(station)
+  let oc = self.overview_cache
+  let held_whole = (oc.scope_depth > 0 && oc.full.contains(station) && self.overview_readings.of(self.db.id, station).length() == 0) || oc.kept.contains(station)
   if held_whole || !self.db.verified_tables.contains("station_part") {
     return self.model_overview_read_whole(station)
   }
-  match store::get_station_model_overview(self.db, station, fills=Some(self.overview_cache.model_row_fills)) {
+  match store::get_station_model_overview(self.db, station, fills=Some(oc.model_row_fills)) {
     sql::SqlResult::Err(_) => None
     sql::SqlResult::Ok(None) => Some((None, 0))
     // (a field named twice: SQLite's `->` takes the first, a parse the last, so it is read whole)
     sql::SqlResult::Ok(Some("")) => self.model_overview_read_whole(station)
     sql::SqlResult::Ok(Some(text)) => {
-      self.overview_cache.model_slim_reads += 1
-      self.overview_cache.model_slim_bytes += text.length()
+      oc.model_slim_reads += 1
+      oc.model_slim_bytes += text.length()
       match base_codec::json_parse(text) {
         base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => Some((Some(j), text.length()))
         _ => Some((None, 0))
@@ -39,35 +38,55 @@ fn ClientCore::model_overview_read(self : ClientCore, station : String) -> Optio
   }
 }
 
+fn ClientCore::prewarm_acp_presets(self : ClientCore, pairs : Array[(base_codec::Json, String)]) -> Unit {
+  if pairs.length() <= 1 { return }
+  let addrs : Array[String] = []
+  for item in pairs {
+    let (r, at) = item
+    let pm = present::cj_at(r, "model")
+    if cj_string(pm, "runtime") == Some("acp") && present::cj_text(pm, "profile").is_some() && present::cj_text(pm, "model").is_some() {
+      addrs.push(at)
+    }
+  }
+  self.prewarm_model_overviews("", addrs, check_ws=false)
+}
+
 fn ClientCore::prewarm_auto_model_overviews(self : ClientCore, ws : String, pool : Array[base_codec::Json], check_ws : Bool = true) -> Unit {
-  if !self.db.verified_tables.contains("station_part") || pool.length() <= 1 { return }
+  if pool.length() <= 1 { return }
+  let addrs : Array[String] = []
+  for row in pool { addrs.push(row_text(row, "station")) }
+  self.prewarm_model_overviews(ws, addrs, check_ws~)
+}
+
+fn ClientCore::prewarm_model_overviews(self : ClientCore, ws : String, addrs : Array[String], check_ws : Bool = true) -> Unit {
+  if !self.db.verified_tables.contains("station_part") || addrs.length() <= 1 { return }
   let kept_ws = if check_ws { match self.choose_kept_workspace(ws) { Some(k) => Some(k); None => return } } else { None }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
   let verified = self.db.verified_tables.contains("station_fit")
-  if verified || self.db.is_read_only() { self.sync_borrow_cache() } else if self.overview_cache.model_overviews.length() > 0 { self.overview_cache.model_clear() }
+  let oc = self.overview_cache
+  if verified || self.db.is_read_only() { self.sync_borrow_cache() } else if oc.model_overviews.length() > 0 { oc.model_clear() }
   let kept = !self.db.is_read_only() && verified
   if !kept && !scoped { return }
   let need : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  for row in pool {
-    let addr = row_text(row, "station")
+  for addr in addrs {
     if addr.length() == 0 || seen.contains(addr) { continue }
     seen.set(addr, true)
     if kept_ws is Some(k) && (k.station_joined(present::choose_station_id(addr)).is_none() || self.overview_readable_cached(addr) == Some(false)) { continue }
     if !self.can_read_station_key(addr, "chats:" + addr) || self.warm_overview_fields(addr).is_some() { continue }
     if kept {
-      match self.overview_cache.model_overviews.get(addr) {
-        Some(m) => { if scoped && !self.overview_cache.model.contains(addr) { self.overview_cache.model.set(addr, m.ov) }; continue }
-        None => ()
+      if let Some(m) = oc.model_overviews.get(addr) {
+        if scoped && !oc.model.contains(addr) { oc.model.set(addr, m.ov) }
+        continue
       }
     }
-    if scoped && self.overview_cache.model.contains(addr) { continue }
-    if (scoped && self.overview_cache.full.contains(addr) && self.overview_readings.of(self.db.id, addr).length() == 0) || self.overview_cache.kept.contains(addr) { continue }
+    if scoped && oc.model.contains(addr) { continue }
+    if (scoped && oc.full.contains(addr) && self.overview_readings.of(self.db.id, addr).length() == 0) || oc.kept.contains(addr) { continue }
     need.push(addr)
   }
   if need.length() <= 1 { return }
-  let batch = match store::get_station_model_overviews_batch(self.db, need, fills=Some(self.overview_cache.model_row_fills)) {
+  let batch = match store::get_station_model_overviews_batch(self.db, need, fills=Some(oc.model_row_fills)) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => return
   }
@@ -77,14 +96,14 @@ fn ClientCore::prewarm_auto_model_overviews(self : ClientCore, ws : String, pool
       Some(opt) => {
         let (computed, sz) = match opt {
           Some(text) => {
-            self.overview_cache.model_slim_reads += 1
-            self.overview_cache.model_slim_bytes += text.length()
+            oc.model_slim_reads += 1
+            oc.model_slim_bytes += text.length()
             match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => (Some(j), text.length()); _ => (None, 0) }
           }
           None => (None, 0)
         }
-        if kept { let _ = self.overview_cache.model_keep(addr, computed, sz) }
-        if scoped { self.overview_cache.model.set(addr, computed) }
+        if kept { let _ = oc.model_keep(addr, computed, sz) }
+        if scoped { oc.model.set(addr, computed) }
       }
     }
   }
@@ -92,24 +111,15 @@ fn ClientCore::prewarm_auto_model_overviews(self : ClientCore, ws : String, pool
 
 /// Return `station`'s persisted overview doc if already held in memory without any `overview_readings` overlay.
 fn ClientCore::overview_persisted_if_held(self : ClientCore, station : String) -> Option[Option[base_codec::Json]] {
-  if self.overview_cache.scope_depth > 0 && self.overview_readings.of(self.db.id, station).length() == 0 {
-    match self.overview_cache.full.get(station) {
-      Some(cached) => return Some(cached)
-      None => ()
-    }
+  let oc = self.overview_cache
+  if oc.scope_depth > 0 && self.overview_readings.of(self.db.id, station).length() == 0 {
+    if let Some(cached) = oc.full.get(station) { return Some(cached) }
   }
-  match self.overview_row_gen(station) {
-    Some(gen) => {
-      match self.overview_cache.kept_at_gen(self.db.id, station, gen) {
-        Some(doc) => return Some(doc)
-        None => ()
-      }
-      match self.warm_overview_fields(station) {
-        Some((at, fs)) if at == gen => return Some(Some(base_codec::json_obj(fs)))
-        _ => ()
-      }
+  if let Some(gen) = self.overview_row_gen(station) {
+    if let Some(doc) = oc.kept_at_gen(self.db.id, station, gen) { return Some(doc) }
+    if let Some((at, fs)) = self.warm_overview_fields(station) {
+      if at == gen { return Some(Some(base_codec::json_obj(fs))) }
     }
-    None => ()
   }
   None
 }
@@ -119,10 +129,11 @@ fn ClientCore::overview_persisted_if_held(self : ClientCore, station : String) -
 fn ClientCore::overview_persisted_checked(self : ClientCore, station : String) -> (Option[base_codec::Json], Bool) {
   self.note_overview_read(station)
   self.sync_overview_cache()
+  let oc = self.overview_cache
   match self.overview_persisted_if_held(station) {
     Some(doc) => {
-      if self.overview_cache.scope_depth > 0 && !self.overview_cache.full.contains(station) {
-        self.overview_cache.full.set(station, self.overview_with_held(station, doc))
+      if oc.scope_depth > 0 && !oc.full.contains(station) {
+        oc.full.set(station, self.overview_with_held(station, doc))
       }
       return (doc, true)
     }
@@ -130,13 +141,10 @@ fn ClientCore::overview_persisted_checked(self : ClientCore, station : String) -
   }
   let row_gen = self.overview_row_gen(station)
   let read = store::get_station_doc(self.db, station, kind="overview")
-  let ok = match read {
-    sql::SqlResult::Err(_) => false
-    _ => true
-  }
+  let ok = !(read is sql::SqlResult::Err(_))
   let doc = self.overview_parsed_kept(station, read, row_gen~)
-  if ok && self.overview_cache.scope_depth > 0 && !self.overview_cache.full.contains(station) {
-    self.overview_cache.full.set(station, self.overview_with_held(station, doc))
+  if ok && oc.scope_depth > 0 && !oc.full.contains(station) {
+    oc.full.set(station, self.overview_with_held(station, doc))
   }
   (doc, ok)
 }
@@ -145,35 +153,29 @@ fn ClientCore::overview_persisted_checked(self : ClientCore, station : String) -
 /// while the whole is (`kept` lets go of it with its own, `kept_let_go`).
 fn ClientCore::model_overview_read_whole(self : ClientCore, station : String) -> Option[(Option[base_codec::Json], Int)] {
   let (full, read_ok) = self.overview_persisted_checked(station)
-  if !read_ok {
-    return None
-  }
-  let computed = match full {
-    Some(full_ov) => Some(project_model_overview(full_ov))
-    None => None
-  }
-  if computed.is_none() || self.overview_cache.kept.contains(station) { Some((computed, 0)) } else { Some((computed, self.overview_cache.kept_budget + 1)) }
+  if !read_ok { return None }
+  let computed = match full { Some(ov) => Some(project_model_overview(ov)); None => None }
+  let oc = self.overview_cache
+  if computed.is_none() || oc.kept.contains(station) { Some((computed, 0)) } else { Some((computed, oc.kept_budget + 1)) }
 }
 
 /// Overlay volatile profile readings onto `raw`, caching the result on `ModelKept` while `kept` holds it and no
 /// optimistic profile edits or puts are active.
 fn ClientCore::choose_model_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, kept : Bool) -> base_codec::Json {
   let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
-  if !edits_empty {
-    return self.overview_profiles_shown(station, raw)
-  }
+  if !edits_empty { return self.overview_profiles_shown(station, raw) }
+  let oc = self.overview_cache
   if !self.overview_readings.has_station_profiles(self.db.id, station) {
     if kept {
-      match self.overview_cache.model_overviews.get(station) {
-        Some(m) if m.overlaid.is_some() => m.overlaid = None
-        _ => ()
+      if let Some(m) = oc.model_overviews.get(station) {
+        if m.overlaid.is_some() { m.overlaid = None }
       }
     }
     return raw
   }
   if kept {
-    match self.overview_cache.model_overviews.get(station) {
-      Some(m) => match m.ov {
+    if let Some(m) = oc.model_overviews.get(station) {
+      match m.ov {
         Some(kept_raw) if physical_equal(kept_raw, raw) => {
           let (epoch, srev) = self.overview_readings.station_profiles_stamp_of(self.db.id, station)
           match m.overlaid {
@@ -187,7 +189,6 @@ fn ClientCore::choose_model_overview_shown(self : ClientCore, station : String, 
         }
         _ => ()
       }
-      None => ()
     }
   }
   self.overview_profiles_shown(station, raw)
@@ -206,51 +207,38 @@ struct ModelKept {
 
 /// `station`'s model overview kept, marked read now (its whole overview's too, where `kept` holds it).
 fn OverviewCache::model_held(self : OverviewCache, station : String) -> Option[Option[base_codec::Json]] {
-  match self.model_overviews.get(station) {
-    Some(m) => {
-      self.kept_tick += 1L
-      m.used = self.kept_tick
-      match self.kept.get(station) {
-        Some(k) => k.used = self.kept_tick
-        None => ()
-      }
-      Some(m.ov)
-    }
-    None => None
+  if let Some(m) = self.model_overviews.get(station) {
+    self.kept_tick += 1L
+    m.used = self.kept_tick
+    if let Some(k) = self.kept.get(station) { k.used = self.kept_tick }
+    return Some(m.ov)
   }
+  None
 }
 
 /// Keep `station`'s model overview, read of `text` characters it alone keeps alive; false where that is more than
 /// `kept_budget` alone (not kept). Past `kept_budget`, the others read least lately that keep text are let go of.
 fn OverviewCache::model_keep(self : OverviewCache, station : String, ov : Option[base_codec::Json], text : Int) -> Bool {
   self.model_let_go(station)
-  if text > self.kept_budget {
-    return false
-  }
-  if self.model_overviews.length() >= 512 {
-    self.model_clear()
-  }
+  if text > self.kept_budget { return false }
+  let mos = self.model_overviews
+  if mos.length() >= 512 { self.model_clear() }
   self.kept_tick += 1L
-  self.model_overviews.set(station, ModelKept::{ bound: None, overlaid: None, ov, text, used: self.kept_tick })
+  mos.set(station, ModelKept::{ bound: None, overlaid: None, ov, text, used: self.kept_tick })
   self.model_text += text
   while self.model_text > self.kept_budget {
     let mut oldest = ""
     let mut at = 0L
-    for st in self.model_overviews.keys() {
-      if st == station {
-        continue
-      }
-      match self.model_overviews.get(st) {
-        Some(m) => if m.text > 0 && (oldest == "" || m.used < at) {
+    for st in mos.keys() {
+      if st == station { continue }
+      if let Some(m) = mos.get(st) {
+        if m.text > 0 && (oldest == "" || m.used < at) {
           oldest = st
           at = m.used
         }
-        None => ()
       }
     }
-    if oldest == "" {
-      break
-    }
+    if oldest == "" { break }
     self.model_let_go(oldest)
   }
   true
@@ -258,12 +246,9 @@ fn OverviewCache::model_keep(self : OverviewCache, station : String, ov : Option
 
 /// Let go of `station`'s model overview kept, and its text's count.
 fn OverviewCache::model_let_go(self : OverviewCache, station : String) -> Unit {
-  match self.model_overviews.get(station) {
-    Some(m) => {
-      self.model_text -= m.text
-      self.model_overviews.remove(station)
-    }
-    None => ()
+  if let Some(m) = self.model_overviews.get(station) {
+    self.model_text -= m.text
+    self.model_overviews.remove(station)
   }
 }
 

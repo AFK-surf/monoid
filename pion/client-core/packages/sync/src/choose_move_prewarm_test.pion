@@ -1,0 +1,319 @@
+// Real SQLite regression tests for `cc_choose_move.pion` and ACP `preset_model_title` prewarming:
+// 1) `route == "start"` skips full overview reads and batches model overviews when listing or after first miss.
+// 2) `route == "move"` reads `station_part.chat` (single on first-hit, 1 range read when listing) and batches models.
+// 3) `newChat` and `otherPresets` batch ACP preset model overviews once and skip batching for 0/1 ACP stations.
+
+import "base_codec"
+import "core_bus"
+import "present"
+import "protocol"
+import "sqlite_shell"
+import "store"
+
+fn cmp_overview(
+  features : String,
+  profiles : String,
+  updates : String = "[]",
+) -> String {
+  let base = pk_json(ns_overview(1, 0))
+  let with_f = present::cj_with(base, "features", pk_json("[" + features + "]"))
+  let with_s = present::cj_with(with_f, "sharing", base_codec::json_bool(false))
+  let with_p = present::cj_with(with_s, "profiles", pk_json("[" + profiles + "]"))
+  let with_u = present::cj_with(with_p, "updates", pk_json(updates))
+  base_codec::json_stringify(with_u)
+}
+
+fn cmp_profile(id : String, rt : String, model : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"email\":\"a@example.com\",\"runtime\":\"" + rt + "\",\"enabled\":true,\"serves\":true,\"priority\":0,\"home\":\"/h/" + id + "\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"" + rt + "\",\"runtimes\":[\"" + rt + "\"],\"models\":[\"" + model + "\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000}}"
+}
+
+fn cmp_qoder_profile(id : String, model : String, title : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"Qoder\",\"email\":\"q@example.com\",\"runtime\":\"acp\",\"enabled\":true,\"serves\":true,\"priority\":0,\"home\":\"/h/" + id + "\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"qoder\",\"runtimes\":[\"acp\"],\"acp\":{\"builtin\":\"qoder\"},\"models\":[\"" + model + "\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000,\"acpModelNames\":{\"" + model + "\":\"" + title + "\"}}}"
+}
+
+fn cmp_uninstalled_updates(rt : String) -> String {
+  "[{\"id\":\"" + rt + "\",\"name\":\"" + rt + "\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"}]"
+}
+
+fn cmp_full_ov_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let mut n = 0
+  for i in start..<dbs.ran.length() {
+    let q = dbs.ran[i]
+    if q.contains("FROM station ") && !q.starts_with("SELECT j.value, p.profiled IS NOT NULL,") { n += 1 }
+  }
+  n
+}
+
+fn cmp_part_range_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let end = dbs.ran.length()
+  pcs_asked(dbs, start, end, "SELECT address, chat FROM station_part WHERE address >= ?1 AND address < ?2")
+}
+
+fn cmp_model_batch_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let end = dbs.ran.length()
+  pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_BATCH_SQL) + pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_BATCH_SQL)
+}
+
+fn cmp_model_one_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let end = dbs.ran.length()
+  pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_ONE_SQL) + pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_SQL)
+}
+
+fn cmp_stations(n : Int) -> Array[present::ChooseStation] {
+  let out : Array[present::ChooseStation] = []
+  for i in 1..<(n + 1) {
+    let id = "st" + i.to_string()
+    out.push(present::ChooseStation::{
+      id,
+      station: pcs_address(i),
+      name: id,
+      joined: false,
+      online: true,
+      unprotected: false,
+      overview: base_codec::Json::Null,
+      emoji: None,
+      icon: None,
+    })
+  }
+  out
+}
+
+fn cmp_flush_heads(core : ClientCore, n : Int) -> Unit {
+  ns_true_cold(core)
+  for i in 1..<(n + 1) {
+    let _ = core.choose_model_overview_or_null(pcs_address(i))
+  }
+  core.flush_all_md_stores()
+  let _ = pcb_ok(core.db.flush_soon())
+}
+
+fn cmp_seed_cluster(core : ClientCore, n : Int, src_features : String = "\"scheduling\",\"chatModelHandoff\"") -> Unit {
+  ce_send(core, pcs_address(1), "overview", cmp_overview(src_features, cmp_profile("p1", "claude", "claude-opus-5-5")))
+  for i in 2..<(n + 1) {
+    let m = if i == n { "gemini-4-neon" } else { "gemini-4-flash-" + i.to_string() }
+    ce_send(core, pcs_address(i), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g" + i.to_string(), "agy", m)))
+  }
+  cmp_flush_heads(core, n)
+}
+
+fn cmp_session(core : ClientCore, st : String, key : String) -> Unit {
+  let s = "{\"key\":\"" + key + "\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"p1\"}"
+  sc_put_chat(core, st, key, 1.0, key, "{\"id\":\"" + key + "\",\"session\":\"" + key + "\",\"thread\":7,\"agents\":[" + s + "]}")
+  let _ = store::session_detail_put(core.db, st, key, pk_json("{\"session\":" + s + "}"))
+}
+
+fn cmp_has_model(xs : Array[base_codec::Json], model : String) -> Bool {
+  for x in xs {
+    if ch_s(x, "model") == model { return true }
+  }
+  false
+}
+
+fn cmp_preset(id : String, home : String, rt : String, profile : String, model : String) -> base_codec::Json {
+  let pm = base_codec::json_obj([
+    ("runtime", base_codec::json_str(rt)),
+    ("profile", base_codec::json_str(profile)),
+    ("model", base_codec::json_str(model)),
+  ])
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str("P-" + id)),
+    ("home", base_codec::json_str(home)),
+    ("createdAt", base_codec::json_num(1000.0)),
+    ("model", pm),
+  ])
+}
+
+fn cmp_put_presets(core : ClientCore, items : Array[base_codec::Json]) -> Unit {
+  let pairs : Array[(String, base_codec::Json)] = []
+  for item in items {
+    pairs.push((ch_s(item, "id"), item))
+  }
+  let doc = base_codec::json_obj([("records", base_codec::json_obj(pairs))])
+  let _ = store::put_workspace_pref(core.db, OPS_WS, "presetRecords", base_codec::json_stringify(doc))
+  core.choose.presets_held = None
+}
+
+fn cmp_seed_other_presets(core : ClientCore, st : String, items : Array[base_codec::Json]) -> Unit {
+  core.other_presets_reads.set(st, OtherPresetsRead::{
+    ws: OPS_WS,
+    generation: core.station_gen(st),
+    records: items,
+    reading: false,
+    dirty: false,
+  })
+}
+
+fn cmp_other_title(ev : Option[protocol::CoreEvent], id : String) -> String {
+  match ev {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::OtherPresets(v))) => {
+      for p in v.presets.items {
+        if p.id == id { return p.summary.unwrap_or("") }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+test "choose move prewarm: route start skips full overview reads and batches models" {
+  let (core, dbs, _) = ns_open(8)
+  cmp_seed_cluster(core, 8)
+  let stations = cmp_stations(8)
+  let src = pcs_address(1)
+
+  // list=true: 0 full overview reads, 1 model batch, 0 model single reads
+  ns_true_cold(core)
+  let s1 = dbs.ran.length()
+  let listed = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "start", false, [], stations, list=true, asked="")
+  })
+  let st8 = pcs_address(8)
+  ch_must(cmp_has_model(listed, "gemini-4-neon"), "start list=true len=" + listed.length().to_string() + " readable=" + match core.overview_readable_cached(st8) { Some(b) => b.to_string(); None => "none" })
+  ch_must(cmp_full_ov_reads(dbs, s1) == 0, "start list=true full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
+  ch_must(cmp_model_batch_reads(dbs, s1) == 1, "start list=true model batch == 1, got " + cmp_model_batch_reads(dbs, s1).to_string())
+  ch_must(cmp_model_one_reads(dbs, s1) == 0, "start list=true model one == 0, got " + cmp_model_one_reads(dbs, s1).to_string())
+
+  // list=false first hit: 0 full overview reads, 0 model batch, 1 model single read
+  ns_true_cold(core)
+  let s2 = dbs.ran.length()
+  let first_hit = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "start", false, [], stations, list=false, asked="")
+  })
+  ch_must(first_hit.length() > 0, "start list=false finds first candidate")
+  ch_must(cmp_full_ov_reads(dbs, s2) == 0, "start first-hit full overview reads == 0")
+  ch_must(cmp_model_batch_reads(dbs, s2) == 0, "start first-hit model batch == 0, got " + cmp_model_batch_reads(dbs, s2).to_string())
+  ch_must(cmp_model_one_reads(dbs, s2) == 1, "start first-hit model one == 1, got " + cmp_model_one_reads(dbs, s2).to_string())
+
+  // list=false first station lacks runtime: 0 full overview reads, 1 model batch
+  ce_send(core, pcs_address(2), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g2", "agy", "gemini-4-flash-2"), updates=cmp_uninstalled_updates("agy")))
+  cmp_flush_heads(core, 8)
+  ns_true_cold(core)
+  let s3 = dbs.ran.length()
+  let fallback = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "start", false, [], stations, list=false, asked="")
+  })
+  ch_must(fallback.length() > 0, "start first-miss still finds candidate")
+  ch_must(cmp_full_ov_reads(dbs, s3) == 0, "start first-miss full overview reads == 0")
+  ch_must(cmp_model_batch_reads(dbs, s3) == 1, "start first-miss model batch == 1, got " + cmp_model_batch_reads(dbs, s3).to_string())
+  dbs.dispose()
+}
+
+test "choose move prewarm: route move uses station_part.chat, excludes ineligible targets, falls back on missing part" {
+  let (core, dbs, _) = ns_open(8)
+  cmp_seed_cluster(core, 8)
+  // st3 lacks chatModelHandoff; st4 lacks scheduling
+  ce_send(core, pcs_address(3), "overview", cmp_overview("\"scheduling\"", cmp_profile("g3", "agy", "no-handoff-model")))
+  ce_send(core, pcs_address(4), "overview", cmp_overview("\"chatModelHandoff\"", cmp_profile("g4", "agy", "no-sched-model")))
+  cmp_flush_heads(core, 8)
+  let stations = cmp_stations(8)
+  let src = pcs_address(1)
+  cmp_session(core, src, "s-1")
+
+  // Source route + list=true: 0 full overview reads, 1 part range read, 1 model batch
+  ns_true_cold(core)
+  let s1 = dbs.ran.length()
+  let route = core.with_overview_read_scope(fn() -> Option[(String, Bool)] {
+    core.choose_elsewhere_route(src, present::ChooseOf::Session("s-1"))
+  })
+  ch_must(route == Some(("move", false)), "source route is move")
+  let moved = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(moved, "gemini-4-neon"), "move list=true includes eligible target, len=" + moved.length().to_string() + " st8_takes=" + core.choose_chat_takes(pcs_address(8), true).to_string())
+  ch_must(!cmp_has_model(moved, "no-handoff-model"), "move excludes target missing chatModelHandoff")
+  ch_must(!cmp_has_model(moved, "no-sched-model"), "move excludes target missing scheduling")
+  ch_must(cmp_full_ov_reads(dbs, s1) == 0, "move list=true full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
+  ch_must(cmp_part_range_reads(dbs, s1) == 1, "move list=true part range reads == 1, got " + cmp_part_range_reads(dbs, s1).to_string())
+  ch_must(cmp_model_batch_reads(dbs, s1) == 1, "move list=true model batch == 1, got " + cmp_model_batch_reads(dbs, s1).to_string())
+
+  // list=false first hit: 0 part range reads, 0 model batch reads
+  ns_true_cold(core)
+  let s2 = dbs.ran.length()
+  let first_move = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=false, asked="")
+  })
+  ch_must(first_move.length() > 0, "move first-hit finds candidate")
+  ch_must(cmp_full_ov_reads(dbs, s2) == 0, "move first-hit full overview reads == 0")
+  ch_must(cmp_part_range_reads(dbs, s2) == 0, "move first-hit part range reads == 0")
+  ch_must(cmp_model_batch_reads(dbs, s2) == 0, "move first-hit model batch == 0")
+
+  // Delete candidate st5's station_part row -> fallback to overview doc still includes st5
+  sci_run(core.db, "DELETE FROM station_part WHERE address = '" + pcs_address(5) + "'")
+  ns_true_cold(core)
+  let fallback = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(fallback, "gemini-4-flash-5"), "missing station_part falls back cleanly")
+
+  // Source missing chatModelHandoff returns None
+  ce_send(core, src, "overview", cmp_overview("\"scheduling\"", cmp_profile("p1", "claude", "claude-opus-5-5")))
+  core.flush_all_md_stores()
+  let _ = pcb_ok(core.db.flush_soon())
+  ns_true_cold(core)
+  let s3 = dbs.ran.length()
+  let blocked = core.choose_elsewhere_route(src, present::ChooseOf::Session("s-1"))
+  ch_must(blocked.is_none(), "source without chatModelHandoff returns None")
+  ch_must(cmp_full_ov_reads(dbs, s3) == 0, "blocked source route full overview reads == 0")
+  dbs.dispose()
+}
+
+test "choose move prewarm: ACP preset_model_title batches once in newChat and otherPresets" {
+  let (core, dbs, topic) = ns_open(6)
+  for i in 1..<7 {
+    ce_send(core, pcs_address(i), "overview", cmp_overview("\"scheduling\"", cmp_qoder_profile("q" + i.to_string(), "m" + i.to_string(), "Qoder M" + i.to_string() + " (default)")))
+  }
+  cmp_flush_heads(core, 6)
+  core.choose_put("ws:" + OPS_WS + ":preset", None)
+  let mixed = [
+    cmp_preset("a1", "st2", "acp", "q2", "m2"),
+    cmp_preset("a2", "st2", "acp", "q2", "m2"),
+    cmp_preset("a3", "st3", "acp", "q3", "m3"),
+    cmp_preset("a4", "st4", "acp", "q4", "m4"),
+    cmp_preset("c1", "st5", "claude", "p5", "claude-opus-5-5"),
+  ]
+  cmp_put_presets(core, mixed)
+
+  // newChat: 1 model batch, 0 model single reads for ACP presets (note: 1 single read may happen for current station selection)
+  ns_true_cold(core)
+  let s1 = dbs.ran.length()
+  let page = ce_page(core, topic)
+  ch_must(cmp_model_batch_reads(dbs, s1) == 1, "newChat ACP presets batch == 1, got " + cmp_model_batch_reads(dbs, s1).to_string() + " hb=" + pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_HEAD_BATCH_SQL).to_string() + " sb=" + pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_BATCH_SQL).to_string())
+  let mut saw_a3 = false
+  for p in present::cj_arr(page, "presets") {
+    if ch_s(p, "id") == "a3" { saw_a3 = ch_s(p, "summary").contains("Qoder M3") || ch_s(p, "summary").contains("m3") }
+  }
+  ch_must(saw_a3, "newChat ACP preset a3 rendered")
+
+  // otherPresets: 1 model batch, 0 model single reads, exact model_title
+  let others = [
+    cmp_preset("o1", "st2", "acp", "q2", "m2"),
+    cmp_preset("o2", "st2", "acp", "q2", "m2"),
+    cmp_preset("o3", "st3", "acp", "q3", "m3"),
+    cmp_preset("o4", "st4", "acp", "q4", "m4"),
+    cmp_preset("o5", "st5", "claude", "p5", "claude-opus-5-5"),
+  ]
+  cmp_seed_other_presets(core, pcs_address(1), others)
+  let ot = protocol::Topic::{ name: "otherPresets", params: [("scope", base_codec::json_str(OPS_WS))] }
+  ns_true_cold(core)
+  let s2 = dbs.ran.length()
+  let ev = core.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] { core.evaluate_other_presets_topic(99L, ot) })
+  ch_must(cmp_other_title(ev, "o3").contains("Qoder M3"), "otherPresets o3 summary contains Qoder M3, got " + cmp_other_title(ev, "o3"))
+  ch_must(cmp_model_batch_reads(dbs, s2) == 1, "otherPresets ACP batch == 1, got " + cmp_model_batch_reads(dbs, s2).to_string())
+  ch_must(cmp_model_one_reads(dbs, s2) == 0, "otherPresets ACP one == 0, got " + cmp_model_one_reads(dbs, s2).to_string())
+
+  // Single ACP station: 0 model batch reads
+  cmp_seed_other_presets(core, pcs_address(1), [cmp_preset("s1", "st2", "acp", "q2", "m2"), cmp_preset("s2", "st5", "claude", "p5", "claude-opus-5-5")])
+  ns_true_cold(core)
+  let s3 = dbs.ran.length()
+  let _ = core.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] { core.evaluate_other_presets_topic(100L, ot) })
+  ch_must(cmp_model_batch_reads(dbs, s3) == 0, "otherPresets single ACP station batch == 0")
+
+  // All non-ACP presets: 0 model batch reads
+  cmp_seed_other_presets(core, pcs_address(1), [cmp_preset("n1", "st5", "claude", "p5", "claude-opus-5-5"), cmp_preset("n2", "st6", "codex", "p6", "gpt-6-sol")])
+  ns_true_cold(core)
+  let s4 = dbs.ran.length()
+  let _ = core.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] { core.evaluate_other_presets_topic(101L, ot) })
+  ch_must(cmp_model_batch_reads(dbs, s4) == 0, "otherPresets non-ACP presets batch == 0")
+  dbs.dispose()
+}
