@@ -292,7 +292,7 @@ fn debug_push_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
     debug_apps_node(v, s, d, "screen.push", fn(app) {
       let words = signals::untracked(line)
       here.close()
-      debug_act(s, d, "screen.push", [("app", codec::Json::String(app.id)), ("text", codec::Json::String(words))], sf::t("web-pages.screen.debug.pushed", args=[("name", debug_app_said(d, app))]))
+      debug_act(s, d, "screen.push", [("app", codec::Json::String(app.id)), ("text", codec::Json::String(words))], sf::t("web-pages.screen.debug.pushed", args=[("name", debug_app_said(d, app))]), app~)
     }, label="web-pages.screen.debug.pushGo", held=fn() { line() == "" })
   })
 }
@@ -316,7 +316,7 @@ fn debug_uninstall_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
 /// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is and what goes with it, and
 /// at its foot the key that does it, turning while that one is being taken off already. There is no way back from its
 /// key: faint, and taking no press, till the question came to its place and stood there for a double click's time, so
-/// that the second click of whoever chose the app is no answer.
+/// that the second click of whoever chose the app is no answer, however late it is heard.
 fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugApp) -> Unit {
   let d = u.logs
   debug_panel_open(u, "uninstall", at, sf::t("web-pages.screen.debug.uninstall"), fn(v, _) {
@@ -324,8 +324,11 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let stood = signals::signal(false)
-    ui::after(f, ui::move_most_ms + ui::double_click_ms, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+    let wait = ui::move_most_ms + ui::double_click_ms
+    let from = f.cause_at() + wait
+    ui::after(f, wait, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
     sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
+      if f.cause_at() < from { return }
       here.close()
       debug_uninstall(s, d, app)
     }, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")

@@ -38,11 +38,23 @@ fn simulator_app_there(apps : Array[base_codec::Json], app : String, name : Stri
   false
 }
 
-fn SimulatorScreen::apps(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[Array[base_codec::Json],String] {
+// What is installed on the device, as simctl says it.
+fn SimulatorScreen::listed(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[String,String] {
   // simctl returns an old-style plist. The program text is constant and device ID is an argument.
-  let raw = host_upkeep::command(w,stop,["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)?
+  host_upkeep::command(w,stop,["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)
+}
+
+fn SimulatorScreen::apps(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[Array[base_codec::Json],String] {
+  let raw = self.listed(w,stop)?
   let running = self.command(w,stop,"spawn",["launchctl","list"])?
   parse_simulator_apps(raw, running)
+}
+
+// `act` done where `listed` (SimulatorScreen::listed) still has `app`, by `name` where that is said; false where not.
+fn with_simulator_app(app : String, name : String, listed : () -> Result[String,String], act : () -> Result[String,String]) -> Result[Bool,String] {
+  if !simulator_app_there(parse_simulator_apps(listed()?, "")?, app, name) { return Ok(false) }
+  let _ = act()?
+  Ok(true)
 }
 
 fn simulator_app_before(a : base_codec::Json, b : base_codec::Json) -> Bool {

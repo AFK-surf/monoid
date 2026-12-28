@@ -4396,6 +4396,7 @@ let words_keys : String =
 "web-pages.screen.curtainOff\u{1e}" +
 "web-pages.screen.curtainOn\u{1e}" +
 "web-pages.screen.curtainRefused\u{1e}" +
+"web-pages.screen.debug.appFailed\u{1e}" +
 "web-pages.screen.debug.appRunning\u{1e}" +
 "web-pages.screen.debug.appsLoading\u{1e}" +
 "web-pages.screen.debug.appsNone\u{1e}" +
@@ -10162,6 +10163,7 @@ let zh_packed : String =
 "关闭隐私幕布\u{1e}" +
 "隐私幕布已开启\u{1e}" +
 "Mac 没能开启隐私幕布：可能有应用正处于安全输入（如密码框），关闭后再试\u{1e}" +
+"{name}：{why}\u{1e}" +
 "运行中\u{1e}" +
 "正在读取 App…\u{1e}" +
 "这台模拟器上还没有装 App。\u{1e}" +
@@ -15928,6 +15930,7 @@ let zh_tw_packed : String =
 "關閉隱私幕布\u{1e}" +
 "隱私幕布已開啟\u{1e}" +
 "Mac 沒能開啟隱私幕布：可能有應用程式正處於安全輸入（如密碼欄位），關閉後再試\u{1e}" +
+"{name}：{why}\u{1e}" +
 "執行中\u{1e}" +
 "正在讀取 App…\u{1e}" +
 "這台模擬器上還沒有安裝 App。\u{1e}" +
@@ -21694,6 +21697,7 @@ let en_packed : String =
 "Turn off privacy curtain\u{1e}" +
 "Privacy curtain on\u{1e}" +
 "The Mac couldn't turn on the privacy curtain. An app may be using secure input (such as a password field); close it and try again\u{1e}" +
+"{name}: {why}\u{1e}" +
 "Running\u{1e}" +
 "Reading apps…\u{1e}" +
 "No apps are installed on this simulator yet.\u{1e}" +
@@ -27460,6 +27464,7 @@ let ja_packed : String =
 "プライバシーカーテンをオフ\u{1e}" +
 "プライバシーカーテン オン\u{1e}" +
 "Mac でプライバシーカーテンをオンにできませんでした。安全な入力中のアプリ（パスワード欄など）があれば閉じてからもう一度お試しください\u{1e}" +
+"{name}：{why}\u{1e}" +
 "実行中\u{1e}" +
 "App を読み込み中…\u{1e}" +
 "このシミュレータにはまだ App がインストールされていません。\u{1e}" +
@@ -33226,6 +33231,7 @@ let ko_packed : String =
 "개인정보 가림막 끄기\u{1e}" +
 "개인정보 가림막 켜짐\u{1e}" +
 "Mac에서 개인정보 가림막을 켜지 못했습니다. 보안 입력 중인 앱(암호 입력란 등)이 있으면 닫고 다시 시도하세요\u{1e}" +
+"{name}: {why}\u{1e}" +
 "실행 중\u{1e}" +
 "앱 불러오는 중…\u{1e}" +
 "이 시뮬레이터에 아직 설치된 앱이 없습니다.\u{1e}" +

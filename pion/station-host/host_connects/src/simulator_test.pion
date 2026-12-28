@@ -18,7 +18,7 @@ test "CoreSimulator lookup matches percent-encoded and canonical simulator scree
   let raw = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-18-2\":[{\"udid\":\"01234567-89AB-CDEF-0000-123456789ABC\",\"state\":\"Booted\",\"name\":\"iPhone 16\"}]}}"
   let found = decode_simulator_screens(raw,123L)
   let sims = SimulatorScreens::new(ScreenViews::new(),None,Mutex::new(Map::new()))
-  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}])
+  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new()),apps:Mutex::new(())}])
   let upper = sims.lookup("simulator%3A01234567-89AB-CDEF-0000-123456789ABC")
   let lower = sims.lookup("simulator%3a01234567-89AB-CDEF-0000-123456789ABC")
   let plain = sims.lookup("simulator:01234567-89AB-CDEF-0000-123456789ABC")
@@ -55,7 +55,7 @@ test "CoreSimulator drops the original upload if install or launch fails" (w : W
     let calls : Array[String] = []
     let result = with_simulator_upload(folder,name,fn(archive : station_sys::ReadOnlyFile) -> Result[Option[String],String] {
       debug_assert(archive.size == 15L,"the handler sees the uploaded file")
-      install_simulator_bundle("fixture-device","Fixture.app","test.fixture",fn(args : Array[String], _ : Int) -> Result[String,String] {
+      install_simulator_bundle("fixture-device","Fixture.app","test.fixture",Mutex::new(()),fn(args : Array[String], _ : Int) -> Result[String,String] {
         calls.push(args[1])
         if args[1] == failed { Err(failed) } else { Ok("") }
       })
@@ -65,6 +65,63 @@ test "CoreSimulator drops the original upload if install or launch fails" (w : W
     debug_assert(station_sys::lstat_raw(path).is_none(),"remove the original upload")
   }
   let _ = station_sys::rmdir(folder)
+}
+
+test "CoreSimulator takes an app off only by the name it was shown by, never beside an install" (w : World) {
+  let app = "fail.still.a"
+  let apps : Mutex[Unit] = Mutex::new(())
+  // (what is done on the device, in turn, and what its app is called there)
+  let steps : Mutex[Array[String]] = Mutex::new([])
+  let name : Mutex[String] = Mutex::new("Alpha")
+  let step = fn(words : String) -> Unit { steps.with_lock(fn(all) { all.push(words) }) }
+  let taken = fn() -> Array[String] { steps.with_lock(fn(all) { let now = all.copy(); all.clear(); now }) }
+  let listed = fn() -> Result[String,String] {
+    step("list")
+    Ok(base_codec::json_stringify(base_codec::json_obj([(app,base_codec::json_obj([input_word("ApplicationType","User"),input_word("CFBundleDisplayName",name.with_lock(fn(now) { now }))]))])))
+  }
+  let off = fn() -> Result[String,String] { step("uninstall"); Ok("") }
+  debug_assert(uninstall_simulator_app(app,"Beta",apps,listed,off) == Ok(false) && taken() == ["list"], "one of another name stays")
+  debug_assert(uninstall_simulator_app(app,"Alpha",apps,listed,fn() -> Result[String,String] { Err("busy") }) == Err("busy") && taken() == ["list"], "why the device did not is told")
+  // asked for while a new version, of another name, is being installed
+  let installing : Channel[Unit] = Channel::new(1)
+  let asked : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = install_simulator_bundle("device","Beta.app",app,apps,fn(args : Array[String], _ : Int) -> Result[String,String] {
+        if args[1] == "install" {
+          let _ = installing.try_send(())
+          let _ = asked.recv()
+          let _ = name.replace("Beta")
+        }
+        step(args[1])
+        Ok("")
+      })
+    })
+    let _ = installing.recv()
+    let _ = asked.try_send(())
+    debug_assert(uninstall_simulator_app(app,"Alpha",apps,listed,off) == Ok(false), "what was installed meanwhile stays")
+  })
+  let done = taken()
+  debug_assert(done == ["install","launch","list"], "it looks once that is done: "+done.join(" "))
+  // one installed as it is being taken off
+  let looked : Channel[Unit] = Channel::new(1)
+  let coming : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = looked.recv()
+      let _ = coming.try_send(())
+      let _ = install_simulator_bundle("device","Gamma.app",app,apps,fn(args : Array[String], _ : Int) -> Result[String,String] { step(args[1]); Ok("") })
+    })
+    let seen = fn() -> Result[String,String] {
+      let all = listed()
+      let _ = looked.try_send(())
+      let _ = coming.recv()
+      all
+    }
+    debug_assert(uninstall_simulator_app(app,"Beta",apps,seen,off) == Ok(true), "the one shown is taken off")
+  })
+  let done = taken()
+  debug_assert(done == ["list","uninstall","install","launch"], "the other is installed after: "+done.join(" "))
 }
 
 test "CoreSimulator logs retain the newest lines and include the requested sequence" {

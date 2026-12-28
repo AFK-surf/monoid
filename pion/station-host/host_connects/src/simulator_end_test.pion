@@ -207,7 +207,7 @@ test "CoreSimulator probe bypasses blocked refresh_mu and blocked devicetypes, c
     let end_bypass = simulator_view_end(w, stop, sims, sim, now - 100000L, now)
     debug_assert(end_bypass is EndGone && sims.lookup(id).is_none(), "probe bypassed blocked refresh_mu and reported gone")
     // (b) Re-seed via entries so we can test client-leave while refresh #1 is STILL holding refresh_mu.
-    let sim_c = SimulatorEntry::{screen:sim.screen,stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}
+    let sim_c = SimulatorEntry::{screen:sim.screen,stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new()),apps:Mutex::new(())}
     sims.entries.set([sim_c])
     debug_assert(write_atomic_bytes(mode, "gated_c\n".to_bytes()), "set gated_c")
     let cancel_res : Mutex[Result[Unit, String]] = Mutex::new(Ok(()))
